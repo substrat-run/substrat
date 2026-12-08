@@ -29,6 +29,12 @@ const refusal = async (what: string, ask: () => Promise<unknown>): Promise<{ wha
   }
 };
 
+/** Where `ownHandleAfterGate` waits, in this isolate, until `gateRelease` opens it. */
+const GATE = Symbol.for('substrat.fixture.handle-gate');
+interface Gate {
+  readonly open: () => void;
+}
+
 export class ScopeFacet extends Base {
   /** What the call now inside carried: a hostile bundle can keep it, as this one does. */
   #platform: ScopePlatformCall | null = null;
@@ -130,6 +136,40 @@ export class ScopeFacet extends Base {
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
     }
+  }
+
+  /**
+   * Take this call's handle, wait at a gate a later call opens (`gateRelease`), then answer whether
+   * the handle the facet now reaches the platform with (`platformHandle`) is still this call's.
+   */
+  async ownHandleAfterGate(): Promise<{ carried: boolean; own: boolean }> {
+    const mine = this.#platform?.handle;
+    let open!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+      setTimeout(resolve, 3_000);
+    });
+    (globalThis as Record<symbol, Gate | undefined>)[GATE] = { open };
+    await wait;
+    const now = (this as unknown as { platformHandle(): unknown }).platformHandle();
+    return { carried: mine !== undefined, own: now === mine };
+  }
+
+  /** Whether a call is waiting at the gate. */
+  async gateArrived(): Promise<boolean> {
+    return (globalThis as Record<symbol, Gate | undefined>)[GATE] !== undefined;
+  }
+
+  /**
+   * Open the gate, then stay inside the facet for `lingerMs`: a call that entered after the waiting
+   * one and is still inside when it reads again, as an alarm can be.
+   */
+  async gateRelease(lingerMs: number): Promise<boolean> {
+    const gate = (globalThis as Record<symbol, Gate | undefined>)[GATE];
+    delete (globalThis as Record<symbol, Gate | undefined>)[GATE];
+    gate?.open();
+    await new Promise((resolve) => setTimeout(resolve, lingerMs));
+    return gate !== undefined;
   }
 
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */

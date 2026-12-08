@@ -424,7 +424,7 @@ import {
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
-import { meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
+import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
@@ -2295,6 +2295,36 @@ function scopeClass(
      * write loses its point.
      */
     #scopeWorkPending: ScopeWorkCount[] = [];
+    /**
+     * #3466: which call a read belongs to. Each supervised call and catch-up pass runs in its own
+     * async context holding what it carried, so a read made after an await uses its own call's handle
+     * even when another call (an alarm, a probe) entered meanwhile and is still inside. Emptied when
+     * the call ends, so work it left running reaches nothing. Without `AsyncLocalStorage` (a facet
+     * loaded with no node flag; the platform loads its own with `nodejs_compat`), the newest call
+     * inside, as before.
+     */
+    readonly #platformScope = (() => {
+      const Als = asyncLocalStorageClass();
+      return Als ? new Als<{ call: ScopePlatformCall | null }>() : null;
+    })();
+
+    /** Run `body` as the call that carried `live`, live for exactly as long as it runs. */
+    async #asPlatformCall<T>(live: ScopePlatformCall | null, body: () => Promise<T>): Promise<T> {
+      const held = { call: live };
+      if (live) this.enterPlatformCall(live);
+      try {
+        return await (this.#platformScope ? this.#platformScope.run(held, body) : body());
+      } finally {
+        held.call = null;
+        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
+      }
+    }
+
+    /** What the call this code runs for carried, else (outside any call's context) the newest inside. */
+    #currentPlatformCall(): ScopePlatformCall | null {
+      const held = this.#platformScope?.getStore();
+      return held !== undefined ? held.call : (this.#platformCalls.at(-1) ?? null);
+    }
 
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
@@ -4846,13 +4876,9 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      if (live) this.enterPlatformCall(live);
-      let value: unknown;
-      try {
-        value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
-      } finally {
-        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
-      }
+      const value: unknown = await this.#asPlatformCall(live, async () =>
+        (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
+      );
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
       return { value, wakeAt, tenant: this.facetTenant() };
@@ -4894,12 +4920,7 @@ function scopeClass(
       // The pass checks each socket as a call would, so it carries what a call carries (the directory
       // a check reads, owner decision 2026-12-08), live for exactly as long as the pass runs.
       const live = platform && typeof platform === 'object' ? platform : null;
-      if (live) this.enterPlatformCall(live);
-      try {
-        return await this.liveCatchUpPass(sockets, handle);
-      } finally {
-        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
-      }
+      return this.#asPlatformCall(live, () => this.liveCatchUpPass(sockets, handle));
     }
 
     /** `liveCatchUp`'s pass, with what the supervisor passed for it already in place. */
@@ -4946,7 +4967,7 @@ function scopeClass(
      */
     private platformSwitches(): ScopePlatformSwitches {
       if (runtime === 'facet') {
-        return this.#platformCalls.at(-1)?.switches ?? { broker: false, sweeper: false, wake: false };
+        return this.#currentPlatformCall()?.switches ?? { broker: false, sweeper: false, wake: false };
       }
       const env = this.env;
       return {
@@ -4977,7 +4998,7 @@ function scopeClass(
 
     /** #3316, #3466: a facet's meter's sink. The call inside takes the count; with none, it waits. */
     private facetScopeWork(count: ScopeWorkCount): void {
-      const live = this.#platformCalls.at(-1);
+      const live = this.#currentPlatformCall();
       if (live) this.sendScopeWork(live, count);
       else if (this.#scopeWorkPending.length < SCOPE_WORK_PENDING_CAP) this.#scopeWorkPending.push(count);
     }
@@ -4994,7 +5015,7 @@ function scopeClass(
 
     /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */
     private platformHandle() {
-      return runtime === 'facet' ? (this.#platformCalls.at(-1)?.handle ?? null) : null;
+      return runtime === 'facet' ? (this.#currentPlatformCall()?.handle ?? null) : null;
     }
 
     /**

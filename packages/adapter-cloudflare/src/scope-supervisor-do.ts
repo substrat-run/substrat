@@ -72,6 +72,7 @@ import {
   LIVE_RESUME_HEADER,
   SCOPE_BROKER_METHODS,
   SCOPE_DIRECTORY_METHODS,
+  type ScopeRpcMethod,
   type ScopeBrokerMethod,
   type ScopeDirectoryMethod,
   type ScopePlatformCall,
@@ -299,12 +300,35 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
 const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
 
 /**
+ * #3466: the listed methods whose first argument is the tenant the platform's host resolved for the
+ * call, and whose checks read the directory: the role doors (`canAssign`, the bounded assign, change
+ * and revoke, the reserved-role refusal ahead of them), the bounded capability and link doors, and the
+ * two coverage checks. Each was read for it: the host passes its own tenant there, never a tenant
+ * being asked about (`servesTenant` asks one, so it is not here). On a scope with no pin yet, a
+ * directory read in such a call is answered for that tenant, as an invocation's is. Pinning still
+ * reads only `PLATFORM_TENANT_ARG`.
+ */
+const DIRECTORY_TENANT_FIRST: ReadonlySet<string> = new Set<ScopeRpcMethod>([
+  'canAssignFor',
+  'assignScopeRoleBoundedFor',
+  'changeScopeRoleBoundedFor',
+  'revokeScopeRolesBoundedFor',
+  'reservedRoleRefusalFor',
+  'mintBecomeCapabilityBoundedFor',
+  'mintBindLinkBoundedFor',
+  'unbindEntityHolderBoundedFor',
+  'hasEffectiveRoleGrantFor',
+  'peerCovers',
+]);
+
+/**
  * The tenant the platform's own call in flight names, for a directory read made before the tenant is
  * pinned: an invocation's tenant argument (`PLATFORM_TENANT_ARG`), or the tenant a live admission's
  * request carries (`LIVE_TENANT_HEADER`, set by the host). Only a directory read takes it: a
  * directory-sourced scope's first invocation must read the directory to run at all, and so to pin.
  */
 function callTenantOf(method: string, args: unknown[]): string | null {
+  if (DIRECTORY_TENANT_FIRST.has(method)) return typeof args[0] === 'string' ? args[0] : null;
   if (Object.hasOwn(PLATFORM_TENANT_ARG, method)) {
     const named = args[PLATFORM_TENANT_ARG[method]!];
     return typeof named === 'string' ? named : null;
