@@ -163,7 +163,10 @@ one object in each and the supervisor's own storage starts empty. One function r
 
 4. **Copy** by the platform's paged copy with a capture (#2450), from the source into the other
    class's object under the same scope id: the pages staged, then the change batches until the final
-   one, then the load. A write that lands while the pages are read is caught by the capture.
+   one, then the load. A write that lands while the pages are read is caught by the capture. The load
+   is fenced on the target's load marker read before the attempt began, so a second move of the same
+   scope running at once (the platform's beside the scope's own wake) cannot replace a target the
+   first has loaded, sealed and served since; refused, it starts again and finds the source sealed.
 5. **Check** row counts per table (what a dump moves) and the newest outbox id, on both sides
    (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched.

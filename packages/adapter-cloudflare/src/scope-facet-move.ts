@@ -10,7 +10,11 @@
  * **The order.** One function runs it both ways (`copyAndSeal`):
  *
  * 1. **Copy** by the platform's paged copy with a capture (#2450): pages from the source, staged into
- *    the target under the same scope id, then the change batches until the final one, then the load.
+ *    the target under the same scope id, then the change batches until the final one, then the load,
+ *    fenced on the target's load marker read before the attempt began. A second move of the same
+ *    scope running at once (the platform's and the scope's own wake) cannot replace a target the
+ *    first has loaded, sealed and served since: the load is refused in its own transaction, and the
+ *    attempt starts again, where it finds the source sealed.
  * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
  *    id on both sides (`moveCheck`).
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
@@ -118,7 +122,7 @@ export interface FacetMoveSide {
   commitStagedDumpChecked(
     stageId: string,
     destScopeId: ScopeId,
-    opts: { sourceScopeId?: ScopeId; exact?: boolean; markCopy?: boolean; provisionedFor?: TenantId },
+    opts: { sourceScopeId?: ScopeId; exact?: boolean; markCopy?: boolean; provisionedFor?: TenantId; expect?: LoadMarker },
   ): Promise<CheckedLoadAnswer>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
@@ -220,6 +224,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
     }
     await releaseKept(from);
+    // What the target holds before this attempt: its load is refused if anything loads or writes it meanwhile.
+    const target = await to.loadMarker();
 
     // 1. Copy.
     const copyId = ulid();
@@ -232,6 +238,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
     let revision: string | null = null;
     let final = false;
     let loaded = false;
+    let replaced = false;
     try {
       do {
         const page: ScopeDumpPage = unwrapReply(await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId }));
@@ -254,15 +261,23 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         exact: true,
         markCopy: false,
         provisionedFor: tenantId,
+        expect: target,
       });
-      if (out.refused !== false) {
+      if (out.refused === 'changed') {
+        // Another move loaded the target, or it served a write, since this attempt read it.
+        replaced = true;
+      } else if (out.refused !== false) {
         const message = 'message' in out ? `: ${out.message}` : '';
         throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
       }
-      loaded = true;
+      else loaded = true;
     } finally {
       if (!final) await from.endDumpCapture(copyId).catch(() => undefined);
       if (!loaded) await to.discardStagedDump(stageId).catch(() => undefined);
+    }
+    if (replaced) {
+      lastReason = 'the target changed since the attempt began (another move loaded it, or it took a write)';
+      continue;
     }
 
     // 2. Check.

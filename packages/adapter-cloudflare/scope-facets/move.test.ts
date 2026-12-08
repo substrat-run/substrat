@@ -13,7 +13,7 @@ import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@su
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
-import { copyAndSeal, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { copyAndSeal, type CopyAndSealAnswer, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
@@ -104,6 +104,42 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     // Both writes are in the facet: the first by the capture, the second by the second copy.
     expect(await count(routed, t, s)).toBe(4);
+  });
+
+  it("refuses a concurrent move's load over a facet sealed and written since that move began", async () => {
+    const { t, s } = await existingScope();
+    const from = side(e.OBJECT_SCOPE, s);
+    const to = side(e.SCOPE, s);
+    let bStaged!: () => void;
+    const staged = new Promise<void>((resolve) => (bStaged = resolve));
+    let releaseB!: () => void;
+    const released = new Promise<void>((resolve) => (releaseB = resolve));
+    let second: Promise<CopyAndSealAnswer> | undefined;
+    // Move B stages its whole copy after move A's load, then pauses before its commit.
+    const pausedTo: FacetMoveSide = {
+      ...bound(to),
+      async commitStagedDumpChecked(...args) {
+        bStaged();
+        await released;
+        return to.commitStagedDumpChecked(...args);
+      },
+    };
+    // Move A has loaded the facet; just before it seals the source, B starts and gets as far as its commit.
+    const sealingA: FacetMoveSide = {
+      ...bound(from),
+      async wipeCarried(...args) {
+        second = copyAndSeal({ scopeId: s, tenantId: t, from, to: pausedTo, toClass: 'supervised' });
+        await staged;
+        return from.wipeCarried(...args);
+      },
+    };
+    await copyAndSeal({ scopeId: s, tenantId: t, from: sealingA, to, toClass: 'supervised' });
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'after-the-first-move' });
+    releaseB();
+    // B's load is refused, its next attempt finds the source sealed, and the facet keeps the write.
+    expect(await second).toMatchObject({ alreadySealed: true, attempt: 2 });
+    expect(await count(routed, t, s)).toBe(3);
   });
 
   it('moves the route only past a sealed source, and back only onto rows', async () => {
