@@ -815,9 +815,9 @@ async function dispatch(
    */
   lineCaller?: RouterCallIdentity,
   /**
-   * K-58, #3373: set to the namespace script the request is handed to, just before its `fetch`, and
-   * never for a request refused here first (one that cannot be signed, no binding), so the request
-   * line counts only what a deployment's entry was given to judge.
+   * K-58, #3373: set to the namespace script once an attempt reached it, and never for a request
+   * refused here first (one that cannot be signed, no binding) or one every attempt of which met
+   * `Worker not found`, so the request line counts only what a deployment's entry was given to judge.
    */
   handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
@@ -880,13 +880,27 @@ async function dispatch(
     return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
   }
 
-  if (aud !== null) handed.deploymentRef = aud;
+  /**
+   * One attempt at the deployment. K-58, #3373: it was handed the request, and so its entry ran,
+   * unless the namespace answered `Worker not found` first (the propagation gap), so only an attempt
+   * that answered or failed some other way marks it. A retry that reaches it marks it as well.
+   */
+  const attempt = async (req: Request): Promise<Response> => {
+    try {
+      const response = await vertical.fetch(req);
+      if (aud !== null) handed.deploymentRef = aud;
+      return response;
+    } catch (e) {
+      if (aud !== null && !isTransientDispatchFailure(e)) handed.deploymentRef = aud;
+      throw e;
+    }
+  };
   try {
-    return await vertical.fetch(forwarded);
+    return await attempt(forwarded);
   } catch (e) {
     if (!isTransientDispatchFailure(e) || !isReplayable(request)) throw e;
     try {
-      return await vertical.fetch(await forward());
+      return await attempt(await forward());
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       // Twice is enough to distinguish a propagation gap from a script that is

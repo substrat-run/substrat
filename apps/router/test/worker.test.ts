@@ -596,6 +596,33 @@ describe('router', () => {
     expect(fsm.attempts()).toBe(1);
   });
 
+  // K-58, #3373: the request line names the deployment only when an attempt reached it, so the
+  // readiness report never counts the propagation gap as traffic its entry should have judged.
+  it.each([
+    ['a retry that reaches it', 1, 'GET', 'fsm-01ky535a'],
+    ['both attempts not found', 99, 'GET', undefined],
+    ['a request with a body, not retried', 1, 'POST', undefined],
+  ] as const)('a namespace dispatch through the propagation gap: %s', async (_case, failures, method, named) => {
+    const fsm = flakyVertical(failures);
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
+      DISPATCH: { get: () => fsm.binding },
+    } as unknown as Env;
+    try {
+      const request = new Request('https://acme.example.com/api/orders', method === 'POST' ? { method, body: '{}' } : {});
+      await worker.fetch(request, env).catch(() => undefined);
+      const line = JSON.parse(logs.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
+      expect(line['deploymentRef']).toBe(named);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
   it('re-asserts the node on the retry, rather than reusing a consumed request', async () => {
     let seen: Request | undefined;
     let attempts = 0;
