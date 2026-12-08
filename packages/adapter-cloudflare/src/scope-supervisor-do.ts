@@ -86,6 +86,8 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
+import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
+import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 import { isSystemDoorMoved } from './system-door.js';
 
@@ -136,6 +138,13 @@ export interface ScopeSupervisorEnv {
    * scope's tenant (owner decision 2026-12-08, #3466); never handed on.
    */
   CONTROL_PLANE?: DurableObjectNamespace;
+  /**
+   * #3316: the dataset each invocation's rows are counted into (`ScopeDoEnv.SUBSTRAT_SCOPE_WORK`),
+   * and the deployment kind each point names. The facet counts and the supervisor writes, stamping
+   * who ran it itself (owner decision 2026-12-08, #3466); never handed on.
+   */
+  SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
+  SUBSTRAT_SCRIPT_KIND?: string;
   /**
    * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
    * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
@@ -396,6 +405,8 @@ interface PlatformPins {
   readonly callTenant: string | null;
   /** The scope the object is named for (`idFromName(scopeId)`), or null for an unnamed object. */
   readonly scopeId: string | null;
+  /** The supervisor's own object id: the one Cloudflare bills this scope's rows under. */
+  readonly objectId: string;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
   /**
@@ -541,6 +552,32 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     >;
     return stub[method](tenant, ...list.slice(1));
   }
+
+  /**
+   * #3316: write one of the facet's counts as the object would have written it, with who ran it
+   * stamped here: the tenant pinned (absent until one is), this app, the scope and object this
+   * supervisor is, the release and deployment kind its env names. The facet's word is taken for the
+   * counts alone, as an object's own meter is.
+   */
+  async scopeWork(count: ScopeWorkCount): Promise<void> {
+    const dataset = this.#pins.env.SUBSTRAT_SCOPE_WORK;
+    if (!dataset) throw new Error('scope supervisor: a scope-work count refused: no dataset is bound');
+    const checked = scopeWorkCountOf(count);
+    if (!checked) throw new Error('scope supervisor: a scope-work count refused: it is not a count the meter writes');
+    const env = this.#pins.env;
+    dataset.writeDataPoint(
+      scopeWorkDataPoint(
+        scopeWorkRecordOf(checked, {
+          tenant: this.#pins.tenant(),
+          vertical: this.#pins.app,
+          scopeId: this.#pins.scopeId,
+          objectId: this.#pins.objectId,
+          versionId: env.SUBSTRAT_VERSION_ID ?? null,
+          kind: env.SUBSTRAT_SCRIPT_KIND ?? null,
+        }),
+      ),
+    );
+  }
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
@@ -573,6 +610,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
+    ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
   };
 }
 
@@ -727,13 +765,16 @@ export function defineScopeSupervisorDO(
      */
     #platformCall(callTenant: string | null = null): ScopePlatformCall {
       const switches = platformSwitchesOf(this.env);
-      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true) return { switches };
+      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
+        return { switches };
+      }
       return {
         switches,
         handle: new ScopePlatform({
           tenant: () => this.#read(KEY_TENANT),
           callTenant,
           scopeId: this.ctx.id.name ?? null,
+          objectId: this.ctx.id.toString(),
           app: this.#app(),
           env: this.env,
           brokerEnvironment: () => {

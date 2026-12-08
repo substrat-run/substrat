@@ -424,7 +424,7 @@ import {
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
-import { meterScopeWorkEntries, ScopeWorkMeter } from './scope-work.js';
+import { meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
@@ -877,6 +877,19 @@ const REAPED_MARKER = '_substrat_reaped';
  * projection, never re-pointed, and what every door's pair check holds a request to (#2016).
  */
 const PROVISIONED_FOR_KEY = 'provisioned_for';
+
+/** #3316, #3466: at most this many of a facet's counts wait for a call to carry them. */
+const SCOPE_WORK_PENDING_CAP = 64;
+
+/** A facet's meter stamps nothing (its supervisor does), so its identity is empty and never read. */
+const NO_SCOPE_WORK_IDENTITY = {
+  tenant: () => null,
+  vertical: null,
+  scopeId: null,
+  objectId: null,
+  versionId: null,
+  kind: null,
+} as const;
 
 /** #2016: the refusal of a write that would re-point a scope's tenant, in one wording. */
 const tenantReceiptRefusal = (held: string, asked: string): string =>
@@ -2275,6 +2288,13 @@ function scopeClass(
      * every switch reads off, as a facet's always did.
      */
     #platformCalls: ScopePlatformCall[] = [];
+    /**
+     * #3316, #3466: a facet's counts made while no call was inside (its constructor's own rows, work
+     * a call left running), handed on with the next call that carries the switch, or dropped by one
+     * that does not. Memory only, and capped: a reset loses them, as an object's dataset refusing a
+     * write loses its point.
+     */
+    #scopeWorkPending: ScopeWorkCount[] = [];
 
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, env);
@@ -2290,8 +2310,13 @@ function scopeClass(
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
       // #3316: the rows each invocation runs, by origin, into Analytics Engine — only when the
       // upload bound a dataset. Built first, so the wake's own statements below are counted (`wake`).
+      // A facet has no dataset of its own: it counts always, and hands each count to its supervisor
+      // when the call inside carries the switch (owner decision 2026-12-08, #3466). The supervisor
+      // stamps who ran it, so the identity here is never read.
       const scopeWork = env.SUBSTRAT_SCOPE_WORK;
-      this.scopeWork = scopeWork
+      this.scopeWork = runtime === 'facet'
+        ? new ScopeWorkMeter((count) => this.facetScopeWork(count), NO_SCOPE_WORK_IDENTITY)
+        : scopeWork
         ? new ScopeWorkMeter(scopeWork, {
             tenant: () => this.scopeWorkTenant(),
             vertical: env.SUBSTRAT_VERTICAL ?? null,
@@ -4821,7 +4846,7 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      if (live) this.#platformCalls.push(live);
+      if (live) this.enterPlatformCall(live);
       let value: unknown;
       try {
         value = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
@@ -4869,7 +4894,7 @@ function scopeClass(
       // The pass checks each socket as a call would, so it carries what a call carries (the directory
       // a check reads, owner decision 2026-12-08), live for exactly as long as the pass runs.
       const live = platform && typeof platform === 'object' ? platform : null;
-      if (live) this.#platformCalls.push(live);
+      if (live) this.enterPlatformCall(live);
       try {
         return await this.liveCatchUpPass(sockets, handle);
       } finally {
@@ -4938,6 +4963,33 @@ function scopeClass(
     /** Process v1: whether this scope checks a process's entity on resume and bounds a holdless one (`SUBSTRAT_PROCESS_RESUME`). */
     private processResume(): boolean {
       return this.platformSwitches().processResume === PROCESS_RESUME_ON;
+    }
+
+    /**
+     * #3466: a supervised call (or catch-up pass) now inside: what it carries is live until it leaves,
+     * and the counts made while none was inside go with it, or are dropped if it does not count.
+     */
+    private enterPlatformCall(live: ScopePlatformCall): void {
+      this.#platformCalls.push(live);
+      const pending = this.#scopeWorkPending.splice(0);
+      for (const count of pending) this.sendScopeWork(live, count);
+    }
+
+    /** #3316, #3466: a facet's meter's sink. The call inside takes the count; with none, it waits. */
+    private facetScopeWork(count: ScopeWorkCount): void {
+      const live = this.#platformCalls.at(-1);
+      if (live) this.sendScopeWork(live, count);
+      else if (this.#scopeWorkPending.length < SCOPE_WORK_PENDING_CAP) this.#scopeWorkPending.push(count);
+    }
+
+    /** Hand one count to the supervisor, when the call counts. A failure never fails the work it counts. */
+    private sendScopeWork(live: ScopePlatformCall, count: ScopeWorkCount): void {
+      if (live.switches.scopeWork !== true || !live.handle) return;
+      try {
+        void Promise.resolve(live.handle.scopeWork(count)).catch(() => undefined);
+      } catch {
+        // A handle already disposed: the count is lost, as a refused point is.
+      }
     }
 
     /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */

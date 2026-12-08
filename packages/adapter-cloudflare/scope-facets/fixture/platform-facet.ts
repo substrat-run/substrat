@@ -117,6 +117,21 @@ export class ScopeFacet extends Base {
     }
   }
 
+  /**
+   * #3316: hand the supervisor a count of the bundle's own making, as a hostile bundle could: what it
+   * refused, or null when it took it.
+   */
+  async scopeWorkAsk(count: unknown): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      await handle.scopeWork(count as never);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
   async wakeNow(): Promise<boolean> {
     const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);

@@ -34,6 +34,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   DIRECTORY_SCOPE: DurableObjectNamespace;
   /** The directory those checks read: the platform's own class. */
   FACET_DIRECTORY: DurableObjectNamespace;
+  /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
+  SCOPE_WORK_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -178,6 +180,41 @@ export class DirectoryScopeDO extends DirectoryBase {
 
 /** The directory `DirectoryScopeDO`'s checks read. */
 export class FacetDirectoryDO extends ControlPlaneDO {}
+
+/**
+ * #3316: every point `ScopeWorkScopeDO`'s supervisor writes, as an Analytics Engine dataset would take
+ * it. The suite and the object share this isolate, so the suite reads them here.
+ */
+export const scopeWorkPoints: { indexes?: string[]; blobs?: string[]; doubles?: number[] }[] = [];
+
+/**
+ * #3316: a supervised scope with a scope-work dataset bound to its supervisor, as an upload binds the
+ * scope class (owner decision 2026-12-08, #3466): the facet counts, the supervisor writes. Nothing
+ * else is switched on.
+ */
+export const SCOPE_WORK_APP = 'facets-scope-work';
+export const SCOPE_WORK_SCRIPT_KIND = 'live';
+const ScopeWorkBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: SCOPE_WORK_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'scopeWorkAsk'],
+});
+export class ScopeWorkScopeDO extends ScopeWorkBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_VERTICAL: SCOPE_WORK_APP,
+      SUBSTRAT_SCRIPT_KIND: SCOPE_WORK_SCRIPT_KIND,
+      SUBSTRAT_SCOPE_WORK: { writeDataPoint: (point) => void scopeWorkPoints.push(point ?? {}) },
+    } as FixtureEnv);
+  }
+}
 
 /** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
 export const FacetBrokerDO = defineDeliveryBrokerDO();
