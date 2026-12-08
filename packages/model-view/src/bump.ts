@@ -1187,6 +1187,13 @@ export function classifyPermissions(baseText: string | null, headText: string | 
       if (channels.removed.length) push('major', `delegation ${name}`, `no longer over ${channels.removed.join(', ')} — the acting app's calls over it are refused`, true);
       if (keys.added.length) flag(`delegation ${name}`, `may now act with ${keys.added.join(', ')} — widening`);
       if (channels.added.length) flag(`delegation ${name}`, `now over ${channels.added.join(', ')} — widening`);
+      // #3360: the person's own keys reach no peer call (every peer door refuses the form; `peer`
+      // beside it admits only the person exchange), so with `peer` declared on both sides a move
+      // onto them ends the acting app's peer calls, and a move off them starts them again.
+      if (own(bd.keys) !== own(hd.keys) && bd.channels.includes('peer') && hd.channels.includes('peer')) {
+        if (own(hd.keys)) push('major', `delegation ${name}`, `its peer calls are refused: the person's own keys reach none — the acting app's peer calls are refused`, true);
+        else flag(`delegation ${name}`, `its peer calls are admitted again, with ${hd.keys.join(', ')} — widening`);
+      }
     },
   });
 
