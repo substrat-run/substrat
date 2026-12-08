@@ -94,13 +94,37 @@ export const delegationChannels = z
   .refine((cs) => new Set(cs).size === cs.length, 'a channel is named twice');
 
 /**
+ * The grant form that names no keys (#3360): the actor may act with whatever the PERSON holds in
+ * the host, as the person would. It is its own form beside the key list, never a key inside one, so
+ * no permission a vertical declares can come to mean it, and a reader that knows only the list
+ * refuses it rather than reading it as one.
+ *
+ * It reaches the `mcp` channel only. On the host's MCP endpoint every tool is held to its single
+ * leading key, and a tool with none (`narrows`, or no permission declared) stays refused to every
+ * delegation, this form included, until a review says such tools are safe to reach; the peer door
+ * has no per-tool gate like that, so the issuer refuses a `peer` exchange for a grant of this form.
+ * An exchanged token carries it as `substrat_delegation.keys` = {@link OWN_KEYS} and no `scope`, so
+ * a verifier that predates it finds no scope and admits nothing.
+ */
+export const OWN_KEYS = 'own';
+export type OwnKeys = typeof OWN_KEYS;
+
+/** A grant's keys: a list of the host's permission keys, or {@link OWN_KEYS}. */
+export const delegatedPermissions = z.union([
+  z.array(delegatedPermission).min(1).max(MAX_DELEGATED_PERMISSIONS),
+  z.literal(OWN_KEYS),
+]);
+export type DelegatedPermissions = z.infer<typeof delegatedPermissions>;
+
+/**
  * One actor the host delegates to, which of the host's permissions it may act with, and on which
  * channels. `channels` absent is `['mcp']`; read it through {@link channelsOf}, never directly.
+ * `permissions` is a key list or {@link OWN_KEYS}.
  */
 export const delegationGrant = z
   .object({
     actor: scopeId,
-    permissions: z.array(delegatedPermission).min(1).max(MAX_DELEGATED_PERMISSIONS),
+    permissions: delegatedPermissions,
     channels: delegationChannels.optional(),
   })
   .strict();
@@ -137,5 +161,11 @@ export const delegationGrants = z
  */
 export const delegationStamp = z.object({
   actor: z.string().min(1),
+  /**
+   * The MCP client the person was using at the actor, when the call came through the person
+   * exchange (#3360): the actor's own endpoint was called by this client, and the actor called on.
+   * Absent on every other delegated call, and on every row written before it existed.
+   */
+  client: z.string().min(1).optional(),
 });
 export type DelegationStamp = z.infer<typeof delegationStamp>;

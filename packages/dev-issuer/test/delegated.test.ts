@@ -177,7 +177,9 @@ describe('devPeople.delegated: the plugin’s door for a call made for a person 
     // The issuer still delegates A; this version declares B only.
     expect(await peopleWith(MASTER, [{ actor: MASTER, permissions: [B], channels: ['peer'] }]).delegated({ token, callerVertical: MASTER })).toMatchObject({ scope: [] });
     const asked = resolved.length;
-    for (const declared of [[], [{ actor: MASTER, permissions: [A] }], [{ actor: STRANGER, permissions: [A], channels: ['peer' as const] }]]) {
+    // #3360: the person's own keys never reach the peer door, as the issuer refuses a peer exchange for them.
+    const own = [{ actor: MASTER, permissions: 'own' as const, channels: ['mcp' as const, 'peer' as const] }];
+    for (const declared of [[], [{ actor: MASTER, permissions: [A] }], [{ actor: STRANGER, permissions: [A], channels: ['peer' as const] }], own]) {
       expect(await peopleWith(MASTER, declared).delegated({ token, callerVertical: MASTER })).toEqual({ refused: 'token-refused' });
     }
     expect(resolved.length).toBe(asked);

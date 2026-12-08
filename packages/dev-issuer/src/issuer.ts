@@ -29,6 +29,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import {
+  OWN_KEYS,
   PROBLEM_CONTENT_TYPE,
   TOKEN_EXCHANGE_GRANT_TYPE,
   TOKEN_TYPE,
@@ -36,6 +37,7 @@ import {
   substratError,
   toProblem,
   type DelegationChannel,
+  type OwnKeys,
 } from '@substrat-run/contracts';
 import { SignJWT, jwtVerify, importJWK, type JWTPayload } from 'jose';
 import { DEV_ALG, DEV_KID, DEV_PRIVATE_JWK, DEV_PUBLIC_JWK } from './keys.js';
@@ -74,14 +76,34 @@ export interface DevIssuerOptions {
    * Absent, every exchange is refused.
    */
   delegations?: DevDelegation[];
+  /**
+   * The person exchange (#3360, one-model §5.6): the actor trades a person's bearer at its OWN MCP
+   * endpoint for a token to the host's MCP endpoint, naming the host's resource as `resource`. The
+   * same semantics as the team auth-server's exchange C in its MCP form, and off unless this is
+   * `true`, as the hosted one is off unless `MCP_PERSON_EXCHANGE` is `on`.
+   */
+  personExchange?: boolean;
+  /**
+   * Which app each MCP resource belongs to, keyed by client id: the local stand-in for the
+   * platform's resource registry, which the person exchange reads to know the actor's own
+   * endpoint and the host a requested resource is. A resource named twice is refused.
+   */
+  mcpResources?: DevMcpResource[];
 }
 
 /** One grant of {@link DevIssuerOptions.delegations}. */
 export interface DevDelegation {
   host: string;
   actor: string;
-  permissions: string[];
+  /** The host's keys the actor may act with, or `OWN_KEYS`: whatever the person holds (#3360, the MCP channel only). */
+  permissions: string[] | OwnKeys;
   channels?: DelegationChannel[];
+}
+
+/** One entry of {@link DevIssuerOptions.mcpResources}: an MCP resource and the client whose app it is. */
+export interface DevMcpResource {
+  client: string;
+  resource: string;
 }
 
 const CODE_TTL_SEC = 300;
@@ -168,12 +190,15 @@ const b64url = (bytes: ArrayBuffer | Uint8Array): string => {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
-async function sign(claims: JWTPayload, ttlSec: number): Promise<string> {
-  return new SignJWT(claims)
-    .setProtectedHeader({ alg: DEV_ALG, kid: DEV_KID, typ: 'JWT' })
-    .setIssuedAt()
-    .setExpirationTime(`${ttlSec}s`)
-    .sign(await signingKey());
+/**
+ * `ttl` relative reads the clock in the signer; `{ iat, exp }` is absolute, for a token whose
+ * expiry is bound to another one's and must come from the same clock read as its `iat`.
+ */
+async function sign(claims: JWTPayload, ttl: number | { iat: number; exp: number }): Promise<string> {
+  const jwt = new SignJWT(claims).setProtectedHeader({ alg: DEV_ALG, kid: DEV_KID, typ: 'JWT' });
+  if (typeof ttl === 'number') jwt.setIssuedAt().setExpirationTime(`${ttl}s`);
+  else jwt.setIssuedAt(ttl.iat).setExpirationTime(ttl.exp);
+  return jwt.sign(await signingKey());
 }
 
 /** Loopback always; anything else only if explicitly allowed. */
@@ -224,6 +249,10 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
   // Which of two grants for one pair would win is not a question to answer by accident.
   const pairs = new Set(delegations.map((d) => JSON.stringify([d.host, d.actor])));
   if (pairs.size !== delegations.length) throw new Error('dev issuer: a delegation names the same host and actor twice');
+  const mcpResources = opts.mcpResources ?? [];
+  if (new Set(mcpResources.map((r) => r.resource)).size !== mcpResources.length) {
+    throw new Error('dev issuer: an MCP resource is named twice');
+  }
   const app = new Hono();
 
   const issuerOf = (c: Context): string => opts.issuer ?? new URL(c.req.url).origin;
@@ -521,7 +550,10 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       return fail('invalid_request', 'subject_token and a supported subject_token_type are required');
     }
     if (str('actor_token') || str('actor_token_type')) return fail('invalid_request', 'actor_token is not supported');
-    if (all('resource').length > 0) return fail('invalid_request', 'this exchange takes an audience, not a resource');
+    if (all('resource').length > 0) {
+      if (opts.personExchange === true) return personExchange(c, str, fail, all, actor, subjectToken);
+      return fail('invalid_request', 'this exchange takes an audience, not a resource');
+    }
     const audiences = all('audience');
     if (audiences.length !== 1 || !audiences[0]) return fail('invalid_request', 'exactly one audience is required');
     const host = audiences[0];
@@ -551,8 +583,13 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
     if (!grant || !channelsOf(grant).includes('peer')) {
       return fail('invalid_target', `${host} does not delegate to this client`);
     }
+    // The person's own keys reach the MCP channel only: a peer call has no per-tool gate.
+    const permissions = grant.permissions;
+    if (permissions === OWN_KEYS) {
+      return fail('invalid_target', `${host} delegates the person's own keys, which a peer call does not carry`);
+    }
     const requested = [...new Set(str('scope').split(' ').filter((s) => s.length > 0))];
-    const scope = requested.length ? requested.filter((s) => grant.permissions.includes(s)) : [...new Set(grant.permissions)];
+    const scope = requested.length ? requested.filter((s) => permissions.includes(s)) : [...new Set(permissions)];
     if (scope.length === 0) return fail('invalid_scope', 'none of the requested scope is delegated');
 
     const email = typeof subject['email'] === 'string' ? { email: subject['email'] } : {};
@@ -580,6 +617,87 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
       token_type: 'Bearer',
       expires_in: EXCHANGED_TOKEN_TTL_SEC,
       scope: scope.join(' '),
+    });
+  }
+
+  /**
+   * The person exchange (#3360): `peerExchange` naming a `resource` instead of an `audience`, with
+   * {@link DevIssuerOptions.personExchange} on. The subject is the person's bearer at the actor's
+   * OWN MCP endpoint (its one `aud` is a resource {@link DevIssuerOptions.mcpResources} gives the
+   * actor), held by any MCP client; the token is for the host's resource, with the person as
+   * `sub`, the actor as `azp` and in `act`, and that MCP client as `substrat_delegation.client`.
+   * The grant must name both `mcp` and `peer`. Mirrors the team auth-server's `personFor`.
+   */
+  async function personExchange(c: Context, str: Str, fail: Fail, all: (k: string) => string[], actor: string, subjectToken: string) {
+    if (all('audience').length > 0) return fail('invalid_request', 'this exchange takes a resource or an audience, not both');
+    if (!new Set([TOKEN_TYPE.accessToken, TOKEN_TYPE.jwt] as string[]).has(str('subject_token_type'))) {
+      return fail('invalid_request', 'unsupported subject_token_type');
+    }
+    const resources = all('resource');
+    if (resources.length !== 1 || !resources[0]) return fail('invalid_target', 'exactly one resource may be requested');
+    const resource = resources[0];
+
+    const issuer = issuerOf(c);
+    let subject: JWTPayload;
+    try {
+      subject = (await jwtVerify(subjectToken, await verificationKey(), { issuer })).payload;
+    } catch {
+      return fail('invalid_grant', 'the subject token is not a live token of this issuer');
+    }
+    if (!subject.sub || typeof subject.exp !== 'number') return fail('invalid_grant', 'the subject token is not a live token of this issuer');
+    if (subject['act'] !== undefined || subject['substrat_delegation'] !== undefined) {
+      return fail('invalid_grant', 'the subject token is already delegated');
+    }
+    const aud = subject.aud;
+    const soleAud = typeof aud === 'string' ? aud : Array.isArray(aud) && aud.length === 1 ? aud[0] : undefined;
+    if (soleAud === undefined || !mcpResources.some((r) => r.client === actor && r.resource === soleAud)) {
+      return fail('invalid_grant', "the subject token is not a bearer for this client's MCP endpoint");
+    }
+    const parties = [subject['azp'], subject['client_id']].filter((p) => p !== undefined);
+    const client = parties[0];
+    if (typeof client !== 'string' || client.length === 0 || !parties.every((p) => p === client)) {
+      return fail('invalid_grant', 'the subject token names no single client');
+    }
+
+    const host = mcpResources.find((r) => r.resource === resource)?.client;
+    const grant = host === undefined || host === actor ? undefined : delegations.find((d) => d.host === host && d.actor === actor);
+    if (!grant || !channelsOf(grant).includes('mcp') || !channelsOf(grant).includes('peer')) {
+      return fail('invalid_target', `${resource} does not delegate to this client`);
+    }
+    const requested = [...new Set(str('scope').split(' ').filter((s) => s.length > 0))];
+    const permissions = grant.permissions;
+    const scope: string[] | OwnKeys =
+      permissions === OWN_KEYS
+        ? requested.length ? requested : OWN_KEYS
+        : requested.length ? requested.filter((s) => permissions.includes(s)) : [...new Set(permissions)];
+    if (scope !== OWN_KEYS && scope.length === 0) return fail('invalid_scope', 'none of the requested scope is delegated');
+
+    // Never past the bearer it came from: `iat` and `exp` from one clock read, signed as absolute
+    // times, so a second boundary between two reads cannot carry `exp` past `subject.exp`.
+    const iat = Math.floor(Date.now() / 1000);
+    const exp = Math.min(iat + EXCHANGED_TOKEN_TTL_SEC, subject.exp);
+    if (exp <= iat) return fail('invalid_grant', 'the subject token is not a live token of this issuer');
+    const token = await sign(
+      {
+        iss: issuer,
+        sub: subject.sub,
+        aud: resource,
+        azp: actor,
+        client_id: actor,
+        ...(scope === OWN_KEYS ? {} : { scope: scope.join(' ') }),
+        act: { iss: issuer, sub: actor },
+        // Client ids where the hosted issuer names app scopes: locally they are the apps.
+        substrat_delegation: { stage: 'person', host, actor, client, ...(scope === OWN_KEYS ? { keys: OWN_KEYS } : {}) },
+        jti: crypto.randomUUID(),
+      },
+      { iat, exp },
+    );
+    return c.json({
+      access_token: token,
+      issued_token_type: TOKEN_TYPE.accessToken,
+      token_type: 'Bearer',
+      expires_in: exp - iat,
+      ...(scope === OWN_KEYS ? {} : { scope: scope.join(' ') }),
     });
   }
 

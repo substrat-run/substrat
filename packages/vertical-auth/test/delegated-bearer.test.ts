@@ -611,3 +611,28 @@ describe('an ordinary token is exactly what it was, opted in or not', () => {
     expect(await subAt(external, await token({}), null)).toBe('user-1');
   });
 });
+
+describe("the person exchange's token (#3360)", () => {
+  /** What the issuer's person exchange mints: stage B's shape, with the person's MCP client carried and the own-keys form. */
+  const personClaims = (over: Record<string, unknown> = {}, delegation: Record<string, unknown> = {}) =>
+    delegatedClaims({
+      scope: undefined,
+      substrat_delegation: { stage: 'person', host: 'scope-host', actor: 'scope-actor', client: 'claude-desktop', keys: 'own', ...delegation },
+      ...over,
+    });
+
+  it("admits the person's own keys with no ceiling list, and holds the call to the MCP client the person was using", async () => {
+    const subject = await resolveAt(opted, await token(personClaims()));
+    expect(subject?.delegation).toEqual({ actor: ACTOR, scope: [], ownKeys: true, client: 'claude-desktop' });
+    expect(subject?.client).toBe('claude-desktop');
+  });
+
+  it('refuses the own-keys form beside a scope list, or any other value in its place', async () => {
+    expect(await resolveAt(opted, await token(personClaims({ scope: 'tickets:read' })))).toBeNull();
+    expect(await resolveAt(opted, await token(personClaims({}, { keys: 'all' })))).toBeNull();
+  });
+
+  it('refuses a carried client that is not a non-empty string', async () => {
+    expect(await resolveAt(opted, await token(personClaims({}, { client: '' })))).toBeNull();
+  });
+});
