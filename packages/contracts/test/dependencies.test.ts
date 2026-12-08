@@ -39,6 +39,15 @@ describe('foldDependencies', () => {
     const folded = foldDependencies({ dependencies, people });
     expect(folded.problems.join('\n')).toMatch(problem);
   });
+
+  // package.json is raw JSON: a string spread into a list would allow one app per character.
+  it.each([
+    ['a calls that is not a list', 'crm', [{ app: 'todo' }], /substrat\.calls/],
+    ['33 apps between calls and the dependencies', Array.from({ length: 32 }, (_, i) => `app-${i}`), [{ app: 'todo' }], /33 apps/],
+  ])('refuses %s', (_, calls, dependencies, problem) => {
+    const folded = foldDependencies({ calls, dependencies });
+    expect(folded.problems.join('\n')).toMatch(problem);
+  });
 });
 
 describe('pushedDependencyProblems', () => {

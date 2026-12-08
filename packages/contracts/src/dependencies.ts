@@ -19,6 +19,9 @@ import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from '.
  * they have no entry here: they are the offers and uses of `docs/rfc/app-contracts.md`. The serving
  * side's `peers`, consumed events and `delegations` are not part of it yet either.
  */
+/** The most apps one version may call (`calls` on the deploy manifest), legacy and folded alike. */
+export const PEER_CALLS_MAX = 32;
+
 const appDependency = z
   .object({
     /** The other app of the tenant, by registry slug. This app makes peer calls to it. */
@@ -30,7 +33,7 @@ const appDependency = z
 
 export const appDependencies = z
   .array(appDependency)
-  .max(32)
+  .max(PEER_CALLS_MAX)
   .superRefine((deps, ctx) => {
     const seen = new Set<string>();
     deps.forEach((d, i) => {
@@ -44,17 +47,17 @@ export const appDependencies = z
 export type AppDependencies = z.infer<typeof appDependencies>;
 export type AppDependency = AppDependencies[number];
 
-/** The declarations a push sends today, as package.json spells them. */
+/** The declarations a push sends today, as package.json spells them: raw JSON, so unchecked. */
 export interface DependencyFoldInput {
   readonly dependencies?: unknown;
-  readonly calls?: readonly unknown[];
+  readonly calls?: unknown;
   readonly people?: unknown;
 }
 
 export interface DependencyFold {
   /** The entries as parsed, or undefined when none were declared. */
   readonly dependencies: AppDependencies | undefined;
-  readonly calls: readonly unknown[] | undefined;
+  readonly calls: unknown;
   readonly people: unknown;
   /** Why the declaration cannot be carried, each naming the entry. Empty when it can. */
   readonly problems: readonly string[];
@@ -68,6 +71,11 @@ const sameTtl = (a: number | undefined, b: number | undefined) => (a ?? PEOPLE_T
  * `people`. An explicit `people` naming another master, or the same master with another time, is a
  * problem rather than a choice between them. With no dependencies the input comes back as it was,
  * so an app that writes none pushes what it did.
+ *
+ * The `calls` it folds into is checked first, since package.json is raw JSON: a string spread
+ * into a list is its characters, each a valid slug, which would allow apps the app never named.
+ * The combined list is held to {@link PEER_CALLS_MAX} here, so a push refuses before upload what
+ * the manifest's parse would refuse only in the hosted build.
  */
 export function foldDependencies(input: DependencyFoldInput): DependencyFold {
   if (input.dependencies === undefined) return { dependencies: undefined, calls: input.calls, people: input.people, problems: [] };
@@ -80,7 +88,16 @@ export function foldDependencies(input: DependencyFoldInput): DependencyFold {
       problems: parsed.error.issues.map((i) => `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`),
     };
   }
-  const calls = [...(input.calls ?? [])];
+  const declaredCalls = z.array(verticalSlug).optional().safeParse(input.calls);
+  if (!declaredCalls.success) {
+    return {
+      dependencies: undefined,
+      calls: input.calls,
+      people: input.people,
+      problems: declaredCalls.error.issues.map((i) => `substrat.calls${i.path.length ? `.${i.path.join('.')}` : ''}: ${i.message}`),
+    };
+  }
+  const calls = [...(declaredCalls.data ?? [])];
   let people = input.people;
   const problems: string[] = [];
   for (const d of parsed.data) {
@@ -97,6 +114,9 @@ export function foldDependencies(input: DependencyFoldInput): DependencyFold {
           `declare it in one place, or make the two agree`,
       );
     }
+  }
+  if (calls.length > PEER_CALLS_MAX) {
+    problems.push(`\`substrat.calls\` and the dependencies name ${calls.length} apps together, more than the ${PEER_CALLS_MAX} a version may call`);
   }
   return {
     dependencies: parsed.data,

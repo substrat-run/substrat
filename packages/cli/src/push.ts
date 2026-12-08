@@ -2134,10 +2134,12 @@ export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'ca
       `package.json \`substrat.dependencies\` is not a declaration a push can carry:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`,
     );
   }
+  // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
+  const calls = folded.calls as readonly unknown[] | undefined;
   return {
     dependencies: folded.dependencies,
-    calls: folded.calls,
-    people: checkedPeopleDeclaration(folded.people, folded.calls),
+    calls,
+    people: checkedPeopleDeclaration(folded.people, calls),
   };
 }
 

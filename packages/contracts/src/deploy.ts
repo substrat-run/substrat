@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { peopleDeclaration, type PeopleDeclaration } from './people.js';
-import { appDependencies } from './dependencies.js';
+import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -3349,7 +3349,7 @@ export const deployManifest = z.object({
    *  caller's half; what the TARGET allows is its own manifest's `peers`, which is where the
    *  permissions live and where the permission diff reviews them. `[]` = this vertical calls
    *  no sibling. ABSENT = a version pushed before #1706: unenforced until the next push. */
-  calls: z.array(verticalSlug).max(32).optional(),
+  calls: z.array(verticalSlug).max(PEER_CALLS_MAX).optional(),
   /** Where this vertical's people come from, when it takes them from another app of the tenant
    *  (K-63) — package.json `substrat.people`: the master it asks, which `calls` must name, and
    *  how long it keeps an answer, never above `PEOPLE_TTL_SECONDS` (300). A push declaring more
