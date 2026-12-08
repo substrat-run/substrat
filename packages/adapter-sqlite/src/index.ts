@@ -7281,11 +7281,20 @@ export class SqliteScopeHost implements ScopeHost {
    * B5 (owner decision 2026-12-08): the Cloudflare host's `storeProofConfirmLocal`, asked by scope id
    * alone: whether a store call's proof is one the scope's door spent for `binding` and `operation`,
    * inside its minute, confirmed once (`confirmStoreProof`), on the scope's own queue. A scope this
-   * host does not hold has no proof to confirm, and is refused the same way.
+   * host does not hold (unknown, reaped, or with no storage) has no proof to confirm, and is refused
+   * the same way, without its storage being created.
    */
   async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
-    const row = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string } | undefined;
-    if (!row) {
+    // Held as `heldReadDb` holds a scope: a reaped scope's tombstone, or a row with no storage, is
+    // refused before `runtime()`, which would recreate its file.
+    const row = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { tenant_id: string; status: string }
+      | undefined;
+    const held =
+      row !== undefined &&
+      row.status !== 'reaped' &&
+      (this.scopes.has(`${row.tenant_id}/${scopeId}`) || existsSync(join(this.dir, `${row.tenant_id}__${scopeId}.sqlite`)));
+    if (!row || !held) {
       throw substratError('forbidden', 'store call refused: it carries no live proof an operation minted for this store operation', {
         reason: STORE_PROOF_REFUSED,
       });
