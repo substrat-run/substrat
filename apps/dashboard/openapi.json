@@ -10016,6 +10016,16 @@
                         }
                       ]
                     },
+                    "runningVersionId": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "nextCursor": {
                       "anyOf": [
                         {
@@ -20529,6 +20539,10 @@
                                   "actor": {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  "client": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -25855,6 +25869,10 @@
                                   "actor": {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  "client": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -26317,6 +26335,10 @@
                                   "actor": {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  "client": {
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -26644,6 +26666,10 @@
                                 "type": "object",
                                 "properties": {
                                   "actor": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "client": {
                                     "type": "string",
                                     "minLength": 1
                                   }
@@ -33773,6 +33799,10 @@
                     "type": "object",
                     "properties": {
                       "actor": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "client": {
                         "type": "string",
                         "minLength": 1
                       }

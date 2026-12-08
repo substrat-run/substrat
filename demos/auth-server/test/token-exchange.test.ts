@@ -76,6 +76,8 @@ function sqlExecOf(database: Database.Database): SqlExec {
 
 let sql: SqlExec;
 let now: number;
+/** The issuer's `MCP_PERSON_EXCHANGE`, as the DO reads it: off unless a case turns it on. */
+let personSwitch: boolean;
 let logged: string[];
 let issuerKey: { privateKey: CryptoKey; publicKey: CryptoKey };
 let strangerKey: { privateKey: CryptoKey; publicKey: CryptoKey };
@@ -88,6 +90,7 @@ function deps(): TokenExchangeDeps {
   return {
     sql,
     issuer: ISSUER,
+    personExchange: personSwitch,
     nowSeconds: now,
     authenticate: async (id, secret) => secrets.get(id) === secret,
     verify: async (token) => {
@@ -155,6 +158,7 @@ beforeEach(async () => {
   for (const stmt of SCHEMA_STATEMENTS) db.exec(stmt);
   sql = sqlExecOf(db);
   now = T0;
+  personSwitch = false;
   logged = [];
   issuerKey = await generateKeyPair('EdDSA');
   strangerKey = await generateKeyPair('EdDSA');
@@ -790,6 +794,153 @@ describe('token exchange C: the actor asks, in one step, for a token for the hos
 
   it('refuses a subject token that is not live', async () => {
     expect((await stageC(await actorLogin({ exp: now }))).body['error']).toBe('invalid_grant');
+  });
+});
+
+describe("token exchange C for the host's MCP endpoint: the person exchange (#3360)", () => {
+  const HELP_MCP = mcpResourceOf(HELP_ORIGIN);
+  /** The MCP client the person uses at the help desk: no app of the team, any client at all. */
+  const MCP_CLIENT = 'claude-desktop';
+
+  beforeEach(() => {
+    personSwitch = true;
+    syncPlatformResources(sql, { appScopeId: HELP, identifiers: [HELP_MCP] }, now * 1000);
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read', 'tickets.comment'], channels: ['mcp', 'peer'] }]);
+  });
+
+  /** The person's bearer at the help desk's own MCP endpoint, as its MCP client holds it. */
+  const bearerAtHelp = (extra: Record<string, unknown> = {}) =>
+    signWith(issuerKey.privateKey, { iss: ISSUER, sub: 'user-ann', aud: HELP_MCP, azp: MCP_CLIENT, iat: now, exp: now + 3600, ...extra });
+
+  const person = (subject: string, extra: Record<string, string | string[]> = {}, client: Client = CLIENT.help) =>
+    exchange(client, {
+      subject_token: subject,
+      subject_token_type: TOKEN_TYPE.accessToken,
+      requested_token_type: TOKEN_TYPE.accessToken,
+      resource: DESK_MCP,
+      ...extra,
+    });
+
+  it("issues a token for the host's MCP endpoint as the person, carrying the MCP client, which the host admits on its MCP channel", async () => {
+    // The host's verifier judges `iat` by the real clock, so the issuer's is the real one here.
+    now = Math.floor(Date.now() / 1000);
+    const res = await person(await bearerAtHelp());
+    expect(res.body).toEqual({
+      access_token: expect.any(String),
+      issued_token_type: TOKEN_TYPE.accessToken,
+      token_type: 'Bearer',
+      expires_in: EXCHANGED_TOKEN_TTL_SECONDS,
+      scope: 'tickets.read tickets.comment',
+    });
+    const minted = res.body['access_token'] as string;
+    expect(claimsOf(minted)).toMatchObject({
+      sub: 'user-ann',
+      aud: DESK_MCP,
+      azp: CLIENT.help.id,
+      client_id: CLIENT.help.id,
+      act: { iss: ISSUER, sub: CLIENT.help.id },
+      substrat_delegation: { stage: 'person', host: DESK, actor: HELP, client: MCP_CLIENT },
+    });
+    const desk = oidcAuthProvider({
+      issuer: ISSUER,
+      keys: async () => issuerKey.publicKey,
+      clientId: CLIENT.desk.id,
+      resourceOf: mcpResourceOf,
+      delegation: { actors: [CLIENT.help.id] },
+    });
+    const subject = await desk.resolve(new Headers({ authorization: `Bearer ${minted}` }), DESK_MCP, { delegated: { resource: DESK_MCP } });
+    expect(subject).toMatchObject({
+      sub: 'user-ann',
+      client: MCP_CLIENT,
+      delegation: { actor: CLIENT.help.id, scope: ['tickets.read', 'tickets.comment'], client: MCP_CLIENT },
+    });
+  });
+
+  it('is refused as a form this issuer does not take while the switch is off', async () => {
+    personSwitch = false;
+    expect((await person(await bearerAtHelp())).body['error']).toBe('invalid_request');
+  });
+
+  it('never outlives the bearer it came from', async () => {
+    const res = await person(await bearerAtHelp({ exp: now + 40 }));
+    expect(res.body['expires_in']).toBe(40);
+    expect(claimsOf(res.body['access_token'] as string)['exp']).toBe(now + 40);
+  });
+
+  it("refuses a subject that is not the person's bearer at the actor's own endpoint", async () => {
+    const cases = [
+      // The host's own endpoint, another app's, two audiences, and the actor's own sign-in.
+      await bearerAtHelp({ aud: DESK_MCP }),
+      await bearerAtHelp({ aud: CRM_MCP }),
+      await bearerAtHelp({ aud: [HELP_MCP, DESK_MCP] }),
+      await idTokenFor(CLIENT.help.id),
+      // Already delegated: no chaining.
+      await bearerAtHelp({ act: { iss: ISSUER, sub: CLIENT.crm.id } }),
+      // No client holds it, or two say they do.
+      await bearerAtHelp({ azp: undefined }),
+      await bearerAtHelp({ client_id: CLIENT.crm.id }),
+    ];
+    for (const subject of cases) expect((await person(subject)).body['error']).toBe('invalid_grant');
+    // The twin: `client_id` naming the same client as `azp` is one client.
+    expect((await person(await bearerAtHelp({ client_id: MCP_CLIENT }))).status).toBe(200);
+  });
+
+  it('refuses a grant naming only one of the two channels', async () => {
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp'] }]);
+    expect((await person(await bearerAtHelp())).body['error']).toBe('invalid_target');
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'], channels: ['peer'] }]);
+    expect((await person(await bearerAtHelp())).body['error']).toBe('invalid_target');
+  });
+
+  it("refuses a resource of no app of the actor's team, of an app that grants nothing, and the actor's own", async () => {
+    const ELSEWHERE_MCP = mcpResourceOf('https://elsewhere.test');
+    syncPlatformResources(sql, { appScopeId: ELSEWHERE, identifiers: [ELSEWHERE_MCP] }, now * 1000);
+    delegate(ELSEWHERE, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
+    for (const resource of [ELSEWHERE_MCP, CRM_MCP, HELP_MCP, 'https://unknown.test/api/mcp']) {
+      expect((await person(await bearerAtHelp(), { resource })).body['error']).toBe('invalid_target');
+    }
+  });
+
+  it("carries the person's own keys as a marker with no scope, and a requested scope narrows it to a list", async () => {
+    delegate(DESK, [{ actor: HELP, permissions: 'own', channels: ['mcp', 'peer'] }]);
+    const res = await person(await bearerAtHelp());
+    expect(res.status).toBe(200);
+    expect(res.body).not.toHaveProperty('scope');
+    const claims = claimsOf(res.body['access_token'] as string);
+    expect(claims).not.toHaveProperty('scope');
+    expect(claims['substrat_delegation']).toEqual({ stage: 'person', host: DESK, actor: HELP, client: MCP_CLIENT, keys: 'own' });
+    expect((await person(await bearerAtHelp(), { scope: 'tickets.read' })).body['scope']).toBe('tickets.read');
+  });
+});
+
+describe("the person's own keys as a grant (#3360)", () => {
+  beforeEach(() => {
+    delegate(DESK, [{ actor: HELP, permissions: 'own', channels: ['mcp', 'peer'] }]);
+  });
+
+  it('is stored and read back as the form it is, never as a list of its letters', () => {
+    expect(grantFor(sql, DESK, HELP)).toEqual({ permissions: 'own', channels: ['mcp', 'peer'] });
+  });
+
+  it('reaches the MCP channel through A and B, carried as a marker', async () => {
+    const minted = await assertion();
+    expect(claimsOf(minted)).not.toHaveProperty('scope');
+    const res = await stageB(minted);
+    expect(res.status).toBe(200);
+    expect(claimsOf(res.body['access_token'] as string)['substrat_delegation']).toEqual({ stage: 'access', host: DESK, actor: HELP, keys: 'own' });
+    // A grant narrowed to a list since the assertion was minted holds B to that list.
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'] }]);
+    expect((await stageB(minted)).body['scope']).toBe('tickets.read');
+  });
+
+  it('is refused on the peer channel, which carries a key list only', async () => {
+    const res = await exchange(CLIENT.help, {
+      subject_token: await idTokenFor(CLIENT.help.id),
+      subject_token_type: TOKEN_TYPE.idToken,
+      requested_token_type: TOKEN_TYPE.accessToken,
+      audience: CLIENT.desk.id,
+    });
+    expect(res.body['error']).toBe('invalid_target');
   });
 });
 

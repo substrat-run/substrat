@@ -1,4 +1,4 @@
-import { DELEGATION_ASSERTION_AUDIENCE, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
+import { DELEGATION_ASSERTION_AUDIENCE, OWN_KEYS, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE, type OwnKeys } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 import { grantFor } from './delegations.js';
 import { isPlaceholderAddress } from './placeholder-address.js';
@@ -39,8 +39,30 @@ import { platformOwnerOf } from './resources.js';
  *      the actor presents on a peer call to the host. The host takes no step per person, so
  *      a grant admits this only when it names `peer`.
  *
+ *      **C for the host's MCP endpoint** (#3360, one-model §5.6, behind `MCP_PERSON_EXCHANGE`):
+ *      the same one step, naming one of the host's MCP resources as `resource` instead of an
+ *      `audience`. The subject token is the PERSON's live bearer at the actor's OWN MCP endpoint
+ *      (its `aud` is a resource the platform registered to the actor's app, read from the
+ *      delivered registry, never from the request), held by whichever MCP client the person
+ *      uses, so its authorized party may be any client. It gets the person as `sub`, the host's
+ *      resource as `aud`, the actor as `azp` and in `act`, and the MCP client the person was
+ *      using as `substrat_delegation.client`, so the host holds the call to that client's policy
+ *      and its history names it. A grant admits this only when it names both `mcp` (the token is
+ *      for the host's MCP endpoint) and `peer` (the host takes no step per person). Nothing is
+ *      kept: the person's bearer is presented on every exchange. The blast radius, stated:
+ *      while this is on, a stolen bearer for the actor's endpoint reaches every app that
+ *      delegates to the actor this way, for as long as the stolen bearer lives.
+ *
  * None issues a refresh token, and no token outlives `EXCHANGED_TOKEN_TTL_SECONDS`; B's never
- * outlives the assertion it came from either.
+ * outlives the assertion it came from, and C's MCP form never outlives the bearer it came from.
+ *
+ * ## The person's own keys
+ *
+ * A grant names a list of the host's keys, or `OWN_KEYS` (#3360): whatever the person holds in the
+ * host. A token minted from the second carries `substrat_delegation.keys` = `OWN_KEYS` and no
+ * `scope`; a requested `scope` still narrows it to that list. It reaches the `mcp` channel only (A,
+ * B and C's MCP form): C's peer form refuses it, because the peer door has no per-tool gate to
+ * keep the tools that name no single key out of reach.
  *
  * ## What decides, and what does not
  *
@@ -77,6 +99,12 @@ const HOST_SUBJECT_TYPES: ReadonlySet<string> = new Set([TOKEN_TYPE.idToken, TOK
 
 export interface TokenExchangeDeps {
   sql: SqlExec;
+  /**
+   * Whether C's MCP form, the person exchange (#3360), is served: the issuer's
+   * `MCP_PERSON_EXCHANGE` setting is `on`. Absent or false refuses it as a form this issuer
+   * does not take, exactly as before it existed.
+   */
+  personExchange?: boolean;
   /** This issuer's `iss`, the one its own tokens carry. */
   issuer: string;
   /** Seconds since the epoch, read once per request from the runtime's clock. */
@@ -181,6 +209,31 @@ function audiencesOf(aud: unknown): string[] {
   return [];
 }
 
+/** The keys a token is minted with: a list, or the person's own (`OWN_KEYS`). */
+type Keys = string[] | OwnKeys;
+
+/**
+ * `keys` held within `allowed`, where `OWN_KEYS` is every key: a list within a list keeps the
+ * first list's order, and `OWN_KEYS` within a list is that list.
+ */
+function within(keys: Keys, allowed: Keys): Keys {
+  if (allowed === OWN_KEYS) return keys;
+  if (keys === OWN_KEYS) return allowed;
+  return keys.filter((k) => allowed.includes(k));
+}
+
+/** Nothing left to act with: an empty list. `OWN_KEYS` is never empty. */
+const noKeys = (keys: Keys): boolean => keys !== OWN_KEYS && keys.length === 0;
+
+/** A token's claim for its keys: `scope` for a list, nothing for `OWN_KEYS` (it rides in `substrat_delegation`). */
+const scopeClaim = (keys: Keys): { scope?: string } => (keys === OWN_KEYS ? {} : { scope: keys.join(' ') });
+
+/** What `substrat_delegation` adds for its keys: `keys: OWN_KEYS`, or nothing for a list. */
+const ownKeysClaim = (keys: Keys): { keys?: OwnKeys } => (keys === OWN_KEYS ? { keys: OWN_KEYS } : {});
+
+/** The keys as a log line names them. */
+const keysLine = (keys: Keys): string => (keys === OWN_KEYS ? OWN_KEYS : keys.join(' '));
+
 /** A space-separated `scope`, as a list; absent or blank is null (nothing was asked for). */
 function scopeList(scope: unknown): string[] | null {
   if (typeof scope !== 'string') return null;
@@ -198,6 +251,33 @@ function isResourceOf(sql: SqlExec, identifier: string, appScopeId: string): boo
     | { metadata: unknown }
     | undefined;
   return row !== undefined && platformOwnerOf(row.metadata) === appScopeId;
+}
+
+/**
+ * The app a platform-registered MCP resource belongs to, and its team, or undefined when the
+ * resource is not one or its app is not a place here. Both read from what the platform delivered.
+ */
+function appOfResource(sql: SqlExec, identifier: string): { appScopeId: string; tenantId: string } | undefined {
+  const row = sql.exec('SELECT metadata FROM oauth_resource WHERE identifier = ?', identifier).toArray()[0] as
+    | { metadata: unknown }
+    | undefined;
+  const owner = row === undefined ? null : platformOwnerOf(row.metadata);
+  if (owner === null) return undefined;
+  const app = sql.exec('SELECT tenant_id FROM place_app WHERE app_scope_id = ?', owner).toArray()[0] as
+    | { tenant_id: string }
+    | undefined;
+  return app ? { appScopeId: owner, tenantId: app.tenant_id } : undefined;
+}
+
+/**
+ * The one client a bearer was issued to: its `azp`, else its `client_id`, and both when both are
+ * present and agree. Null when it names none, or two that differ: then nothing says which client
+ * holds it.
+ */
+function soleParty(payload: Record<string, unknown>): string | null {
+  const parties = [payload['azp'], payload['client_id']].filter((p) => p !== undefined);
+  if (parties.length === 0 || !parties.every((p) => typeof p === 'string' && p.length > 0 && p === parties[0])) return null;
+  return parties[0] as string;
 }
 
 /**
@@ -247,19 +327,32 @@ interface DelegationClaim {
   actor: string;
   /** The host's client, on an assertion only: the token has no authorized party to carry it. */
   hostClient: string | null;
+  /** The keys the token carries: its `scope` as a list, or `OWN_KEYS`. */
+  keys: Keys;
 }
 
+/**
+ * The claim, when it is well-formed. `keys` is `OWN_KEYS` or absent, and a token naming
+ * `OWN_KEYS` carries no `scope`: one carrying both says two things, and is not this issuer's.
+ */
 function delegationClaimOf(payload: Record<string, unknown>): DelegationClaim | null {
   const d = payload['substrat_delegation'];
   if (!d || typeof d !== 'object') return null;
-  const { stage, host, actor, host_client } = d as Record<string, unknown>;
+  const { stage, host, actor, host_client, keys } = d as Record<string, unknown>;
   if (typeof stage !== 'string' || typeof host !== 'string' || typeof actor !== 'string') return null;
-  return { stage, host, actor, hostClient: typeof host_client === 'string' ? host_client : null };
+  if (keys !== undefined && (keys !== OWN_KEYS || payload['scope'] !== undefined)) return null;
+  return {
+    stage,
+    host,
+    actor,
+    hostClient: typeof host_client === 'string' ? host_client : null,
+    keys: keys === OWN_KEYS ? OWN_KEYS : (scopeList(payload['scope']) ?? []),
+  };
 }
 
 /** How far a request got, for the refusal line: which exchange, and which client proved itself. */
 interface Progress {
-  stage: 'assertion' | 'access' | 'peer' | null;
+  stage: 'assertion' | 'access' | 'peer' | 'person' | null;
   client: string | null;
 }
 
@@ -325,6 +418,13 @@ async function decide(
   // product of an earlier exchange (B, and only if it is an assertion).
   if (subject['substrat_delegation'] === undefined) {
     if (form.get('requested_token_type') === TOKEN_TYPE.accessToken) {
+      // C names the host by its client (`audience`, a peer call) or, switched on, by one of its
+      // MCP resources (`resource`, the person exchange). Switched off, a resource is refused as
+      // it always was.
+      if (deps.personExchange === true && form.has('resource')) {
+        progress.stage = 'person';
+        return personFor(deps, form, credentials.clientId, client, subject, subjectType);
+      }
       progress.stage = 'peer';
       return peerFor(deps, form, credentials.clientId, client, subject, subjectType);
     }
@@ -380,9 +480,8 @@ async function assertionFor(
   const grant = grantFor(deps.sql, host.appScopeId, actor.appScopeId);
   if (!grant || !grant.channels.includes('mcp')) return refuse('invalid_target', `this client does not delegate to ${actorClientId}`);
 
-  const requested = scopeList(form.get('scope'));
-  const scope = requested ? requested.filter((s) => grant.permissions.includes(s)) : grant.permissions;
-  if (scope.length === 0) return refuse('invalid_scope', 'none of the requested scope is delegated');
+  const scope = within(scopeList(form.get('scope')) ?? OWN_KEYS, grant.permissions);
+  if (noKeys(scope)) return refuse('invalid_scope', 'none of the requested scope is delegated');
 
   const exp = deps.nowSeconds + EXCHANGED_TOKEN_TTL_SECONDS;
   // The assertion is a bearer at NO vertical — not the host's, not the actor's. A vertical on
@@ -399,7 +498,7 @@ async function assertionFor(
     iss: deps.issuer,
     sub: subject['sub'],
     aud: [actorClientId, DELEGATION_ASSERTION_AUDIENCE],
-    scope: scope.join(' '),
+    ...scopeClaim(scope),
     // Informational (RFC 8693 §4.4): the grant is what B checks, never this.
     may_act: { iss: deps.issuer, sub: actorClientId },
     substrat_delegation: {
@@ -407,13 +506,14 @@ async function assertionFor(
       host: host.appScopeId,
       actor: actor.appScopeId,
       host_client: hostClientId,
+      ...ownKeysClaim(scope),
     },
     iat: deps.nowSeconds,
     exp,
     jti: crypto.randomUUID(),
   });
   deps.log?.(
-    `auth-server: token exchange ${JSON.stringify({ stage: 'assertion', host: host.appScopeId, actor: actor.appScopeId, scope: scope.join(' ') })}`,
+    `auth-server: token exchange ${JSON.stringify({ stage: 'assertion', host: host.appScopeId, actor: actor.appScopeId, scope: keysLine(scope) })}`,
   );
   return {
     status: 200,
@@ -423,7 +523,7 @@ async function assertionFor(
       // RFC 8693 §2.2.1: an assertion is not an access token, and is not usable as one.
       token_type: 'N_A',
       expires_in: exp - deps.nowSeconds,
-      scope: scope.join(' '),
+      ...scopeClaim(scope),
     },
   };
 }
@@ -482,10 +582,8 @@ async function accessFor(
     return refuse('invalid_target', `${resource} is not a resource of the delegating app`);
   }
 
-  const asserted = scopeList(assertion['scope']) ?? [];
-  const requested = scopeList(form.get('scope'));
-  const scope = asserted.filter((s) => grant.permissions.includes(s) && (!requested || requested.includes(s)));
-  if (scope.length === 0) return refuse('invalid_scope', 'none of the requested scope is delegated');
+  const scope = within(within(delegation.keys, grant.permissions), scopeList(form.get('scope')) ?? OWN_KEYS);
+  if (noKeys(scope)) return refuse('invalid_scope', 'none of the requested scope is delegated');
 
   const assertionExp = assertion['exp'] as number;
   const exp = Math.min(deps.nowSeconds + EXCHANGED_TOKEN_TTL_SECONDS, assertionExp);
@@ -495,15 +593,15 @@ async function accessFor(
     aud: resource,
     azp: actorClientId,
     client_id: actorClientId,
-    scope: scope.join(' '),
+    ...scopeClaim(scope),
     act: { iss: deps.issuer, sub: actorClientId },
-    substrat_delegation: { stage: 'access', host: delegation.host, actor: delegation.actor },
+    substrat_delegation: { stage: 'access', host: delegation.host, actor: delegation.actor, ...ownKeysClaim(scope) },
     iat: deps.nowSeconds,
     exp,
     jti: crypto.randomUUID(),
   });
   deps.log?.(
-    `auth-server: token exchange ${JSON.stringify({ stage: 'access', host: delegation.host, actor: delegation.actor, scope: scope.join(' ') })}`,
+    `auth-server: token exchange ${JSON.stringify({ stage: 'access', host: delegation.host, actor: delegation.actor, scope: keysLine(scope) })}`,
   );
   return {
     status: 200,
@@ -512,7 +610,7 @@ async function accessFor(
       issued_token_type: TOKEN_TYPE.accessToken,
       token_type: 'Bearer',
       expires_in: exp - deps.nowSeconds,
-      scope: scope.join(' '),
+      ...scopeClaim(scope),
     },
   };
 }
@@ -555,9 +653,15 @@ async function peerFor(
   if (!grant || !grant.channels.includes('peer')) {
     return refuse('invalid_target', `${hostClientId} does not delegate to this client`);
   }
+  // The person's own keys reach the MCP channel only (see the header): a peer call has no
+  // per-tool gate to keep the tools that name no single key out of reach.
+  if (grant.permissions === OWN_KEYS) {
+    return refuse('invalid_target', `${hostClientId} delegates the person's own keys, which a peer call does not carry`);
+  }
+  const permissions = grant.permissions;
 
   const requested = scopeList(form.get('scope'));
-  const scope = requested ? requested.filter((s) => grant.permissions.includes(s)) : grant.permissions;
+  const scope = requested ? requested.filter((s) => permissions.includes(s)) : permissions;
   if (scope.length === 0) return refuse('invalid_scope', 'none of the requested scope is delegated');
 
   const exp = deps.nowSeconds + EXCHANGED_TOKEN_TTL_SECONDS;
@@ -592,6 +696,93 @@ async function peerFor(
       token_type: 'Bearer',
       expires_in: exp - deps.nowSeconds,
       scope: scope.join(' '),
+    },
+  };
+}
+
+/** The subject token types C's MCP form accepts: the person's bearer at the actor's endpoint. */
+const PERSON_SUBJECT_TYPES: ReadonlySet<string> = new Set([TOKEN_TYPE.accessToken, TOKEN_TYPE.jwt]);
+
+/**
+ * Exchange C for the host's MCP endpoint (#3360, one-model §5.6): the actor, in one step, from the
+ * person's bearer at its own MCP endpoint, for an access token to the host's. Only with the
+ * issuer's `MCP_PERSON_EXCHANGE` on (`TokenExchangeDeps.personExchange`). See the header.
+ */
+async function personFor(
+  deps: TokenExchangeDeps,
+  form: URLSearchParams,
+  actorClientId: string,
+  actor: { appScopeId: string; tenantId: string },
+  subject: Record<string, unknown>,
+  subjectType: string,
+): Promise<TokenExchangeAnswer> {
+  if (!PERSON_SUBJECT_TYPES.has(subjectType)) return refuse('invalid_request', 'unsupported subject_token_type');
+  if (form.has('audience')) return refuse('invalid_request', 'this exchange takes a resource or an audience, not both');
+  const resources = form.getAll('resource');
+  if (resources.length !== 1 || !resources[0]) return refuse('invalid_target', 'exactly one resource may be requested');
+  const resource = resources[0];
+
+  // No chaining: a token that is itself the product of an exchange is not a person's bearer.
+  if (subject['act'] !== undefined) return refuse('invalid_grant', 'the subject token is already delegated');
+  // The person's bearer at THIS actor's own MCP endpoint: its one audience is a resource the
+  // platform registered to the actor's app. Read from the delivered registry, so neither the
+  // request nor the token can name the actor's endpoint for it. A bearer for another app's
+  // endpoint, an id_token, or a token issued to the actor's own client is not one.
+  const subjectAud = soleAudience(subject['aud']);
+  if (subjectAud === null || !isResourceOf(deps.sql, subjectAud, actor.appScopeId)) {
+    return refuse('invalid_grant', "the subject token is not a bearer for this client's MCP endpoint");
+  }
+  // Any client may hold it: the MCP client the person uses. Which one is carried on, so the host
+  // holds the call to that client's policy and its history names it. A bearer naming none, or two
+  // that differ, says nothing about who holds it.
+  const client = soleParty(subject);
+  if (client === null) return refuse('invalid_grant', 'the subject token names no single client');
+  // One text for no user and a banned one, as at C.
+  if (!userAddressOf(deps, subject['sub'] as string)) return refuse('invalid_grant', 'the subject is not a user of this issuer');
+
+  const host = appOfResource(deps.sql, resource);
+  if (!host || host.tenantId !== actor.tenantId || host.appScopeId === actor.appScopeId) {
+    return refuse('invalid_target', `${resource} is not a resource of an app this client may act for`);
+  }
+  // Both channels: `mcp`, because the token is for the host's MCP endpoint, and `peer`, because
+  // the host takes no step per person. A grant naming either alone never admitted this.
+  const grant = grantFor(deps.sql, host.appScopeId, actor.appScopeId);
+  if (!grant || !grant.channels.includes('mcp') || !grant.channels.includes('peer')) {
+    return refuse('invalid_target', `${resource} does not delegate to this client`);
+  }
+
+  const scope = within(scopeList(form.get('scope')) ?? OWN_KEYS, grant.permissions);
+  if (noKeys(scope)) return refuse('invalid_scope', 'none of the requested scope is delegated');
+
+  // Never past the bearer it came from: the person's session at the actor bounds every call made from it.
+  const exp = Math.min(deps.nowSeconds + EXCHANGED_TOKEN_TTL_SECONDS, subject['exp'] as number);
+  // The shape B mints, so the host admits it through the same MCP channel (`delegationOf` in
+  // packages/vertical-auth/src/oidc.ts): one resource as `aud`, the actor as `azp` and in `act`.
+  // The person's MCP client is NOT the authorized party: the actor holds this token, not it.
+  const token = await deps.sign({
+    iss: deps.issuer,
+    sub: subject['sub'],
+    aud: resource,
+    azp: actorClientId,
+    client_id: actorClientId,
+    ...scopeClaim(scope),
+    act: { iss: deps.issuer, sub: actorClientId },
+    substrat_delegation: { stage: 'person', host: host.appScopeId, actor: actor.appScopeId, client, ...ownKeysClaim(scope) },
+    iat: deps.nowSeconds,
+    exp,
+    jti: crypto.randomUUID(),
+  });
+  deps.log?.(
+    `auth-server: token exchange ${JSON.stringify({ stage: 'person', host: host.appScopeId, actor: actor.appScopeId, client, scope: keysLine(scope) })}`,
+  );
+  return {
+    status: 200,
+    body: {
+      access_token: token,
+      issued_token_type: TOKEN_TYPE.accessToken,
+      token_type: 'Bearer',
+      expires_in: exp - deps.nowSeconds,
+      ...scopeClaim(scope),
     },
   };
 }

@@ -898,7 +898,14 @@ const planeDocument = z.unknown();
 /** The per-app Deployments tab: one page of versions, plus what THIS scope runs and whether the team pushed it. */
 export const appDeploymentsView = deploymentRow.extend({
   owned: z.boolean(),
+  /** The version this scope is bound to: a pointer, which the router dispatches on only for a scope with no serving script. */
   boundVersionId: z.string().nullable(),
+  /**
+   * The version this scope RUNS: what its serving script runs, which the bound version can lag or
+   * lead (a `prod` rolled back), else the bound version. Optional, so a client older than the field
+   * reads `boundVersionId` as it did.
+   */
+  runningVersionId: z.string().nullable().optional(),
   nextCursor: z.string().nullable(),
 });
 
