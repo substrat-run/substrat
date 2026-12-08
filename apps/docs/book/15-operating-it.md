@@ -5,12 +5,12 @@ behaves when something is wrong, which is a different subject.
 
 ## Four surfaces, and three more
 
-The pieces that turn "a vertical" into "a vertical serving a customer at a hostname" are four
+The pieces that turn "an app" into "an app serving a customer at a hostname" are four
 separate deployments.
 
 | Surface | Audience | Answers |
 |---|---|---|
-| [Control plane](/platform/control-plane) | the platform | the shared directory every vertical registers against — tenants, scopes, roles, entitlements, the admin log |
+| [Control plane](/platform/control-plane) | the platform | the shared directory every app registers against — tenants, scopes, roles, entitlements, the admin log |
 | [Console](/platform/console) | Substrat operators | *run the platform* — the whole fleet, every tenant, provisioning, the audit log |
 | [Router](/platform/router) | inbound traffic | `hostname → (tenant, scope, surface)`, then dispatch |
 | [Dashboard](/platform/dashboard) | a customer's admin | *run my org* — their tenant only |
@@ -18,9 +18,9 @@ separate deployments.
 The split that matters most is **Console versus Dashboard**: the same platform, opposite
 audience and opposite blast radius. The Console is the operator's back office — all tenants,
 staff SSO. The Dashboard is the customer's home — one tenant, customer sign-up. Neither is
-called a "portal", which is reserved for a *vertical's* own end-user surface.
+called a "portal", which is reserved for an *app's* own end-user surface.
 
-The Dashboard is itself a Substrat vertical, which is the useful kind of dogfooding: the
+The Dashboard is itself a Substrat app, which is the useful kind of dogfooding: the
 tenancy model either works for the platform's own product or it does not.
 
 Its shape is worth knowing before you go looking for something in it. Each app has **four
@@ -32,12 +32,12 @@ page instead.
 
 Four more deployments sit beside those four:
 
-- **The builder studio**: where a vertical is written with an agent, against its own workspace
+- **The builder studio**: where an app is written with an agent, against its own workspace
   and snapshots.
-- **The egress worker**: the hop every outbound call from a dispatched vertical takes, which
+- **The egress worker**: the hop every outbound call from a dispatched app takes, which
   enforces the version's declared allowlist (chapter 10).
-- **The hosted issuer**: an OIDC provider that verticals can sign users in against. It runs as
-  a vertical, with its own admin console and sign-in log, rather than as a special platform
+- **The hosted issuer**: an OIDC provider that apps can sign users in against. It runs as
+  an app, with its own admin console and sign-in log, rather than as a special platform
   component, because authentication is a seam and not something the kernel owns (chapter 6).
 - **The social relay**: the platform's sign-in relay. It holds one OAuth client per upstream
   provider, such as GitHub, where no tenant can reach it, so an install offers social sign-in
@@ -99,7 +99,7 @@ scope can rebuild the map from below, because a scope does not know its own tena
 or bound version.
 
 So the control plane backs itself up: a scheduled dump of the whole directory — tenants,
-scopes, hostnames, verticals, entitlements, identities, and the audit log — to an object store
+scopes, hostnames, apps, entitlements, identities, and the audit log — to an object store
 outside the DO, once a day, keeping 30 copies.
 
 Two details in that design are worth borrowing for anything similar. The cadence is derived by
@@ -171,7 +171,7 @@ pair, and waiting will not fix it. If it is an executor, check `next_attempt_at`
 backing off, or already dead-lettered at `maxAttempts`.
 
 **"The app asked for something and it took a quarter of an hour."** The platform intent waited
-for the sweep. The vertical is not flagging its responses, so the router never kicked a drain.
+for the sweep. The app is not flagging its responses, so the router never kicked a drain.
 Wire `onPlatformRequests` when minting the stub (chapter 5). If the intent never settles at
 all, find it in the platform-request journal (Settings → Integrations for a connector's
 intents). A handler that keeps throwing leaves the intent pending for about a day and then fails
@@ -184,10 +184,27 @@ predates the invocation log, or the log is mounted below some routes, or it has 
 **"Recurring work stopped."** Check the scope sweeper's roster. The alarm **lapses on an empty
 roster**, and the roster is maintained by `/internal/provision` and `/internal/delete-scope`
 rather than read from a directory. A scope that never called `noteScope` is not swept — which
-includes every scope provisioned before its vertical wired a sweeper, until a reconcile or a
+includes every scope provisioned before its app wired a sweeper, until a reconcile or a
 re-run provisioning notes it. And a scope on the roster can still record every run as
-`failed`: a schedule an **engine** declares runs as that engine's module, so the tenant must
-hold the engine's entitlement, not only the vertical's.
+`failed`: a schedule a **published module** declares runs as that module, so the tenant must
+hold the module's entitlement, not only the app's.
+
+**"A message was sent and never arrived, and the app is on the delivery broker."** Open *Data ›
+Delivery*: each pending message says why it waits, whether its receiver is paused after
+failures, slowed by a `Retry-After`, or queued behind an earlier message with the same ordering
+key. One that will never be accepted is in *Dead letter*, where it can be resent or discarded
+for fourteen days (chapter 5).
+
+**"The promote was refused and nothing looks wrong."** Read the refusal; three are new. A listed
+app's change ranked breaking needs a new major (chapter 10). A version that renames the
+entitlement key its installs hold would strand them: grant the new key first, or promote with
+`--ack-entitlement-change` and accept that they answer `not_found` until it is granted. And a named environment's serve is judged
+against what *that environment* serves, not production.
+
+**"A preview fork is refused as too large."** Either the copy would move more rows than
+`--max-rows` allows, and the refusal names the count and the largest tables, or the source
+scope's database is over 4 GiB, which a staged copy cannot commit, and the refusal names the
+size. Fork a sample with `--sample` (chapter 10).
 
 **"A user quotes an error and I cannot find it."** Ask for the request id. Every response carries
 it as `x-substrat-request-id` and every problem document as `requestId`, and the Logs view finds
@@ -195,7 +212,7 @@ the request, the lines it wrote and the records it touched from that one value (
 failure whose text came from another tenant or an upstream service shows the caller only a
 reference; the text is on the staff row under the same reference (chapter 13).
 
-**"The owner can sign in and create nothing."** The deployed door never joined them. A vertical
+**"The owner can sign in and create nothing."** The deployed door never joined them. An app
 with a join operation names it in `workerDoor({ join })`. Locally the dev server joins people
 itself, which is why this only shows deployed (chapter 3).
 
@@ -218,14 +235,14 @@ real cause.
 things that are not module code: the router secret, a binding, an unset platform secret, a
 grant that was never made. Both trust boundaries fail closed, which means the symptom of a
 missing secret is a blanket refusal rather than a subtle misbehaviour. One exception sits in
-module code, because it is the engine and not the adapter: a Durable Object's SQLite is
+module code, because it is the database engine and not the adapter: a Durable Object's SQLite is
 tighter than node's. It refuses a compound `SELECT` of more than 5 terms, more than 100 bound
 parameters, a statement over 100 000 bytes, and a `LIKE` or `GLOB` pattern over 50 bytes. The
 node adapter enforces the first three on `ctx.sql` with the Durable Object's own messages, so
 a statement built from the model or from a caller's unbounded input fails in your own tests
 rather than on the deployed host. The `LIKE`/`GLOB` limit is the exception: node's SQLite still
 allows 50 000, and only this repository's own suites emulate the limit (a test preload), so a
-long pattern built from input still passes a vertical's own tests and fails deployed. The values and how they are counted are in
+long pattern built from input still passes an app's own tests and fails deployed. The values and how they are counted are in
 [SQL limits on `ctx.sql`](/concepts/scope-host#sql-limits-on-ctx-sql).
 
 ## What is honestly not solved
@@ -233,11 +250,18 @@ long pattern built from input still passes a vertical's own tests and fails depl
 Ending on the gaps, because a book that implies completeness is worse than one that names the
 edges.
 
-- **The directory is a single control-plane DO.** The tenant-root-DO plus global-D1 split is
-  designed and not built. It is the obvious scaling and blast-radius question.
+- **The directory is still one control-plane object.** Its split into a small global registry and
+  one object per tenant is being built in steps, each behind a switch that is off, so every
+  request in production still reads the one directory behind the router's edge copy. It is the
+  obvious scaling and blast-radius question.
+- **Background work still waits for a pass.** Much of it can now run from the object that owns
+  it, and work due by event already does, but the platform intents, the lake drain and the
+  reaps are moved by switches that are off (chapter 11). The delivery broker that replaces the
+  kick and the pending-intent cap is built and off by default; until every tenant is on it, an
+  operation that raises a thirty-third pending intent still fails (chapter 5).
 - **Per-jurisdiction DO ids are not built.** `eu` and `us` name guarantees whose enforcement is
   not there yet, which is why provisioning gates them. `global` is what every scope is today.
-- **In-scope consumers do not retry.** Deliberate for v0, and worth re-deciding as verticals
+- **In-scope consumers do not retry.** Deliberate for v0, and worth re-deciding as apps
   grow consumers that fail for transient reasons.
 - **In-scope dual-emit across a schema version is not available.** Postponed with a design, not
   abandoned — but no plan should promise a deprecation window until it exists.
@@ -246,23 +270,28 @@ edges.
   permission projection for a very large tenant is an explicit open question.
 - **The lake gateway is implemented but off until configured.** It is tenant-scoped and
   envelope-only, staff can read any tenant and a team its own over a 31-day window, and it has
-  not been exercised against the real lake. No screen uses it yet. Lake erasure remains
-  unfinished (chapter 13).
+  not been exercised against the real lake. No screen uses it yet. Payloads are sealed per
+  subject on the way to the lake, but rows shipped before sealing hold theirs in the clear
+  (chapter 13).
 - **Storage is measured but not priced, and quotas are not enforced.** Daily samples and
   on-demand readings report bytes with coverage and freshness. They are not yet a
   storage invoice, and an entitlement's quota is still information a module may act
   on rather than a platform-enforced limit (chapter 14).
-- **The assistant engine has one user, the platform.** It is published, and the builder
-  studio records its turns in it. No demo vertical composes it yet (chapter 7).
-- **Stores are built and not live.** The graph driver is registered and no release of it is
-  approved, and a store shared across a tenant's verticals is designed and not built
+- **The assistant published module has one user, the platform.** It is published, and the builder
+  studio records its turns in it. No demo app composes it yet (chapter 7).
+- **Stores are built and not live.** The graph driver is registered, and the hosted release
+  flow that would let one hold data is not set up. No store is shared between apps
   (chapter 2).
+- **What happens to an install on an earlier major at its end date is not decided.** Breaking
+  changes to a listed app are new majors with their own scripts, and each install moves when its
+  tenant chooses (chapter 10).
 - **A plugin cannot ship screens, and extensions do not exist.** A second app can take its
   people from the first and be called as the person, but how its screens reach the app it
   belongs to is open, and there is no extension surface, consent or catalogue (chapter 8).
-- **A vertical's own connectors rest on a proposed decision.** They work when shipped privately.
-  The deployment holds the plaintext credential, and the listed tier, where another vertical
-  binds your connector, is not built (chapter 5).
+- **An app's own connectors hold the plaintext credential.** They work when shipped privately,
+  and their secrets must name the hosts they are sent to. Injecting the credential at the egress
+  hop instead is built and switched off, and the listed tier, where another app binds your
+  connector, is not built (chapter 5).
 - **Executors hold the scope's turn on the local SQLite adapter** and not on Durable Objects.
   The two hosts differ only under a slow connector, but they do differ.
 - **Grant expiry transitions and facet recency are contract-tested on SQLite only**, because
@@ -278,13 +307,13 @@ You now have the shape. The reference is the right tool from here:
 
 - Building something — [Getting started](/guide/getting-started), then the [todo
   walkthrough](/guide/walkthrough-todo), then [The model](/concepts/model).
-- Choosing an engine — [What is an engine?](/engines/) and the five pages each one carries.
+- Choosing a published module — [What is a published module?](/engines/) and the five pages each one carries.
 - Drawing screens — [Building screens](/elements/).
 - Selling your product to many businesses — [Building a platform](/guide/building-a-platform).
-- Shipping — [Deploying a vertical](/guide/deploying) and [Environments &
+- Shipping — [Deploying an app](/guide/deploying) and [Environments &
   previews](/guide/environments-and-previews).
 - Billing your own customers — the [metering](/engines/metering/) and
-  [invoicing](/engines/invoicing/) engines.
+  [invoicing](/engines/invoicing/) published modules.
 - Operating — the four [platform surfaces](/platform/).
 
 And if you are an agent rather than a person: [Agent rules](/guide/agent-rules) is the page to

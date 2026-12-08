@@ -167,8 +167,8 @@ a human vouches. Publishing is the checkpoint, not every push.
 
 ::: info Target architecture
 This page describes what runs today. An app is to have environments: production, which is what
-`prod` names here, and named ones you add beside it, each with scopes and data of its own. A
-pinned preview is the closest thing today. Nothing changes for an app that runs now.
+`prod` names here, and named ones you add beside it, each with scopes, data, settings and
+connections of its own.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
 :::
 
@@ -177,8 +177,11 @@ There is no `dev` or `staging`. Those existed once and were *write-only* — not
 served them (#509) — because a channel names a *pointer at code*, and an immutable version id
 already does that. What a real non-production environment needs is not a second pointer but a
 second **scope with data**, which is a [preview](#previews-run-a-version-against-a-copy-of-the-data).
-The full argument, and how to run test / canary / release-candidate environments on previews, is
-[Environments & previews](/guide/environments-and-previews).
+A **named environment** is such a scope with a name: a pinned preview you name with
+`substrat environment add`, which can serve a version of its own from a script of its own
+(`substrat environment serve`) and is judged at the checkpoints against what it serves. It is not a
+channel, and `prod` stays the only one. The full argument, and how to run test / canary /
+release-candidate environments, is [Environments & previews](/guide/environments-and-previews).
 
 `prod` stays a *moving target* — a [promote](/guide/deploying#promote-to-prod) re-points the prod
 scope at a new version — but it is a **rebind**, not a rename: the same scope, the same data,
@@ -205,18 +208,13 @@ Two things a promotion always respects:
 
 ## In-place updates: data carries forward
 
-::: info Target architecture
-This page describes what runs today. An app is to be served from one script per major version: an
-install follows its app within a major, and a breaking change is a new major served beside the old
-one. Today there is one serving script, and a promote reaches every install.
-[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
-:::
-
 The property that makes "promote prod from a laptop" safe is that an app serves **in place**
 (decision D-37). A version update is *not* a rebind to fresh, empty storage:
 
-- A prod promote re-uploads the promoted bundle onto the app's **one stable serving
-  script**. The scope's Durable Object and its SQLite **stay put** — data does not move.
+- A prod promote re-uploads the promoted bundle onto the app's **stable serving script**, the
+  one of its major. The scope's Durable Object and its SQLite **stay put** — data does not move.
+  An app that has never released a breaking change has one script; a listed app's new major is
+  served from a script of its own beside the old one, as described above.
 - Because the data is still there, the kernel's append-only **migrations run forward against
   production data**, exactly as designed. This is the mechanism the whole migration model is
   built around; before in-place serving it never actually ran in production.

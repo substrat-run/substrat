@@ -1,19 +1,19 @@
 # 8. Apps made of other apps
 
-Chapter 7 stayed inside one scope. Engines and the vertical that composes them are all
+Chapter 7 stayed inside one scope. Published modules and the app that composes them are all
 modules registered in the same database. They share a transaction, they never read each
 other's tables, and they cooperate through calls and events the kernel mediates.
 
-Most tenants run more than one app, though, and since the last edition the platform has
-learnt to treat that as a shape rather than a coincidence. One app can take its people from
+Most tenants run more than one app, though, and the platform treats that as a shape rather
+than a coincidence. One app can take its people from
 another instead of keeping its own. The first app can call the second **as the signed-in
 person**, rather than as itself. A third app can create whole tenants for its customers. This
 chapter is the boundary between apps: what crosses it, as whom, and what does not.
 
 ## Two boundaries, and which one you are drawing
 
-There are two places to put a piece of code, and the difference between them is not the
-words "module" and "vertical". It is what the code shares with its neighbours.
+There are two places to put a piece of code, and the difference between them is not what the
+code is called. It is what the code shares with its neighbours.
 
 | | A module beside yours, in one scope | Another app, in its own scope |
 |---|---|---|
@@ -24,22 +24,27 @@ words "module" and "vertical". It is what the code shares with its neighbours.
 | Personal data in events | Ordinary, inside the scope | Only `piiClass: 'none'` crosses |
 | Third-party code | Runs with yours | Runs in its own deployment |
 
-Today an engine is a module, and a vertical is a module **plus the worker around it**: the
-routes, the sign-in door (chapter 3), the app and the deploy. What an author writes for the
-two is already close, and the platform may not keep two words for it. Treat the split as the
-current shape rather than a promise. The property worth keeping is in the right-hand column,
-last row: code someone else wrote runs in its own deployment, with its own migrations and its
-own blast radius, and reaches yours only through a door that checks.
+In the five concepts this is one kind of code, the **module**, and one thing that is deployed,
+the **app**: a set of modules at fixed versions, with the worker around them, the routes, the
+sign-in door (chapter 3), the screens and the deploy. A published module and your own module are
+the same kind of thing. What differs is the boundary, and the property worth keeping is in the
+right-hand column, last row: code someone else wrote runs in its own deployment, with its own
+migrations and its own blast radius, and reaches yours only through a door that checks.
 
-So the practical question is not "module or vertical". It is "does this need to share my
+The edge between two apps is a **dependency**. The design writes it as one declaration that both
+apps make, naming the contracts used and how. That single declaration is not built: today an app
+writes the same edge as several, the calls it makes, the events it imports and exports, the app it
+takes its people from and the delegations it accepts, and every one of them below is one of those.
+
+So the practical question is not "module or app". It is "does this need to share my
 transaction?" An add-on you write yourself and sell per customer usually does. Keep it in
-your vertical and gate it with an entitlement key (chapter 14). A second app pays for its
-independence. Contact data does not cross in events, a connection belongs to one vertical
+your app and gate it with an entitlement key (chapter 14). A second app pays for its
+independence. Contact data does not cross in events, a connection belongs to one app
 so a customer may connect the same system twice, and the two apps deploy separately. Reach
 for one when the independence is what you want: a different owner, a different release
 rhythm, or code you did not write.
 
-## Between verticals: a call asks, an event announces
+## Between apps: a call asks, an event announces
 
 Imagine one tenant running a CRM and a board-room app. The board-room needs to show
 current customer information, and to react when the CRM records a new customer. Both
@@ -63,7 +68,7 @@ person, and neither lets two databases commit atomically.
 The board-room's server asks the CRM for `customer/get`. Three decisions happen in
 different places, which is why “I declared the other app” is only part of the setup.
 
-<CommunicationFlow kind="peer" words="edition" />
+<CommunicationFlow kind="peer" />
 
 First, the **caller** declares `substrat.calls: ['acme/crm']` in its package manifest.
 This says where its host code intends to call. It grants nothing in the CRM.
@@ -90,7 +95,9 @@ consumer or schedule cannot use that network path from inside its scope. It inst
 writes a `peer-invoke` platform intent with `ctx.requestPlatform`, in the same transaction
 as its own rows. Rollback removes the request too. After commit, the platform delivers
 it at-least-once, using the request id as the idempotency key. The returned id is an
-enqueue receipt; read the platform-request journal for the outcome.
+enqueue receipt; read the platform-request journal for the outcome, which is one of three:
+**accepted** while it is queued, **done** with the target operation's result, or **refused** with
+a code saying why, whether the platform's gates refused it or the target's door did.
 
 There is a timing detail worth making explicit: **a queued call resolves its target on
 each delivery attempt**. If an admin changes the binding between enqueue and delivery, the
@@ -119,7 +126,7 @@ it. The consumer declares the producer, type and `schemaVersion` it **imports**,
 registers an import handler. It parses the payload with its own schema and updates
 its own tables. An ordinary emitted event with no export declaration stays local.
 
-<CommunicationFlow kind="events" words="edition" />
+<CommunicationFlow kind="events" />
 
 The important new object is the **watermark**: the last position reached in the
 producer's event stream. It lives in the consumer's database, beside the data derived
@@ -158,7 +165,7 @@ cause walk say where the chain continues in the other app.
 Delivery matches **type and schema version**. A mismatch is withheld and dead-lettered
 without exposing the payload to the handler. Classified, undecodable and over-hop-limit
 events are also withheld, and the watermark moves past them. This differs from a
-paused edge, which holds its position. A chain can cross at most eight vertical boundaries,
+paused edge, which holds its position. A chain can cross at most eight app boundaries,
 so two apps cannot keep generating work for one another forever.
 
 ### Prompt delivery, and the limits of the promise
@@ -173,7 +180,13 @@ An event committed by a schedule, a peer call or another import has no routed re
 to flag, so it waits for the sweep. “Usually seconds” is useful; “every event immediately”
 would be an incorrect guarantee.
 
-The current event-stream resolver still requires each end to be its vertical's unique
+The delivery broker from chapter 5 is built to carry exported events too, broker to broker
+through the router: an event crosses only as the producer's own export read releases it, so
+exports, the read key, the classification and the version decide a pushed event exactly as they
+decide a pulled one, and every hop deduplicates by message id. No deployment is given that relay
+yet, so the pull described above is what runs.
+
+The current event-stream resolver still requires each end to be its app's unique
 primary instance in that tenant. **The instance binding for peer calls does not also
 bind an event stream.** Two eligible installs leave an unresolved edge.
 
@@ -211,14 +224,26 @@ small:
 - **Out:** a person, or nobody. A person is the first app's id for them, a status (`invited`,
   `active` or `blocked`) and the first app's role keys.
 
-No name and no address come back. That keeps the copy small, not free of personal data. The
-plugin stores, per login, the issuer's subject beside the person id and their status, and a
-subject is the issuer's identifier for a person, which some issuers make an address. The person
-id is pseudonymous personal data too. Those rows outlive the answer's expiry, and nothing erases
-them when the person is erased in the first app yet: chapter 13's erasure stops at the scope that
-holds the data, and the plugin's scope is another one.
+No name and no address come back from that question. The plugin stores, per login, the issuer's
+subject beside the person id and their status, and a subject is the issuer's identifier for a
+person, which some issuers make an address. The person id is pseudonymous personal data too.
 
-The app that owns the people implements one operation with that input and output, declares
+The contract has a **second, optional question** for when a screen has to show who someone is:
+a profile, the name the first app gives the person and the address it holds for them. The plugin's
+door asks it whenever it renews an answer, and the platform keeps the answer as a **profile copy**
+beside the login rows, outside any scope. Module code reads it with
+`ctx.personProfile(principal)` and has no way to write it. Read it when you show it and never
+copy it into your own tables: the copy is the platform's so that an erasure can reach it, and a
+name your module copied is one nothing reaches. A first app that does not answer the question
+shuts nobody out.
+
+**An erasure in the first app reaches every plugin.** The platform's erasure of a person finds
+every scope of the tenant whose running version takes its people from the erased person's app,
+and asks each one's door to remove the person's login and seat rows, the roles seated for them,
+and the profile copy. The receipt names each plugin and its outcome, and one that does not answer
+is kept as outstanding and asked again until it does.
+
+The app that owns the people implements the operation with that input and output, declares
 its key `holder: 'system'` so no person's role can carry it (chapter 6), and allowlists the
 plugin as a peer for it. Todo's is `todo/resolve-person`.
 
@@ -249,7 +274,7 @@ is asked at the door, before a stub is minted, and only when the kept answer is 
 past its time. Inside the operation, the roles the door seated are ordinary roles in the
 plugin's scope.
 
-**The revocation bound is a number.** A block or a role change in the first app reaches the
+**The revocation bound is a number, and only a plugin can shorten it.** A block or a role change in the first app reaches the
 plugin within the kept answer's lifetime, which is 300 seconds unless the plugin asks for less.
 It can only ask for less. The plugin declares how long it keeps an answer in its `package.json`
 (`substrat.people.ttlSeconds`), and `substrat push` refuses anything above 300. The door keeps an
@@ -319,6 +344,10 @@ the door made**, because a delegated call does not pass the door.
 
 ### What the record says
 
+Over MCP, a delegated caller's `tools/list` shows only the tools it could call. That is
+presentation, not authorization: a call to an unlisted tool still reaches the operation's own
+check, unchanged.
+
 A delegated call's events and denials carry `delegation: { actor }` beside the person, who is
 still the entry's actor. `readHistory` and `readScopeHistory` return it. Read `null` as
 *nobody acted for anyone*. That covers every event a consumer or schedule emitted, and every
@@ -353,15 +382,15 @@ there either.
 
 The last arrangement crosses the tenant boundary itself, and only in one direction. Some
 products are platforms: one app, and every business that buys it gets its own tenant. The
-seller's own admin app is a vertical in the seller's tenant, and it creates the others.
+seller's own admin app is an app in the seller's tenant, and it creates the others.
 
 It does that with a platform intent (chapter 5), `provision-tenant`. Each created tenant
 records `provisionedByTenant`, and every later intent from the manager, such as
 `set-entitlements`, acts only on tenants it provisioned. Provisioning is a granted
-capability. The app declares `substrat.provisions`, staff turn it on for that vertical, and
+capability. The app declares `substrat.provisions`, staff turn it on for that app, and
 a push cannot grant it to itself.
 
-Three details changed this edition, and each closes a window someone could use.
+Three details each close a window someone could use.
 
 - **The owner is the verified address, with no race.** Put the address the requester's
   sign-in verified, `ctx.verifiedEmail` (chapter 4), in the payload as `instance.ownerEmail`.
@@ -373,27 +402,35 @@ Three details changed this edition, and each closes a window someone could use.
   auth servers as `instance.signIn.issuer`. The platform registers one sign-in client for the
   tenant there, delivers it, and lists the tenant on that auth server's account page for its
   members. An issuer outside the manager's tenant is refused and nothing is created.
-- **The tenant gets an address.** `<tenant-slug>-<vertical>.global.substrat.run`, with a
+- **The tenant gets an address.** `<tenant-slug>-<app-slug>.global.substrat.run`, with a
   suffix from the scope id if the name is taken.
 
-The manager still cannot *see* across tenants. No vertical can, including this one. A person
+The manager still cannot *see* across tenants. No app can, including this one. A person
 who belongs to several of the manager's customers switches between them on the auth server's
 own account page, which lists only that person's memberships. The
 [building a platform](/guide/building-a-platform) guide walks the whole pattern, including
 selling parts of an app per customer.
 
-## Extensions are planned, not built
+## Plugins other people publish are planned, not built
 
 The arrangement every platform eventually wants is customers writing additions to the app and
 installing each other's. That means running one customer's code against another customer's
-data, so an extension has to be its own deployed unit. It would declare what it extends and
-what it needs, and a customer's admin would approve that list at install. Its screens would
-run sandboxed, and it would use the customer's existing connections through an approved
-capability. None of that exists. There is no extension surface, no consent screen and no
-catalogue, and the guide's [extensions section](/guide/building-a-platform#extensions-planned)
-says so at its top.
+data, so such an addition has to be a **plugin**: a module someone other than the app's owner
+publishes, in a deployment of its own, which declares what it needs from the host and which a
+customer's admin approves at install. (The word *extension* is kept for something narrower: a
+thing a person installs at runtime, which acts only through a capability the app grants it.)
 
-What does exist are the pieces such a thing would stand on, and they are this chapter. Code
+The design is written down and mostly not built. A plugin is to run either as an app of its own,
+which is what Notes is today, or inside the host app as a scope of its own that the host's home
+scope owns. The host and the plugin are to meet through **contracts**: anyone may define one, an
+app, a plugin or the platform, named by its owner and major as `@owner/name@major`, and matched by
+shape rather than by naming the host. None of that, nor a listing, a consent screen or a catalogue,
+exists. What does exist is a read-only check a dashboard can make before an install, naming the
+apps the version already depends on and the tenant's live installs of each, which refuses
+nothing. The guide's [extensions section](/guide/building-a-platform#extensions-planned) says the
+same at its top.
+
+What also exists are the pieces such a thing would stand on, and they are this chapter. Code
 that runs in its own scope, a door that decides who it serves, a contract for people it does
 not own, and a ceiling on what another app may do as a person.
 
@@ -404,7 +441,7 @@ not own, and a ceiling on what another app may do as a person.
 | Peer call | The calling app | Separate | Yes, in the answer, under the target's checks |
 | Queued peer call | The calling app | Enqueued in yours; executed in theirs | Yes, as above |
 | Exported event | The producing app | Separate; at-least-once transport, one effect per event | No: `piiClass: 'none'` only |
-| Person contract | The plugin, asking | None: a read, kept for a TTL | Pseudonymous: an id, a status, role keys, kept beside the login's subject; not erased with the person yet |
+| Person contract | The plugin, asking | None: a read, kept for a TTL | Pseudonymous: an id, a status, role keys, kept beside the login's subject. The profile question adds a name and an address, kept by the platform. All of it is erased with the person |
 | Delegated call | The person, capped by the delegation | Separate | Yes, under the person's own checks |
 | `provision-tenant` | The manager, by intent | Separate; outcome written back | The owner address, until claimed |
 

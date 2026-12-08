@@ -190,12 +190,15 @@ const b64url = (bytes: ArrayBuffer | Uint8Array): string => {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
-async function sign(claims: JWTPayload, ttlSec: number): Promise<string> {
-  return new SignJWT(claims)
-    .setProtectedHeader({ alg: DEV_ALG, kid: DEV_KID, typ: 'JWT' })
-    .setIssuedAt()
-    .setExpirationTime(`${ttlSec}s`)
-    .sign(await signingKey());
+/**
+ * `ttl` relative reads the clock in the signer; `{ iat, exp }` is absolute, for a token whose
+ * expiry is bound to another one's and must come from the same clock read as its `iat`.
+ */
+async function sign(claims: JWTPayload, ttl: number | { iat: number; exp: number }): Promise<string> {
+  const jwt = new SignJWT(claims).setProtectedHeader({ alg: DEV_ALG, kid: DEV_KID, typ: 'JWT' });
+  if (typeof ttl === 'number') jwt.setIssuedAt().setExpirationTime(`${ttl}s`);
+  else jwt.setIssuedAt(ttl.iat).setExpirationTime(ttl.exp);
+  return jwt.sign(await signingKey());
 }
 
 /** Loopback always; anything else only if explicitly allowed. */
@@ -669,9 +672,11 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
         : requested.length ? requested.filter((s) => permissions.includes(s)) : [...new Set(permissions)];
     if (scope !== OWN_KEYS && scope.length === 0) return fail('invalid_scope', 'none of the requested scope is delegated');
 
-    // Never past the bearer it came from.
-    const ttlSec = Math.min(EXCHANGED_TOKEN_TTL_SEC, subject.exp - Math.floor(Date.now() / 1000));
-    if (ttlSec <= 0) return fail('invalid_grant', 'the subject token is not a live token of this issuer');
+    // Never past the bearer it came from: `iat` and `exp` from one clock read, signed as absolute
+    // times, so a second boundary between two reads cannot carry `exp` past `subject.exp`.
+    const iat = Math.floor(Date.now() / 1000);
+    const exp = Math.min(iat + EXCHANGED_TOKEN_TTL_SEC, subject.exp);
+    if (exp <= iat) return fail('invalid_grant', 'the subject token is not a live token of this issuer');
     const token = await sign(
       {
         iss: issuer,
@@ -685,13 +690,13 @@ export function createDevIssuer(opts: DevIssuerOptions): Hono {
         substrat_delegation: { stage: 'person', host, actor, client, ...(scope === OWN_KEYS ? { keys: OWN_KEYS } : {}) },
         jti: crypto.randomUUID(),
       },
-      ttlSec,
+      { iat, exp },
     );
     return c.json({
       access_token: token,
       issued_token_type: TOKEN_TYPE.accessToken,
       token_type: 'Bearer',
-      expires_in: ttlSec,
+      expires_in: exp - iat,
       ...(scope === OWN_KEYS ? {} : { scope: scope.join(' ') }),
     });
   }

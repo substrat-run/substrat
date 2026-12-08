@@ -88,7 +88,9 @@ summary. This includes the dashboard's own delegated reads. A tenant's admin ope
 a record in their own app is recorded, not just staff doing it. A delegated read now also names
 the person it was made for: the dashboard reads with its team's credential, which carries the
 signed-in person, and a row used to name only the platform service. Rows written before that
-column read as "not recorded", not as nobody.
+column read as "not recorded", not as nobody. The platform's own bookkeeping reads, the ones its
+pass makes to do its job, write **one** row per pass rather than one per read; one per read was
+what first put this log past what the pass could ship.
 
 The access log does not stay in the directory. The platform sweep's last phase ships unshipped
 rows to R2 as newline-delimited JSON, stamps them as drained, and only then prunes them from the
@@ -96,6 +98,13 @@ directory. The order is the whole design. The sink must be durable before it ret
 everything downstream treats a returned ship as proof the evidence exists outside the directory.
 A sink that buffered and returned early would turn a retention policy into data loss. The R2
 copies are pruned only if a retention period has been configured.
+
+Both directory logs also go to the lake, where a control plane is given the lake's stream, which
+in the repository is production. What leaves is a **projection** chosen per action and per read
+method: ids, statuses, counts and the like, never free text or a before-and-after body. The
+directory keeps the whole row. Keeping only a recent window in the directory and reading older
+rows from the lake is built for two operational data sets and switched off, and it never applies
+to these two logs: a projected copy is not the record.
 
 ## Tier 2: the event stream leaves the scope
 
@@ -128,7 +137,7 @@ Tracing each hop:
 **The drain is a sweep phase.** It runs after the reaps, before the access-log drain, over every
 active scope, up to 200 events per scope per pass. A scope with more reports itself `incomplete`
 rather than looping, and the next pass continues. The control plane reads undrained rows over
-the vertical's `/internal` surface, ships them, and stamps them drained.
+the app's `/internal` surface, ships them, and stamps them drained.
 
 **Read, ship, stamp is at-least-once, on purpose.** Stamping before shipping would lose events
 on any crash in between. Stamping after means a crash re-ships, so the lake can hold the same
@@ -147,10 +156,14 @@ read looks at no
 more than ten times its batch, so a scope whose next few thousand rows are *all* unreadable
 ships nothing until the dump is repaired, and the report says so.
 
+A scope can also ship its own events, within five minutes of a commit, instead of waiting for
+the pass (chapter 11). That is built and switched off, and with it on the pass's phase only
+rescues what was left.
+
 **Draining copies first, then lets go.** A drained event stays in the scope for 90 days, so
 `readHistory` and every chapter 12 view still read it there. After that the sweep prunes it, as long
 as nothing in the scope still needs it: a consumer that has not taken it yet (or gave up on it), a
-type another vertical imports, an entity's newest event, which its version is read from, or a type's
+type another app imports, an entity's newest event, which its version is read from, or a type's
 newest event, which freshness reads. Older history is the lake's, and so is every chapter 12 view
 beyond 90 days: a process map over a pruned scope sees an older entity as found mid-life. A consumer
 added later starts from what the scope still holds. An offline mirror resuming from before the pruned range is told to resync rather than
@@ -240,10 +253,29 @@ Here is what **is not built**, stated where you would otherwise assume it was:
 - **No lake retention policy** is configured. Snapshot expiry and compaction are the catalog's
   defaults.
 
+## What an app holds about one person
+
+Erasure answers "forget me". Its counterpart, a data subject's right of access, answers "what do
+you hold about me", and the dashboard runs it: a team's owner or admin, holding
+`dashboard:subject-access`, opens **Personal data** in an app's Data tab, gives the person's id,
+a one-line reference that is not their name, and confirms their identity. Back comes a JSON
+package and a self-contained page with no script in it.
+
+The read goes **through the same plan erasure uses**, and a contract test reads a subject and
+then erases the same one and holds the two counts to each other, so what access shows is what
+erasure would reach. Every outbox event keyed to the person is included, as is the whole row of
+every entity declared `blank` or `delete`. An entity with custom erasure is *named* as unreached,
+because erasure reaches it only through a hook that writes. Other people in the package are
+masked with a salt fresh per package, and the package says what it lacks: recipients read
+`not-available` rather than an empty list. A scope with a platform store is refused, naming the
+binding, until a store can answer the question; a subject too large for fifty pages is refused
+rather than truncated. Every request is an admin-log row with counts and the reference, never
+the content.
+
 ## Erasure reaches the module's own tables
 
 An audit envelope surviving erasure does not mean a person's details should survive
-in the vertical's rows. Entities now declare their subject mapping and erasure mode:
+in the app's rows. Entities now declare their subject mapping and erasure mode:
 blank the erasable fields, delete the row, or use the module's synchronous
 `onSubjectErased` hook for domain-specific cleanup. The hook can reach only that
 module's declared model tables. Registration refuses a missing erasure declaration,
@@ -251,15 +283,22 @@ or custom erasure without a hook.
 
 Both adapters run this module cleanup and the spine redaction in one transaction.
 That closes the earlier gap where erasing a subject cleaned the kernel's records but
-left the vertical's customer row intact. Subject-linked pending mail is cancelled too.
+left the app's customer row intact. Subject-linked pending mail is cancelled too.
 The declaration still needs to identify the subject correctly; it cannot discover
 personal data hidden in an unlinked free-text field or in another app's derived copy.
 The lake limitation above remains a separate boundary.
 
 An erasure request also fans out to every **store** a scope is connected to (chapter 2), and is
-fenced against a store being attached mid-erasure. A binding a vertical has since dropped stays
+fenced against a store being attached mid-erasure. A binding an app has since dropped stays
 reachable from every version that declared it, which is what makes the fan-out complete rather
 than best-effort.
+
+It reaches past the app, too. Erasing a person at the app that is the **people master** (chapter
+8) asks every app depending on it, in that tenant, to remove the person's login and seat rows,
+the roles seated for them and their copy of the profile. The receipt names each dependent and
+what it answered, and one that does not answer is kept as outstanding and asked again until it
+does. And a message the delivery broker (chapter 5) still holds about the person is erased with
+them.
 
 ## Exports
 

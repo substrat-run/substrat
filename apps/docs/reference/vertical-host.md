@@ -170,7 +170,12 @@ every unsafe method, so an app never hand-parses either header. It maps the kern
 vocabulary to a status (`PermissionDenied → 403`, a `ZodError` → `400`, a runtime fault →
 `502`) and re-throws everything else unchanged, so an app's domain errors reach
 `app.onError` exactly as before — this decides the status, `problemResponse` decides the
-shape. A throw that declared no code but whose sentence says "not found", "permission
+shape. A runtime fault is the runtime's own `retryable` or `overloaded` flag, or one of the
+message shapes it is known to emit (`internal error; reference = …`, a Durable Object reset, a
+"transient issue"). Those shapes count only for a throw that declared **no** code: a
+`substratError('conflict', '… transient issue …')` answers `409`, not `502`, because a declared code
+is the request's answer whatever its sentence says. To escalate to a platform fault, declare no
+code. A throw that declared no code but whose sentence says "not found", "permission
 denied" or "invalid transition" still gets 404, 403 or 409 for now; that reading is
 deprecated and announced in the log
 ([API design](/concepts/api-design#_5-failures-are-data)), so declare the code instead.

@@ -24,7 +24,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import MarkdownIt from 'markdown-it';
-import { bookChapters, fileForLink } from './sidebar.mjs';
+import { bookChapters, chapterSlug, fileForLink } from './sidebar.mjs';
 import { SITE, toTwin, altTwin, type Artifact, type ComponentTwin } from './llms.mjs';
 import { componentOf, figureCss, figureKey, type FigureSet } from './figures.mjs';
 
@@ -100,12 +100,19 @@ export interface BookPage {
  *
  * `component` is how the EPUB gets the chapters' figures rather than their prose
  * twins — it is handed each `<Component />` line and returns what stands in for it.
+ * `chapters` and `base` pick the edition: the Swedish one passes `svBookChapters()`
+ * and `/sv/bok/`, and its slugs come out the same as the English ones.
  */
-export function bookPages(srcDir: string, component?: ComponentTwin): BookPage[] {
-  return bookChapters().map((c) => ({
+export function bookPages(
+  srcDir: string,
+  component?: ComponentTwin,
+  chapters: { text: string; link: string }[] = bookChapters(),
+  base = '/book/',
+): BookPage[] {
+  return chapters.map((c) => ({
     text: c.text,
     link: c.link,
-    slug: c.link.replace(/^\/book\/?/, '') || 'index',
+    slug: chapterSlug(c.link, base),
     markdown: chapterMarkdown(srcDir, c.link, false, component),
   }));
 }

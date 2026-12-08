@@ -143,6 +143,13 @@ are missing.
 | [Notifications](/engines/notifications/) | `@substrat-run/engine-notifications` | turning an occasion an app names into email: per-person preferences, escaped templates, one tracked delivery per occasion, topic and person |
 | [Assistant](/engines/assistant/) | `@substrat-run/engine-assistant` | the record of a chat with an assistant: an append-only event log, a single-writer run lease, and tool calls whose gated writes need an approval bound to the exact input |
 
+**Installing one.** A published module runs inside your app's kernel rather than carrying its own,
+so it takes `@substrat-run/kernel` and `@substrat-run/contracts` as **peer** dependencies, each
+module at its own floor (`>=0.X.0 <1.0.0`, the oldest kernel whose surface it uses). Your app depends on both, as a scaffolded project already does,
+and npm 7+ and pnpm install a missing peer for you. A kernel release therefore no longer republishes
+every module, and the floor is checked: each module is typechecked against the oldest kernel it
+admits.
+
 The first seven are **product seeds** — small deliberately, hardened as real apps
 consume them. Six were extracted from the demo apps; metering is the one exception,
 noted below.

@@ -30,6 +30,23 @@ An app author cannot yet:
 scopeStores: [{ binding: 'GRAPH', driver: 'graph' }]
 ```
 
+Each store operation the app calls is called under a permission key, declared on the permission
+surface beside the binding:
+
+```ts
+definePermissions({
+  modules: MODULES,
+  roles: ROLES,
+  stores: [{ binding: 'GRAPH', operations: { query: 'graph:read', increment: 'graph:write' } }],
+});
+```
+
+Each key must be one a module declares, so it is in `PERMISSIONS.md` (a **Store operations**
+section, rendered only when some store is declared) and in the permission checkpoint like any other
+key. `definePermissions` refuses a key no module declares, a binding named twice, a binding with no
+operation and an operation name that is not one an app may call. A store operation with no key cannot
+be called, and `substrat push` refuses a declared store with no keys.
+
 A hosted app's upload carries no store binding. The app is given neither the store's namespace nor anything that opens it. A binding already used by another store is refused, and so is the name `ATTACHMENTS`. The app's own Durable Object bindings count as stores for that check. A name in the `SUBSTRAT_` namespace is the platform's and is refused. The push and the control plane apply the same checks, so a manifest that did not come through `substrat push` is refused the same way.
 
 A driver is registered before a push that names it can succeed. There is one store script per
@@ -62,18 +79,36 @@ assuming every script moved together.
 
 ## Calling it
 
-::: info Target architecture
-This page describes what runs today. The door is to start requiring a proof that an operation
-checked the permission first, so the check is no longer left to the caller.
-[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#2-inside-an-app-scope-worker-store).
-:::
-
-`getScopeStore` is the door. It does not check a permission. The operation that calls does that first.
+A store is not called inside an operation's transaction. An operation checks the key and mints a
+**proof**; host code makes the call with it after that operation commits; a second operation records
+the result if the app keeps one.
 
 ```ts
+// in the operation: checks 'graph:write' as the caller, and records a proof in the scope
+const proof = await ctx.storeProof('GRAPH', 'increment');
+return { proof }; // hand it back to the host code that invoked the operation
+
+// in host code (a route of the app's own), after the operation answered
 const store = await host.getScopeStore(principal, tenantId, scopeId, 'GRAPH');
-const count = await store.invoke('increment', { by: 1 });
+const count = await store.invoke('increment', { by: 1 }, proof);
 ```
+
+`ctx.storeProof` checks the declared key as the caller, scope-wide: a denial throws
+`PermissionDenied`. The proof is a row in the scope, written in the operation's transaction, so an
+operation that rolls back leaves no proof. It is good for one call of that operation on that binding,
+in that scope, through a stub opened for the same principal, within 60 seconds, and the call spends
+it whatever the store answers. Only an operation a principal invoked can mint one: a consumer, a
+capability session, a peer, a system actor and a read-only impersonation are refused.
+
+`getScopeStore` is the door, and it redeems the proof before the store is reached. A call with no
+live proof is refused `forbidden` with reason `store_proof_refused`.
+
+A route of an app on the [generated entry](/reference/cli#entry) does all of that in one call:
+`door.storeCall(c, { mint, mintInput?, binding, operation, input? })` runs your minting operation as
+the signed-in caller, makes the store call on the routed scope with the proof it returned, and writes
+the store-call line on the request. Name `mint`, `binding` and `operation` in route code, never from
+the request: which store operation a route makes is the app's decision. What the app records about
+the answer is a second operation of its own.
 
 On the platform path the call leaves the app as a fetch of `store.substrat.internal`. The egress worker hands it to the router, together with who the caller is. The app cannot change that part: it comes from the dispatch, not from the request. The router refuses a `substrat.*` operation, a scope other than the one the request was routed to, and a binding the running version does not declare. Then it signs the call and addresses the store script. The signature is Ed25519, over the audience, the key, the store script, the object, the operation, the exact body and the time, and the store script holds only the public keys. A Cloudflare host takes this path unless it was given a runner or `scopeStores: { transport: 'binding' }`. A control plane does not change that. On this path the host does not hold the store objects. The control plane sizes, exports, erases and wipes them through the store script itself, alongside the host's part for the scope (an erasure reaches the stores before the key is destroyed), so the host's admin answers for no store. A local size, export or erase asked of the host directly, with no control plane in front, refuses (`unavailable`) rather than answer that there are none.
 

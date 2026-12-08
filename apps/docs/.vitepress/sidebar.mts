@@ -121,7 +121,7 @@ export function bookChapters(): { text: string; link: string }[] {
     { text: '4. What a handler can and cannot do', link: '/book/04-inside-an-operation' },
     { text: '5. The life of one event', link: '/book/05-one-event' },
     { text: '6. Permissions and identity', link: '/book/06-permissions-and-identity' },
-    { text: '7. Engines, verticals, composition', link: '/book/07-engines-and-verticals' },
+    { text: '7. Published modules, apps, composition', link: '/book/07-engines-and-verticals' },
     { text: '8. Apps made of other apps', link: '/book/08-apps-made-of-apps' },
     { text: '9. Screens', link: '/book/09-screens' },
     { text: '10. The life of one deploy', link: '/book/10-one-deploy' },
@@ -144,6 +144,74 @@ export function bookSidebar() {
     {
       text: 'The book',
       items: bookChapters(),
+    },
+  ];
+}
+
+/** Where the Swedish edition's pages live, relative to this file. */
+const SV_BOOK_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../sv/bok');
+
+/**
+ * The Swedish title of each English chapter, keyed by the slug both editions share.
+ *
+ * Keyed rather than listed, so the ORDER is always the English edition's: the Swedish
+ * book is a translation of it, not a book of its own. A chapter is translated by adding
+ * its file under `sv/bok/` with the same name as the English one — the slug is what the
+ * language switch on a chapter page follows to the other edition.
+ */
+export const SV_CHAPTER_TITLES: Record<string, string> = {
+  index: 'Så läser du boken',
+  '01-why-a-substrate': '1. Varför ett substrat alls',
+  '02-tenants-and-scopes': '2. Tenanter, scopes och en databas var',
+  '03-one-request': '3. Vägen för ett anrop',
+  '04-inside-an-operation': '4. Vad en hanterare får och inte får göra',
+  '05-one-event': '5. En händelses liv',
+  '06-permissions-and-identity': '6. Behörigheter och identitet',
+  '07-engines-and-verticals': '7. Publicerade moduler, appar och sammansättning',
+  '08-apps-made-of-apps': '8. Appar byggda av andra appar',
+  '09-screens': '9. Skärmar',
+  '10-one-deploy': '10. En driftsättnings liv',
+  '11-the-two-clocks': '11. De två klockorna',
+  '12-seeing-what-happened': '12. Att se vad som hände',
+  '13-audit-and-the-lake': '13. Granskningsloggen och sjön',
+  '14-metering-and-billing': '14. Mätning och fakturering',
+  '15-operating-it': '15. I drift',
+};
+
+/** `/book/05-one-event` → `05-one-event`; the front matter is `index`. */
+export const chapterSlug = (link: string, base = '/book/'): string =>
+  link.slice(base.length) || 'index';
+
+/**
+ * The Swedish edition's chapters (#1401's book, translated): the English list, in the
+ * English order, less every chapter not translated yet.
+ *
+ * A chapter is in when its file exists, so the translation lands one chapter at a
+ * time and the sidebar, the EPUB and `llms.txt` follow it with nothing to edit here
+ * but the title above. A translated file with no title is a hard failure rather than
+ * a slug in the nav.
+ */
+export function svBookChapters(): { text: string; link: string }[] {
+  return bookChapters()
+    .map((c) => chapterSlug(c.link))
+    .filter((slug) => existsSync(join(SV_BOOK_DIR, `${slug}.md`)))
+    .map((slug) => {
+      const text = SV_CHAPTER_TITLES[slug];
+      if (!text) throw new Error(`sv/bok/${slug}.md is translated but has no Swedish title in SV_CHAPTER_TITLES`);
+      return { text, link: slug === 'index' ? '/sv/bok/' : `/sv/bok/${slug}` };
+    });
+}
+
+/**
+ * The sidebar on the Swedish book's pages: its chapters, then the glossary that fixes
+ * how every platform term is rendered. The glossary is an appendix of the Swedish
+ * edition only, so it is not in `svBookChapters()` — the EPUB carries chapters.
+ */
+export function svBookSidebar() {
+  return [
+    {
+      text: 'Boken',
+      items: [...svBookChapters(), { text: 'Ordlista', link: '/sv/bok/ordlista' }],
     },
   ];
 }
@@ -348,7 +416,10 @@ export function tableOfContents(): IndexedSection[] {
       { text: 'Terms of service', link: '/terms' },
     ],
   };
-  return [...bookSidebar(), ...guideSidebar(), ...changelogSidebar(), legal].map((section) => {
+  // The Swedish edition gets its own section, named in English like every other line
+  // of llms.txt; its pages' own descriptions are Swedish.
+  const svBook = { ...svBookSidebar()[0]!, text: 'The book, in Swedish' };
+  return [...bookSidebar(), svBook, ...guideSidebar(), ...changelogSidebar(), legal].map((section) => {
     const pages: IndexedPage[] = [];
     for (const item of section.items) {
       if ('link' in item && item.link) {

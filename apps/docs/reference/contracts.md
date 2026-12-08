@@ -280,8 +280,11 @@ two modules importing one (source, type) under different resolved policies. `asy
 each relayed receive with the policy resolved and `declared` true or false. `substrat push` carries
 the declared policies in the manifest's `importDelivery` (one row per import that declares one, read
 back by `importDeliveryOfManifestJson`). That field is outside the permission registry, so a change of
-retries moves no permission digest. The broker does not yet
-apply a declared policy: relayed imports still run under the platform's.
+retries moves no permission digest. The receiving app's broker applies it: a relayed event is
+delivered to the scope under that import's attempts, backoff, ordering, pause and dead letter, and
+an import that declares none runs under the platform's. The broker delivers only for a tenant the
+platform has switched it on for; it is off by default, and until then a relayed import is carried
+the way it was before the broker.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here
