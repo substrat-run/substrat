@@ -130,11 +130,13 @@ mistake from being one click.
 
 ## Not decided here
 
-- **Several installs of one app in one tenant.** That is possible today, because an install is a
-  scope. With a home scope per tenant and environment
-  ([K-64](./K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md)),
-  a second install becomes a tenant of its own or a child scope. Existing second installs keep
-  working whichever is chosen.
+- **Several installs of one app in one tenant** is decided (owner decision 2026-12-08): a tenant
+  has one install of an app that declares scope types, and an app that declares none keeps today's
+  rule, under which its earliest install is its home. Left open is the transition: whether an
+  existing second install of an app that comes to declare scope types becomes a tenant of its own or
+  a child scope under the home scope
+  ([K-64](./K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md)).
+  Existing second installs keep working whichever is chosen.
 - **Modules per environment.** Which modules a tenant has is held by entitlements per tenant. Whether
   an environment may run a subset of an app's modules is left out.
 - **What a tenant other than the owner may be given** in an environment of a listed app other than

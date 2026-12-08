@@ -22,7 +22,7 @@ by design: the lake on R2 (Iceberg, fed today by the outbox stream), Analytics E
 
 | Data | In the object | Kept for good in |
 |---|---|---|
-| Admin log | 35 days | the lake |
+| Admin log | every row, never pruned (owner decision 2026-12-08) | the lake, as a projected copy |
 | Staff access log (K-24) | until shipped, hours | the lake |
 | Ops failures | 14 days | the lake, 90 days |
 | Sweep outcomes | the last outcome per unit | the lake, history |
@@ -38,9 +38,11 @@ tenant's directory object for a tenant's change, the registry for a platform cha
 The object ships its rows through an outbox, as a scope ships its events, in batches at most five
 minutes apart (the freshness bound of
 [D-77 (five-minute bound)](./D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md)),
-and prunes only rows the lake has acknowledged. A change across two objects writes a row in each, linked by its intent id. A
-tenant's Activity page reads its own window; anything older, and every staff-wide query, reads the
-lake.
+and prunes only rows the lake has acknowledged, except the admin log's, which it keeps whole: the
+lake's copy of the admin log is a projection without some of its fields, not a whole archive, so a
+window on the admin log would first need an archive that is (owner decision 2026-12-08). A change
+across two objects writes a row in each, linked by its intent id. A tenant's Activity page reads its
+own object; every staff-wide query reads the lake.
 
 **An access-log row records a person reading a tenant's data**, written in that tenant's object. The
 platform's own bookkeeping reads are recorded as ONE row per pass, not one per read: the owner's
