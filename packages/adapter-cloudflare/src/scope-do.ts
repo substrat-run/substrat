@@ -417,6 +417,7 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReply,
   type ScopeBrokerMethod,
+  type ScopeDirectoryMethod,
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
@@ -4863,8 +4864,21 @@ function scopeClass(
      * may go out twice (a push lost after its send); the client reads a push as a hint to re-read,
      * so a duplicate costs a read and a gap would cost a stale screen.
      */
-    async liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp> {
+    async liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp> {
       this.assertFacet('liveCatchUp');
+      // The pass checks each socket as a call would, so it carries what a call carries (the directory
+      // a check reads, owner decision 2026-12-08), live for exactly as long as the pass runs.
+      const live = platform && typeof platform === 'object' ? platform : null;
+      if (live) this.#platformCalls.push(live);
+      try {
+        return await this.liveCatchUpPass(sockets, handle);
+      } finally {
+        if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
+      }
+    }
+
+    /** `liveCatchUp`'s pass, with what the supervisor passed for it already in place. */
+    private async liveCatchUpPass(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp> {
       const cursors: Record<string, string> = {};
       let behind = false;
       const held = this.facetTenant();
@@ -12707,7 +12721,28 @@ function scopeClass(
      * choice `controlPlaneReader` makes per call, asked each time a live fan-out pass opens an epoch.
      */
     private permissionSourceIsRemote(): boolean {
-      return this.permissionSource() !== 'local' && Boolean(this.env.CONTROL_PLANE);
+      return this.permissionSource() !== 'local' && this.directoryCall() !== null;
+    }
+
+    /**
+     * How this scope reads the directory a permission check reads, or null when it cannot. As an
+     * object, its own `CONTROL_PLANE` over RPC, exactly as it always did. As a facet, whose env is
+     * empty, through its supervisor (`ScopePlatformHandle.directory`), which holds the binding and
+     * pins the tenant, and only while a call carrying the switch is inside (owner decision 2026-12-08,
+     * #3466). With neither, the check reads the scope's local projection.
+     */
+    private directoryCall(): ((method: ScopeDirectoryMethod, ...args: unknown[]) => Promise<unknown>) | null {
+      if (runtime === 'facet') {
+        const handle = this.platformSwitches().directory === true ? this.platformHandle() : null;
+        return handle ? (method, ...args) => handle.directory(method, args) : null;
+      }
+      const ns = this.env.CONTROL_PLANE;
+      if (!ns) return null;
+      const stub = ns.get(ns.idFromName('control-plane')) as unknown as Record<
+        ScopeDirectoryMethod,
+        (...a: unknown[]) => Promise<unknown>
+      >;
+      return (method, ...args) => stub[method](...args);
     }
 
     /**
@@ -12742,26 +12777,24 @@ function scopeClass(
      */
     private controlPlaneReader(): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
-        const ns = this.env.CONTROL_PLANE;
-        if (this.permissionSource() === 'local' || !ns) {
-          return createLocalControlPlaneReader(this.sql);
-        }
-        const stub = ns.get(ns.idFromName('control-plane')) as unknown as ControlPlaneReader;
-        // The CP DO's `listEntitlements` returns raw rows (all keys, incl. expired) — a
-        // different shape than the reader's view, so it is reached through a raw cast and
-        // filtered/mapped here. Expiry is applied at read, matching the local reader.
-        const rawStub = stub as unknown as {
-          listEntitlements(tenantId: string): Promise<
-            { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[]
-          >;
-        };
+        const call = this.permissionSource() === 'local' ? null : this.directoryCall();
+        if (!call) return createLocalControlPlaneReader(this.sql);
         return {
           tenantTuples: (tenantId, subject, relationPrefix) =>
-            stub.tenantTuples(tenantId, subject, relationPrefix),
-          getRole: (tenantId, key) => stub.getRole(tenantId, key),
+            call('tenantTuples', tenantId, subject, relationPrefix) as ReturnType<ControlPlaneReader['tenantTuples']>,
+          getRole: (tenantId, key) => call('getRole', tenantId, key) as ReturnType<ControlPlaneReader['getRole']>,
+          // The directory's `listEntitlements` returns raw rows (all keys, incl. expired) — a
+          // different shape than the reader's view, so it is filtered and mapped here. Expiry is
+          // applied at read, matching the local reader.
           listEntitlements: async (tenantId): Promise<EntitlementView[]> => {
             const now = new Date().toISOString();
-            return (await rawStub.listEntitlements(tenantId))
+            const rows = (await call('listEntitlements', tenantId)) as {
+              entitlement_key: string;
+              expires_at: string | null;
+              quota: number | null;
+              plan: string | null;
+            }[];
+            return rows
               .filter((r) => r.expires_at === null || r.expires_at > now)
               .map((r) => ({
                 key: r.entitlement_key,

@@ -103,6 +103,20 @@ export class ScopeFacet extends Base {
     }
   }
 
+  /**
+   * One directory read through the supervisor, as a hostile bundle could ask it: the method and
+   * arguments are the bundle's own choice. What the supervisor answered, or what it refused.
+   */
+  async directoryAsk(method: string, args: unknown[]): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      return { value: await handle.directory(method as never, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */
   async wakeNow(): Promise<boolean> {
     const wake = await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY);

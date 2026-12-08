@@ -18,6 +18,7 @@
  *   the default class would otherwise answer from the object's empty storage while the scope's rows
  *   sit in the facet, and a provision there would split one scope into two.
  */
+import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
@@ -151,6 +152,12 @@ export interface ScopePlatformSwitches {
   readonly sweeper: boolean;
   /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
   readonly wake: boolean;
+  /**
+   * `CONTROL_PLANE` is bound: a permission check in a scope whose permission source is still the
+   * control plane reads the directory, through the supervisor (`ScopePlatformHandle.directory`),
+   * as the object reads it over RPC. Absent, the facet reads its local projection, as it always did.
+   */
+  readonly directory?: boolean;
 }
 
 /**
@@ -174,7 +181,25 @@ export interface ScopePlatformHandle {
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
   /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
   sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+  /**
+   * The scope's own read of the directory a permission check makes (`ControlPlaneReader`): one of
+   * `SCOPE_DIRECTORY_METHODS`, whose first argument is the tenant, pinned like every other request,
+   * so a facet reads its own tenant's tuples, roles and entitlements and no other's. The answer is
+   * the directory's own, unchanged.
+   */
+  directory(method: ScopeDirectoryMethod, args: unknown[]): Promise<unknown>;
 }
+
+/**
+ * The directory reads a scope's permission check makes; every one names the tenant first. Each is on
+ * the directory's written RPC surface (`CONTROL_PLANE_RPC_METHODS`, #3971), which the line below holds
+ * at compile time.
+ */
+export const SCOPE_DIRECTORY_METHODS = ['tenantTuples', 'getRole', 'listEntitlements'] as const;
+export type ScopeDirectoryMethod = (typeof SCOPE_DIRECTORY_METHODS)[number];
+void (null as unknown as OnDirectorySurface<Exclude<ScopeDirectoryMethod, ControlPlaneRpcMethod>>);
+/** Holds when `T` is `never`: a directory read not on the directory's written surface names itself. */
+type OnDirectorySurface<T extends never> = T;
 
 /** The broker methods a scope calls; the broker's staff reads are not among them. */
 export const SCOPE_BROKER_METHODS = ['marks', 'handOff', 'eraseSubject'] as const;
