@@ -423,6 +423,10 @@ A plugin declares where its people come from in its `package.json`, and may shor
 }
 ```
 
+The same declaration can be one dependency on the other app, which `substrat push` reads as both
+fields above: `"dependencies": [{ "app": "todo", "people": { "ttlSeconds": 60 } }]`. Written in both
+places, the two must agree.
+
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
 it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
 the door does not read it at run time. The time an answer is actually kept is the door's own

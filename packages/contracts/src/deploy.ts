@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { peopleDeclaration, type PeopleDeclaration } from './people.js';
+import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -3348,7 +3349,7 @@ export const deployManifest = z.object({
    *  caller's half; what the TARGET allows is its own manifest's `peers`, which is where the
    *  permissions live and where the permission diff reviews them. `[]` = this vertical calls
    *  no sibling. ABSENT = a version pushed before #1706: unenforced until the next push. */
-  calls: z.array(verticalSlug).max(32).optional(),
+  calls: z.array(verticalSlug).max(PEER_CALLS_MAX).optional(),
   /** Where this vertical's people come from, when it takes them from another app of the tenant
    *  (K-63) — package.json `substrat.people`: the master it asks, which `calls` must name, and
    *  how long it keeps an answer, never above `PEOPLE_TTL_SECONDS` (300). A push declaring more
@@ -3356,6 +3357,13 @@ export const deployManifest = z.object({
    *  declares none OMITS the field, as `connectors` does. ABSENT = not a dependent, or a
    *  pre-K-63 CLI. */
   people: peopleDeclaration.optional(),
+  /** The app's ONE DEPENDENCY declaration (target §3, first slice), package.json
+   *  `substrat.dependencies` as written: one entry per other app it depends on. The CLI folds each
+   *  entry into `calls` and `people` before upload, which are what run;
+   *  this records the declaration with the version. Held to those fields by
+   *  {@link pushedDependencyProblems}, which the push routes call beside the parse. A push that
+   *  declares none OMITS the field. ABSENT = none declared, or a CLI from before it. */
+  dependencies: appDependencies.optional(),
   /** The vertical's DECLARED connectors (docs/architecture/vertical-connectors.md §5.1): the
    *  static half of its `defineConnectors` entry — the credential form, the connection's standing
    *  grants, the routed event types and which hooks it supplies. The platform resolves a

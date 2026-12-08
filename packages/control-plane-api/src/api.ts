@@ -355,6 +355,7 @@ import {
   storedDeployManifest,
   pushedOwnerGrantProblems,
   pushedConnectorProblems,
+  pushedDependencyProblems,
   pushedScopeTypeProblems,
   pushedModuleRegistryProblems,
   pushedLandingProblems,
@@ -12104,6 +12105,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (ownerGrants.length > 0) return refuseManifest({ path: ['ownerGrants'], message: ownerGrants.join('; ') });
       const connectorProblems = pushedConnectorProblems(checked.data);
       if (connectorProblems.length > 0) return refuseManifest({ path: ['connectors'], message: connectorProblems.join('; ') });
+      // Target §3, first slice: a recorded dependency names only what calls and people carry.
+      const dependencyProblems = pushedDependencyProblems(checked.data);
+      if (dependencyProblems.length > 0) return refuseManifest({ path: ['dependencies'], message: dependencyProblems.join('; ') });
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
@@ -14212,6 +14216,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // vertical-connectors.md §7.1: a connector's standing grant is a declared, person-held key.
     const connectorProblems = pushedConnectorProblems(manifest);
     if (connectorProblems.length > 0) return refuse(c, 'validation_failed', `manifest connectors: ${connectorProblems.join('; ')}`);
+    // Target §3, first slice: a recorded dependency names only what calls and people carry.
+    const dependencyProblems = pushedDependencyProblems(manifest);
+    if (dependencyProblems.length > 0) return refuse(c, 'validation_failed', `manifest dependencies: ${dependencyProblems.join('; ')}`);
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
