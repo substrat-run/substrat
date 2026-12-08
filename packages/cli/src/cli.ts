@@ -51,6 +51,9 @@ import {
   formatPermissionSurface,
   readDeclaredModel,
   asyncBuildAsked,
+  followSourceBuild,
+  followTarget,
+  type PushedRelease,
 } from './push.js';
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
@@ -241,6 +244,12 @@ Usage:
                                                answer at once; the push follows it to
                                                the version and prints the same. A
                                                platform that cannot builds while it waits
+                                               --follow <buildId> picks up a build the
+                                               platform accepted, when the push that asked
+                                               stopped following it: builds and uploads
+                                               nothing, follows it to the version, prints
+                                               what that push would have, and --promote
+                                               still promotes it
                                                A host the code names as a literal that
                                                package.json substrat.outbound does not
                                                declare is warned about with the line to add
@@ -638,6 +647,7 @@ function reportOutbound(dir: string, outbound: readonly unknown[] | undefined, l
 async function cmdPush(): Promise<void> {
   // Directory defaults to '.' — run `substrat push` from inside the vertical.
   const dir = argv[1] && !argv[1].startsWith('--') ? argv[1] : '.';
+  if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
   // a flag still wins. So `cd demos/meridian && substrat push` needs no --slug/--name.
@@ -821,7 +831,37 @@ async function cmdPush(): Promise<void> {
     issuerScopes: meta.issuerScopes,
     controlPlaneUrl, authHeader: header,
   });
-  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id} (${version}) is ${v.admission}; deploymentRef=${v.deploymentRef}`);
+  await reportPushed({ controlPlaneUrl, header, slug, label: version }, v);
+}
+
+/**
+ * `substrat push --follow <buildId>` (D-66): pick up a build the platform accepted for this app and
+ * follow it as the push that asked for it would have, to the version it published, then promote it
+ * as that push would have. Nothing is built or uploaded again: a push whose terminal closed or whose
+ * network went, after the platform accepted its build, has lost nothing the platform keeps.
+ */
+async function cmdPushFollow(dir: string): Promise<void> {
+  const ref = optionValue('follow');
+  if (!ref) throw new Error('--follow takes the build id a push printed when the platform accepted its build');
+  const meta = readVerticalMeta(dir);
+  const slug = flag('slug') ?? meta.slug;
+  const target = followTarget(ref, slug);
+  // The workspace the session acts for, as the push resolved it: the project's, never the machine's default.
+  const tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
+  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  console.log(`authenticating with ${as}`);
+  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
+  await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
+}
+
+/** What a push prints once its version is published, and the `--promote` that completes it. */
+async function reportPushed(
+  at: { controlPlaneUrl: string; header: Record<string, string>; slug: string; label: string | undefined },
+  v: PushedRelease,
+): Promise<void> {
+  const { controlPlaneUrl, header, slug } = at;
+  const version = at.label ?? v.id;
+  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   console.log(`  ${formatDataLossCheck(v.dataLoss)}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
