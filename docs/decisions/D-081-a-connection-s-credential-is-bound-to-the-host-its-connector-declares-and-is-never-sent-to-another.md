@@ -15,7 +15,7 @@ tracking: ["#3465", "#3463"]
 > §8.3. It waits for the owner. It is decided now because it holds whoever injects a credential
 > later. The injection itself (Track D, #3476) is not decided here.
 >
-> **Owner decision 2026-12-08: enforcing a binding inside a connector's own script across mixed deploys; the record stays proposed.** A rebuilt script is handed the binding in the signed call and enforces it there. For every other script, an enforced provider keeps its calls in the control plane's process. Not built.
+> **Owner decision 2026-12-08: enforcing a binding inside a connector's own script across mixed deploys; the record stays proposed.** A rebuilt script is handed the binding in the signed call and enforces it there. For every other script, an enforced provider keeps its calls in the control plane's process. Built behind switches that are off in every environment ([target-architecture.md](../target-architecture.md)).
 
 **A connector declares, per credential field, the host it is sent to, and the platform sends it to
 that host only.** The declaration sits beside the connector's `fields` (`docs/architecture/vertical-connectors.md`
