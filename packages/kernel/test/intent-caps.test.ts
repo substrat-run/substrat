@@ -83,4 +83,24 @@ describe('the broker-live byte budget', () => {
     expect(isPlatformRequestRefusal(refusal)).toBe(true);
     expect((refusal as Error).message).toMatch(/too large .*; retry once some have drained$/);
   });
+
+  it('refuses the next row once large stored payloads near the budget, far under the row ceiling', () => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
+      requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
+    const insert = db.prepare(`INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, requested_at) VALUES (?, 'k', ?, '{}', 't')`);
+    // Seven 2 MiB payloads: 14 MiB in seven rows, where the old 32-row cap would have admitted 64 MiB.
+    const big = JSON.stringify('x'.repeat(2 * 1024 * 1024 - 2));
+    for (let i = 0; i < 7; i++) insert.run(`r${i}`, big);
+    const load = () => pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown });
+    expect(load().rows).toBe(7);
+    // A small row still fits; one more 2 MiB row would take the read past the budget.
+    expect(brokerLiveRoomRefusal(load(), '"small"')).toBeNull();
+    expect(brokerLiveRoomRefusal(load(), big)).toMatch(/^pending platform requests too large \(\d+ bytes\)$/);
+    // Settling one makes room for it again.
+    db.prepare(`UPDATE _substrat_platform_requests SET status = 'done' WHERE id = 'r0'`).run();
+    expect(brokerLiveRoomRefusal(load(), big)).toBeNull();
+    db.close();
+  });
 });
