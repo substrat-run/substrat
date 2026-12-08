@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-160 decisions · 86 plan · 74 kernel
+161 decisions · 87 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -171,3 +171,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-84](decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md) | 2026-11-29 | plan | A plugin is a module with a scope the host's home scope owns, in an object of its own, and where it runs is a registration fact <br>*amends D-75, D-80, K-64* | #3535 |
 | [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | 2026-12-02 | plan | Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service | #3752 |
 | [D-86](decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md) | 2026-12-02 | plan | A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit <br>*amends D-46* | #3752 |
+| [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | 2026-12-08 | plan | Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers <br>*awaiting ratification* |  |

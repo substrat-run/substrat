@@ -546,7 +546,7 @@ proof: a reader who finds one adds the marker and the row. The published manual
 
 ## 14. Records that wait for ratification
 
-Twenty-one records are `proposed`. Several are built in part or in full, which means code on
+Twenty records are `proposed`. Several are built in part or in full, which means code on
 `main` rests on a record the owner has not ratified. They are listed so that can be seen in
 one place.
 
@@ -558,8 +558,7 @@ one place.
 | D-77, D-78, D-79 | Five-minute bound; recovery; idle tenant cost | §10 |
 | D-80 | Any tenant may own apps | `not built` |
 | D-81 | A credential is bound to its declared host | `switched`; §8 |
-| D-85 | Heavy work is a job run whose pass runs in a container | `built`; §2 |
-| D-86 | A public read is an egress class | `partly`; §8 |
+| [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | Each environment carries its own sign-in; the console's sits outside the fleet | `not built` |
 | [K-44](decisions/K-044-a-paged-read-is-served-in-its-declared-order-and-its-cursor.md) | A paged read is served in its declared order | `built` |
 | [K-45](decisions/K-045-archive-and-trash-are-two-kernel-gated-states-on-the-entity.md) | Archive and trash are kernel-gated states | `built` |
 | [K-46](decisions/K-046-subject-erasure-reaches-a-module-s-own-tables-by-declaration-or.md) | Erasure reaches a module's own tables | `built` |
