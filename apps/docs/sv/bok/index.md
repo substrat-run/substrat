@@ -125,8 +125,8 @@ beroende. Det som tidigare upplagor kallade en *vertical* är en **app**, en *en
 **publicerad modul**, ett lagers *kind* är dess **drivrutin**, och en *first-party*-koppling är en
 **plattformskoppling**. Boken använder de nya orden genomgående, och begreppen i slutet av
 kapitel 1 är omskrivna kring dem. Koden, paketnamnen och sidadresserna behåller de gamla orden, så
-kapitel 7:s adress säger fortfarande *engines-and-verticals*. Frågan som den tredje upplagan
-lämnade öppen, om en modul och en vertical behöver två ord, besvaras av den ändringen.
+kapitel 7:s adress säger fortfarande `engines-and-verticals`. Frågan som den tredje upplagan
+lämnade öppen, om en modul och en *vertical* behöver två ord, besvaras av den ändringen.
 
 | Om du läste den förra upplagan | Dit du ska gå tillbaka |
 |---|---|
