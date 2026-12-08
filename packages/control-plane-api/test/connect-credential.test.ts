@@ -49,6 +49,7 @@ const MANAGE = permissionKey.parse('files:connect');
 const RETURN = 'https://files.acme.example/settings';
 const PASTED = 'pasted-value-that-must-never-rest-in-the-clear';
 const FIELDS = [{ key: 'apiKey', label: 'API key', secret: true }];
+const REFUSED = 'refused-value-a-provider-quotes-back';
 
 const filesMod = {
   manifest: moduleManifest.parse({
@@ -147,8 +148,9 @@ describe('a pasted credential asked for by writing (#3476)', () => {
       relayConnectionUpsert(host, actor, body, {
         probeCandidate: async (_provider, secret) => {
           probed.push(secret.apiKey ?? '');
-          return secret.apiKey === 'refused'
-            ? { ok: false, refused: true, error: 'acme-files refused this key', checkedAt: new Date().toISOString(), accountRef: null }
+          // A refusal that quotes what it was sent, as a provider's answer may.
+          return secret.apiKey?.startsWith('refused-')
+            ? { ok: false, refused: true, error: `acme-files refused key ${secret.apiKey}`, checkedAt: new Date().toISOString(), accountRef: null }
             : { ok: true, checkedAt: new Date().toISOString(), accountRef: 'acct-1', account: 'Acme' };
         },
       }),
@@ -184,21 +186,27 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     expect(await submitConnectCredentialForm(deps(), ids(id), values(PASTED))).toMatchObject({ kind: 'refused', refusal: 'connect_unknown' });
   });
 
-  it('stores nothing when the provider refuses the value, and says so with an event', async () => {
+  it('stores nothing when the provider refuses the value, says so with an event, and keeps its answer out of the scope', async () => {
     const id = await ask({ provider: 'acme-files', fields: FIELDS, returnUrl: RETURN });
     const before = (await host.admin.openConnection(t1, 'files-app', 'acme-files'))?.secret;
-    expect(await submitConnectCredentialForm(deps(), ids(id), values('refused'))).toEqual({
+    expect(await submitConnectCredentialForm(deps(), ids(id), values(REFUSED))).toEqual({
       kind: 'refused',
       refusal: 'connect_credential_refused',
       status: 422,
       location: `${RETURN}?error=connect_credential_refused`,
     });
     expect((await host.admin.openConnection(t1, 'files-app', 'acme-files'))?.secret).toEqual(before);
-    expect(await intent(id)).toMatchObject({ status: 'failed' });
+    // The probe's answer quoted the value; the row says the platform's sentence, with the code beside it.
+    expect(await intent(id)).toMatchObject({
+      status: 'failed',
+      lastError: 'not stored: the provider refused the credential typed into the form',
+      failure: { origin: 'platform', code: expect.any(String) },
+    });
     expect((await heard()).map((h) => [h.type, JSON.parse(h.payload)])).toContainEqual([
       CONNECTION_CREDENTIAL_REFUSED,
       { request: id, provider: 'acme-files', connectionId: null, created: null, code: expect.any(String), status: 422 },
     ]);
+    expect(everyByteUnder(dir)).not.toContain(REFUSED);
   });
 
   it('shows the form again for a required field left empty, spending nothing', async () => {

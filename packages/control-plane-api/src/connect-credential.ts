@@ -348,12 +348,14 @@ export async function submitConnectCredentialForm(
         location: returnTo ? returnWith(returnTo, 'connect_unavailable', payload.subjectRef) : null,
       };
     }
-    // The relay's sentence is the provider's or the platform's, never the value: it goes on the row.
     const refusal: ConnectCredentialRefusal = e.status === 422 ? 'connect_credential_refused' : 'connect_refused';
     try {
       await client.settlePlatformRequest(tenantId, scopeId, request.id, {
         status: 'failed',
-        lastError: e.message,
+        // The platform's own sentence, never the relay's: a probe's answer can quote what it was sent,
+        // and the row is in the scope's journal, its history and every export. The status and the
+        // code on `failure` and the event are what diagnose it.
+        lastError: storeRefusalSentence(e.status),
         failure: refusedBy(e.status),
         event: refusalEvent(request, payload.provider, e.status),
       });
@@ -378,6 +380,16 @@ export async function submitConnectCredentialForm(
     await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).catch(() => undefined);
   }
   return { kind: 'stored', location: returnTo ? returnWith(returnTo, null, payload.subjectRef) : null };
+}
+
+/**
+ * What a refused store leaves on the intent row: a fixed sentence per status, so nothing a provider
+ * answered (which may quote the value) reaches the scope.
+ */
+export function storeRefusalSentence(status: number): string {
+  return status === 422
+    ? 'not stored: the provider refused the credential typed into the form'
+    : `not stored: the platform refused to store the credential typed into the form (${status})`;
 }
 
 /**
