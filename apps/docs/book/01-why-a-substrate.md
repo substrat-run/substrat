@@ -42,7 +42,7 @@ book takes it as given and shows the machinery.
 
 ## The three layers
 
-<LayerStack words="edition" />
+<LayerStack />
 
 Read it bottom-up.
 
@@ -51,19 +51,20 @@ Read it bottom-up.
 at all: it has never heard of a work order or an invoice, and could not be made to
 special-case one.
 
-**Engines** own invariants inside a domain. The work-order engine knows that a completed
-order cannot go back to scheduled, that every state change emits an event, that an
+**Published modules** own invariants inside a domain. The work-order module knows that a
+completed order cannot go back to scheduled, that every state change emits an event, that an
 exported billing basis is immutable afterwards. There are nine in the repository, each headless:
-no screens, no vocabulary, no opinion about what you call things.
+no screens, no vocabulary, no opinion about what you call things. The code and the package names
+still call them *engines*.
 
-**Verticals** own everything a user touches: the words, the roles, the prices, the
-screens, the workflow. A vertical composes engines the way an application composes
+**Apps** own everything a user touches: the words, the roles, the prices, the
+screens, the workflow. An app composes published modules the way an application composes
 libraries, except that the library's invariants are enforced from below rather than
 trusted.
 
 The line between the bottom two bands and the top one is the interesting one, and it is
 drawn where it is on purpose. Below it, change is slow, reviewed, and versioned, because
-being wrong there is expensive. Above it, change is fast — a vertical is exactly the kind
+being wrong there is expensive. Above it, change is fast — an app is exactly the kind
 of code an agent or a small team can write quickly, because the expensive mistakes are
 not available to make. You cannot skip a state. You cannot forget a check and have
 nothing notice. You cannot read another tenant.
@@ -82,8 +83,8 @@ a sibling service. If your design needs a handler to read across tenants, the de
 to change; the runtime will not bend.
 
 **You give up cross-module joins.** Another module's tables are private — not "please
-don't", but a linted, reviewable boundary. A vertical that wants extra fields on an
-engine's entity keeps its own side table keyed by the engine's id, and never a column
+don't", but a linted, reviewable boundary. An app that wants extra fields on a
+published module's entity keeps its own side table keyed by that module's id, and never a column
 upstream.
 
 **You give up synchronous everything.** Effects that are not scope-local — sending mail,
@@ -111,36 +112,60 @@ saving them up.
 A handful of terms carry most of the weight from here on. Each one gets its full chapter later,
 but none of them should be used before it is defined, so here they are in one place.
 
+The model has **five concepts: scope, module, app, store and dependency**. Every rule in this
+book attaches to one of them, or to a property one of them has.
+
+**Scope.** The unit of data, isolation and permission: one database that runs one transaction at
+a time, belonging to one tenant and one app, such as a branch, a client or a property (chapter 2).
+A scope has a declared **type**, and may have a parent scope. Every app has one **home scope** per
+tenant, which holds what concerns the whole tenant within that app.
+
+**Module.** The one kind of code anyone writes, and the unit the kernel loads into a scope. A
+module is one registration: a **manifest** (its id, the permission keys it declares, the events
+it emits and consumes, its schedules and jobs), plus its SQL migrations, its operation handlers,
+their input schemas, and its event consumers. A **published module** is a module published for
+reuse, such as work orders, invoicing or booking: it owns invariants in one domain and has no
+screens and no vocabulary. A **connector** is a module with a network part, which runs outside
+the scope.
+
+**App.** What is deployed: a set of modules at fixed versions. An app owns everything a user
+touches in one trade: the words, roles, prices, screens and workflow. It registers a module of
+its own next to the published modules it composes, in a fixed order, because that order is also
+the order migrations run in. Around the modules it ships a **worker**: the HTTP routes, the
+sign-in door and the screens. The line that matters is between code sharing one scope and apps
+that each own one, and chapter 8 draws it.
+
+**Store.** Data that belongs to a scope and lives in an object the platform runs, such as a
+graph, files or a search index. It is reached through a binding the app declares, and backed by
+a **driver** the platform registers. It is not part of the scope's own database (chapter 2).
+
+**Dependency.** The edge between two apps. Today an app writes it as several declarations: the
+calls it makes, the events it imports, the app it takes its people from (chapter 8).
+
+**Older names.** The code was written before these words were fixed, and keeps its own. A
+`vertical` in a package name, a manifest field or a directory is an app, and an `engine` is a
+published module. Nothing in code is renamed, so you will meet both, and this book uses the code's
+words wherever it quotes code.
+
+The words that support those five:
+
 **Tenant.** The business that pays. It is the billing and identity boundary.
 
-**Scope.** One isolation domain inside a tenant, such as a branch, a client or a property. Each
-scope is its own database (chapter 2). An installed app is a scope running a vertical.
+**Environment.** Where an app runs inside a tenant. Production always exists; an owner can add
+named environments beside it that serve another version (chapter 10).
 
-**Module.** The unit of code the kernel loads into a scope. A module is one registration: a
-**manifest** (its id, the permission keys it declares, the events it emits and consumes, its
-schedules), plus its SQL migrations, its operation handlers, their input schemas, and its event
-consumers. **Every engine is a module, and so is every vertical.** A deployed app registers its
-own vertical module next to the engine modules it composes, in a fixed order, because that order
-is also the order migrations run in.
+**Major.** The version boundary inside which an app changes only additively. A breaking change
+is a new major, served beside the old one (chapter 10).
 
 **Operation.** A named, permission-checked, transactional entry point into a module, invoked as
 `module/name`, such as `workorder/create`. The only way anything changes a scope's data.
 
-**Engine.** A module that owns invariants in one domain, such as work orders, invoicing or
-booking, and has no screens and no vocabulary.
-
-**Vertical.** A module that owns everything a user touches in one trade: the words, roles,
-prices and workflow. It composes engines. It also ships the worker around the module: HTTP
-routes, the sign-in door and the app. What an author writes for a module and for a vertical is
-already close. The line that matters is between code sharing one scope and apps that each own
-one, and chapter 8 draws it.
-
-**Door.** The part of a vertical's worker that signs a person in and maps their login to a
+**Door.** The part of an app's worker that signs a person in and maps their login to a
 principal in the scope, before any operation runs: `workerDoor` (chapter 3). It is where a person
 is joined on first arrival, where an invited person is admitted, and where a plugin asks another
 app who someone is.
 
-**Harness.** Code in the vertical's worker that is *not* module code: the server, the seed, the
+**Harness.** Code in the app's worker that is *not* module code: the server, the seed, the
 routes, the tests. The rules in chapter 4 bind module code, and harness code is where the
 exempt work, such as calling a model, happens.
 
@@ -156,13 +181,20 @@ transaction as the mutation (chapter 5).
 its own transaction, as a system actor.
 
 **Executor.** A handler the *host* registers for an event, which runs outside the scope with
-platform authority, for effects one scope cannot make on its own. **Connector** is the executor
-you will meet most: one that is also given a credential and permission to call exactly one
-outside provider.
+platform authority, for effects one scope cannot make on its own. A connector's network part is
+the executor you will meet most: the platform hands it one connection per call, with the
+credential and the permission to call exactly one outside provider.
 
 **Platform intent.** A request, written by an operation into the spine, for the platform to do
 something privileged on the scope's behalf, such as provisioning another scope. The platform
 executes it later and writes the outcome back.
+
+**Delivery broker.** An object per tenant and app that a scope hands what it committed to, and
+that owns delivering it from there, with retries, pauses and a dead letter (chapter 5). It is
+built and switched off by default, so today's path is the drain the chapter also describes.
+
+**Job.** Work a module declares and an operation starts, run in passes outside any request. A
+job can place its passes in a container the platform supplies (chapter 4).
 
 **Control plane, directory.** The platform's own service, and the database it keeps: which
 tenants and scopes exist, where they route, who holds which role, and the admin log.
@@ -177,16 +209,13 @@ in the stream as a watermark in its own database (chapter 8).
 **Capability link.** A secret carrying bounded authority over an entity subtree,
 checked on every use. It is distinct from a grant to a named person (chapter 6).
 
-**Plugin.** A vertical that owns no people of its own. It signs people in at the same issuer as
-another app in the tenant and asks that app who each login is (chapter 8).
+**Plugin.** An app that owns no people of its own, with a dependency on its host. It signs
+people in at the same issuer as another app in the tenant and asks that app who each login is
+(chapter 8).
 
 **Delegated call.** One app calling another *as the signed-in person*, with a token the issuer
 exchanged for them. What the receiving app declares it may delegate is a ceiling on every check
 (chapter 8).
-
-**Store.** A platform-run object attached to a scope or a tenant, reached through a binding the
-vertical declares, with a driver the platform registers. It is not part of the scope's own
-database (chapter 2).
 
 **Request id.** The id a request carries throughout its own app: on its response header, on every
 event and log line it caused there, and on every outbound call it made (chapter 12). A peer call

@@ -111,6 +111,11 @@ The external signing flow is split across that boundary deliberately:
    That freezes the content, computes the hash **once**, writes a request row per party, and
    emits a fat `protocol.signatures-requested` carrying everything a connector needs to
    dispatch — the hash, the parties, the content ref. All inside your transaction.
+   One party is enough (a one-off offer only the customer signs), and **every party needs a
+   `contact`** (`{ email }` or `{ mobile }`), the primary included: each party you name is invited
+   at the provider, and the sending account takes part as a sender that does not sign. A party
+   with no contact is refused with `validation_failed` before the instance freezes, so a request
+   that could reach nobody never leaves it stuck in `pending_signature`.
 2. An **executor** outside the scope picks that event off the outbox and makes the HTTP call.
    It holds platform authority, which module code must never have.
 3. Days later the provider reports a signature, and something invokes

@@ -124,7 +124,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('publishRouteReadModel', ROUTING, 'every', 'none', 'The backfill: marks every key the object can publish dirty.'),
   row('constructor', MIRROR, 'retired', 'projection',
     'The transaction `directory-mirror.ts` installs its triggers and reads each flush batch in, and the one `directory-cutover.ts` ' +
-    '(step 3e) flips a tenant, takes a first write’s version and applies its fallback in. Both are the old directory’s side of ' +
+    '(step 3e) flips a tenant, takes a first write’s version, applies its fallback and fences a registry rewind in. Both are the old directory’s side of ' +
     'the split: they exist only while both are written (3b–3e), and 3f’s reverse copy replaces them.', 2),
 
   row('writeAndAudit', '`writeAndAudit`', 'both', 'none', 'Split by caller: `WRITE_AND_AUDIT_CALLERS`.'),
@@ -154,9 +154,11 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
-    '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction.'),
+    '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction. For a cut-over tenant (step 3e, #4133) ' +
+    'the row is written in its object first and the hold settled here once it has, in one scope step.'),
   row('beginScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
-    'K-67: a delivery that changes the scope’s sign-in clears it, with its admin row, as it takes the hold.'),
+    'K-67: a delivery that changes the scope’s sign-in clears it, with its admin row, as it takes the hold. For a cut-over tenant ' +
+    '(step 3e, #4133) the clear is the object’s, first, and the hold is taken here once it has landed.'),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),

@@ -29,7 +29,7 @@ export { BROKER_DELIVERY_STREAM_SCHEMA_ID };
 export const BROKER_DELIVERY_LAKE_APPS_SETTING = 'BROKER_DELIVERY_LAKE_APPS';
 
 // Registry IDs include an optional owner slug. The preflight imports this module before build.
-const REGISTRY_APP = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+export const REGISTRY_APP = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /** A blank selector preserves the stream setting's existing fleet-wide behavior. */
 export function brokerDeliveryLakeApps(setting: unknown):

@@ -99,7 +99,8 @@ pnpm add @substrat-run/adapter-cloudflare
   `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The first cut-over (a verified
   tenant reads and first-writes its role definitions in its own object) is behind
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
-  decision uses.
+  decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
+  set to `registry`, the registry object, whose recorded want the directory then adopts.
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope

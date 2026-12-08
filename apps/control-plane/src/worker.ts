@@ -198,6 +198,7 @@ import {
   createCfObservabilityReader,
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
+  storeCallPersonApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -969,6 +970,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CUTOVER?: string;
   /**
+   * K-68 step 3e: who decides a tenant's flip. Unset or `directory` (the default): the directory, as
+   * above, the registry only recording it. `registry`: the flip is asked of the registry first, as the
+   * tenant's want, and the directory adopts it through the same gate, at the call and from its alarm,
+   * reporting a refusal back to the registry. Read by `ControlPlaneDO` itself; dispatch is unchanged.
+   */
+  DIRECTORY_CUTOVER_AUTHORITY?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -1565,6 +1573,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PROCESS_RESUME?: string;
   /**
+   * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
+   * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
+   * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
+   * its routes reach takes a person (the router signs version 2 for `STORE_CALLER_ENVELOPE_V2_SCRIPT`
+   * alone) and every scope it serves has a recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
+   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
+   * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
+   * calls stay the app's.
+   */
+  VERTICAL_STORE_CALL_PERSON?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -1820,6 +1839,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
+    // K-67: no app unless named; no wrangler config sets it.
+    ...storeCallPersonUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
   };
 }
@@ -1845,6 +1866,18 @@ export function brokerDatasetReadinessOf(
  */
 export function brokerDeliveryLakeReadinessOf(env: Pick<Env, 'BROKER_DELIVERY_LAKE_STREAM'>): BrokerDeliveryLakeReadiness {
   return brokerDeliveryLakeReadiness(env.BROKER_DELIVERY_LAKE_STREAM);
+}
+
+let storeCallPersonRefusalLogged = false;
+
+/** K-67: the apps whose scripts get `SUBSTRAT_STORE_CALL_PERSON`; a refused setting names none, once logged. */
+function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: ReadonlySet<string> } {
+  const selection = storeCallPersonApps(env.VERTICAL_STORE_CALL_PERSON);
+  if (selection.state === 'refused' && !storeCallPersonRefusalLogged) {
+    storeCallPersonRefusalLogged = true;
+    console.warn(`No pushed app makes its store calls as the person. VERTICAL_STORE_CALL_PERSON: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { storeCallPersonApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

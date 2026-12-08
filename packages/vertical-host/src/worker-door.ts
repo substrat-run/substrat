@@ -257,6 +257,18 @@ export interface WorkerDoorDeps<E extends object> {
    */
   refreshTokens?: true;
   /**
+   * K-67 (#3567): who a `storeCall` naming no `onBehalf` is made for, asked per request so a
+   * platform switch can decide it. `'person'` makes it as `onBehalf: 'session'` would: the
+   * signed-in person's own live token, which the router verifies and strips. It also keeps each
+   * session's refresh token, as `refreshTokens` does, while it answers `'person'`, and logout deletes
+   * a kept one whatever it answers. A request with no session of its own here (an API or MCP caller
+   * presenting a bearer, or a session signed in before it answered `'person'`, which keeps no refresh
+   * token) makes the app's call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
+   * `'app'`: the app's, as before. A generated entry writes it for an app that declares scope stores,
+   * from the platform's `SUBSTRAT_STORE_CALL_PERSON`.
+   */
+  storeCalls?: (env: E) => 'person' | 'app';
+  /**
    * The vertical's service accounts (#3524): principals it acts as where nobody is signed in, such
    * as a support desk's chat widget, its assistant and its mail relay. Each holds the one role its
    * name says and no other, so a public door can do only what that role allows.
@@ -567,8 +579,11 @@ export interface DoorStoreCall {
    * route never handles a token. It needs `refreshTokens: true`; without it, the call is refused
    * before anything is minted. A session that keeps no refresh token is 401 (sign in again), an
    * issuer that refuses is 403, and one that cannot be reached 503, all before the mint.
+   *
+   * `'app'` makes the call as the app even where the door's `storeCalls` makes a call naming no
+   * `onBehalf` the person's: work no person is behind, or a store session several people share.
    */
-  onBehalf?: { token: string } | 'session';
+  onBehalf?: { token: string } | 'session' | 'app';
 }
 
 export interface WorkerDoor<E extends object> {
@@ -597,6 +612,9 @@ export interface WorkerDoor<E extends object> {
    * nobody; a mint that answers anything but a proof for this binding and operation is refused before
    * the door. That check only catches a mis-wired mint early: the store door is the authority, and it
    * spends the proof once, for this binding, operation, principal and scope, or refuses.
+   *
+   * Who the store is told the call is for (K-67) is the route's `onBehalf`, else the door's
+   * `storeCalls`: the app, or the signed-in person, whom the router verifies.
    *
    * The mint and the call are made as the same resolved principal, on the same routed scope. Neither
    * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
@@ -672,6 +690,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     if (declared.secret) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', a secret; whether sign-up is open is no secret`);
   }
   const people = deps.people;
+  /** K-67: whether a store call naming no `onBehalf` is the signed-in person's on this request's env. */
+  const storeCallsPerson = (env: E): boolean => deps.storeCalls?.(env) === 'person';
+  /** Whether sessions keep their refresh token: declared (`refreshTokens`), or for a person's store call. */
+  const keepsRefresh = (env: E): boolean => deps.refreshTokens === true || storeCallsPerson(env);
 
   /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
   const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }): Promise<InstanceAuth> => {
@@ -681,7 +703,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       scopeId: node.scopeId,
       envSpec: deps.envSpec,
       env: env as unknown as Record<string, unknown>,
-      ...(deps.refreshTokens ? { refreshStore: identityRefreshStore(directory) } : {}),
+      // Wired whenever this door may have kept a token, so logout deletes it even once the switch is
+      // off (K-67); whether sign-in keeps a new one is the switch's.
+      ...(deps.refreshTokens || deps.storeCalls ? { refreshStore: identityRefreshStore(directory) } : {}),
+      ...(deps.refreshTokens || !deps.storeCalls || keepsRefresh(env) ? {} : { keepRefreshTokens: false as const }),
       ...(delegation ? { delegation } : {}),
     });
   };
@@ -937,7 +962,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   /** K-67: the signed-in session's own live token at this app's issuer, for `storeCall`'s `onBehalf: 'session'`. */
   const sessionTokenOf = async (env: E, node: DoorNode, subject: AuthSubject, instance: InstanceAuth): Promise<string> => {
     // The route's wiring, not the caller's request: an internal error, never one read from the sentence.
-    if (!deps.refreshTokens) throw substratError('internal', "workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
+    if (!keepsRefresh(env)) throw substratError('internal', "workerDoor: storeCall's onBehalf 'session' needs `refreshTokens: true`, or no session keeps what it needs");
     if (!subject.sid) throw substratError('unauthenticated', 'sign in again to make this call as yourself');
     const own = clientOf(instance);
     if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot make a call as a person');
@@ -952,8 +977,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // One resolution: the mint and the call are made as this principal, on this scope.
     const { node, subject, principal, instance, scope } = await signedIn(c);
     await arrive(c.env, node, principal, subject, scope);
-    // K-67: the person's own token first, so a session that must sign in again mints nothing.
-    const onBehalf = call.onBehalf === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : call.onBehalf;
+    // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
+    // A request with no session here (a bearer, or a session from before) or an instance with no issuer
+    // of its own has no person the door can name, so its call stays the app's, as before.
+    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) && subject.sid ? 'session' : 'app');
+    // The person's own token first, so a session that must sign in again mints nothing.
+    const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
     // Check and mint: the vertical's operation, in a transaction of its own that commits first.
     const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
     if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {

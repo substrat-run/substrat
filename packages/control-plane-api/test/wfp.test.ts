@@ -34,6 +34,7 @@ async function metadataOf(
     purgeDue?: 'event';
     passRecords?: 'on';
     processResume?: 'on';
+    storeCallPersonApps?: ReadonlySet<string>;
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -58,6 +59,7 @@ async function metadataOf(
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
+    ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -210,6 +212,26 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await deliveryBindings('other/todo')).toEqual([]);
     expect(await deliveryBindings()).toEqual([]);
     expect(await deliveryBindings('acme/todo', priorScript, new Set(['other/todo']))).toEqual([]);
+  });
+
+  it('binds the store-call person switch only on an app the setting names, never fleet-wide (K-67)', async () => {
+    const priorScript = { priorDoClasses: [], priorMigrationTag: 'v1' };
+    const switched = async (slug?: string, apps?: ReadonlySet<string>, inPlace?: typeof priorScript) => {
+      const platformBindings = slug ? scopeWorkBindings(slug, inPlace ? 'live' : 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { storeCallPersonApps: apps } : {}),
+        inPlace,
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_STORE_CALL_PERSON');
+    };
+    const selected = new Set(['acme/todo']);
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_STORE_CALL_PERSON', text: 'on' }];
+    expect(await switched('acme/todo', selected)).toEqual(on);
+    expect(await switched('acme/todo', selected, priorScript)).toEqual(on);
+    expect(await switched('other/todo', selected)).toEqual([]);
+    expect(await switched(undefined, selected)).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

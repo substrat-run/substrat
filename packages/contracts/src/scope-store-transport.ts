@@ -20,6 +20,20 @@ export const STORE_CALL_HOST = 'store.substrat.internal';
 /** The address a platform-transport `getScopeStore` fetches. The caller does not build it. */
 export const STORE_CALL_URL = `https://${STORE_CALL_HOST}/invoke`;
 
+/**
+ * K-67 (#3567): the platform's switch for a generated entry's store calls. `on`, bound as plain text on
+ * the pushed scripts of the apps the control plane's `VERTICAL_STORE_CALL_PERSON` names (never
+ * fleet-wide), makes a store call from a route
+ * of a generated entry the signed-in person's (`door.storeCall` with no `onBehalf` asks for the
+ * session's token) rather than the app's. Unset: every such call is the app's, as before. The value is
+ * read at upload. A script follows a change at its next upload or serve only when its generated entry
+ * reads it (a model-emit that writes the door's `storeCalls`); an entry rendered before that keeps
+ * the app's calls whatever the value.
+ */
+export const STORE_CALL_PERSON_BINDING = 'SUBSTRAT_STORE_CALL_PERSON';
+/** The one value that turns {@link STORE_CALL_PERSON_BINDING} on. */
+export const STORE_CALL_PERSON_ON = 'on';
+
 /** An exact host match. A suffix would admit a name the platform does not own. */
 export const isStoreCallHost = (hostname: string): boolean =>
   hostname.toLowerCase() === STORE_CALL_HOST;

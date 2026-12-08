@@ -82,7 +82,7 @@ interface Pkg {
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
     entry?: EntryDeclaration;
-    runtimeNeeds?: { entry?: string };
+    runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
   };
 }
 
@@ -408,6 +408,11 @@ export async function emitEntry(
   if (brokerWhy) throw new CannotRun(brokerWhy);
   if (decl.broker !== undefined && supervisor) supervisor = { ...supervisor, broker: true };
 
+  // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
+  // and who such a call is for is the platform's switch to say.
+  const declaredStores = s.runtimeNeeds?.scopeStores;
+  const storeCalls = Array.isArray(declaredStores) && declaredStores.length > 0 && routes !== undefined;
+
   let content: string;
   try {
     content = renderEntry({
@@ -427,6 +432,8 @@ export async function emitEntry(
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+      // K-67: a route's store call follows the platform's switch, for an app with a store to call.
+      ...(storeCalls ? { storeCalls: true } : {}),
       ...(signUp !== undefined ? { signUp } : {}),
       ...(supervisor !== undefined ? { supervisor } : {}),
     });

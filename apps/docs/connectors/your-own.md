@@ -76,6 +76,10 @@ import { connectors } from './connectors.js';
 mountPlatformSurface(app, { /* … */ connectors });
 ```
 
+The [generated worker entry](/reference/cli#entry) does not mount a `connectors` module yet, so an
+app that defines its own connector writes its worker entry itself, as above, and runs its connector
+locally from a node dev server, as below.
+
 `probe` and `probeCandidate` are required, as they are for every connector: a connection a tenant
 cannot test is a button that fails. A probe may answer `{ ok: true }` alone.
 

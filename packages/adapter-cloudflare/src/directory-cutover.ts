@@ -104,8 +104,20 @@
  * **Where the flag lives.** In the directory (`directory_mirror_cutover`, which every dispatch reads
  * in the call's own transaction, and which a restore keeps, like the dual-write's version) and in the
  * registry (`directory_tenant_cutover`, recorded after each flip and retried by the alarm until it
- * agrees). In 3e the directory dispatches, so its row is the one acted on; 3f moves the dispatch to
- * the registry's.
+ * agrees). The directory dispatches on its own row, always: the triggers and the call's transaction
+ * read it, and no read of another object can be inside one. Which of the two DECIDES a flip is
+ * `DIRECTORY_CUTOVER_AUTHORITY`:
+ * - `directory` (unset, the default): a flip is decided in the directory, as above, and only recorded in
+ *   the registry afterwards;
+ * - `registry`: a flip is asked of the registry first, as a WANT on the tenant's record (`wanted`, with a
+ *   per-tenant `wanted_seq`), and the directory ADOPTS it, at the flip's own call and from its alarm
+ *   (`pendingWants`), through the same gate and the same code as a flip decided here. What it made of
+ *   the want goes back to the registry (`settled_seq`): adopted, or refused with the gate's reason
+ *   (`refusal`). A want the directory could not reach a verdict on (an object that did not answer) stays
+ *   pending and is adopted again; a want on that arrives while the tenant drains back stays pending until
+ *   the drain completes. A refused want is not retried: staff ask again. The parity read reports a want
+ *   not yet adopted (`pending`), one refused (`refused`), and an adopted want the directory has since
+ *   moved away from on its own (`overridden`: the switch turned off drains every tenant back).
  *
  * **A write, while a tenant is on.** (1) The directory takes a mirror version (`takeMirrorVersion`).
  * (2) The object runs the same code the directory runs (`directory-tenant-roles.ts`) in its own
@@ -154,6 +166,7 @@ import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
 import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 
 /**
  * The tables a cut-over tenant's object writes first and serves, family by family, in the order they
@@ -201,10 +214,48 @@ export interface CutoverPreflight {
 export interface CutoverRecord {
   tenantId: string;
   state: CutoverState;
-  /** The mirror version the flip took: a record only replaces an older one. */
+  /** The mirror version the flip took: a record only replaces an older one. 0: a want, no flip recorded yet. */
   sinceVersion: number;
   changedAt: string;
   changedBy: string;
+  /** The tenant's latest want, as the registry's reads answer it (never sent with a record); null or absent: none. */
+  want?: CutoverWant | null;
+}
+
+/** Where the alarm's walk over pending wants stands: after this want, in (`at`, tenant) order. */
+export interface WantCursor {
+  at: string;
+  tenantId: string;
+}
+
+/** A page of the registry's pending wants, and the registry instance (`CutoverWant.session`) that read it. */
+export interface PendingWants {
+  wants: CutoverWant[];
+  session?: string;
+}
+
+/** Who decides a flip (`DIRECTORY_CUTOVER_AUTHORITY`): the directory itself, or the registry's want. */
+export type CutoverAuthority = 'directory' | 'registry';
+
+/**
+ * A flip asked of the registry (`DIRECTORY_CUTOVER_AUTHORITY=registry`): the tenant's latest, its `seq`
+ * counting the tenant's wants, and what the directory made of it.
+ */
+export interface CutoverWant {
+  tenantId: string;
+  to: 'on' | 'off';
+  seq: number;
+  at: string;
+  by: string;
+  /** `pending` until the directory adopts it or refuses it; a newer want replaces it, pending again. */
+  outcome: 'pending' | 'adopted' | 'refused';
+  /** The gate's reason, for `refused`; null otherwise. */
+  refusal: string | null;
+  /**
+   * The registry's instance that answered with this want (`DirectoryObjectBase.session`): the directory
+   * ignores an answer from an instance a rewind of the registry is about to replace.
+   */
+  session?: string;
 }
 
 /** An admin row as the directory writes it (`ControlPlaneDO.recordAdmin`'s input). */
@@ -234,7 +285,8 @@ export type CarriedWrite =
   | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus }
   // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded.
   | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
-  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries and storage window.
+  // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window, failed
+  // object-id reads and lifecycle revision, applied before the fork's row goes (#4128).
   | { kind: 'scopeDeleted'; scopeId: string };
 
 /** One write the object made first, owed to the directory until it confirms. */
@@ -283,6 +335,18 @@ export interface CutoverSender {
   /** Changes the object holds parked (3b): a tenant with any is not flipped. */
   parked(owner: string): Promise<number>;
   record(row: CutoverRecord): Promise<void>;
+  /** `DIRECTORY_CUTOVER_AUTHORITY=registry`: ask the registry for a flip; answers the want it now holds. */
+  want(input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): Promise<CutoverWant>;
+  /**
+   * The wants the directory has not adopted or refused yet, oldest first, at most `limit`, after `after`
+   * when given, and the registry instance that answered (an empty page carries it too).
+   */
+  pendingWants(limit: number, after?: WantCursor): Promise<PendingWants>;
+  /**
+   * What the directory made of the want `seq` asked at `at`: adopted (`refusal` null) or refused. A newer
+   * want is untouched, and so is one of the same `seq` asked at another time (after a registry rewind).
+   */
+  settleWant(tenantId: string, seq: number, at: string, refusal: string | null): Promise<void>;
   /** The registry's claim of a name, or null: who it holds it for, as far as the registry knows. */
   readClaim?(namespace: 'hostname', key: string): Promise<{ holder: string } | null>;
 }
@@ -310,6 +374,21 @@ export const CUTOVER_REGISTRY_DDL = [
      changed_at    TEXT NOT NULL,
      changed_by    TEXT NOT NULL
    )`,
+];
+
+/**
+ * The registry's want of each tenant's flag (`DIRECTORY_CUTOVER_AUTHORITY=registry`), added to the record:
+ * `wanted` (`on`/`off`, null for no want), counted per tenant by `wanted_seq`, asked at `wanted_at` by
+ * `wanted_by`; `settled_seq` the want the directory last adopted or refused, and `refusal` its reason.
+ * A want of a tenant never flipped is a row with `state` off at version 0.
+ */
+export const CUTOVER_REGISTRY_COLUMNS: readonly (readonly [table: string, column: string])[] = [
+  ['directory_tenant_cutover', 'wanted TEXT'],
+  ['directory_tenant_cutover', 'wanted_seq INTEGER'],
+  ['directory_tenant_cutover', 'wanted_at TEXT'],
+  ['directory_tenant_cutover', 'wanted_by TEXT'],
+  ['directory_tenant_cutover', 'settled_seq INTEGER'],
+  ['directory_tenant_cutover', 'refusal TEXT'],
 ];
 
 /**
@@ -375,11 +454,94 @@ export function recordCutoverIn(sql: SqlStorage, row: CutoverRecord): void {
   );
 }
 
+interface RecordRow {
+  tenant_id: string;
+  state: CutoverState;
+  since_version: number;
+  changed_at: string;
+  changed_by: string;
+  wanted?: 'on' | 'off' | null;
+  wanted_seq?: number | null;
+  wanted_at?: string | null;
+  wanted_by?: string | null;
+  settled_seq?: number | null;
+  refusal?: string | null;
+}
+
+function wantOf(r: RecordRow): CutoverWant | null {
+  if (!r.wanted || r.wanted_seq == null) return null;
+  const seq = Number(r.wanted_seq);
+  const settled = r.settled_seq != null && Number(r.settled_seq) >= seq;
+  return {
+    tenantId: r.tenant_id,
+    to: r.wanted,
+    seq,
+    at: r.wanted_at ?? '',
+    by: r.wanted_by ?? '',
+    outcome: !settled ? 'pending' : r.refusal != null ? 'refused' : 'adopted',
+    refusal: settled ? (r.refusal ?? null) : null,
+  };
+}
+
+const recordOf = (r: RecordRow): CutoverRecord => ({
+  tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by, want: wantOf(r),
+});
+
 export function readCutoverIn(sql: SqlStorage, tenantId: string): CutoverRecord | null {
-  const r = sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id = ?`, tenantId).toArray()[0] as
-    | { tenant_id: string; state: CutoverState; since_version: number; changed_at: string; changed_by: string }
-    | undefined;
-  return r ? { tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by } : null;
+  const r = sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id = ?`, tenantId).toArray()[0] as RecordRow | undefined;
+  return r ? recordOf(r) : null;
+}
+
+/**
+ * The registry's half of a want: the tenant's latest replaces any earlier one, pending again with no
+ * refusal. A tenant with no record gets one with no flip (`state` off at version 0). Answers the want.
+ */
+export function wantCutoverIn(sql: SqlStorage, input: { tenantId: string; to: 'on' | 'off'; at: string; by: string }): CutoverWant {
+  if (input.to !== 'on' && input.to !== 'off') throw new Error(`directory cutover: ${String(input.to)} is not on or off`);
+  sql.exec(
+    `INSERT INTO directory_tenant_cutover (tenant_id, state, since_version, changed_at, changed_by, wanted, wanted_seq, wanted_at, wanted_by, settled_seq, refusal)
+       VALUES (?, 'off', 0, ?, ?, ?, 1, ?, ?, NULL, NULL)
+     ON CONFLICT (tenant_id) DO UPDATE SET wanted = excluded.wanted, wanted_seq = COALESCE(directory_tenant_cutover.wanted_seq, 0) + 1,
+       wanted_at = MAX(excluded.wanted_at, COALESCE(directory_tenant_cutover.wanted_at, '')), wanted_by = excluded.wanted_by, refusal = NULL`,
+    input.tenantId, input.at, input.by, input.to, input.at, input.by,
+  );
+  return readCutoverIn(sql, input.tenantId)!.want!;
+}
+
+/**
+ * Wants not yet adopted or refused, oldest first, after `after` when given: the directory's alarm walks
+ * them a page at a time, so a page of wants that keep failing does not hide the ones after it.
+ */
+export function pendingWantsIn(sql: SqlStorage, limit: number, after?: WantCursor | null): CutoverWant[] {
+  const page = Math.max(1, Math.min(limit, PARITY_PAGE_MAX));
+  const pending = `wanted IS NOT NULL AND COALESCE(settled_seq, 0) < wanted_seq`;
+  const rows = (after
+    ? sql.exec(
+        `SELECT * FROM directory_tenant_cutover WHERE ${pending} AND (wanted_at > ? OR (wanted_at = ? AND tenant_id > ?)) ORDER BY wanted_at, tenant_id LIMIT ?`,
+        after.at, after.at, after.tenantId, page,
+      )
+    : sql.exec(`SELECT * FROM directory_tenant_cutover WHERE ${pending} ORDER BY wanted_at, tenant_id LIMIT ?`, page)
+  ).toArray() as unknown as RecordRow[];
+  return rows.map(wantOf).filter((w): w is CutoverWant => w !== null);
+}
+
+/** Settle want `seq` of `tenantId`: only while it is the tenant's latest, so a newer want stays pending. */
+export function settleWantIn(sql: SqlStorage, tenantId: string, seq: number, at: string, refusal: string | null): void {
+  sql.exec(
+    `UPDATE directory_tenant_cutover SET settled_seq = ?, refusal = ? WHERE tenant_id = ? AND wanted_seq = ? AND wanted_at = ?`,
+    seq, refusal === null ? null : refusal.slice(0, 1000), tenantId, seq, at,
+  );
+}
+
+/**
+ * The order of two wants of one tenant: by when each was asked, then by `seq`. `seq` alone is not an
+ * identity: a registry rewound on its own (D-78) numbers its next want from where it was restored to, so
+ * a want asked after the rewind can carry a lower `seq` than one the directory saw before it. `wanted_at`
+ * does not go back ({@link wantCutoverIn} keeps the later of the two), and a rewind restores it with the
+ * rest, so a want asked after one is ordered after everything asked before.
+ */
+export function compareWants(a: { at: string; seq: number }, b: { at: string; seq: number }): number {
+  return a.at < b.at ? -1 : a.at > b.at ? 1 : a.seq - b.seq;
 }
 
 /** Registry records one parity page reads at most. */
@@ -394,9 +556,9 @@ export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: 
   const rows = (range.upTo === null
     ? sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?`, range.after, limit + 1)
     : sql.exec(`SELECT * FROM directory_tenant_cutover WHERE tenant_id > ? AND tenant_id <= ? ORDER BY tenant_id LIMIT ?`, range.after, range.upTo, limit + 1)
-  ).toArray() as { tenant_id: string; state: CutoverState; since_version: number; changed_at: string; changed_by: string }[];
+  ).toArray() as unknown as RecordRow[];
   return {
-    records: rows.slice(0, limit).map((r) => ({ tenantId: r.tenant_id, state: r.state, sinceVersion: Number(r.since_version), changedAt: r.changed_at, changedBy: r.changed_by })),
+    records: rows.slice(0, limit).map(recordOf),
     truncated: rows.length > limit,
   };
 }
@@ -415,19 +577,27 @@ export function cutoverRecordsIn(sql: SqlStorage, range: { after: string; upTo: 
  * - `ahead`: the registry holds a newer flip than the directory has made (a restore, or drift);
  * - `differs`: the same flip in any other pair of states (no path writes one: drift);
  * - `extra`: the registry holds a record of a tenant the directory has no flag for.
+ * And of the registry's want (`DIRECTORY_CUTOVER_AUTHORITY=registry`), judged first when there is one:
+ * - `pending`: the directory has not adopted or refused the tenant's latest want yet: the expected
+ *   transition, not drift (the flip's own call adopts it, and the alarm retries one it could not);
+ * - `refused`: the directory refused it at the gate, whose reason the record keeps. Staff ask again;
+ * - `overridden`: the directory adopted it and has since moved away on its own, which only the switch
+ *   does (`DIRECTORY_CUTOVER` turned off drains every tenant back): the want says on, the tenant is not.
+ * A record holding a want and no flip (`sinceVersion` 0) is no record of a flip: with no flag in the
+ * directory either, the two agree.
  */
-export type CutoverParityVerdict = 'agrees' | 'draining' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra';
+export type CutoverParityVerdict = 'agrees' | 'draining' | 'missing' | 'behind' | 'ahead' | 'differs' | 'extra' | 'pending' | 'refused' | 'overridden';
 
 /** The verdicts that are not drift: a page lists every other one. */
-const EXPECTED: ReadonlySet<CutoverParityVerdict> = new Set(['agrees', 'draining']);
+const EXPECTED: ReadonlySet<CutoverParityVerdict> = new Set(['agrees', 'draining', 'pending']);
 
 export interface CutoverParityRow {
   tenantId: string;
   verdict: CutoverParityVerdict;
   /** The directory's flag, or null for `extra`. */
   directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null;
-  /** The registry's record, or null for `missing`. */
-  registry: { state: CutoverState; sinceVersion: number } | null;
+  /** The registry's record, or null for `missing`; its want where it holds one. */
+  registry: { state: CutoverState; sinceVersion: number; want?: CutoverWant | null } | null;
   /**
    * The directory has not yet recorded its latest flip, so `missing` or `behind` is the record still on
    * its way (the alarm retries it), not drift. False everywhere else.
@@ -439,15 +609,22 @@ export interface CutoverParityRow {
 export function cutoverParityOf(
   tenantId: string,
   directory: { state: CutoverState; sinceVersion: number; recorded: boolean } | null,
-  registry: { state: CutoverState; sinceVersion: number } | null,
+  registry: { state: CutoverState; sinceVersion: number; want?: CutoverWant | null } | null,
 ): CutoverParityRow {
+  const want = registry?.want ?? null;
+  // A record of a want alone is no record of a flip.
+  const flip = registry && registry.sinceVersion > 0 ? registry : null;
+  const acting = directory?.state ?? 'off';
   let verdict: CutoverParityVerdict;
-  if (!directory) verdict = 'extra';
-  else if (!registry) verdict = 'missing';
-  else if (registry.sinceVersion < directory.sinceVersion) verdict = 'behind';
-  else if (registry.sinceVersion > directory.sinceVersion) verdict = 'ahead';
-  else if (registry.state === directory.state) verdict = 'agrees';
-  else verdict = directory.state === 'draining' && registry.state === 'on' ? 'draining' : 'differs';
+  if (want?.outcome === 'pending') verdict = 'pending';
+  else if (want?.outcome === 'refused') verdict = 'refused';
+  else if (want && (want.to === 'on' ? acting !== 'on' : acting === 'on')) verdict = 'overridden';
+  else if (!directory) verdict = flip ? 'extra' : 'agrees';
+  else if (!flip) verdict = 'missing';
+  else if (flip.sinceVersion < directory.sinceVersion) verdict = 'behind';
+  else if (flip.sinceVersion > directory.sinceVersion) verdict = 'ahead';
+  else if (flip.state === directory.state) verdict = 'agrees';
+  else verdict = directory.state === 'draining' && flip.state === 'on' ? 'draining' : 'differs';
   const recordPending = !!directory && !directory.recorded && (verdict === 'missing' || verdict === 'behind');
   return { tenantId, verdict, directory, registry, recordPending };
 }
@@ -480,14 +657,14 @@ export function cutoverParityPage(
   const byTenant = new Map<string, { d: (typeof flags)[number] | null; r: CutoverRecord | null }>();
   for (const f of flags) byTenant.set(f.tenantId, { d: f, r: null });
   for (const r of records) byTenant.set(r.tenantId, { d: byTenant.get(r.tenantId)?.d ?? null, r });
-  const counts = { agrees: 0, draining: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, recordPending: 0 };
+  const counts = { agrees: 0, draining: 0, missing: 0, behind: 0, ahead: 0, differs: 0, extra: 0, pending: 0, refused: 0, overridden: 0, recordPending: 0 };
   const drift: CutoverParityRow[] = [];
   for (const tenantId of [...byTenant.keys()].sort()) {
     const { d, r } = byTenant.get(tenantId)!;
     const row = cutoverParityOf(
       tenantId,
       d && { state: d.state, sinceVersion: d.sinceVersion, recorded: d.recorded },
-      r && { state: r.state, sinceVersion: r.sinceVersion },
+      r && { state: r.state, sinceVersion: r.sinceVersion, want: r.want ?? null },
     );
     counts[row.verdict]++;
     if (row.recordPending) counts.recordPending++;
@@ -504,9 +681,10 @@ export function cutoverParityPage(
  *   registry's copy is behind for now: incomplete evidence, not parity and not drift;
  * - `no-evidence`: neither side holds a flag or a record (never flipped, or not a tenant at all): there
  *   is nothing to compare, which is not parity;
+ * - `adopting`: the registry holds a want the directory has not adopted or refused yet (`pending`);
  * - `drift`: every other verdict.
  */
-export type TenantCutoverStanding = 'parity' | 'record-pending' | 'no-evidence' | 'drift';
+export type TenantCutoverStanding = 'parity' | 'record-pending' | 'no-evidence' | 'adopting' | 'drift';
 
 export interface TenantCutoverParity {
   enabled: true;
@@ -539,9 +717,10 @@ export function tenantCutoverParityOf(
   const row = cutoverParityOf(
     tenantId,
     directory && { state: directory.state, sinceVersion: directory.sinceVersion, recorded: directory.recorded },
-    registry && { state: registry.state, sinceVersion: registry.sinceVersion },
+    registry && { state: registry.state, sinceVersion: registry.sinceVersion, want: registry.want ?? null },
   );
-  const standing: TenantCutoverStanding = EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
+  const standing: TenantCutoverStanding =
+    row.verdict === 'pending' ? 'adopting' : EXPECTED.has(row.verdict) ? 'parity' : row.recordPending ? 'record-pending' : 'drift';
   return { enabled: true, tenantId, known, standing, verdict: row.verdict, directory, registry, coverage };
 }
 
@@ -612,6 +791,16 @@ export function cutoverCoverageOf(frozen: readonly string[], receipt: Comparison
 const FLAGS = 'directory_mirror_cutover';
 const APPLYING = 'directory_mirror_cutover_applying';
 const ROUTES = 'directory_mirror_cutover_connections';
+const WALK = 'directory_mirror_cutover_walk';
+const ADOPTIONS = 'directory_mirror_cutover_adoptions';
+/** The walk's one row (`directory_mirror_cutover_walk`). */
+interface Walk {
+  epoch: number;
+  fenced: string | null;
+  rewinding: string | null;
+  wanted_at: string | null;
+  tenant_id: string | null;
+}
 const SCOPE_ROUTES = 'directory_mirror_cutover_scopes';
 const BEHIND = 'directory_mirror_cutover_behind';
 const HOSTNAME_ROUTES = 'directory_mirror_cutover_hostnames';
@@ -720,6 +909,23 @@ const DIRECTORY_DDL = [
   // tenant before the object writes it, so a call naming its id finds the object while the fallback is
   // still owed. Pruned once the directory's copy holds the connection.
   `CREATE TABLE IF NOT EXISTS directory_mirror_cutover_connections (connection_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: the alarm's walk over the registry's pending wants. Where it
+  // stands (`wanted_at`, `tenant_id`; null: at the oldest), kept across passes and restarts, so a page of
+  // wants that keep failing cannot hide the rest; the registry's `epoch` as this directory knows it,
+  // moved on by each rewind of the registry; and `fenced`, the registry instance the last rewind replaces
+  // on its restart, whose answers come from the storage before the restore and are ignored; and
+  // `rewinding`, the instance a rewind is in progress for, so a second one is refused until it resolves.
+  `CREATE TABLE IF NOT EXISTS ${WALK} (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL DEFAULT 0,
+     fenced TEXT, rewinding TEXT, wanted_at TEXT, tenant_id TEXT)`,
+  // `DIRECTORY_CUTOVER_AUTHORITY=registry`: the last want of each tenant this directory decided, by its
+  // identity in the registry (`wanted_at`, `seq`), and the verdict (`refusal` null: adopted). Written in
+  // the transaction that decides it, before the registry is told, so telling the registry is a delivery
+  // that can be repeated and never a second decision: a lost reply, a restart, or a registry rewound to
+  // the want still pending each get this verdict again. One row per tenant, replaced by its next want.
+  // It is also the order of a tenant's wants across restarts: a want older than the one recorded, in the
+  // same `epoch` of the registry, is not applied.
+  `CREATE TABLE IF NOT EXISTS ${ADOPTIONS} (tenant_id TEXT PRIMARY KEY, wanted_at TEXT NOT NULL, seq INTEGER NOT NULL, refusal TEXT,
+     decided_at TEXT NOT NULL, delivered_at TEXT, epoch INTEGER NOT NULL DEFAULT 0)`,
   // The ninth family: a scope a cut-over tenant's object is asked to provision, routed the same way.
   `CREATE TABLE IF NOT EXISTS ${SCOPE_ROUTES} (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, at TEXT NOT NULL)`,
   // The ninth family: a tenant whose object may hold a scope write this directory's copy does not, set
@@ -754,6 +960,53 @@ export function cutoverTriggerSql(table: string): { name: string; sql: string }[
 export function cutoverLive(sql: SqlStorage): boolean {
   const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
   return has && sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
+}
+
+/** Whether this directory ever built the registry's walk: it held a cut-over, whose verdicts a rewind must still fence. */
+function hasWalkIn(sql: SqlStorage): boolean {
+  return sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, WALK).toArray().length > 0;
+}
+
+/** The walk's row as `sql` holds it: the registry's epoch as this directory knows it, the fence, the cursor. */
+function walkIn(sql: SqlStorage): Walk {
+  return (sql.exec(`SELECT epoch, fenced, rewinding, wanted_at, tenant_id FROM ${WALK} WHERE id = 1`).toArray()[0] as Walk | undefined) ?? {
+    epoch: 0,
+    fenced: null,
+    rewinding: null,
+    wanted_at: null,
+    tenant_id: null,
+  };
+}
+
+function setWalkIn(sql: SqlStorage, walk: Walk): void {
+  sql.exec(
+    `INSERT INTO directory_mirror_cutover_walk (id, epoch, fenced, rewinding, wanted_at, tenant_id) VALUES (1, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch, fenced = excluded.fenced, rewinding = excluded.rewinding,
+       wanted_at = excluded.wanted_at, tenant_id = excluded.tenant_id`,
+    walk.epoch, walk.fenced, walk.rewinding, walk.wanted_at, walk.tenant_id,
+  );
+}
+
+/**
+ * The walk's half of a registry rewind ({@link DirectoryCutover.registryRewound}), in the caller's
+ * transaction: the epoch moves on, `session` is fenced and claimed as the rewind in progress, and the walk
+ * starts from the oldest want. Returns the fence it replaced.
+ */
+function rewindWalkIn(sql: SqlStorage, session?: string): string | null {
+  const walk = walkIn(sql);
+  // One rewind at a time: a rewind of this very instance in progress (not refused, and no new instance
+  // has answered since, which a rewind of a new id shows) refuses the second, durably across restarts.
+  if (session !== undefined && walk.rewinding === session) {
+    throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}a registry rewind is already in progress; ask again once it has been refused or the registry has restarted`);
+  }
+  setWalkIn(sql, { ...walk, epoch: walk.epoch + 1, fenced: session ?? walk.fenced, rewinding: session ?? walk.rewinding, wanted_at: null, tenant_id: null });
+  return walk.fenced;
+}
+
+/** {@link DirectoryCutover.registryRewindNotScheduled}'s write, in the caller's transaction. */
+function rewindNotScheduledIn(sql: SqlStorage, session: string, prior: string | null): void {
+  const walk = walkIn(sql);
+  if (walk.rewinding === session) setWalkIn(sql, { ...walk, fenced: walk.fenced === session ? prior : walk.fenced, rewinding: null });
 }
 
 /**
@@ -798,6 +1051,18 @@ export function parseDirectoryCutover(value: unknown): boolean {
   throw new Error(`directory cutover: ${text} is not on or off`);
 }
 
+/**
+ * Who decides a flip: unset, empty or `directory` keeps today's (the directory decides, the registry
+ * records); `registry` makes a flip a want the registry holds and the directory adopts. Anything else is
+ * refused.
+ */
+export function parseCutoverAuthority(value: unknown): CutoverAuthority {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text === '' || text === 'directory') return 'directory';
+  if (text === 'registry') return 'registry';
+  throw new Error(`directory cutover: ${text} is not directory or registry`);
+}
+
 export interface CutoverRow {
   tenantId: string;
   state: CutoverState;
@@ -839,6 +1104,8 @@ const rowOf = (r: FlagRow): CutoverRow => ({
 
 export interface CutoverStatus {
   enabled: boolean;
+  /** Who decides a flip (`DIRECTORY_CUTOVER_AUTHORITY`). */
+  authority: CutoverAuthority;
   /** Tenants on, draining, and off with a flip on record. */
   on: number;
   draining: number;
@@ -852,6 +1119,10 @@ export interface DirectoryCutoverOptions {
   sender: CutoverSender;
   /** `DIRECTORY_CUTOVER` is on: a tenant may be flipped on. Off, every tenant on is drained back. */
   switchedOn: boolean;
+  /** `DIRECTORY_CUTOVER_AUTHORITY`: who decides a flip. `directory` when absent. */
+  authority?: CutoverAuthority;
+  /** Pending wants one alarm pass reads (`CUTOVER_ALARM_TENANTS` by default). */
+  wantPage?: number;
   mirror: DirectoryMirror | null;
   verify: DirectoryVerify | null;
   /** The directory's own admin-row write and its existence read, for the fallback apply. */
@@ -893,13 +1164,17 @@ const ROTATION_DIRTY = 'directory-cutover:rotation-dirty';
 
 /** How soon the alarm drains again after a fallback that failed, or a drain that is not done. */
 export const CUTOVER_RETRY_MS = 10_000;
-/** Tenants the alarm drains (and records in the registry) per pass. */
+/** Tenants the alarm drains (and records in the registry) per pass, and pending wants it adopts. */
 export const CUTOVER_ALARM_TENANTS = 50;
+/** How soon the alarm reads the next page of pending wants after a full one. */
+export const CUTOVER_CONTINUE_MS = 1_000;
 /** Owed pages one drain reads at most before leaving the rest to the alarm. */
 const DRAIN_PAGES = 20;
 
 const tenantPrefix = tenantOwnerOf('');
 const conflict = (message: string): Error => substratError('conflict', message);
+/** The gate's refusal (or a parked change), as opposed to an object that did not answer. */
+const isRefusal = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === 'conflict';
 const parkedReason = (count: number): string => `its object holds ${count} parked change(s)`;
 
 /** The directory's half of 3e, one per `ControlPlaneDO` instance while the switch is on or a tenant is not off. */
@@ -907,6 +1182,16 @@ export class DirectoryCutover {
   private readonly sql: SqlStorage;
   /** First writes running in this directory, per tenant: a flip off completes only at zero. */
   private readonly running = new Map<string, number>();
+  /** Adoptions of the registry's wants, one at a time per tenant: the tail of each tenant's queue. */
+  private readonly adoptions = new Map<string, Promise<unknown>>();
+  /**
+   * The newest want this instance has SEEN of each tenant, decided or not, in {@link compareWants} order.
+   * The order itself is durable: a tenant's last decided want is its `directory_mirror_cutover_adoptions`
+   * row, which a restart keeps ({@link isNewest} reads both). This adds only the wants seen and not decided
+   * yet, such as a newer want asked while an older one the alarm read waits in the queue; a restart loses
+   * them with the calls that carried them. A rewind of the registry clears it ({@link registryRewound}).
+   */
+  private readonly newestWant = new Map<string, { at: string; seq: number }>();
 
   private readonly rotation: CutoverRotationStore;
 
@@ -1048,20 +1333,244 @@ export class DirectoryCutover {
 
   /**
    * Flip a tenant on (gated, `refusal`) or off (draining, then off once the directory holds every
-   * write the object made first). Answers the tenant's row as it stands after the call.
+   * write the object made first). Answers the tenant's row as it stands after the call. With the
+   * registry deciding (`DIRECTORY_CUTOVER_AUTHORITY=registry`), the flip is asked of the registry first
+   * and then adopted here (`adopt`): if the registry cannot be reached, nothing is flipped.
    */
   async cutOver(tenantId: string, to: 'on' | 'off', actor: string): Promise<CutoverRow> {
+    if (this.authority === 'registry') {
+      // The alarm is armed BEFORE the want is written, and it is durable: a want the registry commits
+      // whose reply is lost, or a directory restarted before it adopts one, is still adopted by the
+      // alarm's pass (`retry`), which nothing local would otherwise arm (`wanted` reads local flags only).
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+      // The registry's epoch as this directory knows it, taken before the want is written: a rewind of the
+      // registry while this call is out (the want may be gone with it) fences what this call goes on to do.
+      const epoch = this.walk().epoch;
+      let want: CutoverWant;
+      try {
+        want = await this.options.sender.want({ tenantId, to, at: this.iso(), by: actor });
+      } catch (err) {
+        // The registry may have committed it all the same: a pass after this failure finds it.
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+        throw err;
+      }
+      // Answered by the registry instance a rewind is replacing: the restore has not landed, and takes this
+      // want with it. Nothing is adopted; staff ask again once the registry has restarted.
+      if (this.fencedOut(want)) throw conflict(`directory cutover for ${tenantId}: the registry is being rewound and has not restarted yet; ask again`);
+      return this.adopt(want, epoch);
+    }
+    return this.apply(tenantId, to, null, actor, 0);
+  }
+
+  private get authority(): CutoverAuthority {
+    return this.options.authority ?? 'directory';
+  }
+
+  /**
+   * Adopt the registry's want: the same flip as one decided here (`apply`), then what came of it back to
+   * the registry. A refusal settles it refused and is thrown on; an object that did not answer leaves it
+   * pending, for the alarm. A want on while the tenant drains back stays pending until the drain is done.
+   */
+  private adopt(want: CutoverWant, epoch: number): Promise<CutoverRow> {
+    // A want read before a rewind of the registry orders nothing after it.
+    if (this.walk().epoch === epoch) this.noteWant(want);
+    // One adoption at a time per tenant, the staff call's and the alarm's alike, in the order they came.
+    const prior = this.adoptions.get(want.tenantId) ?? Promise.resolve();
+    const run = prior.then(() => this.adoptNow(want, epoch));
+    const tail = run.catch(() => undefined);
+    this.adoptions.set(want.tenantId, tail);
+    void tail.then(() => {
+      if (this.adoptions.get(want.tenantId) === tail) this.adoptions.delete(want.tenantId);
+    });
+    return run;
+  }
+
+  /** Whether `want` is still the newest of its tenant this directory has seen. */
+  private isNewest(want: CutoverWant): boolean {
+    const seen = this.newestWant.get(want.tenantId);
+    if (seen && compareWants(seen, want) > 0) return false;
+    const decided = this.sql
+      .exec(`SELECT wanted_at AS at, seq FROM ${ADOPTIONS} WHERE tenant_id = ? AND epoch = ?`, want.tenantId, this.walk().epoch)
+      .toArray()[0] as { at: string; seq: number } | undefined;
+    return !decided || compareWants(decided, want) <= 0;
+  }
+
+  /** The walk's row: the registry's epoch as this directory knows it, the instance a rewind fenced, the cursor. */
+  private walk(): Walk {
+    return walkIn(this.sql);
+  }
+
+  private setWalk(walk: Walk): void {
+    setWalkIn(this.sql, walk);
+  }
+
+  /**
+   * Whether `want` came from the registry instance the last rewind replaces on its restart: an answer
+   * from the storage before the restore, whose want the restore may remove.
+   */
+  private fencedOut(want: CutoverWant): boolean {
+    return want.session !== undefined && want.session === this.walk().fenced;
+  }
+
+  private noteWant(want: CutoverWant): void {
+    if (!this.isNewest(want)) return;
+    this.newestWant.set(want.tenantId, { at: want.at, seq: want.seq });
+  }
+
+  /**
+   * Whether `want`, read from the registry in `epoch`, may still change anything: the registry has not
+   * been rewound since (its want may be gone with the rewind, and the registry's view now decides), and
+   * no newer want of the tenant is known. Asked in the transaction that writes the flag.
+   */
+  private isCurrent(want: CutoverWant, epoch: number): boolean {
+    return this.walk().epoch === epoch && !this.fencedOut(want) && this.isNewest(want);
+  }
+
+  private async adoptNow(want: CutoverWant, epoch: number): Promise<CutoverRow> {
+    // Read before a rewind of the registry: the reconcile after the rewind decides on the registry's view,
+    // and this changes nothing, delivers nothing, and answers the tenant as it stands.
+    if (this.walk().epoch !== epoch || this.fencedOut(want)) {
+      const flag = this.flag(want.tenantId);
+      return flag ? rowOf(flag) : this.offRow(want.tenantId);
+    }
+    // Decided already (a copy of it was queued while it was decided, its delivery failed or its reply was
+    // lost, or the registry was rewound to it still pending): its verdict is delivered again and answers
+    // as it did. The gate is not asked again: what it says now is not what it said then.
+    const kept = this.kept(want);
+    if (kept) {
+      await this.deliver(want);
+      if (kept.refusal !== null) throw conflict(kept.refusal);
+      const flag = this.flag(want.tenantId);
+      return flag ? rowOf(flag) : this.offRow(want.tenantId);
+    }
+    let row: CutoverRow;
+    try {
+      // The want is checked again where the flip is written (`apply`): a newer want of the tenant, asked
+      // while this one waited on its object, is the one applied, and this one changes nothing.
+      row = await this.apply(want.tenantId, want.to, want, want.by, epoch);
+    } catch (err) {
+      // A refusal `apply` recorded is delivered; anything else leaves the want pending, for the alarm.
+      if (isRefusal(err) && this.kept(want)) await this.deliver(want);
+      else if (!isRefusal(err)) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      throw err;
+    }
+    // Superseded, or the registry rewound since it was read: the newer want, or the reconcile, settles.
+    if (!this.isCurrent(want, epoch)) return row;
+    // A want on while the tenant drains back is not decided yet: it stays pending until the drain is done.
+    if (want.to === 'on' && row.state !== 'on') {
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      return row;
+    }
+    // Adopted, whether this call wrote the flag (and recorded the verdict with it) or found it as wanted.
+    this.options.transaction(() => this.keep(want, null));
+    await this.deliver(want);
+    return row;
+  }
+
+  /**
+   * Record the verdict on `want`, inside the caller's transaction. A verdict already recorded for this
+   * very want stands: the first decision is the one delivered, however often a copy of the want arrives.
+   */
+  private keep(want: CutoverWant, refusal: string | null): void {
+    this.sql.exec(
+      `INSERT INTO directory_mirror_cutover_adoptions (tenant_id, wanted_at, seq, refusal, decided_at, delivered_at, epoch) VALUES (?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT (tenant_id) DO UPDATE SET wanted_at = excluded.wanted_at, seq = excluded.seq, refusal = excluded.refusal,
+         decided_at = excluded.decided_at, delivered_at = NULL, epoch = excluded.epoch
+       WHERE NOT (${ADOPTIONS}.wanted_at = excluded.wanted_at AND ${ADOPTIONS}.seq = excluded.seq)`,
+      want.tenantId, want.at, want.seq, refusal === null ? null : refusal.slice(0, 1000), this.iso(), this.walk().epoch,
+    );
+  }
+
+  /** The verdict recorded on this very want (its tenant, `wanted_at` and `seq`), if it was decided. */
+  private kept(want: CutoverWant): { refusal: string | null } | null {
+    return (
+      (this.sql
+        .exec(`SELECT refusal FROM ${ADOPTIONS} WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, want.tenantId, want.at, want.seq)
+        .toArray()[0] as { refusal: string | null } | undefined) ?? null
+    );
+  }
+
+  /**
+   * Deliver the recorded verdict on `want` to the registry. Repeatable: the registry settles only the want
+   * it still holds (its `seq` and `wanted_at`). One that fails leaves the want pending there, and the alarm
+   * that reads it delivers the same verdict again.
+   */
+  private async deliver(want: CutoverWant): Promise<void> {
+    const kept = this.kept(want);
+    if (!kept) return;
+    try {
+      await this.options.sender.settleWant(want.tenantId, want.seq, want.at, kept.refusal);
+      this.options.transaction(() =>
+        this.sql.exec(`UPDATE ${ADOPTIONS} SET delivered_at = ? WHERE tenant_id = ? AND wanted_at = ? AND seq = ?`, this.iso(), want.tenantId, want.at, want.seq),
+      );
+    } catch (err) {
+      console.error(`directory cutover: delivering the verdict on ${want.tenantId}'s want ${want.seq} to the registry failed; the alarm delivers it again`, err);
+      await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+    }
+  }
+
+  /**
+   * The registry was rewound (D-78, `ControlPlaneDO.rewindDirectoryObject`, the one door that rewinds it).
+   * Its wants are as they were at the point it went back to, so the order this directory knew means
+   * nothing: the epoch moves on (a recorded verdict of an earlier epoch orders nothing, and is still
+   * delivered for its own want), fencing every adoption already under way. The restore lands on the
+   * registry's restart, after this call: until then the old instance still answers, from the storage as
+   * it was, so its `session` (the rewind's answer) is fenced and every answer it gives is ignored, by the
+   * staff call and the pass alike, which is a barrier that needs no confirmation. The walk starts from
+   * the oldest want and a pass is armed. That pass delivers the recorded verdict on a want this directory
+   * decided and the rewind restored pending, and decides any other want afresh, so the two agree again on
+   * the registry's view. A registry-held generation could not do this: the restore discards whatever the
+   * registry wrote before it landed.
+   */
+  async registryRewound(session?: string): Promise<string | null> {
+    // The pass is armed before the fence and the claim are committed: an arm that fails leaves neither,
+    // since the registry is then never asked, and a fence nothing schedules a restore for has no way out.
+    await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+    this.newestWant.clear();
+    return this.options.transaction(() => rewindWalkIn(this.sql, session));
+  }
+
+  /**
+   * The rewind fenced for `session` was refused, so no restore was scheduled: its answers are good again. The epoch stays moved on; that only sends what was under way
+   * through the pass once more.
+   */
+  registryRewindNotScheduled(session: string, prior: string | null): void {
+    this.options.transaction(() => rewindNotScheduledIn(this.sql, session, prior));
+  }
+
+
+
+  /**
+   * The flip itself, wherever it was decided. For a registry's `want`, whether it is still the tenant's
+   * newest is asked in the transaction that writes the flag, so a superseded want writes nothing, and the
+   * verdict on it is recorded in that same transaction (adopted, or refused with the reason).
+   */
+  private async apply(tenantId: string, to: 'on' | 'off', want: CutoverWant | null, actor: string, epoch: number): Promise<CutoverRow> {
     const owner = tenantOwnerOf(tenantId);
+    const current = (): boolean => want === null || this.isCurrent(want, epoch);
     if (to === 'on') {
       const held = this.flag(tenantId);
       if (held && held.state !== 'off') return rowOf(held);
       // Asked before the transaction (an RPC cannot be inside it). A change parks only from a batch,
       // and a batch for this tenant holds outbox rows until it is acknowledged, which the gate refuses.
       const parked = await this.options.sender.parked(owner);
-      if (parked > 0) throw conflict(`directory cutover refused for ${tenantId}: ${parkedReason(parked)}`);
-      this.options.transaction(() => {
+      if (parked > 0) {
+        const reason = `directory cutover refused for ${tenantId}: ${parkedReason(parked)}`;
+        if (want) this.options.transaction(() => current() && this.keep(want, reason));
+        throw conflict(reason);
+      }
+      const outcome = this.options.transaction((): boolean | { refused: string } => {
+        // A flip that won the race while this one awaited its object (the alarm adopting the same want)
+        // stands: this one changes nothing.
+        const flag = this.flag(tenantId);
+        if (flag && flag.state !== 'off') return false;
+        if (!current()) return false;
         const refused = this.refusal(tenantId);
-        if (refused) throw conflict(`directory cutover refused for ${tenantId}: ${refused}`);
+        if (refused) {
+          const reason = `directory cutover refused for ${tenantId}: ${refused}`;
+          if (want) this.keep(want, reason);
+          return { refused: reason };
+        }
         const version = takeMirrorVersion(this.sql);
         const [report] = this.options.verify!.owners({ owner });
         this.sql.exec(
@@ -1071,16 +1580,24 @@ export class DirectoryCutover {
              changed_at = excluded.changed_at, changed_by = excluded.changed_by, tables = excluded.tables`,
           tenantId, version, report?.checkedAt ?? null, this.iso(), actor, storedTables(CUTOVER_TABLES),
         );
+        if (want) this.keep(want, null);
+        return true;
       });
-      await this.recordInRegistry(tenantId);
-      return rowOf(this.flag(tenantId)!);
+      if (typeof outcome === 'object') throw conflict(outcome.refused);
+      if (outcome) await this.recordInRegistry(tenantId);
+      // A superseded want of a tenant never flipped leaves no flag at all.
+      const after = this.flag(tenantId);
+      return after ? rowOf(after) : this.offRow(tenantId);
     }
     const held = this.flag(tenantId);
     if (!held || held.state === 'off') return held ? rowOf(held) : this.offRow(tenantId);
+    // A superseded want leaves the tenant as it is.
+    if (!current()) return rowOf(held);
     if (held.state === 'on') {
-      this.options.transaction(() =>
-        this.sql.exec(`UPDATE ${FLAGS} SET state = 'draining', changed_at = ?, changed_by = ? WHERE tenant_id = ? AND state = 'on'`, this.iso(), actor, tenantId),
-      );
+      this.options.transaction(() => {
+        this.sql.exec(`UPDATE ${FLAGS} SET state = 'draining', changed_at = ?, changed_by = ? WHERE tenant_id = ? AND state = 'on'`, this.iso(), actor, tenantId);
+        if (want) this.keep(want, null);
+      });
     }
     await this.settleDraining(tenantId, actor);
     return rowOf(this.flag(tenantId)!);
@@ -1139,6 +1656,12 @@ export class DirectoryCutover {
         this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_applying (id) VALUES (1)`);
         try {
           for (const w of fresh) {
+            const carried = w.carried ?? [];
+            // A scope's removal from what only this directory holds runs while its row is still here, in the
+            // order `deleteScopeIn` gives it (#4128): a row routed to its tenant through the scope (a lifecycle
+            // receipt, an ask, a failed object-id read) finds no tenant once the row has gone, and its removal
+            // would never reach the tenant's object.
+            for (const write of carried) if (write.kind === 'scopeDeleted') this.options.applyCarried(write);
             for (const change of w.changes) {
               if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
               writeMirrorChange(this.sql, change);
@@ -1151,7 +1674,7 @@ export class DirectoryCutover {
               // The object recorded the registry claim (or release) with the row: the mirror's flush settles it.
               if (CLAIMING_TABLES.has(change.table)) claimsDue = true;
             }
-            for (const carried of w.carried ?? []) this.options.applyCarried(carried);
+            for (const write of carried) if (write.kind !== 'scopeDeleted') this.options.applyCarried(write);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
             for (const audit of owedAuditsOf(w)) {
               if (this.sql.exec(`SELECT 1 FROM _substrat_admin_log WHERE id = ?`, audit.id).toArray().length === 0) this.options.recordAdmin(audit);
@@ -1333,6 +1856,15 @@ export class DirectoryCutover {
     return true;
   }
 
+  /**
+   * With the registry deciding, the pass this directory owes when it starts: a want the registry holds
+   * wakes nothing local (`wanted` reads local flags only), such as one asked while the setting was off.
+   * A pass that finds none arms nothing after it.
+   */
+  readsWants(): boolean {
+    return this.authority === 'registry';
+  }
+
   /** Work the alarm has: a tenant draining, one on with the switch off, owed writes, an unrecorded flip. */
   wanted(): boolean {
     return (
@@ -1358,6 +1890,53 @@ export class DirectoryCutover {
    * is reached within a lap: at most ceil(tenants / share) passes.
    */
   async retry(): Promise<void> {
+    // The registry decides: adopt what it wants that this directory has not adopted or refused yet.
+    if (this.authority === 'registry') {
+      // A page after where the last pass stopped: a full page saves its last want and reads the next one
+      // a second later; a short one is the end, and the walk starts from the oldest want again. A walk
+      // that ends after a cursor arms one more pass from the start: a want that failed on an earlier page
+      // had its own retry swallowed by the earlier continuation, and is tried again there.
+      const page = this.options.wantPage ?? CUTOVER_ALARM_TENANTS;
+      const at = this.walk();
+      const after = at.wanted_at !== null && at.tenant_id !== null ? { at: at.wanted_at, tenantId: at.tenant_id } : null;
+      let wants: CutoverWant[] = [];
+      try {
+        const read = await this.options.sender.pendingWants(page, after ?? undefined);
+        wants = read.wants;
+        if (read.session !== undefined && read.session === this.walk().fenced) {
+          // The registry a rewind is replacing answered: its restore has not landed. Nothing is read; the
+          // pass comes back once it has restarted.
+          wants = [];
+          await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+          throw new Error('the registry is being rewound and has not restarted yet');
+        }
+        const last = wants.at(-1);
+        this.options.transaction(() => {
+          const walk = this.walk();
+          const full = wants.length >= page ? last : undefined;
+          this.setWalk({ ...walk, wanted_at: full?.at ?? null, tenant_id: full?.tenantId ?? null });
+        });
+        if (wants.length >= page) await this.options.armRetry(this.now() + CUTOVER_CONTINUE_MS);
+        else if (after) await this.options.armRetry(this.now() + CUTOVER_RETRY_MS);
+      } catch (err) {
+        console.error(`directory cutover: reading the registry's pending wants failed; the alarm tries again`, err);
+        await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+      }
+      // Every want on the page is known before any is awaited: a tenant's older want still under way (a
+      // staff call waiting on its object) then finds the newer one where it would write the flag.
+      if (this.walk().epoch === at.epoch) for (const want of wants) this.noteWant(want);
+      for (const want of wants) {
+        try {
+          await this.adopt(want, at.epoch);
+        } catch (err) {
+          // A refusal is recorded and final. Anything else left the want pending: the alarm comes back for it.
+          if (!isRefusal(err)) {
+            console.error(`directory cutover: adopting ${want.tenantId}'s want ${want.seq} failed; the alarm tries again`, err);
+            await this.options.armRetry(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
+          }
+        }
+      }
+    }
     const share = Math.ceil(CUTOVER_ALARM_TENANTS / 2);
     const behindRows = this.sql.exec(
       `SELECT f.*, 1 AS behind FROM ${FLAGS} f JOIN ${BEHIND} b ON b.tenant_id = f.tenant_id ORDER BY b.since LIMIT ?`,
@@ -1420,6 +1999,7 @@ export class DirectoryCutover {
     ).toArray() as unknown as FlagRow[];
     return {
       enabled: this.options.switchedOn,
+      authority: this.authority,
       on: Number(counts.on_ ?? 0),
       draining: Number(counts.draining ?? 0),
       off: Number(counts.off ?? 0),
@@ -1437,7 +2017,7 @@ export class DirectoryCutover {
 export function directoryCutoverFor(
   env: unknown,
   sender: CutoverSender | null,
-  options: Omit<DirectoryCutoverOptions, 'switchedOn' | 'sender'>,
+  options: Omit<DirectoryCutoverOptions, 'switchedOn' | 'sender' | 'authority'>,
 ): DirectoryCutover | null {
   let on: boolean;
   try {
@@ -1445,6 +2025,14 @@ export function directoryCutoverFor(
   } catch (err) {
     console.error('directory cutover: DIRECTORY_CUTOVER refused, no tenant may be flipped:', (err as Error).message);
     on = false;
+  }
+  let authority: CutoverAuthority;
+  try {
+    authority = parseCutoverAuthority(Reflect.get(env as object, 'DIRECTORY_CUTOVER_AUTHORITY'));
+  } catch (err) {
+    // The directory decides, as before the setting: a flip still works, and no want is adopted.
+    console.error('directory cutover: DIRECTORY_CUTOVER_AUTHORITY refused, the directory decides:', (err as Error).message);
+    authority = 'directory';
   }
   const live = cutoverLive(options.sql);
   if (!on && !live) {
@@ -1455,8 +2043,55 @@ export function directoryCutoverFor(
     console.error('directory cutover: DIRECTORY_REGISTRY / TENANT_DIRECTORY are not bound; no tenant is flipped or drained');
     return null;
   }
-  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on });
+  // With the switch off the directory only drains tenants back, and the registry decides nothing: a want
+  // asked of it stays pending, unread, to be adopted once the switch is on again, rather than refused here.
+  const cutover = new DirectoryCutover({ ...options, sender, switchedOn: on, authority: on ? authority : 'directory' });
   options.transaction(() => cutover.install());
   if (options.mirror) options.mirror.firstOf = (owner) => cutover.firstOf(owner);
   return cutover;
+}
+
+/** The registry as the rewind door reaches it: its instance, and the rewind addressed to that instance. */
+export interface RewindableRegistry {
+  rewindState(): Promise<{ session: string }>;
+  rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+}
+
+/**
+ * Rewind the registry (D-78) with the cut-over fenced FIRST (K-68 step 3e): the registry's instance is read,
+ * fenced ({@link DirectoryCutover.registryRewound}), and only then asked to schedule its restore, addressed
+ * to that very instance (a restarted one refuses). A reply lost after the restore was scheduled leaves the
+ * fence standing, so nothing under way, and nothing that instance still answers, is adopted, until an
+ * instance with a new id answers. The fence comes off only on an explicit refusal, which proves no restore
+ * was scheduled. Any other failure leaves it: the call may still be running and schedule one, and an
+ * instance that never restarts holds the pass back, which staff see, rather than letting a want the
+ * restore removed cut a tenant over.
+ */
+export async function rewindRegistryFenced(
+  registry: RewindableRegistry,
+  cutover: DirectoryCutover | null,
+  input: DirectoryObjectRewindInput,
+  storage: Pick<DirectoryCutoverOptions, 'sql' | 'transaction'>,
+): Promise<DirectoryObjectRewound> {
+  // #4126: with no cut-over built (the switch off, no tenant on), a directory that held one keeps its
+  // walk and its recorded verdicts. The rewind still moves the epoch and fences, here in its storage, or a
+  // verdict recorded before it would outrank the want the rewind restored once the switch is on again,
+  // leaving that want pending for good. A directory that never held one has nothing to fence.
+  const fence = cutover
+    ? { rewound: (session: string) => cutover.registryRewound(session), notScheduled: (session: string, prior: string | null) => cutover.registryRewindNotScheduled(session, prior) }
+    : hasWalkIn(storage.sql)
+      ? {
+          rewound: async (session: string) => storage.transaction(() => rewindWalkIn(storage.sql, session)),
+          notScheduled: (session: string, prior: string | null) => storage.transaction(() => rewindNotScheduledIn(storage.sql, session, prior)),
+        }
+      : null;
+  if (!fence) return registry.rewind(input);
+  const { session } = await registry.rewindState();
+  const prior = await fence.rewound(session);
+  try {
+    return await registry.rewind(input, session);
+  } catch (err) {
+    if ((err instanceof Error ? err.message : String(err)).includes(DIRECTORY_OBJECT_REWIND_REFUSED)) fence.notScheduled(session, prior);
+    throw err;
+  }
 }

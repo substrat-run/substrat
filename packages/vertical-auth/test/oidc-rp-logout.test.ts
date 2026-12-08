@@ -437,6 +437,20 @@ describe('keeping a refresh token', () => {
     expect(rows.size).toBe(0);
   });
 
+  it('with keepRefreshTokens false, keeps nothing new and still forgets a token kept before at logout (K-67)', async () => {
+    const { rows, store } = memoryStore();
+    refreshToken = 'rt-secret';
+    const earlier = await signIn(oidcRpAuthProvider({ ...cfg, refreshStore: store }));
+    expect(rows.size).toBe(1);
+    const provider = oidcRpAuthProvider({ ...cfg, refreshStore: store, keepRefreshTokens: false });
+    const login = new URL((await provider.handle(new Request(`${APP}/api/auth/login`))).headers.get('location')!);
+    expect(login.searchParams.get('scope')).toBe('openid email profile');
+    await signIn(provider);
+    expect(rows.size).toBe(1);
+    await provider.handle(new Request(`${APP}/api/auth/logout`, { headers: { cookie: sessionOf(earlier) } }));
+    expect(rows.size).toBe(0);
+  });
+
   it('asks for and keeps nothing without a store, and exposes no sid', async () => {
     refreshToken = 'rt-secret';
     const provider = oidcRpAuthProvider(cfg);

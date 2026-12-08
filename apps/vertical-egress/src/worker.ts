@@ -81,6 +81,7 @@
 
 import {
   errorCode,
+  isMcpLineHost,
   isPeerCallHost,
   isPlatformStoreCode,
   isStoreCallHost,
@@ -181,7 +182,15 @@ export interface Env extends InjectionEnv {
   // `unknown` on both arguments deliberately: the router PARSES them (`peerCaller`,
   // `peerCallRequest`), so this worker cannot be the place that decides a caller is valid.
   /** #2192: `context` carries the calling request's id; a router that predates it ignores it. */
-  PEER_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome> };
+  /**
+   * #3360: `mcp` is the internal MCP line on the same entrypoint — the caller as `invoke` takes it,
+   * and the master's request, answered with the target's response. Optional, because a router that
+   * predates it has no such method; the call then fails and is answered `unavailable`.
+   */
+  PEER_CALLS?: {
+    invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome>;
+    mcp?(caller: unknown, request: Request): Promise<Response>;
+  };
   /**
    * The router's scope-store entrypoint (#2207). Same shape as `PEER_CALLS`: the
    * caller is this dispatch's parameters, and the body names only the call.
@@ -426,7 +435,7 @@ function outboundRefused(
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
 function logRefusal(
   env: Env,
-  verdict: 'refused' | 'inert' | 'peer' | 'credential' | 'capped' | 'budget' | 'unbudgeted',
+  verdict: 'refused' | 'inert' | 'peer' | 'mcp-line' | 'credential' | 'capped' | 'budget' | 'unbudgeted',
   hostname: string,
   slug: string | null,
 ): void {
@@ -664,7 +673,7 @@ type StoreCallOutcome =
  *  refused because its (tenant, app) used today's budget (D-86); `unbudgeted` one refused because no
  *  budget could count it (none bound, no app named, or the budget unreachable or answering no
  *  verdict), so a failure is never read as a spent budget. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted';
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -744,6 +753,48 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+/**
+ * Hand one forwarded MCP call to the router's internal line (#3360), over the `PEER_CALLS` binding.
+ *
+ * The caller is the DISPATCH PARAMETERS, as for a peer call, plus whether the dispatch is the real
+ * install. Everything else — whether the target is in the caller's tenant, whether the token is for
+ * it — the router decides (`apps/router/src/mcp-line.ts`). The request goes as it came; the answer
+ * is the target's response, or the router's refusal, handed back as it is.
+ */
+async function mcpLine(request: Request, hostname: string, env: Env): Promise<Response> {
+  const policy = env.OUTBOUND_POLICY;
+  if (!env.PEER_CALLS) {
+    return problemResponse(
+      byCode('unavailable', 'the MCP line is not available in this environment: the egress worker has no PEER_CALLS binding to the router (#3360)'),
+    );
+  }
+  if (!policy?.slug || !policy.tenant || !policy.scope) {
+    logRefusal(env, 'mcp-line', hostname, policy?.slug ?? null);
+    return problemResponse(
+      byCode('forbidden', "the MCP line refused a call that carries no caller identity: it is made from an app's request handler, through the platform (#3360)"),
+      { [EGRESS_HEADER]: 'refused' },
+    );
+  }
+  const caller = {
+    vertical: policy.slug,
+    tenantId: policy.tenant,
+    scopeId: policy.scope,
+    depth: policy.depth ?? 0,
+    // A router that predates `primary` sends none: the line is refused then, never assumed live.
+    primary: policy.primary === true,
+  };
+  try {
+    // Called on the stub itself, never a method taken off it: a binding's stub is a proxy, on which
+    // every method exists, and a router that predates this one rejects the call, which lands below.
+    if (typeof env.PEER_CALLS.mcp !== 'function') throw new Error('no MCP line on this binding');
+    return await env.PEER_CALLS.mcp(caller, request);
+  } catch {
+    // A router without the method, or one that could not be reached. Not logged: the error can
+    // carry the request's own text.
+    return problemResponse(byCode('unavailable', 'the MCP line could not be reached in this environment (#3360)'));
+  }
 }
 
 /**
@@ -836,6 +887,7 @@ export default {
     if (
       reference !== null &&
       (isPeerCallHost(hostname) ||
+        isMcpLineHost(hostname) ||
         isStoreCallHost(hostname) ||
         isPlatformHost(hostname, baseDomains(env)) ||
         hostname.toLowerCase() === relayHost(env))
@@ -853,6 +905,12 @@ export default {
     if (isPeerCallHost(hostname)) {
       meter(env, hostname, 'peer');
       return peerCall(request, hostname, env);
+    }
+    // #3360: the internal MCP line, beside the peer call and for the same reason: an address in no
+    // DNS zone, so a call egress cannot see fails rather than leaving.
+    if (isMcpLineHost(hostname)) {
+      meter(env, hostname, 'mcp-line');
+      return mcpLine(request, hostname, env);
     }
     if (isStoreCallHost(hostname)) {
       meter(env, hostname, 'store');

@@ -118,7 +118,7 @@ by pushes made before the wipe existed, are not removed yet
 
 Every preview carries a TTL (`--ttl 72h` by default) so an abandoned one is garbage-collected even
 if never deleted — and reuse **renews** the deadline, so an actively-pushed preview never dies under
-you. `--ttl none` **pins** it until you delete it (see [the test environment](#a-long-lived-test-environment) below).
+you. `--ttl none` **pins** it until you delete it (see [the test environment](#tracking-main) below).
 
 ::: tip Previews are for an app you own
 A preview forks *your own tenant's* scope and serves no install, so a builder may preview an app
@@ -364,49 +364,108 @@ Adding the label by hand does the same thing, and is the only way in for a repo 
 last build until the PR closes or its TTL lapses, and adding the label again rebuilds it. **Closing the
 PR reaps the preview**, labelled or not.
 
-## A long-lived test environment
+## Named environments
 
-A "test environment that always runs the latest `main`" is just a **pinned preview whose binding is
-rebound on every merge**, fronted by a custom domain. Nothing new — three primitives you already have:
+Production is the environment every app has, and it is never stored: an app that runs today *is*
+its production environment, with nothing to set up. A **named environment** (`test`, `staging`) is
+a name over a pinned preview you keep:
 
-1. **A durable scope.** Create it pinned so the GC sweep never reaps it:
+```bash
+substrat preview create . --tag test --ttl none   # the pinned preview (forks prod; or --empty)
+substrat environment add test                     # name it an environment
+substrat environment ls                           # production, then each named one, with its version and URL
+```
+
+The dashboard shows them too: named environments follow Production in the app's environment
+switcher, with the version each serves, its tables, its dead letters and its logs.
+
+**An environment can serve another version than production, from a script of its own.**
+
+```bash
+substrat environment serve test --version <versionId>
+```
+
+A scope's data belongs to the script that serves it, so an environment on a different version
+cannot share production's script. The first serve uploads the version onto a fresh script and moves
+the environment's data there once; later serves (and `substrat preview create --tag test`) move
+only the version. The [checkpoints](/concepts/deploying) are judged against **what that environment
+serves**, not against production: a permission or migration change is refused until you
+acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with the `--review` token
+the refusal prints), and production's acknowledgement does not count.
+
+**Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
+environment that serves from its own script keeps its name until you remove it with its data:
+`substrat environment rm test --delete-data` reaps the preview and then **deletes the environment's
+own script**. That cannot be undone. If another scope or a copy still needs that script, or a script
+the environment left for a newer major still holds a rollback point, the whole removal is refused
+*before* anything is reaped: nothing is deleted, and you run it again once what holds the script is
+gone (a rollback point once it has expired or been deleted). A script that cannot go even after the
+reap, because some of the preview's storage could not be wiped, is kept, and the answer names it.
+
+Everything else is unchanged: `substrat push`, `push --promote prod`, `promote` and `preview create`
+take the flags they took before, and a call that names no environment means production.
+
+<a id="a-long-lived-test-environment"></a>
+
+### Tracking `main`
+
+A test environment that always runs the latest `main` is a named environment rebound on every
+merge, fronted by a custom domain if you want one:
+
+1. **A durable scope**, created pinned so the GC sweep never reaps it, and named:
 
    ```bash
-   substrat preview create . --tag test --ttl none      # forks prod; or --empty for a fresh one
+   substrat preview create . --tag test --ttl none
+   substrat environment add test
    ```
 
-2. **A custom domain on it.** A hostname binds to *any* scope you own, not just prod — attach one
-   with [`substrat scope domain`](/reference/cli#scope-domain):
+2. **A custom domain on it**, if you want one. A hostname binds to *any* scope you own, not just
+   prod. Attach one with [`substrat scope domain`](/reference/cli#scope-domain):
 
    ```bash
-   substrat scope domain <testScopeId> --domain crm-test.ahero.se
+   substrat scope domain <testScopeId> --domain test.app.example.com
    # → verifying — publish the CNAME/TXT it prints; live when active
    ```
 
    The scope is now protected from reaping while that domain resolves, exactly like a prod scope
    ([the reap guard](/concepts/tenancy) counts any bound hostname).
 
-3. **A rebind on every merge.** In the merge-to-`main` job, after the build, pin the test scope to the
-   version you just pushed:
+3. **A serve on every merge.** In the merge-to-`main` job, after the push, serve the version you
+   just pushed. This is a step of your own: the generated workflow's `SUBSTRAT_TEST_SCOPE_ID` step
+   runs `scope bind` on one scope, not this serve.
 
    ```bash
-   substrat scope bind <testScopeId> --version <justPushedId> --snapshot
+   substrat environment serve test --version <justPushedId>
    ```
 
-   The bind moves the test scope's data into the version it binds, the same way a push to a preview
-   does, with the same caveat: a write made to the test environment while the bind runs may be lost.
+   The serve moves the environment's data into the version it serves, the same way a push to a
+   preview does, with the same caveat: a write made to the environment while it moves may be lost.
 
-For a preview without an existing production serving pin, each successful merge-job bind makes
-`crm-test.ahero.se` serve that pushed version; migrations roll forward
-on its accumulated data, rehearsing every prod migration a merge earlier; and prod stays behind its
-gated promote. All of it is manageable from the [dashboard](/platform/dashboard#previews-environments)
-too — pin a preview, attach a domain, and (per app) bind a version — no CLI required.
+   **A merge that adds a migration or changes the permission surface stops here.** The
+   environment has its own checkpoints, judged against the version *it* serves, and production's
+   acknowledgement does not count for them. The bare serve is refused, the job fails, and the
+   environment keeps serving its old version. The refusal prints the diff and a `--review <token>`
+   to answer it with. Once someone has read the diff, run the same serve again with the token and
+   the acknowledgement for each change it names:
+
+   ```bash
+   substrat environment serve test --version <justPushedId> \
+     --ack-migrations --review <token-from-the-refusal>   # --ack-permissions for a permission change
+   ```
+
+   That is where the migration is rehearsed. Do not put the flags in the merge job itself: an
+   acknowledgement written into the job answers every future change unread.
+
+Each merge then makes the environment serve that version; migrations roll forward on its
+accumulated data, rehearsing every prod migration a merge earlier; and prod stays behind its gated
+promote. Previews, pins and domains are manageable from the
+[dashboard](/platform/dashboard#previews-environments) too.
 
 ::: info Why "tracks main" stays a CI step, not a platform setting
-Substrat *enables* this workflow; it deliberately does not *encode* it. A "this scope auto-tracks tag
-X" toggle would be a new environment noun — the same temptation the retired `dev`/`staging` channels
-gave in to, re-buried one layer down. A one-line `scope bind` in your merge job is more legible and
-composes with any branching model. Revisit only if you have many test slots wanting a shared rule.
+Substrat *enables* this workflow; it deliberately does not *encode* it. An environment is a name and
+the version it serves, and moving that version is your merge job's one line. That composes with any
+branching model, and a rule like "this environment follows tag X" would hide the step that changes
+what it runs.
 :::
 
 ## Canary & pinned tenants — per-scope rollout
@@ -436,7 +495,7 @@ onto the primitives above:
 | Moment | Version label | What runs | Where |
 |---|---|---|---|
 | **PR opened / pushed** | `<next>-pr-<n>.<k>` | `preview create --tag pr-<n>` | sticky `…--pr-<n>`, a fork of prod |
-| **Merge to `main`** (changeset lands; version does **not** move) | `<pkg>-test.<run>` | `push`, then `scope bind <testScope>` | `crm-test.ahero.se`, the long-lived test env |
+| **Merge to `main`** (changeset lands; version does **not** move) | `<pkg>-test.<run>` | `push`, then `environment serve test` | `test.app.example.com`, the long-lived test env |
 | **Version PR** ("chore(release): version packages") | `<next>-pr-<n>.<k>` | nothing special — it is a PR, so it gets a PR preview | that preview **is** the release candidate: the code that is about to become prod, on a fork of prod data, while rejecting it is still free |
 | **Version PR merges** (version moves) | `<pkg>` exactly | `push --version <pkg>`, then a tip-guarded `promote` — skipped if `main` already declares a newer version, so a queue that resumes out of order can never point prod at older code | prod |
 
