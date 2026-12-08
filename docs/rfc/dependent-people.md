@@ -213,6 +213,13 @@ its own hostnames (`cookie-domain.ts`: a parent within the platform's space woul
 apps). The chosen answer is that **Todo's worker calls Notes for the person**: the browser talks only
 to Todo, and Todo forwards a plugin request to Notes saying which person it acts for.
 
+*Owner decision, 2026-12-08:* Notes delegates its item-note **read** keys to Todo, and only those;
+the item-note write keys stay undelegated. Todo's item-note panels read through the call made as the
+person, the route this section chose. Not built: the item-note reads still take their answer from
+the vouch (§4), which a call made as a person does not pass, so they need that answer another way
+before the keys are delegated.
+
+
 ### What it reverses
 
 The peer door was built to carry no person. Its body is strict "so no field a future caller adds can

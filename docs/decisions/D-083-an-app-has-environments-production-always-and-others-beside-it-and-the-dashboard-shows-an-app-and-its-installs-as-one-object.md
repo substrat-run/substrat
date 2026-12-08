@@ -16,6 +16,8 @@ tracking: ["#3530"]
 > should stop showing a vertical and an app as two things, every app should have a production
 > environment, and more should be addable. Step 1, the merged dashboard, was built before it was
 > ratified (#3545), as the record allowed. Nothing in it changes what an app that runs today does.
+>
+> **Owner decision 2026-12-08: several installs and the home scope ([#3625](https://github.com/substrat-run/substrat/issues/3625)).** A tenant has one install of an app that declares scope types. An app that declares none keeps today's rule, under which its earliest install is its home. Nothing is moved into a home scope until what it would hold is measured.
 
 **The dashboard shows one object, the app.** [D-75](./D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md)
 made *app* the outward word for what the code calls a vertical. The dashboard had two pages:

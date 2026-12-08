@@ -276,10 +276,11 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried, and waiting on an owner decision: scope work (its meter) and the scope's own reads
-  of the control plane (the directory a permission check reads over RPC when the control plane is
-  the scope's permission source). In a supervised scope both stay off, the path every environment
-  takes by default today. These are calls out of the scope; the control plane's calls into it are
+  Not carried yet: scope work (its meter) and the scope's own reads of the control plane (the
+  directory a permission check reads over RPC when the control plane is the scope's permission
+  source). The owner decided on 2026-12-08 that both run inside the facet, through the listed RPC
+  surfaces (#3963, #3971); until that is built, both stay off in a supervised scope, the path every
+  environment takes by default today. These are calls out of the scope; the control plane's calls into it are
   the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives

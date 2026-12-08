@@ -18,6 +18,8 @@ tracking: ["#3752"]
 > the declaration for an app's worker (it needs the router's policy to carry it), the daily budget per
 > (tenant, app), the five-hop redirect count, and the tenant's view of its reads. **As ratified** says
 > why the container came first.
+>
+> **Owner decision 2026-12-08: the five-hop cap is the platform's.** The platform follows a public read's redirects itself: `redirect: 'manual'` is forced on every public read, whatever the client asked for, and the platform counts the hops, refusing a chain longer than five. A cap the client can opt out of is not a cap. Not built: today the pass box counts no hops (below).
 
 **A version may declare a public read beside its declared hosts.** D-46's allowlist stays the rule
 for every request a vertical makes: exact hosts and `*.`-wildcards, versioned with the code. A public

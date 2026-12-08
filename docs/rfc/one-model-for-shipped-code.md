@@ -250,6 +250,11 @@ inside the dependency, since one pair of apps already has both calls as the app 
 person. *Costs:* a migration of every manifest, a period where both spellings work, and a
 dependency graph the platform keeps consistent per tenant, which it does not do today.
 
+*Owner decision, 2026-12-08:* the one `dependencies` declaration comes first, ahead of the contracts
+of [app-contracts.md](app-contracts.md). It is additive: the five declarations it replaces (`calls`,
+`peers`, exported and consumed events, `provides` and `requires`, and `delegations`) keep working
+beside it, so no manifest has to move when it lands. Nothing of it is built.
+
 **5.5 People are owned by a master.** Built in a first form (§4.4). What remains: a declaration
 `substrat push` reads, the binding at install, an erasure at the master that reaches every
 dependent, and where names and addresses live (§7.4). *Costs:* the master is a point everything

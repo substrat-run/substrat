@@ -13,6 +13,8 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 
 > **Proposed 2026-11-25, not ratified.** The inventory and the numbers are in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§3, §5, §8.3, §8.4). Nothing in it is built.
+>
+> **Owner decision 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)); the record stays proposed.** Of the two logs, only the access log is windowed on its lake copy; the directory keeps the admin log's rows whole. The two facts the prune cannot check (which lake a finished backfill went into, and whether the stream committed what it confirmed) are settled by a read-only census before anything is pruned. Not built.
 
 **No Durable Object or D1 database holds data that grows with tenants times time without a bound.**
 Each such data set is either bounded per object, with a retention, or kept where size is unbounded

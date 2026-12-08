@@ -133,6 +133,15 @@ platform: a consumer's effect is applied once per message id. Toward the interne
 once*, with an `Idempotency-Key` the kernel sets so the receiver can recognise a repeat. The RFC
 does not promise "exactly once end to end".
 
+*Owner decision, 2026-12-08 ([#3491](https://github.com/substrat-run/substrat/issues/3491)):* the
+hosted transport for this hop is the supervisor's capability: a service binding the uploader gives
+the app's script, with props naming the app, bound to the router's `SupervisorRelayCalls`
+entrypoint (#3883). It proves the app without a secret and needs no egress, so a broker reaches the
+router from its alarm. The tenant and the sending scope stay the supervisor's claim, which the
+router holds to the directory before it carries anything. The entrypoint is still held, so no
+event crosses yet.
+
+
 ### 4.4 Request-reply
 
 The sending broker records who waits for the answer (scope and process) and a deadline. When the
@@ -221,6 +230,12 @@ Otherwise 202 with a trace id and a status URL. Nothing is lost, since the proce
 caller may ask for 202 at once with `Prefer: respond-async`, or change the wait with
 `Prefer: wait=N`. Live reads tell a surface when the result exists; the generated client can hide
 202 entirely.
+
+*Owner decision, 2026-12-08 ([#3475](https://github.com/substrat-run/substrat/issues/3475)):* yes,
+an operation that waits may answer 202 with a status address, and only an operation declared to wait
+does. Every other operation's answer stays as it is today. Not built: no operation is declared to
+wait yet (target §6).
+
 
 ### 5.5 Isolation between processes: entity holds
 
@@ -340,6 +355,12 @@ moves into a facet, or becomes generated platform code the app cannot edit. With
 the same script shares memory with app code, and §8.2's injection has to leave the script entirely
 (it does in this RFC regardless).
 
+*Owner decision, 2026-12-08 ([#3466](https://github.com/substrat-run/substrat/issues/3466)):* scope
+work and the scope's own reads of the control plane run inside the facet, through the listed RPC
+surfaces already built for a scope object and for the directory (#3963, #3971). Nothing a deployment
+holds is something the platform should trust, so neither is carried by the script's own isolate.
+
+
 ### 6.5 Spikes before building
 
 - **The kernel in a loaded isolate.** Cold start and memory for the JavaScript kernel plus an app's
@@ -418,6 +439,12 @@ the read waits outside the queue. In a write it becomes its own step through the
 sits in the middle of a local step, because local steps have no network. The `outbound` declaration
 grows: purpose, which personal data classes the host may receive, whether a repeat is safe, and which
 connection supplies the credential.
+
+*Owner decision, 2026-12-08 ([#3466](https://github.com/substrat-run/substrat/issues/3466)):* the
+gate runs in a platform worker, not in the app's own script. A gate the app's script carries is
+something a deployment holds, and the platform does not trust what a deployment holds. The
+entrypoint (`defineEgressGate`) is the same; where it is bound changes.
+
 
 ### 8.2 Credential injection in the fence
 

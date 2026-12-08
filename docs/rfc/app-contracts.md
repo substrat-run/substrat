@@ -105,6 +105,13 @@ numbers, integers, booleans, enums, null, and required or optional fields, with 
 resolved first, as `tools/export-schema-diff.mts` already does for exported events. A contract whose
 schema leaves that subset is refused at push, with the keyword named.
 
+*Owner decision, 2026-12-08 ([#3977](https://github.com/substrat-run/substrat/issues/3977)):* the
+subset is widened to what real contracts use: tagged unions (`oneOf` with a `const` discriminator on
+every branch), nullable fields (`anyOf` with `null`, and a one-value `const`), and records
+(`propertyNames` with a schema-valued `additionalProperties`). The comparison judges each of them,
+and they are not refused at push. The one `dependencies` declaration (one-model §5.4) comes before
+the contracts. Neither is built.
+
 Matching by shape changes what a version means between two apps. A host's push that keeps every
 installed user's shape breaks nobody, whatever it does to the rest of the contract. A push that
 breaks one is refused against the installs bound to it (§6), which is target §3's "`substrat push`

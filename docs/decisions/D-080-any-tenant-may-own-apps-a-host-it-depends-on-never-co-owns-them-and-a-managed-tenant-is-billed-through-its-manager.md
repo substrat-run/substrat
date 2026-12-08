@@ -15,6 +15,8 @@ tracking: ["#3439"]
 > customers want to add modules of their own, written with an agent in the builder studio. The owner
 > gave two leans on that thread: a tenant may own apps, and a managed tenant pays through the host's
 > team. This entry writes those down. Nothing in it is built.
+>
+> **Owner decision 2026-12-08: when this record is ratified.** After lane 4's spike reports, not before; it stays proposed until then. The plugin's Q1 ([rfc/plugin-listing.md](../rfc/plugin-listing.md) §9) is answered through the one dependency declaration instead.
 
 **Any tenant may own apps.** Owning an app is a property of a tenant, not of how the tenant came to
 exist. A team that signed up on the dashboard is a tenant ([dashboard-teams.md](../architecture/dashboard-teams.md)

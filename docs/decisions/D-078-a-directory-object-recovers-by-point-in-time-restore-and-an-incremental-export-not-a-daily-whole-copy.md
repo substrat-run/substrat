@@ -13,6 +13,8 @@ tracking: ["#3325", "#40", "#2868"]
 
 > **Proposed 2026-11-25, not ratified.** The reasoning is in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§13). Nothing in it is built.
+>
+> **Owner decision 2026-12-08, on what this record left to the owner; the record stays proposed.** The outside copy of a directory export goes to R2 in a second Cloudflare account: one copy now, and one per jurisdiction when the first jurisdiction opens. Exports are kept 35 days. None of it is configured, and nothing deletes an export yet.
 
 **Point-in-time recovery is the first recovery tool for every directory object.** A SQLite-backed
 Durable Object can be restored to any point in the past 30 days, in place, and the restore can be
