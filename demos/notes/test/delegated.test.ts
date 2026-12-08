@@ -39,6 +39,8 @@ let todoLogin: ReturnType<typeof devLogin>;
 let delegate: DevDelegate;
 let ada: Headers;
 let bjorn: Headers;
+/** The operations Todo's plugin routes invoked on Todo's own scope, in order. */
+const askedTodo: string[] = [];
 
 /** The door's clock. */
 let now = Date.UTC(2026, 10, 15);
@@ -84,7 +86,16 @@ beforeAll(async () => {
   store = devRefreshStore(new Database(':memory:'));
   todoLogin = devLogin({ issuer: ISSUER, clientId: TODO_CLIENT_ID, refreshStore: store, directory: pair.todo.admin, actor: world.staff, provider: DEV_PROVIDER });
   delegate = devDelegate({ login: todoLogin, store, peer: pair.todoClientFor({ tenantId: world.tenant, scopeId: world.scope }) });
-  todoApp = createTodoApp({ host: pair.todo, login: todoLogin, routes: notesCallRoutes(delegate) });
+  // Every operation the plugin routes ask Todo's own scope, so a test can say which read decides a list.
+  todoApp = createTodoApp({
+    host: pair.todo,
+    login: todoLogin,
+    routes: (app, scope) =>
+      notesCallRoutes(delegate)(app, async (c) => {
+        const stub = await scope(c);
+        return { invoke: (operation: string, ...rest: unknown[]) => (askedTodo.push(operation), stub.invoke(operation, ...(rest as [unknown]))) };
+      }),
+  });
 
   const notesLogin = devLogin({
     issuer: ISSUER,
@@ -153,6 +164,7 @@ describe('Todo calls Notes as the person signed in to Todo', () => {
 
     expect((await access(world.bjorn.principal, 'POST')).status).toBe(200);
     expire();
+    askedTodo.length = 0;
     try {
       // Björn sees the list Ada shared with him, and only its notes: Todo asks itself, as him.
       expect(await texts(await read(bjorn, `/lists/${shared.id}/item-notes`))).toEqual(['book the room']);
@@ -160,6 +172,8 @@ describe('Todo calls Notes as the person signed in to Todo', () => {
       // A list nobody shared with him and an id that is nothing: the same 403.
       expect((await read(bjorn, `/lists/${own.id}/item-notes`)).status).toBe(403);
       expect((await read(bjorn, '/lists/nothing/item-notes')).status).toBe(403);
+      // Each list is decided by the one-row read, never a page of its items, whose total is a COUNT.
+      expect(askedTodo).toEqual(['todo/get-list', 'todo/get-list', 'todo/get-list', 'todo/get-list', 'todo/get-list']);
     } finally {
       expect((await access(world.bjorn.principal, 'DELETE')).status).toBe(200);
       expire();

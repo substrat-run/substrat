@@ -8,14 +8,17 @@
  * Notes' own door says who the person is and what they hold there, and the token's keys
  * (`delegations` in `src/manifest.ts`) are a ceiling over that.
  */
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import type { DevDelegate } from '@substrat-run/dev-issuer';
-import type { ResolveStub } from '@substrat-run/vertical-host';
+import type { ScopeStub } from '@substrat-run/kernel';
 import { mountNotesPlugin } from '@substrat-run/demo-todo/src/notes-plugin-routes.js';
 
 export { NOTES_VIA_TODO } from '@substrat-run/demo-todo/src/notes-plugin-routes.js';
 
-export function notesCallRoutes(delegate: Pick<DevDelegate, 'invoke'>): (app: Hono, scope: ResolveStub) => void {
+/** Todo's scope as whoever a request is signed in as: what Todo's node app hands its `routes`. */
+export type TodoScopeOf = (c: Context) => Promise<Pick<ScopeStub, 'invoke'>>;
+
+export function notesCallRoutes(delegate: Pick<DevDelegate, 'invoke'>): (app: Hono, scope: TodoScopeOf) => void {
   return (app, scope) =>
     mountNotesPlugin(app, {
       notes: (c, operation, input) => delegate.invoke(c.req.raw.headers, 'notes', operation, input),
