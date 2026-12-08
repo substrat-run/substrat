@@ -159,16 +159,32 @@ function canonicalResourceOf(raw: string | null): URL | null {
 }
 
 /**
+ * The header read as the target's own bearer readers read it: the scheme in any letter case (RFC
+ * 9110 §11.1) and any run of spaces after it. The token itself must still be one compact JWT.
+ */
+function bearerMatch(authorization: string | null): RegExpExecArray | null {
+  if (authorization === null) return null;
+  return /^bearer +([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(authorization);
+}
+
+/**
+ * The compact JWT a `Bearer` header carries, exactly as sent, or `null` when it carries none: what
+ * a line delivery's envelope binds by its digest as the person (K-66 amended, #4149), so the target
+ * can hold the envelope to the very token it was signed for.
+ */
+export function bearerTokenOf(authorization: string | null): string | null {
+  const match = bearerMatch(authorization);
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+/**
  * The `aud` of a `Bearer` JWT, as a list, or `null` when the header carries no JWT whose payload
  * parses. The signature is NOT checked and nothing else is believed: the line uses the audience
  * only to refuse delivering a token anywhere but where it says it belongs. A forged audience gains
  * nothing, since the target verifies the token, signature and audience, as it does any request's.
  */
 export function bearerAudienceOf(authorization: string | null): string[] | null {
-  if (authorization === null) return null;
-  // Read as the target's own bearer readers read it: the scheme in any letter case (RFC 9110 §11.1)
-  // and any run of spaces after it. The token itself must still be one compact JWT.
-  const match = /^bearer +([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(authorization);
+  const match = bearerMatch(authorization);
   if (!match) return null;
   let payload: unknown;
   try {

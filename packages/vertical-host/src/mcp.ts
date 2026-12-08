@@ -689,6 +689,14 @@ function audienceRefusal(authorization: string | undefined, resource: string): s
 export interface McpDelegation {
   readonly actor: string;
   readonly scope: readonly string[];
+  /**
+   * The grant named the person's OWN keys (#3360): no ceiling beyond what the person holds, and
+   * `scope` is empty. A tool with no single leading key stays refused under it, as under every
+   * delegation, until a review says such tools are safe for a delegated call to reach.
+   */
+  readonly ownKeys?: true;
+  /** The MCP client the person was using at the actor, when the actor called through the person exchange (#3360). */
+  readonly client?: string;
 }
 
 /** The per-request store key `setMcpDelegation` parks a delegation under. */
@@ -706,6 +714,7 @@ export function setMcpDelegation(c: Context, delegation: McpDelegation | undefin
   (c as unknown as { set(key: string, value: McpDelegation): void }).set(MCP_DELEGATION_KEY, {
     actor: delegation.actor,
     scope: [...delegation.scope],
+    ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
   });
 }
 
@@ -728,7 +737,14 @@ export function mcpScopeOptions(
   const delegation = subject?.delegation;
   if (!delegation) return {};
   setMcpDelegation(c, delegation);
-  return { delegation: { actor: delegation.actor, scope: [...delegation.scope] } };
+  return {
+    delegation: {
+      actor: delegation.actor,
+      scope: [...delegation.scope],
+      ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
+      ...(typeof delegation.client === 'string' ? { client: delegation.client } : {}),
+    },
+  };
 }
 
 /** The per-request store key `setMcpClient` parks a client id under. */
@@ -828,14 +844,16 @@ export function mcpChannelOf(c: Context): McpChannel | null {
 
 /**
  * What a request's tool calls are held to. `undefined`: nothing, a user acting directly.
- * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over.
+ * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over. `'own'`: a
+ * delegation of the person's own keys (#3360), which reaches every tool with a single leading key.
  */
-type McpCeiling = { readonly scope: ReadonlySet<string> } | 'unhanded' | undefined;
+type McpCeiling = { readonly scope: ReadonlySet<string> } | 'own' | 'unhanded' | undefined;
 
 /** Read once per request, after `resolveStub` (which is where the delegation is handed over). */
 function ceilingOf(c: Context): McpCeiling {
   const handed = (c as { get?: (k: string) => unknown }).get?.(MCP_DELEGATION_KEY);
   if (handed !== undefined) {
+    if ((handed as { ownKeys?: unknown } | null)?.ownKeys === true) return 'own';
     // Malformed is an empty scope, which reaches nothing.
     const scope = (handed as { scope?: unknown } | null)?.scope;
     return { scope: new Set(Array.isArray(scope) ? scope.filter((s): s is string => typeof s === 'string') : []) };
@@ -850,6 +868,8 @@ function ceilingRefusal(ceiling: McpCeiling, tool: McpTool): string | null {
   if (tool.permission === undefined) {
     return `this delegation does not reach ${tool.name}: it declares no single permission a delegated scope could name`;
   }
+  // The person's own keys: the kernel's checks are the person's, so the single key is all this gate asks for.
+  if (ceiling === 'own') return null;
   if (!ceiling.scope.has(tool.permission)) {
     return `this delegation does not reach ${tool.name}: it needs ${tool.permission}, which is outside the delegated scope`;
   }

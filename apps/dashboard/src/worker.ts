@@ -1759,15 +1759,17 @@ async function appDeploymentsIn(ctx: TeamContext, appScopeId: string, page: List
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   const cp = teamPlane(ctx);
   const scope = scopeId.parse(appRow.app_scope_id);
-  // The vertical's version registry AND the version THIS scope is actually pinned to
-  // (the router dispatches on the latter). They differ when prod moved after install —
-  // which is exactly the "the tab says 0.0.12 but I run 0.0.9" confusion this answers.
-  // `mine` decides `owned`: whether the app's vertical is one this tenant pushed, which
-  // is what makes prod promotion self-serve (while private) instead of a staff action —
-  // the UI words the tab differently for each.
-  const [deployment, boundVersionId, mine] = await Promise.all([
+  // The vertical's version registry, the version THIS scope is bound to, and the one it runs.
+  // Running and prod differ when prod moved after install, which is the "the tab says 0.0.12 but
+  // I run 0.0.9" confusion this answers. Bound and running differ on a serving script whose prod
+  // moved back: the pointer stays ahead, and offering it as running made the tab offer the older
+  // prod as an update. `mine` decides `owned`: whether the app's vertical is one this tenant
+  // pushed, which is what makes prod promotion self-serve (while private) instead of a staff
+  // action — the UI words the tab differently for each.
+  const [deployment, boundVersionId, runningVersionId, mine] = await Promise.all([
     verticalDeploymentPageFromCp(cp, appRow.vertical_slug, page),
     cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
     cp.listVerticals(),
   ]);
   const ownRecord = mine.find((v) => v.slug === appRow.vertical_slug);
@@ -1776,6 +1778,7 @@ async function appDeploymentsIn(ctx: TeamContext, appScopeId: string, page: List
     owned: !!ownRecord,
     listed: ownRecord ? !!ownRecord.listed : deployment.listed,
     boundVersionId,
+    runningVersionId,
   };
 }
 
@@ -1815,10 +1818,10 @@ async function appPermissionsIn(ctx: TeamContext, appScopeId: string) {
   // Same two reads the Deployments tab makes: the vertical's version registry + the version
   // THIS scope is pinned to. "Running" is the router's truth (the bound version); an update
   // diff compares against the prod channel head, not merely the newest push.
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   // The shared (running, update) frame (#1236) — see versionPair's doc for the
   // effective-version rule this used to restate inline.
-  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, boundVersionId);
+  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, runningVersionId);
 
   const registryOf = (versionId: string | null): Promise<PermissionRegistry | null> => {
     if (!versionId) return Promise.resolve(null);
@@ -1856,8 +1859,8 @@ async function appModelIn(ctx: TeamContext, asked: string) {
   const cp = teamPlane(ctx);
   const { appRow, scope } = await resolveBrowsableScope(await teamScope(ctx), cp, asked);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
-  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, boundVersionId);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
+  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, runningVersionId);
 
   const modelOf = (versionId: string | null): Promise<EmittedModel | null> => {
     if (!versionId) return Promise.resolve(null);
@@ -1901,8 +1904,8 @@ async function processMapIn(
   entityParam: string | undefined,
 ): Promise<{ answer: ProcessMapAnswer; scope: ScopeId }> {
   const { appRow, scope } = await resolveBrowsableScope(dash, cp, requestedScope);
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.boundVersionId(scope)]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.runningVersionId(scope)]);
+  const { runningId } = versionPair(deployment, runningVersionId);
   const answer = (over: Partial<ProcessMapAnswer>): { answer: ProcessMapAnswer; scope: ScopeId } => ({
     scope,
     answer: {
@@ -1961,9 +1964,9 @@ async function runningDeclarations(
   freshness: NonNullable<DeployManifest['freshness']>;
   freshTypes: string[];
 }> {
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   const prod = deployment.channels.find((ch) => ch.channel === 'prod');
-  const runningId = boundVersionId ?? prod?.versionId ?? null;
+  const runningId = runningVersionId ?? prod?.versionId ?? null;
   const runningVersion = runningId ? deployment.versions.find((v) => v.id === runningId) : undefined;
   const declared = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
   const schedules = declared.schedules ?? [];
@@ -2439,12 +2442,12 @@ async function appFlowIn(ctx: TeamContext, appScopeId: string) {
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId, offered] = await Promise.all([
+  const [deployment, runningVersionId, offered] = await Promise.all([
     verticalDeploymentFromCp(cp, slug),
-    cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
     providerSpecsBySlug(host, c.env, node.tenantId, [slug]),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   // A vertical-defined connector is required by being declared (vertical-connectors.md §7.2), so
   // it joins both the known providers and the version's `requires`. Read off the registry record
   // — the latest push — as the Integrations tab reads it, not off the running version.
@@ -2613,11 +2616,11 @@ async function appFieldCoverageIn(ctx: TeamContext, appScopeId: string) {
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId] = await Promise.all([
+  const [deployment, runningVersionId] = await Promise.all([
     verticalDeploymentFromCp(cp, slug),
-    cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   if (runningId === null) {
     return (deriveFieldCoverage({ model: null, outputSurface: null }));
   }
@@ -2633,10 +2636,10 @@ async function appFieldReadsIn(ctx: TeamContext, appScopeId: string) {
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const hours = chartHours(c.req.query('hours'));
-  const [deployment, boundVersionId] = await Promise.all([
-    verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.boundVersionId(scopeId.parse(appRow.app_scope_id)),
+  const [deployment, runningVersionId] = await Promise.all([
+    verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.runningVersionId(scopeId.parse(appRow.app_scope_id)),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   if (!runningId) return fieldReadsView.parse({ available: false, source: 'vertical-asserted', groups: [] });
   try {
     const read = await cpObservability(() => cp.tenantFieldCoverage(appRow.app_scope_id, runningId, hours));
@@ -2751,12 +2754,12 @@ async function appReleaseComparisonIn(ctx: TeamContext, appScopeId: string) {
   const slug = appRow.vertical_slug;
   // A vertical owned by another team has no visible metrics. Resolve ownership explicitly:
   // an empty metrics list could also mean zero traffic.
-  const [deployment, boundVersionId, mine] = await Promise.all([
-    verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scopeId.parse(appRow.app_scope_id)), cp.listVerticals(),
+  const [deployment, runningVersionId, mine] = await Promise.all([
+    verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scopeId.parse(appRow.app_scope_id)), cp.listVerticals(),
   ]);
   const owned = mine.some((v) => v.slug === slug);
   const metrics = owned ? await cp.observabilityMetrics(24, slug).catch(() => null) : null;
-  return deriveReleaseComparison(versionPair(deployment, boundVersionId), metrics, { owned });
+  return deriveReleaseComparison(versionPair(deployment, runningVersionId), metrics, { owned });
 }
 
 /** Applied schema history is one app's history, not a fleet traffic marker. */
