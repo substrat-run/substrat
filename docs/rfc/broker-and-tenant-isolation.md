@@ -418,8 +418,10 @@ Cloudflare for the internet goes out through one exit: the gate, then the fence.
 
 ### 8.1 The gate and the fence
 
-- **The gate** is the app's common exit to the internet, an entrypoint in the broker's script that
-  stores nothing. Every outward call passes it: a read's direct calls, the broker's deliveries,
+- **The gate** is the app's common exit to the internet, an entrypoint in a platform worker that
+  stores nothing. It is never in the app's own script or the broker's: a deployment's script is
+  outside the trust boundary, and the policy check must sit on the platform's side of it. Every
+  outward call passes it: a read's direct calls, the broker's deliveries,
   connectors' traffic. A facet has no network of its own; its `fetch` is pointed at the gate, so the
   gate knows the calling tenant, app and code. It checks three levels of rule (the platform's deny
   list, the app's declared hosts, the tenant's own policy), applies rate limits and meters traffic.
@@ -441,9 +443,9 @@ grows: purpose, which personal data classes the host may receive, whether a repe
 connection supplies the credential.
 
 *Owner decision, 2026-12-08 ([#3466](https://github.com/substrat-run/substrat/issues/3466)):* the
-gate runs in a platform worker, not in the app's own script. A gate the app's script carries is
-something a deployment holds, and the platform does not trust what a deployment holds. The
-entrypoint (`defineEgressGate`) is the same; where it is bound changes.
+gate runs in a platform worker, not in the app's own script, as its definition above says. A gate
+the app's script carries is something a deployment holds, and the platform does not trust what a
+deployment holds. The entrypoint (`defineEgressGate`) is the same; where it is bound changes.
 
 
 ### 8.2 Credential injection in the fence
@@ -453,7 +455,7 @@ runs it. A vertical-defined connector receives the plaintext (D-64). Under this 
 sees a credential, whoever wrote the connector:
 
 ```
-facet: fetch(api.example) → gate (policy, limits, metering; no credential)
+facet: fetch(api.example) → gate (platform worker: policy, limits, metering; no credential)
                           → fence (platform script): fetch the sealed credential, inject, send
 ```
 
