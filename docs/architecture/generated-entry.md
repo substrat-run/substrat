@@ -410,7 +410,8 @@ so a switch flipped at Todo shows within the minute). Todo, served as the peer, 
 Notes' item-note routes ask Todo to vouch with a peer call as Notes (`peerClient('todo')`), and the
 same routes are mounted by the node app its suites drive (`src/item-notes.ts`). Todo declares
 `refreshTokens` and `substrat.calls: ["notes"]`, and serves the notepad at
-`/api/plugins/notes/notes` through `door.peerAs`, capped to what Notes' `delegations` give it.
+`/api/plugins/notes/notes` and the item notes beside it through `door.peerAs`, capped to what
+Notes' `delegations` give it.
 
 Run in workerd this way, each app signs a person in through the issuer's round trip as its own
 client, Notes' principal for a person is Todo's, a member without plugin access holds nothing, a
@@ -418,13 +419,16 @@ login Todo does not know is refused, a grant or a revoke at Todo reaches Notes w
 item note is refused for a list Todo does not vouch for, and Todo reads and writes the notepad as
 the signed-in person.
 
-Not carried over: the item-note panels Todo's own screens draw. Todo's app reaches Notes through its
-dev proxy (`/plugins/notes/api`) with the browser's Todo session, which the node pair accepted only
-because both of its logins signed sessions with one fixed secret. On generated entries each app's
-session is its own, as deployed, so the panels see Notes refuse an unknown session and stay hidden.
-What reaches them is the shape `docs/rfc/dependent-people.md` §6 decided, Todo calling Notes for the
-person, and for item notes that needs a decision first: their keys are deliberately not delegated,
-because their operations trust Notes' door to have had Todo vouch (`spec/concept.md`).
+The item-note panels Todo's own screens draw are carried over the same way. They used to reach
+Notes through Todo's dev proxy (`/plugins/notes/api`) with the browser's Todo session, which the node
+pair accepted only because both of its logins signed sessions with one fixed secret; on generated
+entries each app's session is its own, as deployed, so Notes refused it and the panels stayed
+hidden. Now the browser asks Todo only: Todo's routes (`src/notes-plugin-routes.ts`, under
+`/api/plugins/notes`) read a list's item notes, or every item note, through `door.peerAs`, as the
+person, and keep only those on lists the person's own read of the list succeeds for in Todo, the
+question Notes' door asks Todo with `todo/vouch-access`. Notes delegates `item-note:read` to Todo
+for this and keeps `item-note:write` to itself (`spec/concept.md`), so the panels read and do not
+write. The proxy is gone.
 
 ## What a hand-written entry does today
 

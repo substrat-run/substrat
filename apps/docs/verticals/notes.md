@@ -98,11 +98,10 @@ To see the person contract at work:
 Notes keeps an answer from Todo for 30 seconds so this can be watched (`ttlSeconds` in
 `substrat.people`); the door's own default is five minutes.
 
-Todo's own screens do not show the plugin in this run. They reach Notes through Todo's dev proxy
-(`/plugins/notes/api`) with the browser's Todo session, and each app's session is now its own, as it
-is deployed, so Notes refuses it and the panels stay hidden. Reaching them through Todo, which calls
-Notes for the person, is the decided shape; for item notes it first needs a decision on their keys
-(below).
+Todo's own screens show the plugin in this run: the notes on a list's items, and a **Notes** tab
+with every note on the items of lists you can see. The browser asks Todo only, and Todo reads the
+notes from Notes for you (below), so they show for whoever Notes lets in and only on the lists that
+person reads in Todo. They are read here, not written: writing a note on an item is Notes' own.
 
 `test/people.test.ts` drives both apps over HTTP as several people, with the door's clock in the
 test's hands: a member with access is let in as the same id, another tenant's member is refused,
@@ -111,12 +110,14 @@ on an expired answer while Todo is down.
 
 ## Todo calling Notes as a person
 
-Todo also calls Notes **as the person signed in to Todo**. Todo's API has two routes that do it
-(`src/export-routes.ts`, through `door.peerAs`):
+Todo also calls Notes **as the person signed in to Todo**. Todo's API has four routes that do it
+(`src/notes-plugin-routes.ts`, through `door.peerAs`), and its screens read the item notes from them:
 
 ```bash
-GET  http://localhost:8882/api/plugins/notes/notes       # the notepad, read as you
-POST http://localhost:8882/api/plugins/notes/notes       # {"text": "..."}, written as you
+GET  http://localhost:8882/api/plugins/notes/notes                    # the notepad, read as you
+POST http://localhost:8882/api/plugins/notes/notes                    # {"text": "..."}, written as you
+GET  http://localhost:8882/api/plugins/notes/lists/<listId>/item-notes # one list's item notes, read as you
+GET  http://localhost:8882/api/plugins/notes/item-notes                # every item note on a list you read
 ```
 
 Todo keeps the refresh token of your session (`substrat.entry.refreshTokens`), trades it at the
@@ -125,30 +126,32 @@ on the `peer` channel, by Todo) and lets you in as your own sign-in would, so a 
 way has your id as its author. What it may do is capped by Notes' manifest:
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write'], channels: ['peer'] }],
+delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }],
 ```
 
-**Item notes are left out on purpose.** `notes/add-item-note` and `notes/list-item-notes` trust
-Notes' door to have asked Todo whether you may see the list or item, and a call made for a person
-does not pass that door. If they checked the notepad's keys, Todo could write a note on any item id,
-or read every item note, as anyone signed in. So they have keys of their own, `item-note:read` and
-`item-note:write`, which `writer` holds and the delegation does not: through Todo they are `403`
-even for Ada.
+**Item notes are read through Todo, and never written.** `notes/add-item-note` and
+`notes/list-item-notes` trust Notes' door to have asked Todo whether you may see the list or item,
+and a call made for a person does not pass that door. So they have keys of their own,
+`item-note:read` and `item-note:write`, which `writer` holds. The delegation gives Todo the read:
+Todo's routes ask the door's question themselves, reading the list as you before they answer a
+single note on it, so a list nobody shared with you is `403` whether it exists or not. The write
+stays out, since it would record you as author on whatever list Todo named: through Todo it is
+refused even for Ada.
 
 The routes need a session from Todo's own sign-in (a `/dev/token` bearer has none, and is `401`).
 Each app signs in as its own client, `todo` and `notes`, and the issuer the dev command starts takes
 Notes' delegation with `--delegations src/delegations.ts`, read off the manifest.
 
 `test/delegated.test.ts` signs Ada and Björn in at Todo through the real login round-trip and drives
-these routes: Ada writes and reads a note and Notes records her as its author; the same call cannot
-reach an item note though she holds those keys; Björn is refused, admitted once given access, and
+these routes: Ada writes and reads a note and Notes records her as its author; Ada and Björn read
+item notes only on the lists each reads in Todo, and the same call cannot write one though Ada
+holds that key; Björn is refused, admitted once given access, and
 refused again once his kept answer expires after it is taken away.
 
 ## Deliberately out of scope
 
 Names (a note shows its author's id), access per plugin (Todo keeps one flag per member for all
-plugins), and deploying this pair. Todo's app draws the plugin's features in its own code and
-reaches its API through the dev proxy, which no longer carries a session Notes accepts (see
-[Run it](#run-it)); deployed, a plugin is another origin, and how a plugin ships screens for the app
-it belongs to is still open. Notes trusts its own door for whether an item may be seen: the
+plugins), deploying this pair, and writing an item note from Todo's screens. Todo's app draws the
+plugin's features in its own code and reads them through Todo's own routes; how a plugin ships
+screens of its own for the app it belongs to is still open. Notes trusts its own door for whether an item may be seen: the
 operation behind the route cannot ask Todo itself, since module code has no network.

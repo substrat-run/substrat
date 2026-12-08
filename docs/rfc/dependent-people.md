@@ -122,9 +122,13 @@ Then, for #3161:
   act for its people and with which keys (`delegations` in its manifest); `PERMISSIONS.md` renders
   it, and the dashboard delivers it to the team's issuer as the grant the exchange reads.
 - **The reference.** Todo writes and reads Notes' notepad as the signed-in person
-  (`GET`/`POST /api/plugins/notes/notes`, `demos/notes/test/delegated.test.ts`). Notes delegates its
-  notepad keys only: item notes have keys of their own, because their operations rely on the vouch
-  of §4's last item, which a call made as a person does not pass.
+  (`GET`/`POST /api/plugins/notes/notes`), and reads the notes on its own items the same way
+  (`/api/plugins/notes/lists/{listId}/item-notes` and `/api/plugins/notes/item-notes`,
+  `demos/todo/src/notes-plugin-routes.ts`, held by `demos/notes/test/delegated.test.ts`); Todo's
+  own screens draw both from those routes. Notes delegates its notepad keys and `item-note:read`.
+  Item notes have keys of their own because their operations rely on the vouch of §4's last item,
+  which a call made as a person does not pass: for a read, Todo asks the same question itself, as
+  the person, before answering; `item-note:write` is not delegated, so a write stays at Notes' door.
 
 Then, for K-63's profile copy:
 
@@ -142,16 +146,16 @@ Not built:
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
   operation cannot read which peer is calling it.
-- **A plugin's screens, deployed.** Todo draws Notes' features itself and reaches its API through
-  the dev proxy, so the two are one origin locally. Deployed they are two origins, and the host
-  carries the plugin's screens in its own code. Whether a plugin ships its own UI pieces for the
-  host to mount, and how they cross origins, is undecided.
+- **A plugin's own screens.** Todo draws Notes' features in its own code and reads them through
+  its own routes, as the person (above), so the browser meets one origin locally and deployed.
+  Whether a plugin ships its own UI pieces for the host to mount, and how they cross origins, is
+  undecided.
 - **A check about another principal.** `todo/vouch-access` answers from the tables that mirror
   Todo's grants, because an operation can only check its own caller. And Notes' item-note
   operations trust their door for the answer, because module code cannot make the call. The call
   made as a person does not remove either: it reaches an operation without passing the door, which
-  is why Notes keeps those operations out of what it delegates. A kernel check for another principal
-  would remove both.
+  is why Notes delegates the item-note read alone, whose caller asks the question itself, and keeps
+  the write. A kernel check for another principal would remove both.
 - **A record of who acted.** A call made as a person writes rows and events as the person. The
   spine does not yet say that Todo made the call (§6).
 
