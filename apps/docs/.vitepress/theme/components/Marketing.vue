@@ -561,7 +561,7 @@ const bookTakeaways = [
           <div class="kicker">The ebook · free</div>
           <h2>Get the book: <em>Substrat, end to end.</em></h2>
           <p class="muted lede-narrow">
-            The docs answer a question and let you go. The book is the other thing: thirteen
+            The docs answer a question and let you go. The book is the other thing: fifteen
             chapters, read front to back, on how the pieces actually
             join. It assumes nothing except that you have written server software before.
           </p>
