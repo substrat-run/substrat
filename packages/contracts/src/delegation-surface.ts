@@ -7,14 +7,20 @@
  * never be held, and a key declared `holder: 'system'` is never a person's, so either one is a
  * ceiling that admits nothing while reading as one that works.
  *
+ * The person's own keys (`permissions: 'own'`, #3360) list none, so they are never an offence:
+ * whatever the person holds here is a key some module declares and no system principal's.
+ *
  * Pure and dependency-free, so `tools/` can load it from source.
  */
+
+/** `OWN_KEYS` in `delegations.ts`, spelled here so this file imports nothing. */
+const OWN = 'own';
 
 /** The part of a module a delegation is read from: its manifest's id and `delegations`. */
 export interface DelegationSource {
   manifest: {
     id: string;
-    delegations?: readonly { actor: string; permissions: readonly string[]; channels?: readonly string[] }[];
+    delegations?: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
   };
 }
 
@@ -35,7 +41,7 @@ export function delegationOffences(
   const out: DelegationOffence[] = [];
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
-      for (const key of d.permissions) {
+      for (const key of d.permissions === OWN ? [] : d.permissions) {
         if (!declared.has(key)) out.push({ module: m.manifest.id, actor: d.actor, key, reason: 'undeclared' });
         else if (reserved.has(key)) out.push({ module: m.manifest.id, actor: d.actor, key, reason: 'reserved' });
       }
