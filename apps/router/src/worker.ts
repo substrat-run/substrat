@@ -595,6 +595,11 @@ function record(
     size: ResponseSize;
     /** #3707: the mode the route was read in, and what answered it. */
     resolution?: RouteResolution;
+    /**
+     * K-58, #3373: the dispatch-namespace script the request was handed to, when it was. Absent for a
+     * request refused before the dispatch and for a route served by a static binding.
+     */
+    deploymentRef?: string;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -645,6 +650,9 @@ function record(
       ...(m.traceId ? { traceId: m.traceId } : {}),
       // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
+      // K-58, #3373: the script dispatched to, so the readiness report can compare the requests each
+      // deployment was handed with the `wire` lines its entry wrote, and name one that wrote none.
+      ...(m.deploymentRef ? { deploymentRef: m.deploymentRef } : {}),
     }),
   );
 }
@@ -806,6 +814,12 @@ async function dispatch(
    * Absent, the route names none.
    */
   lineCaller?: RouterCallIdentity,
+  /**
+   * K-58, #3373: set to the namespace script once an attempt reached it, and never for a request
+   * refused here first (one that cannot be signed, no binding) or one every attempt of which met
+   * `Worker not found`, so the request line counts only what a deployment's entry was given to judge.
+   */
+  handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
   const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
@@ -866,12 +880,27 @@ async function dispatch(
     return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
   }
 
+  /**
+   * One attempt at the deployment. K-58, #3373: it was handed the request, and so its entry ran,
+   * unless the namespace answered `Worker not found` first (the propagation gap), so only an attempt
+   * that answered or failed some other way marks it. A retry that reaches it marks it as well.
+   */
+  const attempt = async (req: Request): Promise<Response> => {
+    try {
+      const response = await vertical.fetch(req);
+      if (aud !== null) handed.deploymentRef = aud;
+      return response;
+    } catch (e) {
+      if (aud !== null && !isTransientDispatchFailure(e)) handed.deploymentRef = aud;
+      throw e;
+    }
+  };
   try {
-    return await vertical.fetch(forwarded);
+    return await attempt(forwarded);
   } catch (e) {
     if (!isTransientDispatchFailure(e) || !isReplayable(request)) throw e;
     try {
-      return await vertical.fetch(await forward());
+      return await attempt(await forward());
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       // Twice is enough to distinguish a propagation gap from a script that is
@@ -959,6 +988,8 @@ async function serveRouted(
   // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
   // id on this router's line and the vertical's, never anything a decision reads.
   const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
+  const handed: { deploymentRef?: string } = {};
   try {
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
@@ -970,7 +1001,7 @@ async function serveRouted(
       size = responseSizeOf(request, limit.refused);
       return limit.refused;
     }
-    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller);
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller, handed);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1022,6 +1053,7 @@ async function serveRouted(
       traceId: trace.traceId,
       size,
       resolution: opts.resolution,
+      ...(handed.deploymentRef ? { deploymentRef: handed.deploymentRef } : {}),
     });
   }
 }
