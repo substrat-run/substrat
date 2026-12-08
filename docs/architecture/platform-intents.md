@@ -498,6 +498,11 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
 - **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
   event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
   its event (status `503`). Off, the page renders no form.
+- **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
+  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. On, the drain leaves
+  it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
+  never the tenant's. `connect-provider` and `connect-link-send` stay inert in an environment either
+  way: both end at the platform's one consent callback, which stores the tenant's connection.
 
 The value is never written to the intent row, its result, an event, an error or a log line: the
 page answers a failure it did not expect with a fixed sentence and logs only that it happened. A

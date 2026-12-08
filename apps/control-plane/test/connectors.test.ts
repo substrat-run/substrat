@@ -220,6 +220,14 @@ describe('connector registry', () => {
       const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_MAIL: setting });
       expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(kind)).toEqual(mail ? ['connector:scrive', 'send-email'] : ['connector:scrive']);
     }
+    // A pasted credential for the environment's own connection (#3476) joins them only while
+    // `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`; a consent round and a mailed link never do, and
+    // neither is the kind an own connection's dispatch.
+    for (const [setting, pasted] of [[undefined, false], ['off', false], ['on', true]] as const) {
+      const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_CONNECT_CREDENTIAL: setting });
+      expect(['connect-credential', 'connect-provider', 'connect-link-send'].filter(kind)).toEqual(pasted ? ['connect-credential'] : []);
+    }
+    expect(['connect-credential'].filter(ownConnectionKind)).toEqual([]);
     // An environment's queued peer call (#3530 step 5) is a kind of its own, not an own connection's.
     expect(['peer-invoke'].filter(ownConnectionKind)).toEqual([]);
     // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no

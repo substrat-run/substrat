@@ -1038,6 +1038,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ENVIRONMENT_OWN_MAIL?: string;
   /**
+   * D-83, #3530 step 6, #3476: `on` lets the drain leave a `connect-credential` request of a named
+   * environment given connections of its own to the platform's credential form, rather than settle it
+   * inert (`drainOwnConnectionKind`). The form stores through the upsert relay's core, which holds such
+   * an environment to its own connection (`owner: 'scope'`) and refuses it the tenant's, so the switch
+   * opens nothing the relay route does not already. Unset or anything else (the default): such a
+   * request is settled inert, as every preview's is. A consent round (`connect-provider`) and a mailed
+   * link (`connect-link-send`) stay inert in an environment under either setting: both end at the
+   * platform's one consent callback, which stores the tenant's connection.
+   */
+  ENVIRONMENT_OWN_CONNECT_CREDENTIAL?: string;
+  /**
    * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
    * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
    * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
@@ -4750,15 +4761,19 @@ export const ownConnectionKind = (kind: string): boolean => {
 
 /**
  * #3530 step 6: what the drain lets a named environment given connections of its own raise: the
- * connector kinds above, and its mail (`send-email`) when `ENVIRONMENT_OWN_MAIL` is `on`. Its mail then
+ * connector kinds above, its mail (`send-email`) when `ENVIRONMENT_OWN_MAIL` is `on`, and a pasted
+ * credential for its own connection (`connect-credential`, #3476) when `ENVIRONMENT_OWN_CONNECT_CREDENTIAL`
+ * is `on`, which the form stores only as the environment's own. Its mail then
  * goes through a mail connection the environment's scope owns and none of the tenant's, and never as the
  * platform (`sendEmailHandler`). Unset or anything else (the default): an environment's mail is settled
  * inert, as every preview's is. An install's mail is untouched either way.
  */
 export const drainOwnConnectionKind =
-  (env: Pick<Env, 'ENVIRONMENT_OWN_MAIL'>) =>
+  (env: Pick<Env, 'ENVIRONMENT_OWN_MAIL' | 'ENVIRONMENT_OWN_CONNECT_CREDENTIAL'>) =>
   (kind: string): boolean =>
-    ownConnectionKind(kind) || (env.ENVIRONMENT_OWN_MAIL === 'on' && kind === SEND_EMAIL_KIND);
+    ownConnectionKind(kind) ||
+    (env.ENVIRONMENT_OWN_MAIL === 'on' && kind === SEND_EMAIL_KIND) ||
+    (env.ENVIRONMENT_OWN_CONNECT_CREDENTIAL === 'on' && kind === CONNECT_CREDENTIAL_KIND);
 
 /**
  * #3530 step 5: what the drain needs to place a named environment's queued peer call, or `undefined`
