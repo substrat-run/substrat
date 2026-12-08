@@ -167,8 +167,10 @@ one object in each and the supervisor's own storage starts empty. One function r
    is fenced on the target's load marker read before the attempt began, so a second move of the same
    scope running at once (the platform's beside the scope's own wake) cannot replace a target the
    first has loaded, sealed and served since; refused, it starts again and finds the source sealed.
-5. **Check** row counts per table (what a dump moves) and the newest outbox id, on both sides
-   (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
+   the empty target from the source's before its load.
+5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
+   and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
    and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
@@ -180,7 +182,8 @@ one object in each and the supervisor's own storage starts empty. One function r
    statement reaches). The record moves to `supervised` only once the object is a move's sealed
    tombstone, and back only once it holds rows again. Until the record is written, the tombstone
    answers for it. From the wipe until the route moves, a request that still reaches the old object
-   is refused ("routed before the move"), never taken.
+   is refused ("routed before the move"), never taken. Recording the move closes the live-read sockets
+   the old object holds, whichever path moved it, so their clients reconnect through the route.
 
 A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) reads the record in
 the object form's object before every call to a scope and makes the call where it says, so a route
@@ -192,8 +195,7 @@ platform registers a move on one scope (`requestFacetMoveLocal`), which arms its
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
 in place and the supervisor's object as the target. A move that does not finish leaves the scope
 where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
-backoff. An object a facet serves does no alarm work of its own, and its live-read sockets are
-closed when it is sealed, so their clients reconnect through the route. Inert unless
+backoff. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 
@@ -210,7 +212,8 @@ the record read by the platform's other callers that address a scope (the delive
 into a scope, the scope object id recorded for cost); a queue that registers moves in stages (test
 tenants, a few customers, then waves) and counts progress; a plan for a scope too large for one
 wake; pending work (intents, retries, job runs) settled across the two copies in the moment between
-the load and the tombstone, where both hold it; and the cost of the record's read on every call,
+the load and the tombstone, where both hold it; the live-read sockets a supervisor holds closed
+after a rollback, as the object form's are after a move; and the cost of the record's read on every call,
 which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured

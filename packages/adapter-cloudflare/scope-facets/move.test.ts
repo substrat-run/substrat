@@ -14,14 +14,14 @@ import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import { copyAndSeal, type CopyAndSealAnswer, type FacetMoveSide } from '../src/scope-facet-move.js';
-import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
+import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 const owner = principalId.parse(ulid());
 
-const hostOver = (scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace) => {
-  const h = new CloudflareScopeHost({ scope, permissions, ...(supervisedScope ? { supervisedScope } : {}) });
+const hostOver = (scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace, perms: typeof permissions = permissions) => {
+  const h = new CloudflareScopeHost({ scope, permissions: perms, ...(supervisedScope ? { supervisedScope } : {}) });
   for (const m of MODULES) h.registerModule(m);
   return h;
 };
@@ -142,6 +142,49 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, t, s)).toBe(3);
   });
 
+  it("keeps a child scope's type and parent, which no dump carries", async () => {
+    const typed = hostOver(e.TYPED_OBJECT_SCOPE, e.TYPED_SCOPE, typedPermissions);
+    const t = tenantId.parse(ulid());
+    const home = scopeId.parse(ulid());
+    const room = scopeId.parse(ulid());
+    await typed.provisionScopeLocal({ tenantId: t, scopeId: home, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await typed.provisionScopeLocal({
+      tenantId: t,
+      scopeId: room,
+      owner,
+      roles: ROLES,
+      ownerRoleKey: OWNER_ROLE_KEY,
+      scopeType: 'room',
+      parentScopeId: home,
+    });
+    await invoke(typed, t, room, 'facets/touch', { noteId: 'a' });
+
+    const moved = await typed.moveScopeIntoFacetLocal(room);
+    expect(moved.check).toMatchObject({ scopeType: 'room', parentScope: home });
+    expect(await typed.scopeClassLocal(room)).toBe('supervised');
+    // The facet runs the scope as the type it was, so its operations still run.
+    await invoke(typed, t, room, 'facets/touch', { noteId: 'b' });
+    expect(await count(typed, t, room)).toBe(2);
+  });
+
+  it("closes the old object's live reads when the platform moves the scope", async () => {
+    const { t, s } = await existingScope();
+    const response = await objectOnly.liveReads.subscribe({
+      tenantId: t,
+      scopeId: s,
+      principal: owner,
+      request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
+    });
+    expect(response.status).toBe(101);
+    const ws = response.webSocket!;
+    const closes: number[] = [];
+    ws.accept();
+    ws.addEventListener('close', (event) => closes.push((event as CloseEvent).code));
+
+    await routed.moveScopeIntoFacetLocal(s);
+    await vi.waitFor(() => expect(closes).toEqual([1012]));
+  });
+
   it('moves the route only past a sealed source, and back only onto rows', async () => {
     const { t, s } = await existingScope();
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ refused: 'not-sealed' });
@@ -194,7 +237,7 @@ function bound(stub: FacetMoveSide): FacetMoveSide {
   const names: (keyof FacetMoveSide)[] = [
     'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-    'loadMarker', 'moveCheck',
+    'loadMarker', 'moveCheck', 'fixScopeTypeReply', 'fixScopeParentReply',
   ];
   return Object.fromEntries(
     names.map((n) => [n, (...args: unknown[]) => (stub[n] as (...a: unknown[]) => unknown)(...args)]),

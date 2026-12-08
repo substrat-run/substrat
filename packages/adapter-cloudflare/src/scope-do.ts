@@ -11673,6 +11673,8 @@ function scopeClass(
           newestOutbox: newest?.id ?? null,
           carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
           revision: this.metaValue(WRITE_REVISION_KEY),
+          scopeType: this.scopeType(),
+          parentScope: this.scopeParent(),
         };
       });
     }
@@ -11708,11 +11710,21 @@ function scopeClass(
       const away = this.metaValue(CARRIED_AWAY_KEY);
       if (to === 'supervised') {
         const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
-        if (record?.class === 'supervised') return { class: 'supervised' };
-        if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
-        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
-        // A move the platform ran settles one this scope's wake still owed.
-        await this.ctx.storage.delete(FACET_MOVE_KEY);
+        if (record?.class !== 'supervised') {
+          if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
+          await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+          // A move the platform ran settles one this scope's wake still owed.
+          await this.ctx.storage.delete(FACET_MOVE_KEY);
+        }
+        // A live read held here would hear nothing again, whoever moved the scope: closed, so its
+        // client reconnects through the route. Again on a repeat, which finds none or a straggler.
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            ws.close(1012, 'the scope moved; reconnect');
+          } catch {
+            // Already closing.
+          }
+        }
         return { class: 'supervised' };
       }
       if (away !== null) return { refused: 'no-rows' };
@@ -11776,16 +11788,10 @@ function scopeClass(
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
         });
-        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
-        await this.ctx.storage.delete(FACET_MOVE_KEY);
-        // A live read held here would hear nothing again: closed, so its client reconnects through the route.
-        for (const ws of this.ctx.getWebSockets()) {
-          try {
-            ws.close(1012, 'the scope moved; reconnect');
-          } catch {
-            // Already closing.
-          }
-        }
+        // The route moves, the owed move is settled and the live reads held here are closed, as on
+        // the platform's own move: one step for both.
+        const routed = await this.setScopeClassHere('supervised');
+        if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {
         const attempts = registration.attempts + 1;

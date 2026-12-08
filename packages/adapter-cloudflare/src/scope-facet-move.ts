@@ -101,6 +101,12 @@ export interface FacetMoveCheck {
   carriedAwayTo: string | null;
   /** The write revision the counts were read at. */
   revision: string | null;
+  /**
+   * The scope's type and parent (#2993, #2995): store-local, so no dump carries them. A move fixes
+   * them on the target before its load, and the check holds the two sides to the same.
+   */
+  scopeType: string;
+  parentScope: string | null;
 }
 
 /** A load's answer, as the scope class gives it (refusals as values, #1722). */
@@ -135,6 +141,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
+  fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
 }
 
 /** A move that did not finish. The source still serves the scope, whole. */
@@ -175,6 +183,7 @@ const MAX_BATCHES = 1_000;
 /** Do two checks agree: the same rows per table, and the same newest outbox id. */
 export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.newestOutbox !== b.newestOutbox) return false;
+  if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
@@ -189,7 +198,9 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const at = (c: FacetMoveCheck, n: string) => c.tables.find((t) => t.name === n)?.rows ?? 0;
   const tables = names.filter((n) => at(a, n) !== at(b, n)).map((n) => `${n} ${at(a, n)}→${at(b, n)}`);
   const outbox = a.newestOutbox !== b.newestOutbox ? [`newest outbox ${a.newestOutbox}→${b.newestOutbox}`] : [];
-  return [...tables, ...outbox].join(', ');
+  const type = a.scopeType !== b.scopeType ? [`scope type ${a.scopeType}→${b.scopeType}`] : [];
+  const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
+  return [...tables, ...outbox, ...type, ...parent].join(', ');
 }
 
 /** Release the kept copy a refused wipe left on the source, at the revision read now. */
@@ -224,6 +235,20 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
     }
     await releaseKept(from);
+    // The scope's type and parent are store-local, so no load carries them: fixed on the target
+    // first, while it is empty (a fresh facet). A target that already holds another is refused.
+    const held = unwrapReply(await to.moveCheck());
+    if (held.scopeType !== sourceNow.scopeType || held.parentScope !== sourceNow.parentScope) {
+      try {
+        unwrapReply(await to.fixScopeTypeReply(sourceNow.scopeType, scopeId));
+        unwrapReply(await to.fixScopeParentReply(sourceNow.parentScope ?? undefined, scopeId));
+      } catch (err) {
+        throw new FacetMoveError(
+          `the target cannot take the scope's type ${sourceNow.scopeType} and parent ${sourceNow.parentScope ?? 'none'} ` +
+            `(${err instanceof Error ? err.message : String(err)}); nothing was copied`,
+        );
+      }
+    }
     // What the target holds before this attempt: its load is refused if anything loads or writes it meanwhile.
     const target = await to.loadMarker();
 

@@ -9,7 +9,7 @@ import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
 import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
-import { MODULES, permissions } from './module.js';
+import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -35,6 +35,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE: DurableObjectNamespace;
   /** The same, with the move switch off. */
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
+  /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
+  TYPED_FACET_BUNDLE: string;
+  TYPED_SCOPE: DurableObjectNamespace;
+  TYPED_OBJECT_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -65,6 +69,23 @@ export class ObjectScopeDO extends ObjectFormBase {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
 }
+/** The typed twin: a home type with a `room` child, as the supervisor and as the object form. */
+export const TypedScopeDO = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).TYPED_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: 'facets-typed',
+  prearmMs: FIXTURE_PREARM_MS,
+});
+export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions: typedPermissions }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
+  }
+}
+
 /** The same object form with the supervisor class bound and the move switch off, as it ships. */
 export class ObjectScopeOffDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
