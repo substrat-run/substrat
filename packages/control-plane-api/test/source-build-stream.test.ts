@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, platformActorId, SOURCE_BYTES_MAX, tenantId, z } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { createControlPlaneApi, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { readSourceBody } from '../src/source-build-stream.js';
 
 const encoder = new TextEncoder();
@@ -217,7 +217,7 @@ describe('the deploy route with SOURCE_BUILD_STREAM on', () => {
     log.mockRestore();
   });
 
-  it('accepts a body only if it arrives whole within the wire bound, so an escaped snapshot within the decoded bound builds while its caller waits', async () => {
+  it('accepts a body only if it is whole within the wire bound, so an escaped snapshot within the decoded bound builds while its caller waits, staff read to the end included', async () => {
     const sent: Sent[] = [];
     // A 1 MiB bound accepts up to 3 MiB as sent (`acceptedSourceWireBytes`).
     const app = appWith(sent, 1024 * 1024);
@@ -232,7 +232,16 @@ describe('the deploy route with SOURCE_BUILD_STREAM on', () => {
     const inflated = await push(escaped);
     expect(inflated.status, await inflated.clone().text()).toBe(201);
     expect(inflated.headers.get('preference-applied')).toBeNull();
-    expect(sent.map(({ path }) => path)).toEqual(['/internal/builds', '/internal/build']);
+    // Staff naming the workspace after the snapshot are read to the end (`finish`), so the body is
+    // whole: the bound still holds. Chunked, so the pin is not already read when the read-ahead stops.
+    const staffInflated = await app.request('/verticals/demo/deploy', {
+      method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json', prefer: 'respond-async' },
+      body: chunked(encoder.encode(`{"version":"1.0.1","snapshot":{"files":[{"path":"package.json","base64":"${escaped}"}]},"tenant":"acme"}`), 64 * 1024),
+      duplex: 'half',
+    } as RequestInit);
+    expect(staffInflated.status, await staffInflated.clone().text()).toBe(201);
+    expect(staffInflated.headers.get('preference-applied')).toBeNull();
+    expect(sent.map(({ path }) => path)).toEqual(['/internal/builds', '/internal/build', '/internal/build']);
   });
 
   it('accepts a snapshot under the bound when its client asks, judges the pin first, and builds one over it', async () => {

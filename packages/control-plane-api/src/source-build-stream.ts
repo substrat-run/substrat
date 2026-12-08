@@ -28,6 +28,8 @@ export interface SourceBody {
   readonly head: SourceBodyHead | undefined;
   /** As `submittedSourceBytes` counts it, once `head` is: the snapshot's files' base64, decoded, 0 for a pinned revision. */
   readonly submittedBytes: number;
+  /** The body's bytes read so far, as sent: all of them once `head` is. */
+  readonly wireBytes: number;
   /** Reads the rest of the body, for a caller that must judge all of it before any of it is passed on. */
   finish(): Promise<SourceBodyHead>;
   /**
@@ -331,6 +333,7 @@ export async function readSourceBody(body: ReadableStream<Uint8Array> | null, re
     seen,
     get head() { return head; },
     get submittedBytes() { return submittedBytes; },
+    get wireBytes() { return offset; },
     async finish() {
       await hold(() => false);
       return head!;

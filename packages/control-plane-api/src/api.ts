@@ -14683,9 +14683,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (streamed && !streamed.head && p.kind !== 'builder' && streamed.seen.tenant === undefined) await streamed.finish();
       let input: SourceBuildRequest | undefined = streamed ? undefined : sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
       let { tenant: pin, allowFork, version } = streamed ? streamed.head ?? streamed.seen : input!;
-      // A streamed body is accepted only if it was read whole, which the read-ahead stops past the
-      // wire bound, whatever it decodes to: the snapshot has begun by then, as all but 1 MiB of it is.
-      const submitted = streamed ? (streamed.head ? streamed.submittedBytes : Infinity) : submittedSourceBytes(input!);
+      // A streamed body is accepted only if it was read whole within the wire bound, whatever it
+      // decodes to. The read-ahead stops past it, but a staff push read to its end (`finish`) is
+      // whole whatever its size, so the bound is judged here too.
+      const submitted = streamed
+        ? (streamed.head && streamed.wireBytes <= acceptedWireBytes ? streamed.submittedBytes : Infinity)
+        : submittedSourceBytes(input!);
       const pinRefused = (named: string | undefined) => p.kind === 'builder' && named && named !== p.tenantId && named !== p.tenantSlug
         ? `push is pinned to workspace '${named}' but this session acts for '${p.tenantSlug}'`
         : undefined;
