@@ -3065,6 +3065,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The package versions the source builder builds with (#3503) — platform-wide and public on
     // npm, so it names no tenant; a deploy waits on it for the builder its release ships.
     { method: 'GET', re: /\/source-builds\/toolchain$/ },
+    // The file contents the builder holds (#4196), so a push names them instead of sending them —
+    // hashes of the platform's own public checkout, naming no tenant.
+    { method: 'GET', re: /\/source-builds\/held-files$/ },
     { method: 'GET', re: /\/projects$/ },
     { method: 'POST', re: /\/projects$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
@@ -14302,6 +14305,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
     const toolchain = await options.sourceBuilds.toolchain?.() ?? null;
     return toolchain ? c.json(toolchain) : refuse(c, 'not_found', 'the build service does not report the versions it builds with yet');
+  });
+
+  // What the source builder holds by content (#4196): every file of the platform checkout its image
+  // was built from, by SHA-256. A push names any file whose content is listed instead of sending it,
+  // which for an in-repo app is most of the snapshot. A builder that lists none is a 404, and the
+  // push sends every file inline, as it did before.
+  app.get('/source-builds/held-files', async (c) => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' && p.kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const held = await options.sourceBuilds.heldFiles?.() ?? null;
+    return held ? c.json(held) : refuse(c, 'not_found', 'the build service does not list the files it holds');
   });
 
   app.post('/source/github-access', async (c) => {
