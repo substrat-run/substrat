@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { deliveredSignIn, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
+import { deliveredSignIn, deliverSignIn, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
 
 /**
  * K-67: a delivery of `substrat:auth` records the sign-in it names in the directory, which the
@@ -159,5 +159,19 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
     }
     expect(holds).toEqual(['begun', 'recorded true', 'begun', 'abandoned true']);
     expect(recorded).toHaveLength(2);
+  });
+});
+
+describe('a delivery into one version’s deployment names that version to the directory (#4134)', () => {
+  it('hands it to the hold and to the record, with the setting on and off', async () => {
+    const calls: unknown[][] = [];
+    const admin = {
+      beginScopeSignIn: async (...args: unknown[]) => (calls.push(['begin', args[4]]), 'hold'),
+      recordScopeSignIn: async (...args: unknown[]) => void calls.push(['record', args[5]]),
+    } as unknown as HostAdmin;
+    const actor = platformActorId.parse(ulid());
+    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    for (const enabled of [true, false]) await deliverSignIn({ admin, actor, enabled }, t, s, [oidc()], async () => undefined, 'v-pushed');
+    expect(calls).toEqual([['begin', 'v-pushed'], ['record', 'v-pushed'], ['record', 'v-pushed']]);
   });
 });
