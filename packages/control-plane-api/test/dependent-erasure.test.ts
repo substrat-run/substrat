@@ -171,6 +171,7 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
   /** The serving pointer names `notes-new`; `declaring` are the versions whose manifest takes its people from Todo. */
   const admin = (scopes: unknown[], declaring: readonly string[]) => ({
     listScopes: async () => scopes,
+    getTenant: async () => undefined,
     verticalServing: async () => ({ ref: 'notes-new', versionId: 'v-new', doClasses: [], migrationTag: null }),
     listVersions: async () => [{ id: 'v-old' }, { id: 'v-new' }],
     versionManifest: async (_a: unknown, _s: string, id: string) =>

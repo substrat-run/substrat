@@ -3,12 +3,14 @@
  * people from the app a person was erased at, and ask each one's door to remove them.
  *
  * A dependent is a scope of the same tenant whose RUNNING version declares `people.master` as the
- * erased scope's vertical (package.json `substrat.people`, carried on the deploy manifest). The
+ * erased scope's vertical (package.json `substrat.people`, carried on the deploy manifest), by the
+ * peer rule's spellings: a push pinned to the tenant registers `<tenantSlug>/<slug>`, and the
+ * declaration names the bare `<slug>`, as `substrat.calls` does (`samePeerVertical`). The
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
 import { peopleOfManifestJson, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import type { DependentScope, HostAdmin } from '@substrat-run/kernel';
+import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -27,19 +29,24 @@ const VERSION_PAGE = 100;
  * version has run no door, and holds no one's rows.
  */
 export async function dependentsOf(
-  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions'>,
+  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions' | 'getTenant'>,
   actor: PlatformActorId,
   master: Pick<Scope, 'id' | 'tenantId' | 'vertical'>,
 ): Promise<DependentScope[]> {
   if (!master.vertical) return [];
   const masterApp = master.vertical;
+  // Read before any scope, so a tenant that cannot be read refuses the erasure whole (as above).
+  const tenantSlug = (await admin.getTenant(actor, master.tenantId))?.slug ?? null;
   const manifests = new Map<string, Promise<string | null>>();
   const manifestOf = (vertical: string, versionId: string) => {
     const key = `${vertical}@${versionId}`;
     if (!manifests.has(key)) manifests.set(key, admin.versionManifest(actor, vertical, versionId));
     return manifests.get(key)!;
   };
-  const declares = async (vertical: string, versionId: string) => peopleOfManifestJson(await manifestOf(vertical, versionId))?.master === masterApp;
+  const declares = async (vertical: string, versionId: string) => {
+    const declared = peopleOfManifestJson(await manifestOf(vertical, versionId))?.master;
+    return declared !== undefined && samePeerVertical(masterApp, declared, tenantSlug);
+  };
   const anyVersion = new Map<string, Promise<boolean>>();
   const anyVersionDeclares = (vertical: string) => {
     if (!anyVersion.has(vertical)) {
