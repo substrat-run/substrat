@@ -14,6 +14,17 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
 /**
+ * The largest deploy request, as sent, that the deploy route reads whole to judge whether its build
+ * can be accepted, when its client sends the snapshot last and asks for `Prefer: respond-async`. The
+ * accepted bound counts a snapshot's base64 alone, while a request carries its paths, JSON framing
+ * and scalars too, so one sized by the snapshot alone would stream a tree of many long paths whose
+ * base64 is within the bound, and build it while its caller waits. Twice the bound plus 1 MiB covers
+ * that overhead. A request this size read whole held well under the control plane's memory limit
+ * when measured (#4186). A larger one streams to the builder unread and builds while its caller waits.
+ */
+export const ACCEPTED_SOURCE_REQUEST_BYTES_MAX = 2 * ACCEPTED_SOURCE_BYTES_MAX + 1024 * 1024;
+
+/**
  * What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's inline base64, 0 for a
  * pinned revision. A held file (#4196) is not kept with the snapshot, so it counts nothing.
  */
