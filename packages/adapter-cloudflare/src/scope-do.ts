@@ -5448,17 +5448,19 @@ function scopeClass(
         let answered: DeliveryMode | undefined;
         let answeredEnvironment: string | undefined;
         let answeredLake = false;
+        let answeredRelay = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
           answered = answer?.broker;
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
+          answeredRelay = answer?.brokerRelay === true;
           return answer;
         });
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
-        // that broker's.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake);
+        // that broker's, and (K-74) whether its events go to the relay as well.
+        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -5632,6 +5634,8 @@ function scopeClass(
         mode: state.mode,
         // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
         ...(state.mode === 'live' && state.lake ? { lake: true } : {}),
+        // K-74: the relay is owed each event too, where the broker has one.
+        ...(state.mode === 'live' && state.relay ? { relay: true } : {}),
         ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
       };
     }
@@ -5664,12 +5668,19 @@ function scopeClass(
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
      */
-    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean): Promise<void> {
+    async applyDeliveryMode(
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      mode: DeliveryMode,
+      environment?: string,
+      lake?: boolean,
+      relay?: boolean,
+    ): Promise<void> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
       if (next === prior) {
         this.noteDeliveryMode(prior);
         return;

@@ -31,6 +31,7 @@ import {
   type BrokerRelayOptions,
   type ExportOutcome,
   type HandOffAnswer,
+  type HandOffOptions,
   type RelayHop,
   type RelayReply,
   type RelayRequest,
@@ -225,7 +226,8 @@ export function createRelayTestNetwork(): RelayTestNetwork {
 
 /** One app's broker, as the suite drives it. */
 export interface RelayBrokerHandle {
-  handOff(messages: BrokerMessage[]): Promise<HandOffAnswer>;
+  /** Options as a scope's handoff carries them; omitted, every receiver (a harness's handoff). */
+  handOff(messages: BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
   request(req: RelayRequest): Promise<WaitRecord>;
   reply(rep: RelayReply): Promise<void>;
   waitOf(requestId: string): Promise<WaitRecord | null>;
@@ -343,6 +345,21 @@ export function brokerRelayContractSuite(
         message: { id: m.id, kind: 'event', type: RELAY_EVENT, body: { event: { id: m.id, payload: { released: true } } } },
       });
       expect((await sender.relayHops(m.id)).find((h) => h.app === RELAY_RECEIVER)?.state).toBe('accepted');
+    });
+
+    it('relays an event handed off live with the relay on, and none handed off without it or in shadow', async () => {
+      const [owed, liveOnly, shadow] = [await emitted(), await emitted(), await emitted()];
+      await sender.handOff([owed], { mode: 'live', relay: true });
+      await sender.handOff([liveOnly], { mode: 'live', lake: true });
+      await sender.handOff([shadow], { mode: 'shadow', relay: true });
+      await passes(sender, 2);
+      await passes(receiver, 2);
+      expect(deliveredOf(owed.id)).toHaveLength(1);
+      // Owed the recorder (and the lake) alone: the relay never sees them, so no hop is resolved.
+      for (const m of [liveOnly, shadow]) {
+        expect(await sender.relayHops(m.id)).toEqual([]);
+        expect(deliveredOf(m.id)).toHaveLength(0);
+      }
     });
 
     it('settles a hop to an app that runs no broker yet, and still delivers to the one that does', async () => {
