@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-162 decisions · 88 plan · 74 kernel
+165 decisions · 90 plan · 75 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -173,3 +173,6 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-86](decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md) | 2026-12-02 | plan | A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit <br>*amends D-46* | #3752 |
 | [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | 2026-12-08 | plan | Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers |  |
 | [D-88](decisions/D-088-a-team-uses-five-dollars-a-month-free-past-it-changes-need-a-card-and-usage-over-it-is-charged-monthly-at-the-markup-schedule-s-price.md) | 2026-12-09 | plan | A team uses 5 USD a month free; past it, changes need a card on file, and usage over it is charged monthly at the markup schedule's price <br>*amends D-30* | #3186 |
+| [D-89](decisions/D-089-between-two-apps-there-is-one-dependency-which-names-the-contracts-used-and-how-and-an-install-binds-it.md) | 2026-12-09 | plan | Between two apps there is one dependency, which names the contracts used and how, and an install binds it <br>*awaiting ratification* | #3535, #3611, #3977, #4170 |
+| [D-90](decisions/D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md) | 2026-12-09 | plan | A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused <br>*awaiting ratification* | #4025, #3475 |
+| [K-75](decisions/K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md) | 2026-12-09 | kernel | An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps <br>*awaiting ratification* | #4168 |
