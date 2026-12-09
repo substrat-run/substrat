@@ -152,6 +152,7 @@ import {
   BOLAGSVERKET_CONNECTION_GRANTS,
   BOLAGSVERKET_LOOKUP_REQUESTED,
   BOLAGSVERKET_PROVIDER,
+  BOLAGSVERKET_SCRIPT_ROLES,
   bolagsverketCallConfig,
   bolagsverketCredentialSummary,
   bolagsverketCredentialHosts,
@@ -1258,6 +1259,8 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
   const config = bolagsverketConfig(env);
   return {
     provider: BOLAGSVERKET_PROVIDER,
+    // D-73: the one connector with a script of its own, `substrat-connector-bolagsverket`; the roles are the script's.
+    script: { roles: BOLAGSVERKET_SCRIPT_ROLES },
     events: [BOLAGSVERKET_LOOKUP_REQUESTED],
     serve: async (request, io) => {
       // No `rethrow`: a failed call answers its status and who refused (#3377), which the

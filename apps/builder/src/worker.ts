@@ -63,6 +63,7 @@ import {
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
 import { teamsFor, type Team } from './teams.js';
+import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
 	mountOidcRoutes,
@@ -366,6 +367,10 @@ app.get('/api/me', async (c) => {
 	});
 });
 
+/** The studio's changes D-88's gate judges: an agent turn, a preview run (empty or of production
+ * data), a release and a new project. Following a run the plane already accepted is not a change. */
+const STUDIO_CHANGES = new Set(['/api/turn', '/api/preview', '/api/preview/data', '/api/release', '/api/projects']);
+
 /**
  * Session/state endpoints live on the DO — ONE PER TEAM (`idFromName(tenantId)`),
  * so projects, history, and names partition by tenant. The header names which
@@ -397,6 +402,12 @@ app.all('/api/*', async (c) => {
 		return c.env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers: cpHeaders });
 	};
 	const cp = cpWith(c.env.CP_SERVICE_TOKEN ?? '');
+	// D-88 (#3186): a change the studio makes for the team is asked of the plane first, since the
+	// studio reaches the plane's change routes as the platform, which its gate does not judge.
+	if (c.req.method === 'POST' && STUDIO_CHANGES.has(c.req.path)) {
+		const paused = await paymentRefusal(cp, team.id);
+		if (paused) return paused;
+	}
 	// The plane's routes outside `/api` that take the builder's credential as the studio vouching
 	// for its signed-in person (#3145), as the membership read in teams.ts does.
 	const internal: ControlPlaneCall = (path, init) => {

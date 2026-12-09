@@ -148,6 +148,11 @@
 		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
 		// runs no cost rollup (CLOUDFLARE_COST_ROLLUP above), so its platform part reads no day. The
 		// platform part is checked here, where turning the switch on adds a read and changes nothing.
+		// Off until set (D-88, #3186): BILLING_GATE=on refuses a team's own push, deploy, promote,
+		// preview, environment, registration, install and new studio project, and the studio's turns, previews
+		// and releases, while the team is past its free allowance with no `payment-method` entitlement
+		// (forbidden, reason payment_required). Before setting it, staff grant `payment-method` to every
+		// platform-owned team whose apps are pushed with a team credential, or their deploys stop too.
 		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
 		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
 		// that route answers 501. Checked on TEST first (#4197).
@@ -456,6 +461,12 @@
 				// this worker's log alone (src/loopback-mail.ts). Production never sets it, and there
 				// every loopback credential is refused.
 				"LOOPBACK_MAIL": "on", // differs
+				// #3530 step 6, TEST only, for #4038's evidence (owner approval 2026-12-09): a named environment
+				// given connections of its own sends its own mail, queued and through the relay, and its scope is
+				// reconciled as soon as its own connection is stored. Production leaves both unset (off) until
+				// #4038 makes them the only path.
+				"ENVIRONMENT_OWN_MAIL": "on", // differs
+				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.

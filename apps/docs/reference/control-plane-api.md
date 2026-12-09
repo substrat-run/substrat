@@ -164,7 +164,10 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   The body may name the person's sign-ins at the app, `{ "signIns": [{ "issuer", "sub" }] }`
   (at most 8): each scope store is then also asked to erase what it keeps under the pseudonymous
   id the platform signs for that person on a store call. A control plane that cannot compute it
-  answers `503` before anything is erased.
+  answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
+  plane finds them itself: the issuer the platform records for the scope, and each login the app's
+  own directory binds to the person there. An app that cannot say (a deployment pushed before the
+  lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under
@@ -197,6 +200,16 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   only once it has closed. The allowance starts with December 2026: an earlier month in the window
   still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
   and nothing is charged yet. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+- **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
+  and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
+  promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
+  or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
+  problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
+  card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
+  (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
+  turn, a preview, a release or a new project. A managed tenant is not judged, and a usage read that
+  fails lets the change through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
   default yesterday) what the team's apps used of the platform (rows written and read, storage,
