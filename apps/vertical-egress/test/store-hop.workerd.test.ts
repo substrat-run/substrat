@@ -94,7 +94,7 @@ beforeAll(async () => {
     return new Response('not found', { status: 404 });
   },
 };`;
-  const store = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+  const store = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
     script: SCRIPT,
