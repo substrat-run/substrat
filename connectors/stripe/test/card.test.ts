@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { paymentCardChange } from '@substrat-run/contracts';
 import { STRIPE_WEBHOOK_EVENTS, StripeApi, createStripeCardSetup, openStripeCardPortal, refreshStripeCard } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { world, type World } from './world.js';
@@ -73,6 +74,8 @@ describe('stripe connector — saving a card', () => {
     w.clock.ms += 60_000;
     expect(await w.deliver(mock.removeCard(saved.paymentMethodId))).toMatchObject({ accepted: true, result: { type: 'payment_method.detached', landed: true } });
     expect(w.landed.at(-1)).toEqual({ ...standing, hasCard: false, card: null, observedAt: '2026-11-15T10:01:00.000Z' });
+    // The connector's copy of the shape lands what contracts' own schema reads, unchanged.
+    for (const change of w.landed) expect(paymentCardChange.parse(change)).toEqual(change);
   });
 
   it('reads the standing on demand where no webhook can be registered', async () => {
