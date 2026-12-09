@@ -95,6 +95,11 @@ export interface VerticalBundle {
   /** Carry the platform's delivery broker (K-74, A5) — the push's recorded decision (`platformBroker`). */
   supplyBroker?: boolean;
   /**
+   * The version's declared `substrat.calls` (#1706), from its validated manifest: the props of the
+   * broker relay's binding (#3491), which hold a request it relays to them. Absent is none.
+   */
+  calls?: readonly string[];
+  /**
    * Carry the platform's pass box (D-85, #3752): `platformPassesDecision` read from the bundle, or kept
    * on a serving script that already has the class. The uploader then declares the box's container
    * and makes sure its container application exists.
