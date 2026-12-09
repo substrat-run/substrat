@@ -417,11 +417,15 @@ export class StripeApi {
     return this.call('GET', `/v1/customers/${encodeURIComponent(id)}`, stripeCustomer);
   }
 
-  /** Make `paymentMethodId` the card the customer's invoices are charged to. */
-  setDefaultPaymentMethod(customerId: string, paymentMethodId: string): Promise<StripeCustomer> {
+  /**
+   * Make `paymentMethodId` the card the customer's invoices are charged to. The caller mints the key
+   * for each attempt: Stripe replays a reused key's first answer for a day without running it again,
+   * so a key fixed per card would leave a default cleared since then unset.
+   */
+  setDefaultPaymentMethod(customerId: string, paymentMethodId: string, idempotencyKey: string): Promise<StripeCustomer> {
     return this.call('POST', `/v1/customers/${encodeURIComponent(customerId)}`, stripeCustomer, {
       body: { invoice_settings: { default_payment_method: paymentMethodId } },
-      idempotencyKey: `default-${customerId}-${paymentMethodId}`,
+      idempotencyKey,
     });
   }
 

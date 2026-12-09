@@ -78,6 +78,25 @@ describe('stripe connector — saving a card', () => {
     for (const change of w.landed) expect(paymentCardChange.parse(change)).toEqual(change);
   });
 
+  it('makes the older card the default again when the default is removed within the day, and lands it', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    const a = mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId, { last4: '1111' });
+    await w.deliver(a.completed);
+    const customer = [...mock.customers.values()][0]!;
+    expect(customer.defaultPaymentMethod).toBe(a.paymentMethodId);
+    // In the portal, within the day: card B added, made the default, then removed. Stripe clears the default.
+    const b = mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId, { last4: '2222' });
+    await w.deliver(b.attached);
+    expect(await w.deliver(mock.chooseDefault(b.paymentMethodId))).toMatchObject({ result: { landed: true } });
+    expect(w.landed.at(-1)).toMatchObject({ hasCard: true, card: { last4: '2222' } });
+    await w.deliver(mock.removeCard(b.paymentMethodId));
+    // Card A is the default again, as Stripe holds it, not only as the connector chose it.
+    expect(customer.defaultPaymentMethod).toBe(a.paymentMethodId);
+    expect(w.landed.at(-1)).toMatchObject({ hasCard: true, card: { last4: '1111' } });
+  });
+
   it('reads the standing on demand where no webhook can be registered', async () => {
     const mock = new StripeMock();
     w = await world(mock, { callbackBase: null });

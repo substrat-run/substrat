@@ -91,6 +91,11 @@ export interface StripeCardSetup {
 /**
  * Open a hosted page that saves a card for `holder`, on this connection's account. Refused before
  * anything is opened when the scope is not bound, since the card's standing would have nowhere to land.
+ *
+ * The standing lands as a {@link PaymentCardChange} through the operation bound to `scopeId`, which a
+ * binding does not mark as taking it. So open one only on a scope whose landing operation takes card
+ * records: a shop's binding takes `paymentChange` alone. The platform opens them only on its billing
+ * app's own install (`billingCardTarget` in control-plane-api).
  */
 export async function createStripeCardSetup(
   door: StripeConnectionDoor,
@@ -229,8 +234,11 @@ export async function reconcileStripeCard(
   const cards = customer.deleted ? [] : await api.cards(customerId);
   let charged = cards.find((c) => c.id === customer.invoice_settings.default_payment_method) ?? null;
   if (!charged && cards.length > 0) {
-    charged = newest(cards);
-    await api.setDefaultPaymentMethod(customerId, charged.id);
+    const chosen = newest(cards);
+    // What lands is the default Stripe answers with, never the local choice: a card the invoices
+    // cannot charge is no card on file.
+    const updated = await api.setDefaultPaymentMethod(customerId, chosen.id, `substrat-default-${mintToken()}`);
+    charged = updated.invoice_settings.default_payment_method === chosen.id ? chosen : null;
   }
   const change = paymentCardChange.parse({
     record: 'card',
