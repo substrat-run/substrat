@@ -24,7 +24,7 @@ import {
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
-import { majorOf, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 
 /** The declaration in which a version names another app. */
@@ -91,7 +91,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -105,22 +105,29 @@ async function versionToBind(deps: InstallPreflightDeps, vertical: string): Prom
   return channels.find((ch) => ch.channel === 'prod')?.versionId ?? null;
 }
 
-/** Every live, primary install of `app` in `tenantId`: no fork, no preview. */
-async function liveInstallsOf(deps: InstallPreflightDeps, tenantId: TenantId, app: string): Promise<Scope[]> {
+/**
+ * Every live, primary install of `app` in `tenantId`: no fork, no preview. Under every spelling the
+ * declared name reaches (`peerVerticalSpellings`), as the peer call resolves it: a push pinned to
+ * the tenant registers `<tenantSlug>/<slug>` while the app naming it says `<slug>`.
+ */
+async function liveInstallsOf(deps: InstallPreflightDeps, tenant: { id: TenantId; slug: string | null }, app: string): Promise<Scope[]> {
   const found: Scope[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.admin.listScopes(deps.actor, {
-      tenantId,
-      vertical: app,
-      status: [...LIVE_INSTALL_STATUSES],
-      limit: LIST_PAGE_MAX,
-      ...(cursor ? { cursor } : {}),
-    });
-    found.push(...page.filter((s) => !s.forkedFrom && s.kind !== 'preview'));
-    if (page.length < LIST_PAGE_MAX) return found;
-    cursor = page.at(-1)!.id;
+  for (const vertical of peerVerticalSpellings(app, tenant.slug)) {
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await deps.admin.listScopes(deps.actor, {
+        tenantId: tenant.id,
+        vertical,
+        status: [...LIVE_INSTALL_STATUSES],
+        limit: LIST_PAGE_MAX,
+        ...(cursor ? { cursor } : {}),
+      });
+      found.push(...page.filter((s) => !s.forkedFrom && s.kind !== 'preview'));
+      if (page.length < LIST_PAGE_MAX) break;
+      cursor = page.at(-1)!.id;
+    }
   }
+  return found;
 }
 
 /** The install preflight for `vertical` in `tenantId`. Reads only. The caller has already judged that it may read `vertical`. */
@@ -134,16 +141,23 @@ export async function installPreflightOf(
   if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [] };
   const { declared, named } = namedAppsOf(await deps.admin.versionManifest(deps.actor, vertical, versionId), vertical);
 
+  const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
   for (const { app, via } of named) {
-    const scopes = await liveInstallsOf(deps, tenantId, app);
-    const served = scopes.length > 0 ? await deps.majorsServed(app) : null;
+    const scopes = await liveInstallsOf(deps, tenant, app);
+    // The majors of the app each install is registered as, which for a pinned one is not `app`.
+    const servedBy = new Map<string, Promise<MajorsServed>>();
+    const servedOf = (registered: string) => {
+      if (!servedBy.has(registered)) servedBy.set(registered, deps.majorsServed(registered));
+      return servedBy.get(registered)!;
+    };
     const installs: InstalledAs[] = [];
     for (const scope of scopes) {
+      const served = await servedOf(scope.vertical ?? app);
       installs.push({
         scopeId: scope.id,
         status: scope.status,
-        major: served ? (scriptMajorOf(scope.servingRef, served)?.major ?? null) : null,
+        major: scriptMajorOf(scope.servingRef, served)?.major ?? null,
         versionId: (await runningVersionOf(deps.admin, deps.actor, scope)).versionId,
       });
     }
