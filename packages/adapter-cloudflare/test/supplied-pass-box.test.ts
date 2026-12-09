@@ -210,3 +210,59 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted).toHaveLength(2);
   });
 });
+
+describe("the pass box follows a public read's redirects itself, at most five (D-86)", () => {
+  const exit = () => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    Object.defineProperties(egress, {
+      ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket('r7'), maxBytes: 1_000 }, waitUntil: () => {} } },
+      env: { value: { SUBSTRAT_PASS_RECORDS: 'on', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run' } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+  const internet = (answer: (url: string) => Response) => {
+    const sent: { url: string; redirect: string; authorization: string | null }[] = [];
+    globalThis.fetch = (async (input: URL, init: RequestInit) => {
+      const url = String(input);
+      sent.push({ url, redirect: String(init.redirect), authorization: new Headers(init.headers).get('authorization') });
+      return answer(url);
+    }) as unknown as typeof fetch;
+    return sent;
+  };
+
+  it('hands the container the answer the chain ended at, each hop sent without credentials and counted under its own host', async () => {
+    const sent = internet((url) =>
+      url === 'https://feeds.example.com/rss'
+        ? new Response('moved', { status: 302, headers: { location: 'https://cdn.example.org/rss' } })
+        : new Response('<rss/>'),
+    );
+    const read = await exit().fetch(new Request('https://feeds.example.com/rss', { headers: { authorization: 'Bearer t' } }));
+    expect(read.status).toBe(200);
+    expect(await read.text()).toBe('<rss/>');
+    expect(sent).toEqual([
+      { url: 'https://feeds.example.com/rss', redirect: 'manual', authorization: null },
+      { url: 'https://cdn.example.org/rss', redirect: 'manual', authorization: null },
+    ]);
+    expect(counted).toEqual([
+      { runId: 'r7', host: 'feeds.example.com', bytes: 0, requests: 1 },
+      { runId: 'r7', host: 'cdn.example.org', bytes: 0, requests: 1 },
+      { runId: 'r7', host: 'cdn.example.org', bytes: 6, requests: 0 },
+    ]);
+  });
+
+  it.each([
+    ['a sixth redirect', 'https://feeds.example.com/loop', 6, /at most 5 redirects/],
+    ['a hop that is not a public read', 'http://169.254.169.254/latest/meta-data/', 1, /next hop is not a public read/],
+  ])('refuses %s, sending nothing for it and counting each request once', async (_what, location, requests, detail) => {
+    const sent = internet(() => new Response(null, { status: 301, headers: { location } }));
+    const refused = await exit().fetch(new Request('https://feeds.example.com/loop'));
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(detail);
+    expect(sent).toHaveLength(requests);
+    expect(counted).toHaveLength(requests);
+  });
+});

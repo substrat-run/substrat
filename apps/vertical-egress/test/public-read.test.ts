@@ -162,13 +162,62 @@ describe('a public read (D-86)', () => {
     ]);
   });
 
-  it('hands a redirect back unfollowed, so the next hop is judged on its own', async () => {
+  it('follows its redirects itself, whatever the vertical asked for, each hop a read of its own', async () => {
+    const b = budgets();
+    const sent: Request[] = [];
+    const chain: Record<string, () => Response> = {
+      'https://feeds.publisher.example/rss': () => new Response('moved', { status: 301, headers: { location: '/v2/rss', 'set-cookie': 'a=1' } }),
+      'https://feeds.publisher.example/v2/rss': () => new Response(null, { status: 307, headers: { location: 'https://api.declared.example/feed' } }),
+      'https://api.declared.example/feed': () => new Response('<rss/>'),
+    };
+    vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => {
+      const r = new Request(input, init);
+      sent.push(r);
+      return chain[r.url]!();
+    });
+    const points: { blobs: string[]; doubles?: number[] }[] = [];
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(
+      new Request('https://feeds.publisher.example/rss', { redirect: 'manual', headers: { authorization: 'Bearer t' } }),
+      envWith({ PUBLIC_READ_BUDGET: b.ns, ANALYTICS: meterInto(points) }),
+      ctx,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('<rss/>');
+    await Promise.all(waits);
+    expect(sent.map((r) => [r.url, r.redirect, r.headers.get('authorization')])).toEqual([
+      ['https://feeds.publisher.example/rss', 'manual', null],
+      ['https://feeds.publisher.example/v2/rss', 'manual', null],
+      // A host the version declares is still a hop of a public read: no credential rides to it.
+      ['https://api.declared.example/feed', 'manual', null],
+    ]);
+    expect(points.map((p) => [...p.blobs.slice(0, 2), p.doubles?.[0] ?? p.blobs[3]])).toEqual([
+      ['feeds.publisher.example', 'redirect', 'feeds.publisher.example'],
+      ['feeds.publisher.example', 'public-read', 0],
+      ['feeds.publisher.example', 'redirect', 'api.declared.example'],
+      ['feeds.publisher.example', 'public-read', 0],
+      ['api.declared.example', 'public-read', 6],
+    ]);
+    expect(b.day('tenant-a/feeds')).toMatchObject({ requests: 3, bytes: 6 });
+  });
+
+  it.each([
+    ['a sixth redirect', 'https://feeds.publisher.example/loop', 6, /at most 5 redirects/],
+    ['a hop that is not a public read', 'http://127.0.0.1/', 1, /next hop is not a public read.*address/],
+    ['a Location that is no address', 'http://[bad', 1, /not one/],
+  ])('refuses %s, sending nothing for it', async (_what, location, requests, detail) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn(async () => new Response(null, { status: 302, headers: { location } }));
+    vi.stubGlobal('fetch', internet);
     const points: { blobs: string[] }[] = [];
-    vi.stubGlobal('fetch', async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } }));
-    const res = await worker.fetch(new Request('https://feeds.publisher.example/rss'), envWith({ ANALYTICS: meterInto(points) }));
-    expect(res.status).toBe(302);
-    expect(res.headers.get('location')).toBe('http://127.0.0.1/');
-    expect(points.map((p) => p.blobs.slice(1))).toEqual([['redirect', 'tenant-a', '127.0.0.1'], ['public-read', 'tenant-a']]);
+    const res = await worker.fetch(new Request('https://feeds.publisher.example/loop'), envWith({ ANALYTICS: meterInto(points) }));
+    expect(res.status).toBe(403);
+    expect(res.headers.get('x-substrat-egress')).toBe('refused');
+    expect(await res.text()).toMatch(detail);
+    expect(internet).toHaveBeenCalledTimes(requests);
+    expect(points.at(-1)?.blobs.slice(0, 2)).toEqual(['feeds.publisher.example', 'refused']);
   });
 
   it('never injects a credential into a public read', async () => {

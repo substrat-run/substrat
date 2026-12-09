@@ -19,7 +19,7 @@ tracking: ["#3752"]
 > (tenant, app), the five-hop redirect count, and the tenant's view of its reads. **As ratified** says
 > why the container came first.
 >
-> **Owner decision 2026-12-08: the five-hop cap is the platform's.** The platform follows a public read's redirects itself: `redirect: 'manual'` is forced on every public read, whatever the client asked for, and the platform counts the hops, refusing a chain longer than five. A cap the client can opt out of is not a cap. Not built: today the pass box counts no hops (below).
+> **Owner decision 2026-12-08: the five-hop cap is the platform's.** The platform follows a public read's redirects itself: `redirect: 'manual'` is forced on every public read, whatever the client asked for, and the platform counts the hops, refusing a chain longer than five. A cap the client can opt out of is not a cap. Built for both exits: the pass box and the egress worker follow a public read's chain themselves, judge each next hop by the rule before anything is sent to it, and refuse a response that would send the read on a sixth redirect (contracts' `PUBLIC_READ_MAX_REDIRECTS`). The client gets the answer the chain ended at, under the address it asked for. **As ratified** below describes the box before this.
 
 **A version may declare a public read beside its declared hosts.** D-46's allowlist stays the rule
 for every request a vertical makes: exact hosts and `*.`-wildcards, versioned with the code. A public
