@@ -152,6 +152,7 @@
       // the supplied class, forwarding to the broker `defineScopeDO` registered, and its scopes.
       { "name": "SHADOW_BROKER_SCOPE", "class_name": "ShadowBrokerScopeDO" },
       { "name": "SHADOW_DELIVERY_BROKER", "class_name": "ShadowDeliveryBrokerDO" },
+      { "name": "RELAY_BOUND_BROKER", "class_name": "RelayBoundBrokerDO" },
       { "name": "SUPPLIED_BROKER_SCOPE", "class_name": "SuppliedBrokerScopeDO" },
       { "name": "SUPPLIED_DELIVERY_BROKER", "class_name": "SuppliedDeliveryBrokerDO" },
       // #3704: scopes whose version the test moves, handing off to the shadow broker above.
@@ -363,6 +364,10 @@
     {
       "tag": "v46",
       "new_sqlite_classes": ["RegistryCutoverControlPlaneDO"]
+    },
+    {
+      "tag": "v47",
+      "new_sqlite_classes": ["RelayBoundBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
