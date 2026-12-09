@@ -26,7 +26,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -3459,6 +3460,28 @@ function deploymentValuesFor(env: Env): DeploymentValues {
   };
 }
 
+/**
+ * The platform check every credential-gated up-call route makes (`platformCallAdmissionFor`), and the
+ * up-call line for a call it lets in, written after the answer (W3, `up-call-line.ts`). Answers the
+ * refusal, or `undefined` to go on.
+ */
+async function upCallRefusal(
+  c: Context<{ Bindings: Env }>,
+  options: { proofSuffices: boolean },
+  named: { tenantId: string; scopeId: string },
+): Promise<Response | undefined> {
+  const values = deploymentValuesFor(c.env);
+  const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
+  if ('refusal' in admission) return admission.refusal;
+  const line = writeUpCallLine(c.req.raw, admission, named, values);
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return undefined;
+}
+
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
 function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
@@ -5891,7 +5914,7 @@ export default {
     }
   },
 
-  fetch(request: Request, env: Env): Response | Promise<Response> {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const app = new Hono<{ Bindings: Env }>();
 
     // #113: a throw no route caught is a problem document, not Hono's text 500. A typed
@@ -6113,7 +6136,7 @@ export default {
     // the global secret can at most accelerate a scope's own pending work — never act across it.
     app.post('/internal/drain-scope', async (c) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(raw), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw));
       if (unauthorized) return unauthorized;
       const body = raw as {
         tenantId?: unknown;
@@ -6251,7 +6274,7 @@ export default {
     // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: true }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6288,7 +6311,7 @@ export default {
     // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
     app.post('/internal/email/send', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6392,7 +6415,7 @@ export default {
     // in the scope's spine, and with it in every export, backup, and PITR window).
     app.post('/internal/connections/upsert', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6426,7 +6449,7 @@ export default {
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6531,7 +6554,7 @@ export default {
     // signed state, so neither hop takes the other's word for it.
     app.post('/internal/connections/connect-url', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6666,7 +6689,7 @@ export default {
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6711,7 +6734,7 @@ export default {
     app.post('/internal/mail-in/address', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -7180,6 +7203,8 @@ export default {
       app.all('*', () => assets.fetch(request));
     }
 
-    return app.fetch(request, env);
+    // The execution context reaches the routes (`c.executionCtx`), so work written after the answer
+    // (`waitUntil`) runs: without it Hono throws on the first route that asks.
+    return app.fetch(request, env, ctx);
   },
 };
