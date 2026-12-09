@@ -236,8 +236,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   price, so paying for a tenant shows nothing of what it built. Each `days` row keeps its
   totals. `tenant` names the managed tenant (`id`, `slug`, `name`). The manager's own credential
   and staff reach it. A tenant the manager did not provision answers `404`, as an unknown one does,
-  and a builder's credential is refused. Off by default: until the platform switches it on, it
-  answers `501`.
+  and a builder's credential is refused. The hosted platform has it on. A control plane run
+  without it, which is the default, answers `501`.
 - **Model usage for a call outside a scope** — `POST /model-usage` (staff-only) records one
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers
