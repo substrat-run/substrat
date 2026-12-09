@@ -33,6 +33,8 @@ export interface StripeMockOptions {
   checkoutAllowed?: boolean;
   /** False: the key is a restricted key without Webhook Endpoints write. */
   webhooksAllowed?: boolean;
+  /** False: the key is a restricted key without Customers read, as a shop's is. */
+  customerReadable?: boolean;
   /** Answer the first N requests with 429. */
   rateLimitFirst?: number;
   /** The mock's clock, in ms; `Date.now` by default. */
@@ -248,6 +250,7 @@ export class StripeMock {
     }
     m = /^\/v1\/customers\/([^/]+)$/.exec(path);
     if (m) {
+      if (this.options.customerReadable === false) return this.forbidden('rak_customer_read');
       const customer = this.customers.get(decodeURIComponent(m[1]!));
       if (!customer) return stripeError(404, `No such customer: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
       return respond(200, this.renderCustomer(customer));
@@ -538,6 +541,14 @@ export class StripeMock {
     session.status = 'complete';
     const attached = this.emitObject('payment_method.attached', { id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: pm.customer, card: pm.card });
     return { completed: this.emit('checkout.session.completed', session), attached, paymentMethodId: pm.id };
+  }
+
+  /** Someone edits a customer (the account's own Dashboard or integration): Stripe sends `customer.updated`. */
+  updateCustomer(customerId: string, fields: { email?: string } = {}): Json {
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new Error(`no customer ${customerId}`);
+    if (fields.email !== undefined) customer.email = fields.email;
+    return this.emitObject('customer.updated', this.renderCustomer(customer));
   }
 
   /** The person removes a card in the portal: it is detached, and the customer's default goes with it. */

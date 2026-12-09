@@ -27,7 +27,7 @@ import {
   type StripeCheckoutSession,
   type StripeSecret,
 } from './api.js';
-import { cardCustomerOf, reconcileStripeCard } from './card.js';
+import { cardCustomerOf, cardEventMaker, reconcileStripeCard } from './card.js';
 import { currencyOf, fromMinorUnits, StripeMoneyError, toMinorUnits } from './money.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -54,6 +54,7 @@ export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANC
 export { StripeMock, type StripeMockOptions } from './mock.js';
 export {
   cardCustomerOf,
+  cardEventMaker,
   chargeStripeOverage,
   createStripeCardSetup,
   openStripeCardPortal,
@@ -917,7 +918,7 @@ export async function handleStripeCallback(
   // A saved card's standing (D-88): read back from the customer the event names, never from the event.
   const cardCustomer = cardCustomerOf(event);
   if (cardCustomer) {
-    const { landed } = await reconcileStripeCard(conn, api, cardCustomer, options);
+    const { landed } = await reconcileStripeCard(conn, api, cardCustomer, { ...options, madeBy: cardEventMaker(event) });
     return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed } };
   }
   const checkoutId = event.type.startsWith('checkout.session.') && event.data.object.object === 'checkout.session' ? (event.data.object.id ?? null) : null;
