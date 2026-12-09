@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
@@ -72,6 +72,10 @@ import {
   type PeopleDeclaration,
   RESPOND_ASYNC,
   SOURCE_SNAPSHOT_HEADER,
+  HELD_SOURCE_UNRESOLVED,
+  heldSourceIndex,
+  inlineSourceBytes,
+  type SourceSnapshot,
   SOURCE_SNAPSHOT_LAST,
   sourceDeployAccepted,
   sourceDeployProgress,
@@ -2521,11 +2525,76 @@ export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv 
 }
 
 /** Submit persisted source input; the platform returns the release after building it. */
+/**
+ * The inline snapshot from which a push asks the platform which files its builder holds (#4196).
+ * The index runs to a few hundred KB, so a smaller snapshot, which is any project that is not a
+ * member of the platform's own workspace, is sent whole without asking.
+ */
+export const HELD_INDEX_WORTH_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The file contents the platform's builder holds (#4196), or null when it lists none: a plane or
+ * builder from before it, the builder's switch off, or a read that failed. Asking is an
+ * optimisation, so no answer here ever fails a push; the snapshot is then sent inline.
+ */
+async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<ReadonlySet<string> | null> {
+  try {
+    const res = await plane.request('/source-builds/held-files');
+    if (!res.ok) return null;
+    const index = heldSourceIndex.safeParse(await res.json().catch(() => null));
+    return index.success ? new Set(index.data.files) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A snapshot with every file whose content the builder holds named by its SHA-256 instead of
+ * carried (#4196): the builder writes those from its own copy, checking the hash, so it stages the
+ * same tree. Answers the bytes left inline beside the bytes before.
+ */
+export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string>): { snapshot: SourceSnapshot; inline: number; before: number } {
+  const files = snapshot.files.map((file) => {
+    if (file.base64 === undefined) return file;
+    const sha256 = createHash('sha256').update(Buffer.from(file.base64, 'base64')).digest('hex');
+    return held.has(sha256) ? { path: file.path, sha256, executable: file.executable } : file;
+  });
+  return { snapshot: { ...snapshot, files }, inline: inlineSourceBytes(files), before: inlineSourceBytes(snapshot.files) };
+}
+
+/**
+ * Submits a build of a snapshot or a pinned revision. A snapshot of at least
+ * `HELD_INDEX_WORTH_BYTES` names the files the platform's builder already holds by content and
+ * sends the rest (#4196); for an app inside the platform's workspace that is most of the platform's
+ * own packages. A builder rolled over between the index and the build may not hold one, and refuses
+ * the tree in `HELD_SOURCE_UNRESOLVED`'s words: the same tree is then sent again with every file
+ * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
+ */
 export async function uploadSource(
   opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  const whole = input.snapshot && inlineSourceBytes(input.snapshot.files) >= HELD_INDEX_WORTH_BYTES ? input.snapshot : undefined;
+  const held = whole ? await heldSourceOfPlane(plane) : null;
+  const named = whole && held ? nameHeldFiles(whole, held) : undefined;
+  if (!named || named.inline === named.before) return sendSource(plane, opts, input);
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  try {
+    return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
+  } catch (e) {
+    if (!(e instanceof Error) || !e.message.includes(HELD_SOURCE_UNRESOLVED)) throw e;
+    console.warn('the platform builder no longer holds every file this push named by content (it was redeployed meanwhile); sending the source again with every file inline');
+    return sendSource(plane, opts, input);
+  }
+}
+
+async function sendSource(
+  plane: ReturnType<typeof planeFor>,
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  input: SourceBuildRequest,
+): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
   console.log(`submitting source → ${url}`);

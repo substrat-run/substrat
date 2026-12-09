@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunExternalId, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
+import { checkRunExternalId, inlineSourceBytes, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
 
 const file = (path: string) => ({ path, base64: 'e30=' });
 describe('source trust boundary', () => {
@@ -19,6 +19,19 @@ describe('source trust boundary', () => {
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', revision: 'main' }).success).toBe(false);
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', snapshot, manifest: {} }).success).toBe(false);
     expect(sourceBuildRequest.safeParse({ version: '1.0.0', snapshot }).success).toBe(true);
+  });
+});
+
+describe('a held file (#4196)', () => {
+  const held = (path: string, sha256 = 'a'.repeat(64)) => ({ path, sha256 });
+  it('names its content by SHA-256 instead of carrying it, and never both or neither', () => {
+    expect(sourceSnapshot.safeParse({ files: [file('package.json'), held('packages/kernel/src/index.ts')] }).success).toBe(true);
+    for (const bad of [{ path: 'a.ts' }, { path: 'a.ts', base64: 'e30=', sha256: 'a'.repeat(64) }, held('a.ts', 'A'.repeat(64)), held('a.ts', 'a'.repeat(63))]) {
+      expect(sourceSnapshot.safeParse({ files: [file('package.json'), bad] }).success).toBe(false);
+    }
+  });
+  it('counts no bytes against the upload cap', () => {
+    expect(inlineSourceBytes([file('package.json'), held('b.ts')])).toBe(4);
   });
 });
 

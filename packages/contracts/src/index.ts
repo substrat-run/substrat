@@ -20,6 +20,7 @@ export { z } from 'zod';
 
 export * from './ids.js';
 export * from './registry.js';
+export * from './release-version.js';
 export * from './request-trace.js';
 export * from './trace-sink.js';
 export * from './script-names.js';

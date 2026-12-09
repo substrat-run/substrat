@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT } from '@substrat-run/contracts';
+import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT, SUPERVISOR_RELAY_BINDING, SUPERVISOR_RELAY_ENTRYPOINT } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
@@ -31,6 +31,7 @@ async function metadataOf(
     brokerDeliveryLakeStream?: string;
     brokerDeliveryLakeApps?: ReadonlySet<string>;
     issuerMailBroker?: { app: string; service: string };
+    supervisorRelay?: { service: string };
     purgeDue?: 'event';
     passRecords?: 'on';
     processResume?: 'on';
@@ -57,6 +58,7 @@ async function metadataOf(
     ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
+    ...(extra.supervisorRelay ? { supervisorRelay: extra.supervisorRelay } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
@@ -146,6 +148,28 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await issuerBinding(config.app, true, false)).toEqual([]);
     expect(await issuerBinding(config.app, false, true)).toEqual([]);
     expect(await issuerBinding('other/auth-server', true, true)).toEqual([]);
+  });
+
+  it('gives a broker-carrying script the relay transport, its app and declared calls in the props only the upload sets (#3491)', async () => {
+    const relay = { service: 'substrat-router-test' };
+    const relayBinding = async (b: Partial<VerticalBundle>, enabled = true) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live')], ...b },
+        ...(enabled ? { supervisorRelay: relay } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((x) => x.name === SUPERVISOR_RELAY_BINDING);
+    };
+    expect(await relayBinding({ supplyBroker: true, calls: ['acme/crm'] })).toEqual([{
+      type: 'service',
+      name: SUPERVISOR_RELAY_BINDING,
+      service: relay.service,
+      entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
+      props: { app: 'acme/shop', calls: ['acme/crm'] },
+    }]);
+    // A version that declares no calls relays no request: the list is empty, never unenforced.
+    expect(await relayBinding({ supplyBroker: true })).toMatchObject([{ props: { app: 'acme/shop', calls: [] } }]);
+    expect(await relayBinding({ supplyBroker: true }, false)).toEqual([]);
+    expect(await relayBinding({ supplyBroker: false, calls: ['acme/crm'] })).toEqual([]);
   });
 
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {

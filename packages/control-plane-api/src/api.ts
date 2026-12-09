@@ -1,11 +1,11 @@
 import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
@@ -302,6 +302,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -895,6 +896,8 @@ export interface ControlPlaneApiOptions {
   sourceBuilds?: SourceBuildService;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
+  /** The largest request, as sent, read whole to judge whether its build can be accepted: `ACCEPTED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  acceptedSourceRequestBytesMax?: number;
   /** The largest request body streamed with its snapshot last: `SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
   sourceRequestBytesMax?: number;
   /**
@@ -2469,6 +2472,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
+  // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -2667,6 +2672,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
+  const acceptedSourceRequestBytesMax = options.acceptedSourceRequestBytesMax ?? ACCEPTED_SOURCE_REQUEST_BYTES_MAX;
   const sourceRequestBytesMax = options.sourceRequestBytesMax ?? SOURCE_REQUEST_BYTES_MAX;
   const copyMaxBytes = options.copyMaxBytes ?? COPY_MAX_BYTES;
 
@@ -3087,6 +3093,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The package versions the source builder builds with (#3503) — platform-wide and public on
     // npm, so it names no tenant; a deploy waits on it for the builder its release ships.
     { method: 'GET', re: /\/source-builds\/toolchain$/ },
+    // The file contents the builder holds (#4196), so a push names them instead of sending them —
+    // hashes of the platform's own public checkout, naming no tenant.
+    { method: 'GET', re: /\/source-builds\/held-files$/ },
     { method: 'GET', re: /\/projects$/ },
     { method: 'POST', re: /\/projects$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
@@ -13193,6 +13202,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        // #3491: what a request the broker relays may target, held by the relay binding's props.
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
@@ -13498,6 +13509,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.usesModels ? { usesModels: true } : {}),
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        // #3491: what a request the broker relays may target, held by the relay binding's props.
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(manifest.assets
@@ -14326,6 +14339,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return toolchain ? c.json(toolchain) : refuse(c, 'not_found', 'the build service does not report the versions it builds with yet');
   });
 
+  // What the source builder holds by content (#4196): every file of the platform checkout its image
+  // was built from, by SHA-256. A push names any file whose content is listed instead of sending it,
+  // which for an in-repo app is most of the snapshot. A builder that lists none is a 404, and the
+  // push sends every file inline, as it did before.
+  app.get('/source-builds/held-files', async (c) => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' && p.kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const held = await options.sourceBuilds.heldFiles?.() ?? null;
+    return held ? c.json(held) : refuse(c, 'not_found', 'the build service does not list the files it holds');
+  });
+
   app.post('/source/github-access', async (c) => {
     if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
     if (!options.githubRepositoryAccess) return refuseStatus(c, 501, 'GitHub source access is not configured');
@@ -14708,6 +14733,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // #1902: the platform's scope sweeper, as decided above and recorded with the version.
           ...(sweeper.supply ? { supplySweeper: true } : {}),
           ...(brokerSupply.supply ? { supplyBroker: true } : {}),
+          // #3491: what a request the broker relays may target, held by the relay binding's props.
+          ...(manifest.calls ? { calls: manifest.calls } : {}),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
@@ -14867,13 +14894,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the body is held: only the scalars before the snapshot are read and parsed here, every
       // decision below is made on them, and the body streams through to the builder, its shape
       // checked as it passes (`streamedSourceBody`). The builder parses the same bytes and refuses a
-      // request whose scalars differ from the ones judged here. A small snapshot whose client asked
-      // for the build to be accepted is still read whole, since an accepted build keeps it.
+      // request whose scalars differ from the ones judged here. A request whose client asked for the
+      // build to be accepted is still read whole when it is small enough, as sent, to be: an accepted
+      // build keeps its snapshot, and its paths and framing count against the request, not the
+      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`).
       const sourceBuilds = options.sourceBuilds;
       const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const streams = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST && sourceBuilds.buildStream !== undefined &&
-        !(acceptable && declaredBytes <= acceptedSourceBytesMax);
+        !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
       if (streams && declaredBytes > sourceRequestBytesMax) {
         return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
       }
@@ -17995,6 +18024,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
+  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+    const actor = c.get('actor');
+    const operationId = ulid();
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    return auditedChange({
+      flow: 'peer-binding', operationId,
+      run: async () => {
+        try {
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+        } catch (e) {
+          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
+          throw e;
+        }
+      },
+      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
+      record: (row) => c.var.admin.recordPeerBindingChange(actor,
+        row.phase === 'applied'
+          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
+          : { ...base, ...row }),
+    });
+  };
+
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own
   // app-management permission; this route confines the tenant and both directory endpoints.
   const peerBindingBody = z.object({ vertical: verticalSlug, targetScopeId: scopeIdSchema.nullable() }).strict();
@@ -18020,25 +18072,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
     if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
-    const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical: body.vertical, targetScopeId: body.targetScopeId };
-    const done = await auditedChange({
-      flow: 'peer-binding', operationId,
-      run: async () => {
-        try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, body.vertical, body.targetScopeId);
-        } catch (e) {
-          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
-          throw e;
-        }
-      },
-      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
-      record: (row) => c.var.admin.recordPeerBindingChange(actor,
-        row.phase === 'applied'
-          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
-          : { ...base, ...row }),
-    });
+    const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
+  });
+  // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
+  // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's
+  // install calls it as its `people` step; the tenant's alone, as the PUT above. Only a scope with
+  // exactly one candidate is written, audited as that PUT is; every other answer writes nothing.
+  app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const plan = await planPeopleBinding(c.var.admin, actor, scope);
+    if ('done' in plan) return c.json(plan.done);
+    const { master, targetScopeId } = plan.bind;
+    const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
+    return auditedAnswer(c, done, 'the people binding', (result, audit) =>
+      c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —

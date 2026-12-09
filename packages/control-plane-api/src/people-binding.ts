@@ -1,0 +1,89 @@
+/**
+ * K-63, target §4: the install binding a dependent to its master.
+ *
+ * A dependent takes its people from the app its running version names as `people.master`
+ * (`substrat.people`, or a dependency's `people`, which `substrat push` folds into it). Push makes
+ * that master an app the dependent `calls`, so the person question is a peer call, resolved by the
+ * router per tenant (`resolvePeerInstanceFrom`). Left to slug resolution, the master is "the one
+ * live install of that app in the tenant", which moves when the tenant installs a second one
+ * (every person shut out as ambiguous) or archives the first and installs another (the dependent
+ * asks a different master about people whose ids it holds from the old one).
+ *
+ * So an install records which master install the dependent takes its people from, as the scope's
+ * peer binding for the master's app (#1720's table, audited as `setPeerBinding`). From then on the
+ * router asks that install, and when it goes away the binding is invalidated and the dependent
+ * admits nobody until the tenant chooses again, which is K-63's failure mode, never a silent move.
+ *
+ * Only an install with exactly one candidate is bound. Zero or several bind nothing and say so, for
+ * the tenant to install the master or choose one on the app's peers panel. A binding the scope
+ * already holds is the tenant's choice and is never replaced here, invalidated or not.
+ *
+ * Target architecture: the binding is the first half of §3's "binding an install makes", written
+ * through today's peer binding. The dependency's own record of the edge replaces it when §3 builds
+ * one; the erasure fan-out (`dependent-people.ts`) still finds dependents by declaration.
+ */
+import {
+  LIST_PAGE_MAX,
+  peopleOfManifestJson,
+  type PeopleMasterBinding,
+  type PlatformActorId,
+  type Scope,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { isPeerInstanceOf, resolveVerticalInstanceFrom, type HostAdmin } from '@substrat-run/kernel';
+import { runningVersionOf } from './platform-scope-stores.js';
+
+export type PeopleBindingAdmin = Pick<
+  HostAdmin,
+  'verticalServing' | 'versionManifest' | 'peerBinding' | 'getTenant' | 'listScopes'
+>;
+
+/** What to bind, before anything is written: either a final answer, or the one write to make. */
+export type PeopleBindingPlan =
+  | { readonly done: PeopleMasterBinding }
+  | { readonly bind: { readonly master: string; readonly targetScopeId: ScopeId } };
+
+/** The tenant's active scopes, every page: a master's install may be spelled `<tenantSlug>/<slug>`. */
+async function activeScopesOf(admin: PeopleBindingAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<Scope[]> {
+  const found: Scope[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await admin.listScopes(actor, { tenantId, status: ['active'], limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+    found.push(...page);
+    if (page.length < LIST_PAGE_MAX) return found;
+    cursor = page.at(-1)!.id;
+  }
+}
+
+/**
+ * Decide the binding for `scope`, a dependent install, reading only. The write, when there is one,
+ * is the caller's, so it can audit it as every peer binding is audited.
+ */
+export async function planPeopleBinding(
+  admin: PeopleBindingAdmin,
+  actor: PlatformActorId,
+  scope: Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
+): Promise<PeopleBindingPlan> {
+  const { versionId } = await runningVersionOf(admin, actor, scope);
+  if (!scope.vertical || !versionId) return { done: { outcome: 'no-version' } };
+  const master = peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master;
+  if (!master) return { done: { outcome: 'no-master' } };
+
+  const held = await admin.peerBinding(actor, scope.tenantId, scope.id, master);
+  if (held) {
+    return held.invalidated
+      ? { done: { outcome: 'bound-unavailable', master, targetScopeId: held.targetScopeId } }
+      : { done: { outcome: 'kept', master, targetScopeId: held.targetScopeId } };
+  }
+
+  const tenant = { id: scope.tenantId, slug: (await admin.getTenant(actor, scope.tenantId))?.slug ?? null };
+  const scopes = (await activeScopesOf(admin, actor, scope.tenantId)).filter((s) => s.id !== scope.id);
+  const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
+  if (resolution.outcome === 'resolved') return { bind: { master, targetScopeId: resolution.instance.scopeId } };
+  if (resolution.outcome === 'not-installed') return { done: { outcome: 'not-installed', master } };
+  // The resolver prefers an exact spelling; the candidates a tenant chooses between are the same set.
+  const live = scopes.filter((s) => isPeerInstanceOf(s, tenant, master));
+  const exact = live.filter((s) => s.vertical === master);
+  return { done: { outcome: 'ambiguous', master, candidates: (exact.length > 0 ? exact : live).map((s) => s.id) } };
+}

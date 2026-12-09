@@ -91,7 +91,7 @@ import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
-import { devConnectorMode, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
+import { devConnectorMode, isPrereleaseVersion, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -846,7 +846,12 @@ async function cmdPush(): Promise<void> {
     console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
     reportStoreBackfill(ch);
   } else if (v.admission === 'admitted') {
-    console.log('  promote it to a channel to go live (or push with --promote prod).');
+    // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
+    console.log(
+      isPrereleaseVersion(version)
+        ? '  a prerelease is a preview or test build, never promoted to prod — push a release version to go live.'
+        : '  promote it to a channel to go live (or push with --promote prod).',
+    );
   } else {
     console.log('  admit it in the console to let a scope bind it.');
   }
