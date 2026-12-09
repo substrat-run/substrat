@@ -12,6 +12,7 @@ import {
   tenantId,
   type Page,
   type PeopleMasterBinding,
+  type ScopeId,
   type PermissionKey,
   type Vertical,
 } from '@substrat-run/contracts';
@@ -960,45 +961,66 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(steps.every((s) => s.status === 'done' && s.attempts === 1 && s.last_error === null)).toBe(true);
   });
 
-  it("binds a dependent to its master as the install's last step, and an unbound one still installs (K-63)", async () => {
+  it("binds a dependent to its master as the install's last step, with the master the person chose, and an unbound one still installs (K-63)", async () => {
     const acme = await bootstrap('acme-people-step');
     const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
     const master = scopeId.parse(ulid());
-    const cases: Array<[PeopleMasterBinding, { status: string; error: RegExp | null } | null]> = [
-      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, { status: 'done', error: null }],
-      [{ outcome: 'not-installed', master: 'todo' }, { status: 'failed', error: /takes its people from 'todo', which this team has not installed/ }],
-      [{ outcome: 'no-master' }, null],
+    const stubCp = (binding: PeopleMasterBinding | Error, asked: Array<[string, string | undefined]>) => ({
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      provisionInstance: async () => {},
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      bindPeopleMaster: async (s: string, chosen?: string) => {
+        asked.push([s, chosen]);
+        if (binding instanceof Error) throw binding;
+        return binding;
+      },
+    }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const refusedChoice = new ControlPlaneError(409, "the chosen install is not a live install of 'todo'");
+    const cases: Array<[PeopleMasterBinding | Error, ScopeId | undefined, { status: string; error: RegExp | null } | null]> = [
+      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, undefined, { status: 'done', error: null }],
+      // The person chose among several: the choice reaches the control plane, and its refusal is the step's.
+      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, master, { status: 'done', error: null }],
+      [refusedChoice, master, { status: 'failed', error: /not a live install of 'todo'/ }],
+      [{ outcome: 'not-installed', master: 'todo' }, undefined, { status: 'failed', error: /takes its people from 'todo', which this team has not installed/ }],
+      [{ outcome: 'no-master' }, undefined, null],
     ];
-    for (const [binding, expected] of cases) {
+    const stepOf = async (appScopeId: ScopeId) =>
+      (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'people');
+    for (const [binding, chosen, expected] of cases) {
       const appScopeId = scopeId.parse(ulid());
-      const asked: string[] = [];
-      const cp = {
-        tenantId: acme.tenantId,
-        ensureTenant: async () => {},
-        grantEntitlement: async () => {},
-        provisionScope: async () => {},
-        provisionInstance: async () => {},
-        activateScope: async () => {},
-        listChannels: async () => [],
-        bindHostname: async () => {},
-        setHostnameStatus: async () => {},
-        bindPeopleMaster: async (s: string) => {
-          asked.push(s);
-          return binding;
-        },
-      } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+      const asked: Array<[string, string | undefined]> = [];
       const app = await createApp(host, {
-        node: acme, appScopeId, verticalSlug: 'meridian', name: `People ${binding.outcome}`,
-        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: cp,
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `People ${appScopeId}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(binding, asked),
+        ...(chosen ? { peopleMaster: chosen } : {}),
       });
       expect(app.status).toBe('active');
-      expect(asked).toEqual([appScopeId]);
-      const row = (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'people');
+      expect(asked).toEqual([[appScopeId, chosen]]);
+      const row = await stepOf(appScopeId);
       if (expected === null) expect(row).toBeUndefined();
       else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
         status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
       });
     }
+
+    // A resume asks the same question: the choice made there reaches the control plane too.
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck' });
+    const asked: Array<[string, string | undefined]> = [];
+    const resumed = await resumeApp(host, {
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck', appEntitlements: ['meridian'],
+      appOwnerGrants: [], controlPlane: stubCp({ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, asked),
+      peopleMaster: master,
+    });
+    expect(resumed.status).toBe('active');
+    expect(asked).toEqual([[stuck, master]]);
+    expect((await stepOf(stuck))?.status).toBe('done');
   });
 
   it('re-running a step bumps attempts on ITS OWN row and keeps a failure verbatim until it settles', async () => {

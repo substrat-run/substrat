@@ -52,8 +52,10 @@ describe('the install binding a dependent to its master (K-63)', () => {
   };
   const todo = (t: TenantId) => install(t, 'todo', { calls: ['notes'] });
   const notes = (t: TenantId) => install(t, 'notes', { calls: ['todo'], people: { master: 'todo' } });
-  const bind = async (t: TenantId, s: ScopeId, headers: Record<string, string>) => {
-    const res = await app.request(`/tenants/${t}/scopes/${s}/people-master`, { method: 'POST', headers });
+  const bind = async (t: TenantId, s: ScopeId, headers: Record<string, string>, chosen?: string) => {
+    const res = await app.request(`/tenants/${t}/scopes/${s}/people-master`, {
+      method: 'POST', headers, ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
 
@@ -119,5 +121,30 @@ describe('the install binding a dependent to its master (K-63)', () => {
     expect(answer).toMatchObject({ outcome: 'ambiguous', master: 'todo' });
     expect([...(answer.candidates as string[])].sort()).toEqual([a, b].sort());
     expect(await host.admin.peerBindings(staff, t, dependent)).toEqual([]);
+  });
+
+  it("binds the master install the tenant chose among several, refuses one that is not a live install of it, and keeps a held binding over a choice", async () => {
+    const { t, headers } = await newTenant();
+    const dependent = await notes(t);
+    const a = await todo(t);
+    const b = await todo(t);
+    const other = await install(t, 'notes', { calls: ['todo'] });
+
+    // A choice naming no install of the master is refused, writing nothing, and not as 404,
+    // which the dashboard reads as a control plane without the route.
+    for (const wrong of [other, scopeId.parse(ulid())]) {
+      const refused = await bind(t, dependent, headers, wrong);
+      expect(refused.status).toBe(409);
+      expect(refused.body.detail).toEqual(expect.stringMatching(/not a live install of 'todo'/));
+    }
+    expect(await host.admin.peerBindings(staff, t, dependent)).toEqual([]);
+
+    expect(await bind(t, dependent, headers, b)).toEqual({
+      status: 200,
+      body: { outcome: 'bound', master: 'todo', targetScopeId: b, changed: true, operationId: expect.any(String) },
+    });
+    // The held binding is the tenant's earlier choice: a later one does not replace it.
+    expect((await bind(t, dependent, headers, a)).body).toEqual({ outcome: 'kept', master: 'todo', targetScopeId: b });
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: b });
   });
 });

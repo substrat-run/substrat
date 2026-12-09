@@ -361,6 +361,21 @@ export const installAppInput = z.object({
    * `resolveScopedEnvSpec` reads) — an undeclared key is dropped, not delivered.
    */
   config: z.record(z.string(), z.string()).optional(),
+  /**
+   * K-63: the install of the app this one takes its people from, when the team has several
+   * (`dashboard/people-master-choices` lists them). Absent ⇒ bound only when there is exactly one.
+   */
+  peopleMaster: z.string().min(1).optional(),
+});
+
+/**
+ * K-63: where a new install of an app would take its people from. `master` is the app the version an
+ * install binds names as its `people.master` (null when it names none, or when that cannot be read),
+ * and `candidates` the team's live installs of it, any one of which the install may be bound to.
+ */
+export const peopleMasterChoices = z.object({
+  master: z.string().nullable(),
+  candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -1443,7 +1458,8 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/resume-app': {
     summary: 'Finish the install of an app stuck provisioning, in place (409 unless it is)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // `peopleMaster`: as the install takes it (K-63), for an app that takes its people from another.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/resume' },
   },
@@ -2105,6 +2121,14 @@ export const dashboardRoutes = defineRoutes({
     summary: 'The verticals this team can install: published ones and its own, each saying whether it is installable yet',
     output: z.array(catalogRow),
     http: { method: 'GET', path: '/catalog' },
+  },
+  // K-63: the install form's choice of master, for an app that takes its people from another and a
+  // team with several installs of that app. Resume asks the same question of a stuck install.
+  'dashboard/people-master-choices': {
+    summary: 'Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: peopleMasterChoices,
+    http: { method: 'GET', path: '/install/people-master' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.

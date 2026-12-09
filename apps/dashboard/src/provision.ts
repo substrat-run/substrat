@@ -292,6 +292,12 @@ export async function createApp(
      */
     ownerEmail?: string;
     /**
+     * The install form's choice of master (K-63): the install of the app this one takes its people
+     * from, when the team has several. The `people` step binds it, and the control plane refuses
+     * one that is not a live install of the master. Absent ⇒ bound only when there is exactly one.
+     */
+    peopleMaster?: ScopeId;
+    /**
      * The install form's Identity choice (§2.4): which issuer this app authenticates
      * against. Applied AFTER the hostname binds — the OIDC callback URL needs the app's
      * URL, and a team Auth Server registers the client against it — then delivered as
@@ -416,7 +422,7 @@ export async function createApp(
   }
 
   // 3.5. Bind a dependent to its master (K-63), once its version is bound and served.
-  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step);
+  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
 
   // 4. Flip the account's record to active, recording the hostname if one bound and the
   //    vertical's non-secret provision result (#426) — the facts a first run needs (a
@@ -509,12 +515,19 @@ export function peopleBindingProblem(binding: PeopleMasterBinding): string | nul
  * still completes, as an exhausted hostname ladder does: the app is installed, the tenant's choice
  * is what is missing, and the peers panel is where it is made. A control plane that could not be
  * reached is recorded the same way: until a binding is made the person question resolves by slug,
- * as every install did before this step. One that has no such route records nothing.
+ * as every install did before this step. One that has no such route records nothing. `chosen` is
+ * the master install the person picked, for a team with several.
  */
-async function bindPeopleMasterStep(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, step: RunInstallStep): Promise<void> {
+async function bindPeopleMasterStep(
+  cp: TenantNarrowedControlPlane,
+  appScopeId: ScopeId,
+  step: RunInstallStep,
+  chosen?: ScopeId,
+): Promise<void> {
   let binding: PeopleMasterBinding;
   try {
-    binding = await cp.bindPeopleMaster(appScopeId);
+    // A refused choice (409: not a live install of the master) is a failed step like any other.
+    binding = await cp.bindPeopleMaster(appScopeId, chosen);
   } catch (e) {
     // A control plane that predates the route answers 404 (the scope itself exists by now), and
     // one with no directory 501: it binds nothing, which says nothing about this app, so no row.
@@ -820,6 +833,12 @@ export async function resumeApp(
      * keeps what it was given: a reservation for another address is not made over it.
      */
     ownerEmail?: string;
+    /**
+     * The master install the person resuming chose (K-63), as `createApp` takes it. The install's own
+     * choice is not recorded, so a resume that needs one asks for it again; a binding the first
+     * attempt made is kept whatever is chosen here.
+     */
+    peopleMaster?: ScopeId;
   },
 ): Promise<DashboardAppRow> {
   // Authorize + record + guard (only a `provisioning` row resumes), in the caller's own
@@ -844,7 +863,7 @@ export async function resumeApp(
   }
   // Unlike identity, the people binding is re-derived from what the control plane holds, so a
   // resume runs it, and a binding the first attempt made is kept.
-  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step);
+  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
 
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,

@@ -1092,7 +1092,7 @@ export interface DashboardClient {
    *
    * `POST /apps` — `dashboard/install-app`
    */
-  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string> }): Promise<AppRow>;
+  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string }): Promise<AppRow>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409
@@ -1377,6 +1377,13 @@ export interface DashboardClient {
   observabilityMetrics(input: { hours?: string; vertical?: string }): Promise<ObservabilityRow[]>;
 
   /**
+   * Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it
+   *
+   * `GET /install/people-master` — `dashboard/people-master-choices`
+   */
+  peopleMasterChoices(input: { verticalSlug: string }): Promise<{ master: string | null; candidates: { scopeId: string; name: string }[] }>;
+
+  /**
    * Promote a version to prod (self-serve while the vertical is private; the registry gates migration and permission changes on a bound acknowledgement)
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
@@ -1514,7 +1521,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/resume` — `dashboard/resume-app`
    */
-  resumeApp(input: { scopeId: string }): Promise<AppRow>;
+  resumeApp(input: { scopeId: string; peopleMaster?: string }): Promise<AppRow>;
 
   /**
    * End one receiver's pause now: its next send is the one probe, and a failure pauses it again
@@ -2046,6 +2053,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       withHeaders(["x-substrat-logs-incomplete"], "/observability/logs", "GET", undefined, input),
     observabilityMetrics: (input: Args) =>
       send("/observability/metrics", "GET", undefined, input),
+    peopleMasterChoices: (input: Args) =>
+      send("/install/people-master", "GET", undefined, input),
     promoteDeployment: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote`, "POST", omit(input, ["slug"]), undefined),
     publicReads: (input: Args) =>

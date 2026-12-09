@@ -18077,17 +18077,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
   // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's
-  // install calls it as its `people` step; the tenant's alone, as the PUT above. Only a scope with
-  // exactly one candidate is written, audited as that PUT is; every other answer writes nothing.
+  // install calls it as its `people` step; the tenant's alone, as the PUT above. The body may name
+  // the master install the tenant chose (`{ targetScopeId }`), for a tenant with several; without
+  // one, only a scope with exactly one candidate is written. A write is audited as that PUT is;
+  // every other answer writes nothing, and a binding already held is never replaced.
+  const peopleMasterBody = z.object({ targetScopeId: scopeIdSchema.optional() }).strict();
   app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    // No body is the install that names no choice, as every caller before the choice sent.
+    const body = await readJsonBody(c, peopleMasterBody);
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const plan = await planPeopleBinding(c.var.admin, actor, scope);
+    const plan = await planPeopleBinding(c.var.admin, actor, scope, body.targetScopeId);
     if ('done' in plan) return c.json(plan.done);
+    // Not 404: a caller reads 404 here as a control plane that predates the route.
+    if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
     const { master, targetScopeId } = plan.bind;
     const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>

@@ -85,7 +85,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -2517,11 +2517,24 @@ export class TenantNarrowedControlPlane {
 
   /**
    * Bind a dependent install to its master (K-63): the control plane reads the scope's running
-   * version's `people.master` and binds the tenant's one install of it, writing nothing when there
-   * is none, several, or a binding already held. Tenant-pinned like the binding it writes.
+   * version's `people.master` and binds the master install the tenant chose (`chosen`), or without
+   * a choice the tenant's one install of it, writing nothing when there is none, several, or a
+   * binding already held. A choice that is not a live install of the master is refused (409).
+   * Tenant-pinned like the binding it writes.
    */
-  bindPeopleMaster(scopeId: ScopeId): Promise<PeopleMasterBinding> {
-    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, { method: 'POST' });
+  bindPeopleMaster(scopeId: ScopeId, chosen?: ScopeId): Promise<PeopleMasterBinding> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
+      method: 'POST',
+      ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * #3611: the apps the version a new install of `vertical` would bind names (`calls`, `people`),
+   * and the tenant's live installs of each. Reads only; 404 for an app this tenant may not read.
+   */
+  installPreflight(vertical: string): Promise<InstallPreflight> {
+    return this.call(`/tenants/${this.tenantId}/install-preflight?${new URLSearchParams({ vertical })}`);
   }
 
   /** Move one peer's switch on a scope of this tenant (#1706). `reason` is required. */

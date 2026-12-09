@@ -142,8 +142,9 @@ Then, for K-63's profile copy:
 Not built:
 - **A declaration `substrat push` reads.** A dependent says so in its host wiring and in
   `substrat.calls`. Nothing refuses a push whose master does not implement the contract. Install
-  binds the two only in a first form: the dashboard's install records the tenant's one install of
-  the master as the dependent's peer binding for it, and binds nothing when there is none or several
+  binds the two only in a first form: the dashboard's install records the install of the master the
+  tenant chose, or its one install when it has one, as the dependent's peer binding for it, and binds
+  nothing when there is none or the tenant left the choice for later
   ([target-architecture.md](../target-architecture.md) §4).
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
