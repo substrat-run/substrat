@@ -56,6 +56,37 @@ export const HOME_SCOPE_CANDIDATE_SQL =
   "status NOT IN ('archived', 'reaped') AND parent_scope_id IS NULL AND forked_from IS NULL " +
   "AND (kind IS NULL OR kind <> 'preview') AND (scope_type IS NULL OR scope_type = 'home')";
 
+/**
+ * `HOME_SCOPE_CANDIDATE_SQL` over a scope already read, for a rule that holds rows rather than a
+ * directory (the peer resolution, #3625): live, primary, parentless, of type `home`. The two say
+ * the same thing, and `homeScopeAmong` orders as `homeScopeIn` does.
+ */
+export function isHomeScopeCandidate(scope: {
+  readonly status: string;
+  readonly parentScopeId: string | null;
+  readonly forkedFrom: string | null;
+  readonly kind: string | null;
+  readonly scopeType?: string | null | undefined;
+}): boolean {
+  return scope.status !== 'archived' && scope.status !== 'reaped' && scope.parentScopeId === null &&
+    !scope.forkedFrom && scope.kind !== 'preview' && (scope.scopeType == null || scope.scopeType === HOME_SCOPE_TYPE);
+}
+
+/**
+ * The home scope among `scopes`, all of one app in one tenant: the earliest home candidate by
+ * `createdAt`, then by id, as `homeScopeIn` orders the directory's rows. Null when none is one.
+ */
+export function homeScopeAmong<S extends Parameters<typeof isHomeScopeCandidate>[0] & { readonly id: string; readonly createdAt: string }>(
+  scopes: Iterable<S>,
+): S | null {
+  let home: S | null = null;
+  for (const s of scopes) {
+    if (!isHomeScopeCandidate(s)) continue;
+    if (home === null || s.createdAt < home.createdAt || (s.createdAt === home.createdAt && s.id < home.id)) home = s;
+  }
+  return home;
+}
+
 /** The home scope of the app in production, or null when the tenant has no live install of it. */
 function productionHomeIn(sql: SwitchSql, tenantId: string, vertical: string): ScopeId | null {
   const row = sql.all(

@@ -13,6 +13,7 @@ import type {
   TenantId,
   DrainedEvent,
   LakeSealedPayload,
+  VerticalResolution,
 } from '@substrat-run/contracts';
 import type {
   EdgeHealth,
@@ -76,7 +77,7 @@ import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
-import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
+import { isPeerInstanceOf, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -2696,7 +2697,7 @@ async function sweepCrossVertical(
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? resolveVerticalInstanceFrom(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2911,6 +2912,20 @@ export function registryImportCandidates(input: {
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
 /**
+ * #1706's rule as an edge reads it: exactly one live install, or none chosen. A peer call reaches
+ * the app's home scope among several (#3625); an edge does not yet, since the scopes it reads are the
+ * active ones only (a suspended home is not among them to keep its role) and moving delivery onto a
+ * home scope moves which events deliver. Until that is decided, two installs still hold the edge.
+ */
+function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
+  const resolution = resolveVerticalInstanceFrom(scopes, tenant, vertical);
+  const count = scopes.filter((s) => isPeerInstanceOf(s, tenant, vertical)).length;
+  return resolution.outcome === 'resolved' && count > 1
+    ? { outcome: 'ambiguous', tenantId: tenant.id, vertical, count }
+    : resolution;
+}
+
+/**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
  * (`resolveVerticalInstanceFrom`: same tenant, active, primary; two are `ambiguous`, refused rather
  * than guessed). The producer is who is read. The consumer is who the producer's grant names, and a
@@ -2929,13 +2944,13 @@ function edgeEnds(
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
+  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
     return {
       reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
     };
   }
-  const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
+  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
     return {
       reason:

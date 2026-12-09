@@ -574,7 +574,8 @@ export function peerContractSuite(adapterName: string, makeFixture: () => Promis
 
 /**
  * `HostAdmin.resolveVerticalInstance` (#1706) — the directory's half, against both adapters: the
- * kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory.
+ * kernel's one rule (same tenant, primary, active, parentless; of several, the home scope) over each
+ * adapter's own directory.
  */
 export function verticalResolutionContractSuite(
   adapterName: string,
@@ -626,8 +627,11 @@ export function verticalResolutionContractSuite(
       await scope(t, { kind: 'preview' });
       const source = await scope(u); // a fork's source, in the OTHER tenant so it does not count here
       await scope(t, { forkedFrom: source, forkedAt: new Date().toISOString() });
-      await scope(t, {}, false);
+      const pending = await scope(t, {}, false);
       expect((await host.admin.resolveVerticalInstance(t, slug)).outcome).toBe('not-installed');
+      // It would be the app's home scope in the tenant (the earliest live install, #3625), and is not
+      // what the cases below are about.
+      await host.admin.archiveScope(staff, t, pending);
     });
 
     it('twin: one primary, active scope resolves — and only in its own tenant', async () => {
@@ -655,14 +659,25 @@ export function verticalResolutionContractSuite(
     });
 
     let secondary: ScopeId;
-    it('two live instances are ambiguous — refused, never guessed', async () => {
+    it('of two live installs the home scope answers: the earlier made (#3625)', async () => {
       secondary = await scope(t);
+      await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
+        outcome: 'resolved',
+        instance: { tenantId: t, scopeId: primary, vertical: slug },
+      });
+    });
+
+    it('a suspended home scope is not stood in for: two others are ambiguous — refused, never guessed', async () => {
+      const third = await scope(t);
+      await host.admin.suspendScope(staff, t, primary);
       await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
         outcome: 'ambiguous',
         tenantId: t,
         vertical: slug,
         count: 2,
       });
+      await host.admin.unsuspendScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, third);
     });
 
     it('a caller chooses one of two targets; stale and foreign choices never redirect', async () => {
@@ -673,30 +688,29 @@ export function verticalResolutionContractSuite(
         await host.admin.activateScope(staff, t, id);
       }
       const read = () => host.admin.resolvePeerInstance(t, caller, slug);
-      expect((await read()).outcome).toBe('ambiguous');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
-      await expect(read()).resolves.toEqual({ outcome: 'resolved', instance: { tenantId: t, scopeId: primary, vertical: slug } });
-      expect((await host.admin.resolvePeerInstance(t, secondCaller, slug)).outcome).toBe('ambiguous');
-      await host.admin.suspendScope(staff, t, primary);
+      const at = (scopeId: ScopeId) => ({ outcome: 'resolved', instance: { tenantId: t, scopeId, vertical: slug } });
+      await expect(read()).resolves.toEqual(at(primary));
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
+      await expect(read()).resolves.toEqual(at(secondary));
+      await expect(host.admin.resolvePeerInstance(t, secondCaller, slug)).resolves.toEqual(at(primary));
+      await host.admin.suspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
       // A remaining singleton is never silently substituted for an explicit choice.
-      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual({
-        outcome: 'resolved', instance: { tenantId: t, scopeId: secondary, vertical: slug },
-      });
-      await host.admin.unsuspendScope(staff, t, primary);
+      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual(at(primary));
+      await host.admin.unsuspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('resolved');
-      await host.admin.archiveScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await host.admin.unarchiveScope(staff, t, primary);
+      await host.admin.unarchiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
       expect((await read()).outcome).toBe('resolved');
       const foreign = (await host.admin.resolveVerticalInstance(u, slug));
       if (foreign.outcome !== 'resolved') throw new Error('foreign fixture absent');
       await expect(host.admin.setPeerBinding(staff, t, caller, slug, foreign.instance.scopeId)).rejects.toThrow();
       expect((await read()).outcome).toBe('resolved');
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
-      expect((await read()).outcome).toBe('ambiguous');
+      await expect(read()).resolves.toEqual(at(primary));
     });
 
     // #2252: a push pinned to a tenant registers `<tenantSlug>/<slug>`, while `calls` and `peers`

@@ -1,5 +1,5 @@
 import type { PeerGrantsStatusEntry, Scope, ScopeId } from '@substrat-run/contracts';
-import { isPeerInstanceOf, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant, type VerticalInstanceCandidate } from '@substrat-run/kernel';
+import { isPeerInstanceOf, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant } from '@substrat-run/kernel';
 
 /**
  * The install disclosure (#1706) — what a tenant is told about one app's reach into its
@@ -45,8 +45,9 @@ export type DeclaredCallState =
 /**
  * The tenant's one instance of `vertical`, by the kernel's own rule — the SAME
  * `resolveVerticalInstanceFrom` a peer call resolves with, so the panel cannot claim a
- * target a call would not reach, or vice versa. A tenant running two live instances is
- * `ambiguous`, which a call refuses and the panel names explicitly. `tenant` carries the
+ * target a call would not reach, or vice versa. A tenant running two live instances reaches
+ * the app's home scope (#3625) when that is one of them, and is otherwise `ambiguous`, which a
+ * call refuses and the panel names explicitly. `tenant` carries the
  * tenant's directory slug, so its pinned `<tenantSlug>/<slug>` install is the bare slug's (#2252).
  */
 export function targetScopeOf(
@@ -56,7 +57,7 @@ export function targetScopeOf(
   boundScopeId: ScopeId | null = null,
   invalidated = false,
 ): { scopeId: string } | { ambiguous: true; count: number } | { boundUnavailable: true } | null {
-  const resolution = resolvePeerInstanceFrom(scopes as unknown as VerticalInstanceCandidate[], tenant, vertical, boundScopeId, invalidated);
+  const resolution = resolvePeerInstanceFrom(scopes, tenant, vertical, boundScopeId, invalidated);
   if (resolution.outcome === 'resolved') return { scopeId: resolution.instance.scopeId };
   if (resolution.outcome === 'ambiguous') return { ambiguous: true, count: resolution.count };
   if (resolution.outcome === 'bound-unavailable') return { boundUnavailable: true };
@@ -70,7 +71,7 @@ export function peerChoicesOf(
   vertical: string,
 ): { scopeId: string; name: string }[] {
   return scopes
-    .filter((s) => isPeerInstanceOf(s as unknown as VerticalInstanceCandidate, tenant, vertical))
+    .filter((s) => isPeerInstanceOf(s, tenant, vertical))
     .map((s) => ({ scopeId: s.id, name: s.name }));
 }
 

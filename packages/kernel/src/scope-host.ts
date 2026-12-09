@@ -3408,9 +3408,9 @@ export interface HostAdmin {
    * "The instance of vertical `vertical` in tenant `tenantId`" (#1706) — how the platform
    * addresses another app of the same tenant by slug, never by hostname.
    *
-   * One rule wherever it is asked (`resolveVerticalInstanceFrom`): a primary, active scope of
-   * THAT tenant bound to THAT vertical; `not-installed` for none, `ambiguous` for several — never
-   * a guess. The tenant is the caller's own, supplied by the platform; there is no parameter by
+   * One rule wherever it is asked (`resolveVerticalInstanceFrom`): a primary, active, parentless
+   * scope of THAT tenant bound to THAT vertical; `not-installed` for none; of several, the app's
+   * home scope (#3625), or `ambiguous` when that is not one of them — never a guess. The tenant is the caller's own, supplied by the platform; there is no parameter by
    * which a caller could name another. Names match exactly: this is the cross-vertical edges'
    * read. A peer call also reaches the tenant's pinned `<tenantSlug>/<slug>`, through
    * `resolvePeerInstance` (#2252).

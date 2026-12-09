@@ -192,6 +192,8 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
   const T = tenantIdOf.parse(ulid());
   const U = tenantIdOf.parse(ulid());
   const exact = { id: T, slug: null };
+  // Each row is provisioned a second after the one before, so the earliest is the first made.
+  let made = 0;
   const row = (over: Partial<VerticalInstanceCandidate> = {}): VerticalInstanceCandidate => ({
     id: scopeIdOf.parse(ulid()),
     tenantId: T,
@@ -199,6 +201,8 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     status: 'active',
     kind: 'default',
     forkedFrom: null,
+    parentScopeId: null,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
     ...over,
   });
 
@@ -210,9 +214,10 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     });
   });
 
-  it('never counts another tenant’s, a preview, a fork, a suspended or an archived one', () => {
+  it('never counts another tenant’s, a preview, a fork, a child, a suspended or an archived one', () => {
     const noise = [
       row({ tenantId: U }),
+      row({ parentScopeId: scopeIdOf.parse(ulid()) as ScopeId, scopeType: 'project' }),
       row({ kind: 'preview' }),
       row({ forkedFrom: scopeIdOf.parse(ulid()) as ScopeId }),
       row({ status: 'suspended' }),
@@ -228,22 +233,41 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     expect(resolveVerticalInstanceFrom([...noise, row()], exact, 'acme/crm').outcome).toBe('resolved');
   });
 
-  it('two live instances are ambiguous', () => {
-    expect(resolveVerticalInstanceFrom([row(), row()], exact, 'acme/crm')).toEqual({
+  it('of several live installs, the home scope answers: the earliest made, then the lowest id (#3625)', () => {
+    const home = row();
+    const later = row();
+    expect(resolveVerticalInstanceFrom([later, home], exact, 'acme/crm')).toEqual({
+      outcome: 'resolved',
+      instance: { tenantId: T, scopeId: home.id, vertical: 'acme/crm' },
+    });
+    const [low, high] = [row(), row()].map((r) => ({ ...r, createdAt: home.createdAt })).sort((a, b) => (a.id < b.id ? -1 : 1));
+    expect(resolveVerticalInstanceFrom([high!, low!], exact, 'acme/crm')).toMatchObject({ instance: { scopeId: low!.id } });
+  });
+
+  it('a home scope that is not active is not stood in for: the rest are ambiguous', () => {
+    const home = row({ status: 'suspended' });
+    expect(resolveVerticalInstanceFrom([home, row(), row()], exact, 'acme/crm')).toEqual({
       outcome: 'ambiguous',
       tenantId: T,
       vertical: 'acme/crm',
       count: 2,
     });
+    // An archived one is no home: the earliest live install takes the role.
+    const next = row();
+    expect(resolveVerticalInstanceFrom([row({ status: 'archived', createdAt: home.createdAt }), next, row()], exact, 'acme/crm'))
+      .toMatchObject({ instance: { scopeId: next.id } });
   });
 
   it('an explicit binding chooses exactly its live, same-tenant primary scope', () => {
+    const other = row(); // the home scope, made first
     const chosen = row();
-    const other = row();
     expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', chosen.id)).toEqual({
       outcome: 'resolved', instance: { tenantId: T, scopeId: chosen.id, vertical: 'acme/crm' },
     });
-    expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', null).outcome).toBe('ambiguous');
+    expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', null)).toMatchObject({ instance: { scopeId: other.id } });
+    // A child is never a binding's target: it is reached through its parent's door.
+    const child = row({ parentScopeId: other.id, scopeType: 'project' });
+    expect(resolvePeerInstanceFrom([other, child], exact, 'acme/crm', child.id).outcome).toBe('bound-unavailable');
   });
 
   it('a stale binding never falls back to a remaining live instance', () => {
@@ -263,6 +287,7 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
 describe('a tenant-pinned registration is the same peer vertical, in its own tenant only (#2252)', () => {
   const T2 = tenantIdOf.parse(ulid());
   const own = { id: T2, slug: 't-abc' };
+  let made = 0;
   const scope = (vertical: string): VerticalInstanceCandidate => ({
     id: scopeIdOf.parse(ulid()),
     tenantId: T2,
@@ -270,6 +295,8 @@ describe('a tenant-pinned registration is the same peer vertical, in its own ten
     status: 'active',
     kind: '',
     forkedFrom: null,
+    parentScopeId: null,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
   });
 
   it('a bare declared name reaches its exact spelling and this tenant\'s pinned one, nothing else', () => {
@@ -323,10 +350,10 @@ describe('a tenant-pinned registration is the same peer vertical, in its own ten
     });
   });
 
-  it('two pinned installs stay ambiguous until one is bound', () => {
+  it('two pinned installs answer the earlier, the home scope, until another is bound', () => {
     const a = scope('t-abc/crm');
     const b = scope('t-abc/crm');
-    expect(resolveVerticalInstanceFrom([a, b], own, 'crm')).toMatchObject({ outcome: 'ambiguous', count: 2 });
+    expect(resolveVerticalInstanceFrom([b, a], own, 'crm')).toMatchObject({ outcome: 'resolved', instance: { scopeId: a.id } });
     expect(resolvePeerInstanceFrom([a, b], own, 'crm', b.id)).toMatchObject({ outcome: 'resolved', instance: { scopeId: b.id } });
   });
 
