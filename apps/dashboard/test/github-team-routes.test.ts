@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { deployWorkflowYaml } from '../src/github.js';
+import { linkKeepingConsent } from '../src/push-build-consent.js';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
@@ -83,6 +84,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let workflowContent: string | null;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
   let storedLink: Record<string, unknown> | null;
+  /** Run once, right after the next `getLink` answers: what another request changed meanwhile. */
+  let afterLinkRead: (() => void) | null;
 
   /** A new team owned by the login `sub`; answers its dashboard scope. */
   const owners = new Map<TenantId, ReturnType<typeof principalId.parse>>();
@@ -128,6 +131,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
     workflowContent = null;
     storedLink = null;
+    afterLinkRead = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
@@ -187,8 +191,17 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
         idFromName: (name: string) => name,
         // `storedLink` is null by default: a repo never set up before.
         get: () => ({
-          getLink: async () => storedLink,
-          setLink: async (link: { tenantId: string; repo: string }) => void links.push(link),
+          getLink: async () => {
+            const read = storedLink;
+            afterLinkRead?.();
+            afterLinkRead = null;
+            return read;
+          },
+          // As the DO does: the consent stored at the write is kept, never one the writer carries.
+          setLink: async (link: { tenantId: string; slug: string; repo: string }) => {
+            links.push(link);
+            storedLink = linkKeepingConsent(storedLink as typeof link | null, link);
+          },
           // As the DO does: writes only onto a link of the team it is told.
           setPushBuilds: async (team: string, consent: unknown) =>
             storedLink?.tenantId === team ? (storedLink = { ...storedLink, pushBuilds: consent }) : null,
@@ -275,7 +288,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     await (await host.getScope(owners.get(teamA)!, teamA, dashA)).invoke('dashboard/init-team', { orgId: ulid(), ownerEmail: 'owner@team.test' });
   };
 
-  it('building on push is the team owner’s to turn on and off, stored with the link, and kept by a re-run of setup (D-66)', async () => {
+  it('building on push is the team owner’s to turn on and off, stored with the link, kept by a re-run of setup, and not restored by one that read it before a withdrawal (D-66)', async () => {
     await seedRoster();
     storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk', previews: 'on-request', path: null };
     const on = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
@@ -290,11 +303,20 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
 
     const setup = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
     expect(setup.status).toBe(200);
-    expect(links).toEqual([expect.objectContaining({ tenantId: teamA, pushBuilds: given })]);
+    expect(links).toEqual([expect.not.objectContaining({ pushBuilds: expect.anything() })]);
+    expect(storedLink).toMatchObject({ tenantId: teamA, pushBuilds: given });
 
     const off = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: false });
     expect(await off.json()).toEqual({ pushBuilds: null });
     expect(storedLink).toMatchObject({ pushBuilds: null });
+
+    // A re-run that read the link while it still held the consent, and the owner withdrew before it wrote.
+    const on2 = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+    expect(on2.status).toBe(200);
+    afterLinkRead = () => { storedLink = { ...storedLink, pushBuilds: null }; };
+    const overlapping = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
+    expect(overlapping.status).toBe(200);
+    expect(storedLink?.pushBuilds ?? null).toBeNull();
   });
 
   it('building on push is refused without a branch, to anyone but the team owner, and on a repo this team did not link', async () => {

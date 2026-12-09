@@ -98,7 +98,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
-import { changedConsent, ConsentRefused, type PushBuildConsent } from './push-build-consent.js';
+import { changedConsent, ConsentRefused, linkKeepingConsent, type PushBuildConsent } from './push-build-consent.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -466,7 +466,7 @@ interface PrPoll {
 
 /** The RPC surface of GithubRepoLinkDO, for the worker-side stub cast. */
 interface RepoLinkStub {
-  setLink(link: RepoLink): Promise<void>;
+  setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void>;
   getLink(): Promise<RepoLink | null>;
   setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
@@ -486,9 +486,15 @@ const PR_POLL_WINDOW_MS = 30 * 60_000;
  * acknowledged and dropped.
  */
 export class GithubRepoLinkDO extends DurableObject<Env> {
-  /** Record (or refresh) which tenant app this repo deploys — setup-ci calls this. */
-  async setLink(link: RepoLink): Promise<void> {
-    await this.ctx.storage.put('link', link);
+  /**
+   * Record (or refresh) which tenant app this repo deploys — setup-ci calls this. The owner's
+   * consent to building on push (D-66) is never the writer's: the stored one stays for the same
+   * team and app, read here in the same step as the write, so a setup that read the link before
+   * the owner changed it cannot write its stale copy back.
+   */
+  async setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void> {
+    const current = (await this.ctx.storage.get<RepoLink>('link')) ?? null;
+    await this.ctx.storage.put('link', linkKeepingConsent(current, link));
   }
 
   /** The stored link, or null for a repo never set up — what the settings and the Build preview page read. */
@@ -6779,12 +6785,8 @@ async function setupGithubCiIn(
   // event back to this tenant's app (preview comment + reap). Idempotent; re-running
   // setup refreshes it. Repos wired before this existed link on their next re-run.
   // The mode is stored only beside a committed workflow, so the two never disagree.
-  // The owner's consent to building on push (D-66) is the owner's to change, never a re-run's: it
-  // stays, for the same team and app (a link of another is refused above).
-  await link.setLink({
-    tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null,
-    ...(stored?.pushBuilds ? { pushBuilds: stored.pushBuilds } : {}),
-  });
+  // The owner's consent to building on push (D-66) is not written here: the link's store keeps it.
+  await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null });
   // #2953: the connected repository becomes the vertical's project repository, with the branch and
   // directory the workflow was set up with, so the first push builds from it rather than creating a
   // hosted one. Asked after the link, and never a reason to fail the setup: the workflow, its

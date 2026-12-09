@@ -47,3 +47,16 @@ export function changedConsent(
   if (kept?.branch === branch) return kept;
   return { branch, by: at.principal, at: at.now };
 }
+
+/**
+ * A link written again (setup's re-run) as the store keeps it: the consent the stored link holds
+ * stays when the new one is for the same team and app, and goes otherwise. It is read from what is
+ * stored at the write, never from the writer, whose copy may predate an owner's change.
+ */
+export function linkKeepingConsent<L extends { tenantId: string; slug: string }>(
+  current: (L & { pushBuilds?: PushBuildConsent | null }) | null,
+  next: L,
+): L & { pushBuilds?: PushBuildConsent | null } {
+  const kept = current && current.tenantId === next.tenantId && current.slug === next.slug ? current.pushBuilds : null;
+  return kept ? { ...next, pushBuilds: kept } : next;
+}
