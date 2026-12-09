@@ -1447,6 +1447,13 @@ export interface DashboardClient {
   readAppTable(input: { scopeId: string; table: string; limit?: number; offset?: number }): Promise<{ table: string; columns: string[]; rows: unknown[][]; rowCount: number; limit: number; offset: number }>;
 
   /**
+   * This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet
+   *
+   * `GET /billing/allowance` — `dashboard/read-billing-allowance`
+   */
+  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string } }>;
+
+  /**
    * Read this team's persisted metered usage (owner or admin). Only code reviews are priced: what they would cost, and what is charged
    *
    * `GET /metered-usage` — `dashboard/read-metered-usage`
@@ -2073,6 +2080,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/invocation`, "GET", undefined, omit(input, ["scopeId"])),
     readAppTable: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables/${encodeURIComponent(String(input.table))}`, "GET", undefined, omit(input, ["scopeId","table"])),
+    readBillingAllowance: (input: Args) =>
+      send("/billing/allowance", "GET", undefined, input),
     readMeteredUsage: () =>
       send("/metered-usage", "GET", undefined, undefined),
     readPlatformUsage: (input: Args) =>
