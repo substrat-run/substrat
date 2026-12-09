@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlPlaneUsageError } from '@substrat-run/control-plane-client';
-import { SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
+import { HELD_SOURCE_UNRESOLVED, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
 import { printInstalls } from '../src/installs.js';
@@ -10,7 +11,7 @@ import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
 import { promote } from '../src/promote.js';
 import { createPreview, deletePreview, listPreviews } from '../src/preview.js';
-import { nextVersion, uploadSource } from '../src/push.js';
+import { HELD_INDEX_WORTH_BYTES, nextVersion, uploadSource } from '../src/push.js';
 import {
   adoptScopeServing,
   adoptVerticalServing,
@@ -588,6 +589,45 @@ describe('the source submission', () => {
     expect(seen[0]!.headers).toMatchObject({ [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST });
     await uploadSource(target, source());
     expect(seen[1]!.headers).not.toHaveProperty(SOURCE_SNAPSHOT_HEADER);
+  });
+
+  describe('files the builder holds (#4196)', () => {
+    // Big enough to be worth an index: a platform package's worth of source, and the app's own file.
+    const platform = Buffer.alloc(HELD_INDEX_WORTH_BYTES, 7);
+    const platformHash = createHash('sha256').update(platform).digest('hex');
+    const snapshot = { directory: '.', files: [
+      { path: 'package.json', base64: 'e30=', executable: false },
+      { path: 'packages/kernel/src/index.ts', base64: platform.toString('base64'), executable: false },
+    ] };
+    const { revision: _, ...scalars } = source();
+    const submitted = () => ({ ...scalars, snapshot });
+    const published = () => json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' });
+    const sentFiles = (i: number) => JSON.parse(seen[i]!.body as string).snapshot.files;
+
+    it('names a held file by its hash and sends the rest', async () => {
+      plane(json({ id: 'i1', files: [platformHash] }), published());
+      await expect(uploadSource(target, submitted())).resolves.toMatchObject({ id: 'v1' });
+      expect(seen.map((r) => [r.method, r.url])).toEqual([['GET', `${CP}/source-builds/held-files`], ['POST', `${CP}/verticals/acme%2Fcrm/deploy`]]);
+      expect(sentFiles(1)).toEqual([snapshot.files[0], { path: 'packages/kernel/src/index.ts', sha256: platformHash, executable: false }]);
+    });
+
+    it('sends every file inline to a platform that lists none, as a CLI before it did', async () => {
+      plane(problem(404, 'not found', 'not_found'), published());
+      await uploadSource(target, submitted());
+      expect(JSON.parse(seen[1]!.body as string)).toEqual(submitted());
+    });
+
+    it('sends the tree again inline when the builder no longer holds a file it named, and only then', async () => {
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      plane(json({ id: 'i1', files: [platformHash] }), problem(422, `command failed: ${HELD_SOURCE_UNRESOLVED} 1 of the 1 files`, 'unprocessable'), published());
+      await expect(uploadSource(target, submitted())).resolves.toMatchObject({ id: 'v1' });
+      expect(sentFiles(1)[1]).toHaveProperty('sha256');
+      expect(JSON.parse(seen[2]!.body as string)).toEqual(submitted());
+      plane(json({ id: 'i1', files: [platformHash] }), problem(422, 'install failed', 'unprocessable'));
+      await expect(uploadSource(target, submitted())).rejects.toThrow(/install failed/);
+      expect(seen).toHaveLength(2);
+      warned.mockRestore();
+    });
   });
 
   it('prints the problem document of a refusal, and nudges a stale CLI off it', async () => {

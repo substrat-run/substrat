@@ -52,8 +52,8 @@ describe('source submission', () => {
     writeFileSync(join(dir, 'dist/app.js'), 'built');
     const snapshot = collectSourceSnapshot(dir);
     const files = new Map(snapshot.files.map((f) => [f.path, f]));
-    expect(Buffer.from(files.get('app.ts')!.base64, 'base64').toString()).toBe('uncommitted');
-    expect([...Buffer.from(files.get('image.bin')!.base64, 'base64')]).toEqual([0, 255, 10]);
+    expect(Buffer.from(files.get('app.ts')!.base64!, 'base64').toString()).toBe('uncommitted');
+    expect([...Buffer.from(files.get('image.bin')!.base64!, 'base64')]).toEqual([0, 255, 10]);
     expect(files.get('run.sh')!.executable).toBe(true);
     expect([...files.keys()].sort()).toEqual(['.gitignore', 'app.ts', 'image.bin', 'package.json', 'run.sh']);
   });
