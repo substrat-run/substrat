@@ -56,6 +56,11 @@ export interface WireUploadSettings {
    * while its gate holds (`wireDownChannelFor`). Anything else is refused, and reads as `dual`.
    */
   readonly downChannel?: string;
+  /**
+   * `WIRE_CUTOVER_WINDOW_HOURS`: how many hours of clean cutover counts the flip's gate reads, 1 to the
+   * week (`wireCutoverWindowOf`). Unset reads as the week; anything else holds the flip and reads as it.
+   */
+  readonly cutoverWindowHours?: string;
 }
 
 /**

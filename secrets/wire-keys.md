@@ -399,10 +399,16 @@ up-channel still uses it, and only step 7 withdraws it.
   in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
-  the last week clean: at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
+  the window clean (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below): at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
   no fault and no refusal outside the noise of a client that sent nothing (no envelope and no legacy
   credential). Counts that are sampled, cut short or unread hold it. A held pass gives `dual`, and its
   answer and its `walkWireAuth` row say why (`downChannel`, `downChannelHeld`).
+- **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
+  168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
+  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
+  `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
+  window. A short window proves less: set it only when the rollout's soak says the hour is enough, with
+  the counts over it read clean on the report first.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
   the pass names it (`signedOnlyHeld`). The fix is a push on a current release.
@@ -410,7 +416,7 @@ up-channel still uses it, and only step 7 withdraws it.
   and never reads the counts itself. Once a pass gave it, later passes and uploads keep giving it
   without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
 - **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
-  walk with its confirming pass, test first and production after a week (#3373).
+  walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
 - **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
   `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
   deploy the control plane and walk: every upload gives

@@ -595,8 +595,9 @@ describe('the readiness report', () => {
   });
 
   it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
+    const windows: number[] = [];
     const observability = {
-      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
+      wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
         since,
         until,
         rows: [{ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
@@ -614,8 +615,14 @@ describe('the readiness report', () => {
     expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
     // The canary's vertical is given lists, and the rollout still holds the flip.
     expect(await held({ ...fleet(), rollout: `canary:${v.slug}`, downChannel: 'signed-only' })).toEqual([F.notFleet]);
-    // Its twin: the same settings fleet-wide flip it.
-    await walkAll(appWith({ ...fleet(), downChannel: 'signed-only' }, observability), { apply: true });
+    // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
+    windows.length = 0;
+    expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
+    expect(new Set(windows)).toEqual(new Set([168 * 3_600_000]));
+    // Its twin: the same settings fleet-wide flip it, judged over the hour the setting names.
+    windows.length = 0;
+    await walkAll(appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' }, observability), { apply: true });
+    expect(new Set(windows)).toEqual(new Set([3_600_000]));
     for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');
   });
 
