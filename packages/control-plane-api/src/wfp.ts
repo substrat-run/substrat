@@ -2,6 +2,9 @@ import {
   assetHash,
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
+  PASS_PUBLIC_READS_BINDING,
+  PASS_PUBLIC_READS_ENTRYPOINT,
+  passPublicReadsProps,
   PLATFORM_DOMAINS_VAR,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASSES_BINDING,
@@ -162,6 +165,16 @@ export interface WfpUploaderOptions {
    * the setting. The router answers every call over it `held` until the owner opens it (§6.4).
    */
   supervisorRelay?: { service: string };
+  /**
+   * D-86 (owner decision 2026-12-09, option b): the budget a container pass's public reads are
+   * counted against. With this environment's egress worker service named, every script that carries
+   * the pass box is given `SUBSTRAT_PUBLIC_READS`, a service binding to the egress worker's
+   * `PassPublicReads` whose `props` name the app, which only an upload can set; the box admits and
+   * settles each hop of its container's public reads through it against the `(tenant, app)`'s
+   * `PublicReadBudget`. Undefined binds nothing, and a box without it reads unbudgeted as before. Not
+   * kept by an in-place serve (only secrets are), so each upload follows the setting.
+   */
+  passPublicReads?: { service: string };
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -399,6 +412,11 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const relayProps = opts.supervisorRelay && bundle.supplyBroker && relayApp !== undefined
       ? supervisorRelayProps.parse({ app: relayApp, calls: [...(bundle.calls ?? [])] })
       : undefined;
+    // D-86: the box's public reads, counted against the budget of the app the upload is for. The app is
+    // the upload's own reserved binding, never anything the bundle declared.
+    const passReadsProps = opts.passPublicReads && bundle.supplyPasses && relayApp !== undefined
+      ? passPublicReadsProps.parse({ app: relayApp })
+      : undefined;
     // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
     // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
     // the broker, so they are still the drain's however the scope was told.
@@ -450,6 +468,15 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             service: opts.supervisorRelay.service,
             entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
             props: relayProps,
+          }]
+        : []),
+      ...(passReadsProps && opts.passPublicReads
+        ? [{
+            type: 'service',
+            name: PASS_PUBLIC_READS_BINDING,
+            service: opts.passPublicReads.service,
+            entrypoint: PASS_PUBLIC_READS_ENTRYPOINT,
+            props: passReadsProps,
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),

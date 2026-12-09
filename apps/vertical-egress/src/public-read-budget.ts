@@ -91,6 +91,87 @@ export function recordBytes(stored: BudgetDay | undefined, day: string, bytes: n
   return { ...stored, bytes: Math.max(0, stored.bytes - (reserved - carried)) };
 }
 
+/**
+ * What asking a `(tenant, app)`'s budget for one more read came to: admitted, with the day it was
+ * counted on and the bytes it reserved; refused for the day's budget; or no verdict at all, because
+ * the budget could not be reached or answered none. A failure is never read as a spent budget.
+ */
+export type BudgetAdmission =
+  | { readonly kind: 'admitted'; readonly day: string; readonly reserved: number }
+  | { readonly kind: 'spent'; readonly used: BudgetDay; readonly limits: BudgetLimits; readonly reserved: number; readonly retryAfter: number }
+  | { readonly kind: 'unreachable' };
+
+/** The object that holds one `(tenant, app)`'s budget: the only place its name is built. */
+const budgetOf = (ns: DurableObjectNamespace, tenant: string, app: string) => ns.get(ns.idFromName(`${tenant}/${app}`));
+
+/**
+ * Admit one read of at most `maxBytes` against `(tenant, app)`'s budget for today, reserving its
+ * maximum within the day's (`reservationOf`). Shared by the worker's public reads and a container
+ * pass's (`pass-public-reads.ts`), so both are counted the same way in the same object.
+ */
+export async function admitOnBudget(
+  ns: DurableObjectNamespace,
+  tenant: string,
+  app: string,
+  maxBytes: number,
+  limits: BudgetLimits,
+  now: Date = new Date(),
+): Promise<BudgetAdmission> {
+  const day = utcDay(now);
+  const reserved = reservationOf(maxBytes, limits);
+  let verdict: { ok: boolean; used: BudgetDay };
+  try {
+    const res = await budgetOf(ns, tenant, app).fetch('https://public-read-budget/admit', {
+      method: 'POST',
+      body: JSON.stringify({ day, limits, reserve: reserved }),
+    });
+    if (!res.ok) throw new Error(`the budget answered ${res.status}`);
+    const answer = (await res.json()) as Partial<{ ok: unknown; used: Partial<BudgetDay> }>;
+    if (typeof answer.ok !== 'boolean' || typeof answer.used?.requests !== 'number' || typeof answer.used.bytes !== 'number') {
+      throw new Error('the budget answered no verdict');
+    }
+    verdict = answer as { ok: boolean; used: BudgetDay };
+  } catch {
+    return { kind: 'unreachable' };
+  }
+  if (!verdict.ok) return { kind: 'spent', used: verdict.used, limits, reserved, retryAfter: secondsToUtcMidnight(now) };
+  return { kind: 'admitted', day, reserved };
+}
+
+/**
+ * Settle a read admitted on `day`: it carried `bytes` of the `reserved` it held, and the rest is given
+ * back. Never throws: a lost settle leaves the read counted at its maximum, and never fails a read
+ * that already went out.
+ */
+export async function settleOnBudget(
+  ns: DurableObjectNamespace,
+  tenant: string,
+  app: string,
+  day: string,
+  bytes: number,
+  reserved: number,
+): Promise<void> {
+  try {
+    const res = await budgetOf(ns, tenant, app).fetch('https://public-read-budget/record', {
+      method: 'POST',
+      body: JSON.stringify({ day, bytes, reserved }),
+    });
+    await res.body?.cancel();
+  } catch {
+    // Counted at its maximum, as a read nobody finishes is.
+  }
+}
+
+/** The refusal a spent budget answers, in words a builder can act on. */
+export function spentDetail(app: string, spent: Extract<BudgetAdmission, { kind: 'spent' }>, declaredHint: string): string {
+  return (
+    `the public reads of '${app}' for this tenant have used today's budget: ${spent.used.requests} of ` +
+    `${spent.limits.requests} reads, ${spent.used.bytes} of ${spent.limits.bytes} bytes (a read still running counts at its ` +
+    `${spent.reserved}-byte maximum until it ends). It opens again at 00:00 UTC, in ` +
+    `${spent.retryAfter} seconds. ${declaredHint} (D-86).`
+  );
+}
+
 const KEY = 'day';
 
 /** Anything but the two calls the egress worker makes. */

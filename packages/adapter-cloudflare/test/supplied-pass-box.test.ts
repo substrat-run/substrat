@@ -266,3 +266,72 @@ describe("the pass box follows a public read's redirects itself, at most five (D
     expect(counted).toHaveLength(requests);
   });
 });
+
+describe("the pass box counts a public read against its (tenant, app)'s daily budget (D-86, owner decision 2026-12-09)", () => {
+  type Admission = { ok: true; day: string; reserved: number } | { ok: false; status: number; detail: string; retryAfter?: number };
+  /** The egress worker's `PassPublicReads` as the binding presents it: what the box asked, and what it answers. */
+  const budget = (answer: () => Admission | Promise<Admission>) => {
+    const calls: unknown[][] = [];
+    return {
+      calls,
+      binding: {
+        admit: async (claim: unknown, request: unknown) => (calls.push(['admit', claim, request]), answer()),
+        settle: async (claim: unknown, settle: unknown) => (calls.push(['settle', claim, settle]), true),
+      },
+    };
+  };
+  const exit = (binding: unknown) => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    Object.defineProperties(egress, {
+      ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket('r8'), maxBytes: 1_000 }, waitUntil: () => {} } },
+      env: { value: { SUBSTRAT_PASS_RECORDS: 'on', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run', SUBSTRAT_PUBLIC_READS: binding } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+  let sent: string[] = [];
+  const internet = (answer: (url: string) => Response) => {
+    sent = [];
+    globalThis.fetch = (async (input: URL) => (sent.push(String(input)), answer(String(input)))) as unknown as typeof fetch;
+  };
+
+  it('admits each hop before it is sent and settles it once done, a redirect at none of its bytes and the answer at what it carried', async () => {
+    internet((url) =>
+      url === 'https://feeds.example.com/rss'
+        ? new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/rss' } })
+        : new Response('hello world'),
+    );
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 1_000 }));
+    expect(await (await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'))).text()).toBe('hello world');
+    const claim = { tenantId: 't', scopeId: 's' };
+    expect(b.calls).toEqual([
+      ['admit', claim, { maxBytes: 1_000 }],
+      ['settle', claim, { day: '2026-12-09', reserved: 1_000, bytes: 0 }],
+      ['admit', claim, { maxBytes: 1_000 }],
+      ['settle', claim, { day: '2026-12-09', reserved: 1_000, bytes: 11 }],
+    ]);
+  });
+
+  it('cuts a read off at what the budget reserved for it, when that is less than the job declares', async () => {
+    internet(() => new Response('hello world', { headers: { 'content-length': '11' } }));
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 4 }));
+    const refused = await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'));
+    expect(refused.status).toBe(413);
+    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', reserved: 4, bytes: 0 }]);
+  });
+
+  it.each([
+    ['past the budget', () => ({ ok: false as const, status: 429, detail: 'used today', retryAfter: 60 }), 429, '60'],
+    ['with no verdict from it', () => Promise.reject(new Error('unreachable')), 503, null],
+  ])('refuses a read %s, sending nothing and counting nothing', async (_what, answer, status, retryAfter) => {
+    internet(() => new Response('never'));
+    const refused = await exit(budget(answer).binding).fetch(new Request('https://feeds.example.com/rss'));
+    expect(refused.status).toBe(status);
+    expect(refused.headers.get('retry-after')).toBe(retryAfter);
+    expect(sent).toEqual([]);
+    expect(counted).toEqual([]);
+  });
+});

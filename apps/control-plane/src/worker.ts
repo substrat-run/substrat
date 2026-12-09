@@ -1017,6 +1017,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUPERVISOR_RELAY_SERVICE?: string;
   /**
+   * D-86 (owner decision 2026-12-09, option b): this environment's egress worker service name. Set,
+   * every pushed script that carries the pass box is given a binding to the egress worker's
+   * `PassPublicReads`, its app in the binding's props (`passPublicReads` on the uploader), and the box
+   * counts its container's public reads against the `(tenant, app)`'s daily budget. Unset, the
+   * default, binds nothing and a box reads unbudgeted; no wrangler config sets it. Deploy the egress
+   * worker first: the entrypoint must exist before a script binds to it.
+   */
+  PASS_PUBLIC_READS_SERVICE?: string;
+  /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
    * is off. Production installs only, and only where the scope's drain object can ship the lake.
@@ -1914,8 +1923,29 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
+    // D-86: off unless set; no wrangler config sets it.
+    ...passPublicReadsUploadOptions(env),
   };
 }
+
+/**
+ * D-86: the budget binding for a pass box's public reads, given only when the setting names a service
+ * the way a Worker is named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function passPublicReadsUploadOptions(env: Pick<Env, 'PASS_PUBLIC_READS_SERVICE'>): { passPublicReads?: { service: string } } {
+  const service = env.PASS_PUBLIC_READS_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!passPublicReadsRefusalLogged) {
+      passPublicReadsRefusalLogged = true;
+      console.warn('No pushed script is given the public-read budget binding: PASS_PUBLIC_READS_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { passPublicReads: { service } };
+}
+
+let passPublicReadsRefusalLogged = false;
 
 /**
  * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
