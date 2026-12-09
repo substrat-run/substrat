@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -6311,6 +6311,31 @@ const routeHandlers = {
     const raw = await telemetry(ctx.c, ctx.node.tenantId, 'billing-allowance', { month }, () => teamPlane(ctx).readBillingAllowance(month));
     // The projection is the parse: price only, and whatever else a newer plane answers is dropped.
     return billingAllowanceOut.parse(raw);
+  },
+  // D-88: a team's card on file. The plane opens Stripe's pages through the billing app's own
+  // connection; the worker makes their return URLs from its own origin and the path the browser names,
+  // so a team's card pages only ever send the person back here.
+  'dashboard/read-billing-card': async (ctx) => {
+    await assertMayReadBilling(ctx);
+    return billingCardOut.parse(await teamPlane(ctx).readBillingCard());
+  },
+  'dashboard/add-billing-card': async (ctx, { returnPath }) => {
+    await assertMayReadBilling(ctx);
+    const back = new URL(returnPath, new URL(ctx.c.req.url).origin);
+    const saved = new URL(back);
+    saved.searchParams.set('card', 'saved');
+    const opened = z.object({ url: z.string(), live: z.boolean() }).parse(await teamPlane(ctx).openBillingCardSetup({ successUrl: saved.href, cancelUrl: back.href }));
+    return { url: opened.url, live: opened.live };
+  },
+  'dashboard/manage-billing-card': async (ctx, { returnPath }) => {
+    await assertMayReadBilling(ctx);
+    const back = new URL(returnPath, new URL(ctx.c.req.url).origin);
+    const opened = z.object({ url: z.string() }).parse(await teamPlane(ctx).openBillingCardPortal({ returnUrl: back.href }));
+    return { url: opened.url };
+  },
+  'dashboard/refresh-billing-card': async (ctx) => {
+    await assertMayReadBilling(ctx);
+    return z.object({ saved: z.boolean(), hasCard: z.boolean() }).parse(await teamPlane(ctx).refreshBillingCard());
   },
   'dashboard/get-app-concept': async (ctx, { scopeId: requested, section, versionId: expected, offset }) => {
     const dash = await teamScope(ctx);
