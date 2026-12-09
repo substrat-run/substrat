@@ -490,6 +490,7 @@ import {
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
@@ -15838,6 +15839,11 @@ export class SqliteScopeHost implements ScopeHost {
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
         const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit);
         this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+        return page;
+      },
+      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {

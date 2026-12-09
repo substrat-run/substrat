@@ -322,6 +322,7 @@ import {
   type DirectoryLakeReads,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
@@ -11723,6 +11724,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!(err instanceof DirectoryLakeBackfillRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-sink') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'conflict', err.message);
+    }
+  });
+
+  // -- directory lake census (K-70, #3481) --------------------------------------------------
+  // Read-only: one page of the keys a prune of a data set to its window would delete, each checked
+  // against the lake (`directory-lake-census.ts`). A walk from `after=0` to `done` with nothing
+  // `missing` is what the owner's 2026-12-08 decision asks for before anything is pruned. Staff only,
+  // by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
+  const directoryLakeCensusQuery = z.object({
+    dataset: z.enum(DIRECTORY_LAKE_DATASET_NAMES),
+    before: z.string().datetime().optional(),
+    after: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(DIRECTORY_LAKE_CENSUS_PAGE_MAX).default(DIRECTORY_LAKE_CENSUS_PAGE_MAX),
+  }).strict();
+  app.get('/directory-lake/census', async (c) => {
+    const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    try {
+      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+    } catch (err) {
+      if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      return refuse(c, 'validation_failed', err.message);
     }
   });
 

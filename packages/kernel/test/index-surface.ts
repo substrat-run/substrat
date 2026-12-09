@@ -1141,6 +1141,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readDeadLetters',
   'readDirectoryLakeBackfill',
   'readDirectoryLakeCapture',
+  'readDirectoryLakeCensus',
   'readDirectoryOutbox',
   'readExecutorDelivery',
   'readHistory',

@@ -82,10 +82,12 @@ import {
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeCensusPage,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -8466,6 +8468,10 @@ export class ControlPlaneDO extends DurableObject {
 
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): DirectoryLakeBackfillPage {
     return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
+  }
+
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
+    return readDirectoryLakeCensus(doRedactionSql(this.sql), dataset, before, after, limit);
   }
 
   advanceDirectoryLakeBackfill(

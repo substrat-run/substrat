@@ -268,6 +268,7 @@ import type { AccessSummaryResult } from './access-summary.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
+  DirectoryLakeCensusPage,
   DirectoryLakeCaptureResult,
   DirectoryLakeCaptureState,
   DirectoryLakeDataset,
@@ -5494,6 +5495,14 @@ export interface HostAdmin {
    * in the outbox's shape. Writes nothing but its access row; the caller ships the page.
    */
   directoryLakeBackfill?(actor: PlatformActorId, dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
+
+  /**
+   * K-70's census (the owner's decision of 2026-12-08, #3481): one page of the keys of the rows a
+   * prune of `dataset` to `before` would delete, after rowid `after`, with the prune's verdict
+   * (`readDirectoryLakeCensus`). Read-only: writes nothing but its access row. The caller checks
+   * each key against the lake.
+   */
+  directoryLakeCensus?(actor: PlatformActorId, dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
 
   /**
    * Record that a real backfill shipped one page of a CAPTURING data set (`after` → `next`),
