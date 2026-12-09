@@ -141,8 +141,11 @@ Then, for K-63's profile copy:
 
 Not built:
 - **A declaration `substrat push` reads.** A dependent says so in its host wiring and in
-  `substrat.calls`. Nothing refuses a push whose master does not implement the contract, and install
-  does not bind the two.
+  `substrat.calls`. Nothing refuses a push whose master does not implement the contract. Install
+  binds the two only in a first form: the dashboard's install records the install of the master the
+  tenant chose, or its one install when it has one, as the dependent's peer binding for it, and binds
+  nothing when there is none or the tenant left the choice for later
+  ([target-architecture.md](../target-architecture.md) §4).
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
   operation cannot read which peer is calling it.
@@ -216,6 +219,12 @@ the two are separate origins with separate sessions, and the platform refuses a 
 its own hostnames (`cookie-domain.ts`: a parent within the platform's space would reach other tenants'
 apps). The chosen answer is that **Todo's worker calls Notes for the person**: the browser talks only
 to Todo, and Todo forwards a plugin request to Notes saying which person it acts for.
+
+*Owner decision, 2026-12-08:* Notes delegates its item-note **read** keys to Todo, and only those;
+the item-note write keys stay undelegated. Todo's item-note panels read through the call made as the
+person, the route this section chose. Built in #3378: Todo's routes read the notes as the
+signed-in person, and Notes delegates `item-note:read` to Todo and keeps `item-note:write`.
+
 
 ### What it reverses
 
@@ -301,4 +310,4 @@ not have; it is the same authority at a different moment. A plugin, or any other
 - **Third-party masters.** A third party's app could be declared as identity source by a plugin it
   ships, and would then act for its own people in its own plugin, which is no wider than it has. A
   plugin may not declare a master the tenant did not bind it to; install binding (§4) is where that
-  is enforced, and it is unbuilt.
+  is enforced. The binding is built in a first form, and the refusal is not.

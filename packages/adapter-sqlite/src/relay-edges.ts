@@ -87,7 +87,7 @@ export function relayEdgeReceiver(
         // Asked per message, as the relay asks (`subscribers`): an edge names no tenant, so an app
         // with no live install in this message's tenant, or one that stopped importing the type, is
         // owed nothing here, where the relay would open no hop. The router is the unfiltered one.
-        const apps = await seams.router.subscribers({ tenantId: message.tenantId, type: edge.type });
+        const apps = await seams.router.subscribers({ tenantId: message.tenantId, scopeId: message.scopeId, type: edge.type });
         if (!apps.includes(edge.app)) return;
         const exported = await seams.exports.exportOne({ tenantId: message.tenantId, scopeId: message.scopeId, consumer: edge.app, message });
         if (exported.outcome === 'unexported') return;

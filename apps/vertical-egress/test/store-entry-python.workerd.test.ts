@@ -29,9 +29,9 @@ import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
  */
 const TIMEOUT_MS = 60_000;
 
-const PACKAGE = fileURLToPath(new URL('../../../packages/store-entry-python/', import.meta.url));
+const PACKAGE = fileURLToPath(new URL('../../../packages/store-entry-python/', import.meta.url).href);
 const SCRIPT = 'substrat-store-counter-docs';
-const CACHE = fileURLToPath(new URL('../node_modules/.cache/store-entry-python/', import.meta.url));
+const CACHE = fileURLToPath(new URL('../node_modules/.cache/store-entry-python/', import.meta.url).href);
 
 /**
  * workerd, given no disk cache, downloads the Pyodide bundle (17 MB, from pyodide-capnp-bin.edgeworker.net)

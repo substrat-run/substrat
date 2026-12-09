@@ -252,6 +252,7 @@ import {
   countedPageOf,
   SCOPE_GATE_REASONS,
   substratError,
+  STORE_PROOF_REFUSED,
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsAudit,
@@ -308,6 +309,7 @@ import {
   STORE_PROOF_DDL,
   mintStoreProof,
   redeemStoreProof,
+  confirmStoreProof,
   createAttachmentVerbs,
   inspectUploadLink,
   resolveDownloadLink,
@@ -346,6 +348,11 @@ import {
   entityStateMigrations,
   assertNoCallerPurge,
   assertPlatformRequestRoom,
+  INTENT_CAPS_BROKER,
+  intentCapsLifted,
+  assertBrokerLiveRoom,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
   isUnreachableParent,
   heldPurgePass,
   purgeDueAt,
@@ -671,6 +678,7 @@ import {
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
   setEnvironmentPeerPairIn,
+  setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   sealingKeysForReach,
@@ -1016,6 +1024,7 @@ import {
   declaredJobsOf,
   jobRunEndedOutbox,
   closeJobPass,
+  loseSettledJobPasses,
   loseVanishedJobPasses,
   recordJobPassEgress,
   type JobPassEndedStamp,
@@ -1538,6 +1547,14 @@ export interface SqliteScopeHostOptions {
    * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
    */
   processResume?: boolean;
+  /**
+   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way to
+   * the broker-live ceiling and byte budget (`brokerLiveRoomRefusal`, which bound the drain's unpaged read)
+   * while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
+   * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
+   * object's `SUBSTRAT_INTENT_CAPS=broker`. Default unset: the cap refuses as it always did.
+   */
+  intentCaps?: typeof INTENT_CAPS_BROKER;
   /**
    * Wrap each per-tenant attachment store this host opens (#2314): the per-tenant directory it
    * would use is handed in with its ref, and what comes back is used instead. For a deployment
@@ -2896,6 +2913,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly passRecords: boolean;
   /** Process v1: `SqliteScopeHostOptions.processResume`. */
   private readonly processResume: boolean;
+  /** B18: `SqliteScopeHostOptions.intentCaps`. */
+  private readonly intentCaps: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
   private readonly attachmentTextBounds: AttachmentTextBounds;
   private readonly fetchImpl: FetchLike;
@@ -2947,6 +2966,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
     this.processResume = options.processResume === true;
+    this.intentCaps = options.intentCaps === INTENT_CAPS_BROKER;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
     // #2498: whatever fetch is injected, a sized stream body reaches it converted (`fetchLikeOf`).
@@ -7276,6 +7296,32 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /**
+   * B5 (owner decision 2026-12-08): the Cloudflare host's `storeProofConfirmLocal`, asked by scope id
+   * alone: whether a store call's proof is one the scope's door spent for `binding` and `operation`,
+   * inside its minute, confirmed once (`confirmStoreProof`), on the scope's own queue. A scope this
+   * host does not hold (unknown, reaped, or with no storage) has no proof to confirm, and is refused
+   * the same way, without its storage being created.
+   */
+  async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
+    // Held as `heldReadDb` holds a scope: a reaped scope's tombstone, or a row with no storage, is
+    // refused before `runtime()`, which would recreate its file.
+    const row = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { tenant_id: string; status: string }
+      | undefined;
+    const held =
+      row !== undefined &&
+      row.status !== 'reaped' &&
+      (this.scopes.has(`${row.tenant_id}/${scopeId}`) || existsSync(join(this.dir, `${row.tenant_id}__${scopeId}.sqlite`)));
+    if (!row || !held) {
+      throw substratError('forbidden', 'store call refused: it carries no live proof an operation minted for this store operation', {
+        reason: STORE_PROOF_REFUSED,
+      });
+    }
+    const rt = this.runtime(row.tenant_id as TenantId, scopeId);
+    await rt.actor.enqueue(() => confirmStoreProof({ sql: spineSql(rt.db), now: this.clock() }, input.proof, input));
+  }
+
+  /**
    * The scope database's size in bytes, asked by scope id alone (#2541): the Cloudflare host's
    * `databaseSizeLocal`, which a vertical's `/internal/database-size` calls. Counts as
    * `scopeDatabaseSize` does. A scope this host does not hold is refused before any store is opened.
@@ -8875,6 +8921,25 @@ export class SqliteScopeHost implements ScopeHost {
    * `onEnded`: called after a write that ended a declared run committed its `job.run-ended` event
    * (D-85), so the drive delivers it once it is done.
    */
+  /**
+   * D-85, K-70: what a `job.pass-ended` written in `rt`'s scope is stamped with, or null while pass
+   * records are off (`passRecords`): the job store's run writes and a subject erasure share it.
+   */
+  private passEndedStamp(rt: ScopeRuntime, now: string): JobPassEndedStamp | null {
+    if (!this.passRecords) return null;
+    const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
+      | { vertical: string | null }
+      | undefined;
+    return {
+      tenantId: rt.tenantId,
+      scopeId: rt.scopeId,
+      now,
+      mintEventId: (ms) => rt.mintEventId(ms),
+      version: this.versionId,
+      app: scope?.vertical || null,
+    };
+  }
+
   private jobStore(rt: ScopeRuntime, onEnded?: () => void): JobRunStore {
     const db = rt.db;
     const row = (v: unknown): JobRunRow | null => (v as JobRunRow | undefined) ?? null;
@@ -8950,20 +9015,7 @@ export class SqliteScopeHost implements ScopeHost {
       all: (sql, params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
       run: (sql, params) => db.prepare(sql).run(...params).changes,
     };
-    const passStamp = (): JobPassEndedStamp | null => {
-      if (!passRecords) return null;
-      const scope = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(rt.scopeId) as
-        | { vertical: string | null }
-        | undefined;
-      return {
-        tenantId: rt.tenantId,
-        scopeId: rt.scopeId,
-        now: now(),
-        mintEventId: (ms) => rt.mintEventId(ms),
-        version: this.versionId,
-        app: scope?.vertical || null,
-      };
-    };
+    const passStamp = (): JobPassEndedStamp | null => this.passEndedStamp(rt, now());
     const endPass = (id: string, owner: string, outcome: 'committed' | 'failed'): void => {
       const stamp = passStamp();
       if (closeJobPass(passDb, { runId: id, owner, outcome, at: now() }, stamp) > 0 && stamp) endedHere = true;
@@ -9583,6 +9635,25 @@ export class SqliteScopeHost implements ScopeHost {
     } catch (err) {
       console.error('substrat: delivery telemetry failed; the handoff continues', err);
     }
+  }
+
+  /**
+   * B18 (K-74): whether this scope's pending-intent cap gives way to the broker-live ceiling, by the kernel's one rule over
+   * what this host holds: its switch, its broker, the scope's mode and the environment its handoff
+   * goes to (`deliveryEnvironmentIn`, the directory's read the handoff makes). A scope that hands off
+   * nothing (a preview, a fork) keeps the cap.
+   */
+  private intentCapsLiftedFor(rt: ScopeRuntime): boolean {
+    const mode = this.deliveryModes.get(`${rt.tenantId}/${rt.scopeId}`)?.mode ?? null;
+    if (!this.intentCaps || !this.deliveryBroker || mode !== 'live') return false;
+    const environment = deliveryEnvironmentIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId);
+    if (environment === null) return false;
+    return intentCapsLifted({
+      switched: this.intentCaps,
+      broker: true,
+      mode,
+      environment: environment === PRODUCTION_ENVIRONMENT ? null : environment,
+    });
   }
 
   /**
@@ -12019,6 +12090,16 @@ export class SqliteScopeHost implements ScopeHost {
               { paired: out.before !== null, pair: out.before }, { vertical: input.vertical, scopeId: out.scopeId, target, paired: pair !== null, pair });
           }
           return { changed: out.changed, before: out.before };
+        })(),
+      setEnvironmentSetting: async (actor, input, key, value) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentSettingIn(switchSqlOf(this.directory), input, key, value);
+          // Names the key and whether a value is held; never the value, which a person typed.
+          if (out.changed) {
+            this.recordAdmin(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { key, set: out.had }, { vertical: input.vertical, scopeId: out.scopeId, key, set: value !== null });
+          }
+          return out;
         })(),
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
@@ -14474,6 +14555,18 @@ export class SqliteScopeHost implements ScopeHost {
           // The job-run tables (#1632): a run, its cursor or a step's memo can hold a copy
           // of the same event. The kernel's walk, so the DO runs the identical SQL.
           jobRunsRedacted: redactSubjectJobRuns(scopeSql, subjectId, at),
+          // D-85: a container pass working on a run that walk settled ends with it. While pass records
+          // are on, its record closes as lost at its last stamp and is announced (`job.pass-ended`).
+          passesLost: ((stamp) =>
+            stamp
+              ? loseSettledJobPasses(
+                  {
+                    all: (q, params) => db.prepare(q).all(...params) as Record<string, unknown>[],
+                    run: (q, params) => db.prepare(q).run(...params).changes,
+                  },
+                  stamp,
+                )
+              : 0)(this.passEndedStamp(rt, at)),
           // The free-text copies (#1632), and the tombstoned intents the directory half
           // follows. Last, so those ids include every intent tombstoned above.
           text: redactSubjectScopeText(scopeSql, subjectId, at),
@@ -16706,6 +16799,8 @@ export class SqliteScopeHost implements ScopeHost {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'peer_recordings', 'peer_recordings TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
+    // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
@@ -17250,15 +17345,26 @@ export class SqliteScopeHost implements ScopeHost {
         // module code's — its drain handler writes schedule verdicts the dashboard trusts.
         assertModuleEnqueueableKind(input.kind);
         // Backpressure (platform-intents.md): refuse when the scope already holds too many pending
-        // intents, so a stuck or runaway vertical cannot flood the platform drain.
-        const pending = (
-          rt.db
-            .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-            .get() as { c: number }
-        ).c;
-        assertPlatformRequestRoom(pending);
+        // intents, so a stuck or runaway vertical cannot flood the platform drain. B18: a scope whose
+        // intents its broker owns has the broker's back-pressure instead, and refuses only at the
+        // ceiling and byte budget that bound the drain's unpaged read, this row's stored text included.
+        const payloadText = JSON.stringify(input.payload ?? null);
+        const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
+        const stampText = stamp ? JSON.stringify(stamp) : null;
+        if (this.intentCapsLiftedFor(rt)) {
+          assertBrokerLiveRoom(
+            pendingIntentLoadOf(rt.db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown } | undefined),
+            input.kind + payloadText + requestedByText + (stampText ?? ''),
+          );
+        } else {
+          const pending = (
+            rt.db
+              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
+              .get() as { c: number }
+          ).c;
+          assertPlatformRequestRoom(pending);
+        }
         const id = platformRequestId.parse(rt.mintIntentId());
-        const requestedBy = overrideActor ?? actorOf(subject);
         rt.db
           .prepare(
             `INSERT INTO _substrat_platform_requests
@@ -17268,9 +17374,9 @@ export class SqliteScopeHost implements ScopeHost {
           .run(
             id,
             input.kind,
-            JSON.stringify(input.payload ?? null),
-            JSON.stringify(requestedBy),
-            stamp ? JSON.stringify(stamp) : null,
+            payloadText,
+            requestedByText,
+            stampText,
             at,
           );
         if (signals) signals.platformRequests += 1;

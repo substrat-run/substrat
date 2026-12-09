@@ -362,6 +362,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
     ).toEqual([
       'DELETE /apps/{id} dashboard/remove-app',
       'DELETE /apps/{scopeId}/env/{key} dashboard/delete-app-env',
+      // #3530: a named environment's own setting; its gate and the plane's refusal are held in app-environments-route.test.ts.
+      'DELETE /apps/{scopeId}/environments/{name}/settings/{key} dashboard/delete-app-environment-setting',
       'DELETE /apps/{scopeId}/integrations/{provider} dashboard/disconnect-app-integration',
       'DELETE /apps/{scopeId}/integrations/{provider}/connect-links/{linkId} dashboard/revoke-app-connect-link',
       'DELETE /apps/{scopeId}/integrations/{provider}/connections/{connectionId} dashboard/disconnect-app-connection',
@@ -401,6 +403,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'POST /apps/{scopeId}/update dashboard/update-installed-app',
       'PUT /apps/{scopeId}/auth dashboard/set-app-auth',
       'PUT /apps/{scopeId}/env dashboard/set-app-env',
+      'PUT /apps/{scopeId}/environments/{name}/settings/{key} dashboard/set-app-environment-setting',
       // #3221: an app's payment account; its gate and attribution are held in choose-connection-door.test.ts.
       'PUT /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/chosen dashboard/choose-app-connection',
       'PUT /apps/{scopeId}/peers/binding dashboard/set-app-peer-binding',

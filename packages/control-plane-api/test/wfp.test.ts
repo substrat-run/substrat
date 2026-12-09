@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT } from '@substrat-run/contracts';
+import {
+  assetHash,
+  ISSUER_MAIL_BROKER_BINDING,
+  ISSUER_MAIL_BROKER_ENTRYPOINT,
+  PASS_PUBLIC_READS_BINDING,
+  PASS_PUBLIC_READS_ENTRYPOINT,
+  SUPERVISOR_RELAY_BINDING,
+  SUPERVISOR_RELAY_ENTRYPOINT,
+} from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
+import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
@@ -31,10 +39,12 @@ async function metadataOf(
     brokerDeliveryLakeStream?: string;
     brokerDeliveryLakeApps?: ReadonlySet<string>;
     issuerMailBroker?: { app: string; service: string };
+    supervisorRelay?: { service: string };
     purgeDue?: 'event';
     passRecords?: 'on';
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
+    intentCapsBrokerApps?: ReadonlySet<string>;
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -56,10 +66,12 @@ async function metadataOf(
     ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
+    ...(extra.supervisorRelay ? { supervisorRelay: extra.supervisorRelay } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
+    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -144,6 +156,65 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await issuerBinding(config.app, true, false)).toEqual([]);
     expect(await issuerBinding(config.app, false, true)).toEqual([]);
     expect(await issuerBinding('other/auth-server', true, true)).toEqual([]);
+  });
+
+  it('gives a broker-carrying script the relay transport, its app and declared calls in the props only the upload sets (#3491)', async () => {
+    const relay = { service: 'substrat-router-test' };
+    const relayBinding = async (b: Partial<VerticalBundle>, enabled = true) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live')], ...b },
+        ...(enabled ? { supervisorRelay: relay } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((x) => x.name === SUPERVISOR_RELAY_BINDING);
+    };
+    expect(await relayBinding({ supplyBroker: true, calls: ['acme/crm'] })).toEqual([{
+      type: 'service',
+      name: SUPERVISOR_RELAY_BINDING,
+      service: relay.service,
+      entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
+      props: { app: 'acme/shop', calls: ['acme/crm'] },
+    }]);
+    // A version that declares no calls relays no request: the list is empty, never unenforced.
+    expect(await relayBinding({ supplyBroker: true })).toMatchObject([{ props: { app: 'acme/shop', calls: [] } }]);
+    expect(await relayBinding({ supplyBroker: true }, false)).toEqual([]);
+    expect(await relayBinding({ supplyBroker: false, calls: ['acme/crm'] })).toEqual([]);
+  });
+
+  it("gives a pass-box script the egress worker's public-read budget, its app in the props only the upload sets (D-86)", async () => {
+    const egress = { service: 'substrat-vertical-egress-test' };
+    const readsBinding = async (supplyPasses: boolean, enabled = true) => {
+      let metadata: Record<string, unknown> | undefined;
+      // A pass-box upload goes on to create its container application: answered as the namespace's own.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+          if (init?.method === 'PUT' && init.body instanceof FormData) {
+            metadata = JSON.parse(await (init.body.get('metadata') as File).text()) as Record<string, unknown>;
+          }
+          if (url.endsWith('/bindings')) return Response.json({ result: [{ name: 'SUBSTRAT_PASSES', namespace_id: 'ns-1' }] });
+          return Response.json({ result: [] });
+        }),
+      );
+      await createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: {}, ...(enabled ? { passPublicReads: egress } : {}) })(
+        'shop-01k',
+        {
+          ...bundle,
+          // A binding the bundle declares naming another app changes nothing: the app is the upload's own.
+          bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: 'APP', text: 'acme/billing' }],
+          supplyPasses,
+        },
+      );
+      return (metadata!.bindings as { name: string }[]).filter((x) => x.name === PASS_PUBLIC_READS_BINDING);
+    };
+    expect(await readsBinding(true)).toEqual([{
+      type: 'service',
+      name: PASS_PUBLIC_READS_BINDING,
+      service: egress.service,
+      entrypoint: PASS_PUBLIC_READS_ENTRYPOINT,
+      props: { app: 'acme/shop' },
+    }]);
+    expect(await readsBinding(true, false)).toEqual([]);
+    expect(await readsBinding(false)).toEqual([]);
   });
 
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {
@@ -232,6 +303,24 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('other/todo', selected)).toEqual([]);
     expect(await switched(undefined, selected)).toEqual([]);
     expect(await switched('acme/todo')).toEqual([]);
+  });
+
+  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string>) => {
+      const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { intentCapsBrokerApps: apps } : {}),
+        issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
+    };
+    const selected = new Set(['acme/todo', 'acme/auth-server']);
+    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo', selected)).toEqual([]);
+    expect(await switched(undefined, selected)).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+    expect(await switched('acme/auth-server', selected)).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
@@ -690,6 +779,22 @@ describe('createWfpUploader — the pass box container application (D-85, #3752)
 
     stub({ pages: [filler(3)] });
     await expect(upload()).rejects.toThrow(/no application of that name was found/);
+  });
+
+  it('restores a reaped application on a bind, admits one still there, and makes none for a script with no pass box (#4107)', async () => {
+    const opts = { accountId: 'acct', namespace: 'substrat-verticals', apiToken: 'tok' };
+    const made = stub(null);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('created');
+    expect(made).toEqual([{ name: passBoxApplicationName(NS_ID), scheduling_policy: 'durable_object', durable_objects: { namespace_id: NS_ID } }]);
+
+    stub({ pages: [[{ name: passBoxApplicationName(NS_ID), namespace_id: NS_ID }]] });
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('present');
+
+    const fetched = vi.fn(async (url: string) =>
+      url.endsWith('/bindings') ? Response.json({ result: [{ name: 'SCOPE', namespace_id: 'b'.repeat(32) }] }) : new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('none');
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 
   it('names the missing Containers permission when the API refuses the token, keeping the status and the body', async () => {

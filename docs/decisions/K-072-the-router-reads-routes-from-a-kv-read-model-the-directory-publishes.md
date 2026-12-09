@@ -3,7 +3,7 @@ id: K-72
 date: 2026-11-25
 layer: kernel
 title: "The router reads routes from a KV read model the directory publishes"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-26"]
 tracking: ["#3395"]
@@ -11,12 +11,14 @@ tracking: ["#3395"]
 
 # K-72 — The router reads routes from a KV read model the directory publishes
 
-> **Proposed 2026-11-25, not ratified.** It is the implementation-level answer to the cache
+> **Proposed 2026-11-25, ratified 2026-12-09.** It is the implementation-level answer to the cache
 > question K-26 deferred to kernel open question 5, for routing. The bound it is held to is not
 > decided here: it is **[D-77](./D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md), "Routing changes and suspension are designed to take effect within five
 > minutes, through the edge read model"**, proposed in the data-at-scale RFC
 > ([#3396](https://github.com/substrat-run/substrat/pull/3396)). The owner's choices are listed at
 > the end, and [#3395](https://github.com/substrat-run/substrat/issues/3395) has the measurements.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **The control plane's directory object leaves the request path.** The directory publishes what
 the router needs to Workers KV, and the router reads memory → KV → the directory. The directory
@@ -181,7 +183,7 @@ has, which a ledger restored from the dump would have hidden.
   serve a suspended tenant at the router for about four minutes.
 - **[D-77](./D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md)**
   ("Routing changes and suspension are designed to take effect within five minutes, through the
-  edge read model", proposed): the bound. This record is its routing mechanism and does not
+  edge read model", ratified): the bound. This record is its routing mechanism and does not
   restate it.
 - **D-41**: entitlements stay projected into scopes. Routing and suspension are settled at the edge,
   as D-77 says.

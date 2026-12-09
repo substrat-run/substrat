@@ -1,5 +1,54 @@
 # @substrat-run/vertical-egress
 
+## 0.2.112
+
+### Patch Changes
+
+- 2fd5b6f: A container pass's public reads are counted against the daily budget per (tenant, app) the app's worker reads share (D-86, owner decision 2026-12-09): contracts adds the `PassPublicReads` binding's names and schemas, the egress worker exports the entrypoint, the uploader binds it to a pass-box script with the app in its props where the control plane names the egress worker's service, and the pass box admits and settles each hop through it, refusing a read past the budget with a 429.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
+## 0.2.111
+
+### Patch Changes
+
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+
+## 0.2.110
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.2.109
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+
+## 0.2.108
+
+### Patch Changes
+
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+
 ## 0.2.107
 
 ### Patch Changes

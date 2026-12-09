@@ -1,5 +1,72 @@
 # @substrat-run/console
 
+## 0.14.172
+
+### Patch Changes
+
+- Updated dependencies [e2ba156]
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+- Updated dependencies [3e7d269]
+  - @substrat-run/control-plane-api@0.254.0
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/contracts@0.248.0
+
+## 0.14.171
+
+### Patch Changes
+
+- af3f2f3: Production is only ever offered a release. A version with a semver prerelease part (`0.23.1-pr-1048.2` from a PR preview, `-test.<run>` from the test environment) is a preview or test build. The dashboard's "Waiting for production" card, an app's Deployments tab, the console's promote dialog, `substrat status` and `substrat promote --review-only` no longer offer one, or default to one, as the next production version. A promote still warns about a schema change from a prerelease it crosses. New in contracts: `isPrereleaseVersion`.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+
+## 0.14.170
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.14.169
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/control-plane-api@0.252.0
+  - @substrat-run/kernel@0.252.0
+
+## 0.14.168
+
+### Patch Changes
+
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [072f479]
+- Updated dependencies [d38d8d2]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1ce79a1]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/control-plane-api@0.251.0
+
 ## 0.14.167
 
 ### Patch Changes

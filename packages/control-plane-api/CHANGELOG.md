@@ -1,5 +1,99 @@
 # @substrat-run/control-plane-api
 
+## 0.254.0
+
+### Minor Changes
+
+- 2fd5b6f: A container pass's public reads are counted against the daily budget per (tenant, app) the app's worker reads share (D-86, owner decision 2026-12-09): contracts adds the `PassPublicReads` binding's names and schemas, the egress worker exports the entrypoint, the uploader binds it to a pass-box script with the app in its props where the control plane names the egress worker's service, and the pass box admits and settles each hop through it, refusing a read past the budget with a 429.
+- 3e7d269: Installing an app that takes its people from another app of the team (K-63) now lets the person choose which install of that app it takes them from, when the team has several. `POST /tenants/:t/scopes/:s/people-master` takes an optional `{ "targetScopeId" }` naming the chosen install, binds it when it is a live install of the master in the tenant, and refuses it with `409` otherwise; a binding already held is still never replaced. The dashboard's install form asks **People from** when there is a choice to make, and a resume of an install that stopped part-way asks again.
+
+### Patch Changes
+
+- e2ba156: A push whose client does not send its snapshot last (`x-substrat-snapshot: last`, a CLI older than 0.85.2) is read whole only up to 24 MiB (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`). A larger one is refused with 413 and a problem document telling its caller to upgrade the CLI, which streams the snapshot to the builder: by its declared length before any of it is read, and by counting as it is read when it declares none. Such a push of about 35 MB used to exhaust the control plane's memory (Cloudflare 1102) instead.
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/contracts@0.248.0
+
+## 0.253.0
+
+### Minor Changes
+
+- 2af1c05: Installing an app that takes its people from another app of the team (K-63) binds it to the team's install of that app. The control plane's new `POST /tenants/:t/scopes/:s/people-master` reads the running version's `people` master and, when the team has exactly one live install of it, records it as the app's peer binding for the master, so the person question keeps reaching that install after a second one is added, and refuses rather than moving to another when it goes away. No install, several, or a binding already held writes nothing, and the answer (`peopleMasterBinding` in contracts) says which. The dashboard's install and resume end with a **Bind where its people come from** step that calls it, and an unbound app still installs.
+- 2b7a4dc: A named environment has settings of its own (D-83, #3530). A person gives it a value for a setting the version it serves declares, neither a secret nor a model choice, with `substrat environment set <name> KEY=value` (`PUT /verticals/:slug/environments/:name/settings/:key`, `DELETE` or `substrat environment unset` to stop delivering it; `HostAdmin.setEnvironmentSetting`, audited with the key and never the value). It is delivered to the environment's scope at once and again on every serve, after what the app carries from production (`previewCarry`), so its own value wins, and production never sees it. `substrat environment ls` lists the keys. New in contracts: `setEnvironmentSettingBody`, `ENVIRONMENT_SETTINGS_MAX`, `ENVIRONMENT_SETTING_VALUE_MAX` and `settings` on an environment; in the kernel: `setEnvironmentSettingIn` and `APP_ENVIRONMENT_SETTINGS_COLUMNS`.
+- 5b670f6: A pushed source snapshot names the files the platform's builder already holds by their SHA-256 instead of carrying them (#4196). The builder's image keeps its own checkout by content and lists it at `GET /source-builds/held-files`, behind the builder's `SOURCE_HELD_FILES` switch, off by default; `substrat push` asks for a snapshot of 2 MiB or more and sends the rest inline, and sends every file inline to a platform that lists none or no longer holds one it named.
+- 1637dc4: The uploader can give a pushed script the broker relay's hosted transport (#3491): with `supervisorRelay: { service }` set, every script that carries the platform's delivery broker is bound to the router's `SupervisorRelayCalls` as `SUBSTRAT_BROKER_RELAY`, with the app and the version's declared `substrat.calls` in the binding's props. Unset, nothing is bound. `VerticalBundle` carries the version's `calls`.
+
+### Patch Changes
+
+- 584f3c4: A push that asks for its build to be accepted (`substrat push --async-build`) and sends its snapshot last is read whole, and accepted when its source is within 8 MiB, up to 17 MiB as sent (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). It used to be accepted only up to 8 MiB as sent, so a source just under 8 MiB, with its paths and JSON framing on top, built while the push waited. A larger request still streams to the builder unread.
+- 2d3a825: An erasure at the app a tenant's people come from now reaches the apps that take their people from it when the tenant pushed them itself (K-63). Such a push registers `<tenantSlug>/<slug>`, while `substrat.people` names its master by the bare slug, and the fan-out compared the two exactly, so it found no dependent and left the person's login and seat rows in each. It now reads the two spellings as one app, by the rule peer calls already use.
+- 5451fcd: The install preflight finds a tenant's install of an app it pushed itself. Such a push registers `<tenantSlug>/<slug>`, while `calls` and `people` name the bare slug, so the preflight reported the app the version calls, or takes its people from, as missing while the tenant ran it. It now looks it up under both spellings, as the peer call resolves it, and reads each install's major under the name it is registered as.
+- c223c24: A public read follows its redirects in the platform, at most five (D-86): contracts adds `PUBLIC_READ_MAX_REDIRECTS` and `publicReadRedirect`, and a container pass's box follows each read's chain itself, judges every next hop by the public-read rule before anything is sent to it, and refuses a sixth redirect, whatever the client asked for. The supplied pass box in the platform entry is re-emitted with it.
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+
+## 0.252.1
+
+### Patch Changes
+
+- d504f6a: A push's snapshot no longer passes through the control plane's memory. `substrat push` writes the snapshot as the request's last key and says so (`x-substrat-snapshot: last`). The control plane then reads and judges only the fields before it, and streams the rest on to the builder, refusing the request as it streams if it leaves that shape: a key twice, a key after the snapshot, anything after the closing brace, or more than `SOURCE_REQUEST_BYTES_MAX` bytes. The builder refuses a request whose fields differ from the ones the control plane judged. A push of about 35 MB failed with Cloudflare error 1102 because the control plane held its snapshot as text and parsed at once. A CLI that does not send the header is read whole, as before. `@substrat-run/contracts` adds `sourceBuildScalars`, `sameSourceBuildScalars`, the header constants, `SOURCE_REQUEST_BYTES_MAX` and the optional `SourceBuildService.buildStream`.
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.252.0
+
+### Minor Changes
+
+- 353ad2b: The pending-intent caps can give way for a broker-live app (B18, K-74), behind a switch that is off by default. New in the kernel: `intentCapsLifted`, `INTENT_CAPS_BINDING`, `INTENT_CAPS_BROKER`, `MAX_PENDING_BROKER_LIVE_REQUESTS`, `MAX_PENDING_BROKER_LIVE_BYTES`, `PENDING_INTENT_LOAD_SQL`, `pendingIntentLoadOf`, `brokerLiveRoomRefusal` and `assertBrokerLiveRoom`.
+  A scope told `live` for production's broker under `SUBSTRAT_INTENT_CAPS=broker` refuses at 256 pending rows of any kind or 4 MiB of their stored bytes, not at `MAX_PENDING_PLATFORM_REQUESTS` or `MAX_PENDING_CONNECTOR_DISPATCHES`. That ceiling keeps the drain's unpaged read within one Durable Object RPC. Shadow, off and named environments keep the 32.
+  4 MiB stored is at most 24 MiB once the vertical's pending route serializes it as JSON, which leaves room for the serialized string and the control plane's buffered body in one Worker.
+  A routed connector delivery on such a scope stops short of a reserve kept for the module's own intents (`BROKER_LIVE_MODULE_RESERVE_ROWS`, `BROKER_LIVE_MODULE_RESERVE_BYTES`, `brokerLiveRoutedRoomRefusal`), so a connector backlog still never refuses `ctx.requestPlatform`.
+  New in contracts: `MAX_PLATFORM_REQUEST_KIND_BYTES` (256). `ctx.requestPlatform` refuses a longer `kind`, in UTF-8 bytes, in every scope, as a parse failure.
+  The pure host's switch is `intentCaps: 'broker'`. `assertPlatformRequestRoom` takes an optional ceiling.
+  The broker shadow suite holds 33 intents admitted when live and refused in shadow or a named environment.
+  The uploader binds the switch for the apps `intentCapsBrokerApps` selects, never for the issuer-mail app.
+
+### Patch Changes
+
+- 5054c19: A push's source goes to the builder as the control plane received it, rather than parsed, serialised again and encoded, so the deploy route holds the snapshot twice at its peak rather than three times. A push of about 34 MB or more went over the control plane's memory limit and failed with Cloudflare error 1102. `SourceBuildService.build` takes the received request as an optional fourth argument.
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/kernel@0.252.0
+
+## 0.251.0
+
+### Minor Changes
+
+- 88eafb3: A pasted connection credential is typed into a form the platform owns, so the app never holds it (#3374 decision (b), the write-only door, #3476). An operation calls `requestConnectCredential(ctx, { provider, fields })` from `@substrat-run/kernel` after its own check, and its worker sends the browser to `connectCredentialUrl` (re-exported from `@substrat-run/vertical-host`). The control plane's form probes and seals what the person types with the upsert relay's own core and answers with `connection.credential-stored` or `connection.credential-refused`. It runs behind a switch that is off by default (`CONNECT_CREDENTIAL_FORM=on`); off, the form stores nothing and each request is refused with its event. `openConnectCredentialForm`, `submitConnectCredentialForm` and `connectCredentialDrainHandler` are the control-plane-api half. vertical-host's `upsertConnection` deprecation note names the replacement.
+- 8d25208: D-85: a container pass is priced at Cloudflare's list price for what its instance holds, times the markup in force (100 % by default, 0 % for a preview); `containerPassCostOf` and `containerPassPriceOf` replace the placeholder `CONTAINER_PASS_RATES`. A subject erasure that ends a pass's run now closes and announces its record (`job.pass-ended`, `lost`), and a scope copy closes the records it carried without announcing them. Behind settings that are off, the control plane serves a tenant's priced passes from the lake (`GET /tenants/:tenantId/container-passes`) and a preview create restores a reaped pass-box application (#4107).
+- d38d8d2: A manager can read the usage of a tenant it provisioned, as amounts only, behind the `managedTenantUsage` option (off by default; `MANAGED_TENANT_USAGE=on` in the control plane).
+- 5b732ab: `substrat.dependencies`: one entry per other app an app depends on (`{ app, people? }`), which push folds into `calls` and `people` and records on the deploy manifest.
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+- 1ce79a1: The wire readiness report compares, per deployment, the requests the router dispatched with the `wire` lines its entry wrote, and names a version whose entry wrote none; the router's request line names the deployment it dispatched to.
+
+### Patch Changes
+
+- 072f479: A supervised scope's facet can reach the internet through the egress gate, behind a setting that is off by default, and the gate reads a claimed tenant for its rate limit and log line alone.
+- 7740fd7: K-66 amended (#4149): a router route delivered on the internal MCP line to `/api/mcp` may name its caller — the master app, its scope and the person (`person:` and the bearer's digest) — and the platform entry records it for the receiver (`wireVerifiedCallerOf`). Anywhere else a route naming a caller is still refused as `caller`. New in contracts: `wireCallerShapesOf`, the rows the signer and the verifier hold an envelope to. The router signs the row only when `MCP_LINE_CALLER` is `on`, off by default, because an entry built before this refuses it.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+
 ## 0.250.0
 
 ### Minor Changes

@@ -29,6 +29,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask } from './prompt.js';
 import { doctor } from './doctor.js';
+import { commandUsage, helpRequested } from './help.js';
 import { loadConfig, saveConfig, resolveAuth } from './config.js';
 import { browserLogin, LOGIN_HOW_TO_SET, loginWorkspace } from './login.js';
 import {
@@ -51,6 +52,9 @@ import {
   formatPermissionSurface,
   readDeclaredModel,
   asyncBuildAsked,
+  followSourceBuild,
+  followTarget,
+  type PushedRelease,
 } from './push.js';
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
@@ -73,7 +77,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -91,7 +95,7 @@ import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
-import { devConnectorMode, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
+import { devConnectorMode, isPrereleaseVersion, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -241,6 +245,12 @@ Usage:
                                                answer at once; the push follows it to
                                                the version and prints the same. A
                                                platform that cannot builds while it waits
+                                               --follow <buildId> picks up a build the
+                                               platform accepted, when the push that asked
+                                               stopped following it: builds and uploads
+                                               nothing, follows it to the version, prints
+                                               what that push would have, and --promote
+                                               still promotes it
                                                A host the code names as a literal that
                                                package.json substrat.outbound does not
                                                declare is warned about with the line to add
@@ -445,6 +455,14 @@ Usage:
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
                                               or pair it by name again. Never production (D-83)
+  substrat environment set <name> <KEY>=<value> [--slug <s>]
+                                              give the environment its own value for a setting
+                                              the app declares (not a secret or a model choice).
+                                              Delivered now and on every serve, over the value
+                                              the app carries from production
+  substrat environment unset <name> <KEY> [--slug <s>]
+                                              stop delivering it; the app keeps its last value
+                                              until a serve carries production's or none
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -638,6 +656,7 @@ function reportOutbound(dir: string, outbound: readonly unknown[] | undefined, l
 async function cmdPush(): Promise<void> {
   // Directory defaults to '.' — run `substrat push` from inside the vertical.
   const dir = argv[1] && !argv[1].startsWith('--') ? argv[1] : '.';
+  if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
   // a flag still wins. So `cd demos/meridian && substrat push` needs no --slug/--name.
@@ -821,7 +840,43 @@ async function cmdPush(): Promise<void> {
     issuerScopes: meta.issuerScopes,
     controlPlaneUrl, authHeader: header,
   });
-  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id} (${version}) is ${v.admission}; deploymentRef=${v.deploymentRef}`);
+  await reportPushed({ controlPlaneUrl, header, slug, label: version }, v);
+}
+
+/**
+ * `substrat push --follow <buildId>` (D-66): pick up a build the platform accepted for this app and
+ * follow it as the push that asked for it would have, to the version it published, then promote it
+ * as that push would have. Nothing is built or uploaded again: a push whose terminal closed or whose
+ * network went, after the platform accepted its build, has lost nothing the platform keeps.
+ */
+async function cmdPushFollow(dir: string): Promise<void> {
+  const ref = optionValue('follow');
+  if (!ref) throw new Error('--follow takes the build id a push printed when the platform accepted its build');
+  const meta = readVerticalMeta(dir);
+  const slug = flag('slug') ?? meta.slug;
+  const target = followTarget(ref, slug);
+  // The workspace the session acts for, as the push resolved it: the project's, never the machine's default.
+  // An unpinned session is asked which workspace, as the push asked it (its pick may not have been saved).
+  let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
+  let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  if (auth.kind === 'session' && !tenant) {
+    tenant = await pickWorkspace(auth, dir);
+    auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  }
+  const { controlPlaneUrl, header, as } = auth;
+  console.log(`authenticating with ${as}`);
+  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
+  await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
+}
+
+/** What a push prints once its version is published, and the `--promote` that completes it. */
+async function reportPushed(
+  at: { controlPlaneUrl: string; header: Record<string, string>; slug: string; label: string | undefined },
+  v: PushedRelease,
+): Promise<void> {
+  const { controlPlaneUrl, header, slug } = at;
+  const version = at.label ?? v.id;
+  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   console.log(`  ${formatDataLossCheck(v.dataLoss)}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
@@ -838,7 +893,12 @@ async function cmdPush(): Promise<void> {
     console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
     reportStoreBackfill(ch);
   } else if (v.admission === 'admitted') {
-    console.log('  promote it to a channel to go live (or push with --promote prod).');
+    // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
+    console.log(
+      isPrereleaseVersion(version)
+        ? '  a prerelease is a preview or test build, never promoted to prod — push a release version to go live.'
+        : '  promote it to a channel to go live (or push with --promote prod).',
+    );
   } else {
     console.log('  admit it in the console to let a scope bind it.');
   }
@@ -1649,7 +1709,9 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
-    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]';
+    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>=<value> [--slug <slug>]\n' +
+    '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
@@ -1657,8 +1719,10 @@ async function cmdEnvironment(): Promise<void> {
   const isEffects = sub === 'effects';
   const isRecord = sub === 'record';
   const isPair = sub === 'pair';
+  const isSet = sub === 'set';
+  const isUnset = sub === 'unset';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair && !isSet && !isUnset) {
     console.error(usage);
     process.exit(1);
   }
@@ -1724,6 +1788,27 @@ async function cmdEnvironment(): Promise<void> {
           ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
           : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
             `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
+    );
+    return;
+  }
+  if (isSet || isUnset) {
+    // D-83 (#3530): a setting the environment holds of its own, never production's.
+    const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const eq = isSet && arg ? arg.indexOf('=') : -1;
+    const key = isSet ? (eq > 0 ? arg!.slice(0, eq) : undefined) : arg;
+    if (!key) {
+      console.error(usage);
+      process.exit(1);
+    }
+    const value = isSet ? arg!.slice(eq + 1) : null;
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value });
+    console.log(
+      isUnset
+        ? r.changed
+          ? `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          : `'${name}' had no '${key}' of its own`
+        : `${r.changed ? '✓' : '='} '${name}' holds its own '${key}'` +
+          (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
     return;
   }
@@ -2093,6 +2178,12 @@ async function main(): Promise<void> {
   // build is older than src, so a stale-build failure is never chased as a real one.
   warnIfDistStale();
   const command = argv[0];
+  // #4205: decided before any command runs, so `substrat push --help` prints the usage
+  // instead of pushing with the stored credential.
+  if (helpRequested(argv)) {
+    process.stdout.write(commandUsage(USAGE, command === 'help' ? argv[1] : command));
+    return;
+  }
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
@@ -2190,8 +2281,8 @@ async function main(): Promise<void> {
       console.log(`substrat ${cliVersion()}`);
       return;
     case 'help':
-    case '--help':
-    case '-h':
+      process.stdout.write(commandUsage(USAGE, argv[1]));
+      return;
     case undefined:
       process.stdout.write(USAGE);
       return;

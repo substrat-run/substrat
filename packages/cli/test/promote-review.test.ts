@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
 import { formatPromoteReview, needsOf, readPromoteReview } from '../src/promote-review.js';
-import { readStatus } from '../src/status.js';
+import { formatStatus, readStatus } from '../src/status.js';
 
 /**
  * `substrat promote --review-only` and `substrat status`: the promote review read without
@@ -36,6 +36,10 @@ function plane(o: {
   registries?: Record<string, PermissionRegistry | null>;
   migrations?: MigrationDiff | null;
   breaks?: { affected: { scopeId: string; vertical: string; type: string; schemaVersion: number; incoming: number | null }[]; otherTenants?: number };
+  /** Versions pushed after v3, as the list carries them. */
+  newer?: { id: string; version: string; admission: string }[];
+  /** The whole version list, in place of v1–v3 and `newer`. */
+  versions?: { id: string; version: string; admission: string }[];
 }) {
   const seen: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
@@ -46,10 +50,11 @@ function plane(o: {
     if (p.endsWith('/verticals')) return Response.json({ entries: [{ slug: 't-acme/garden' }], nextCursor: null });
     if (p.endsWith('/versions')) {
       return Response.json({
-        entries: [
+        entries: o.versions ?? [
           { id: 'v1', version: '0.0.5', admission: 'admitted' },
           { id: 'v2', version: '0.0.6', admission: 'admitted' },
           { id: 'v3', version: '0.0.7', admission: 'rejected' },
+          ...(o.newer ?? []),
         ],
         nextCursor: null,
       });
@@ -135,6 +140,26 @@ describe('substrat status', () => {
     expect(status.failures.map((f) => f.operation)).toEqual(['deploy.upload']);
     // The failure record matches the registry id exactly, not the bare slug.
     expect(seen).toContain('GET /api/ops-failures?vertical=t-acme%2Fgarden&limit=5');
+  });
+
+  it('a newer admitted prerelease is never what waits for prod, nor what a review defaults to', async () => {
+    plane({ serving: 'v1', newer: [{ id: 'v4', version: '0.0.8-pr-12.2', admission: 'admitted' }] });
+    expect((await readStatus({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'garden' })).waiting).toMatchObject({ versionId: 'v2', version: '0.0.6' });
+    expect((await readPromoteReview(opts)).incoming).toEqual({ versionId: 'v2', version: '0.0.6' });
+  });
+
+  it.each<[string, string | null, { id: string; version: string; admission: string }[], string]>([
+    // An admitted preview pushed above the release prod serves.
+    ['above a live release', 'v1', [{ id: 'v1', version: '0.0.5', admission: 'admitted' }, { id: 'v4', version: '0.0.6-pr-12.2', admission: 'admitted' }], 'prod: 0.0.5 (v1)'],
+    // Only an admitted preview, and nothing ever promoted.
+    ['with nothing promoted', null, [{ id: 'v4', version: '0.0.6-pr-12.2', admission: 'admitted' }], 'prod: nothing promoted yet'],
+  ])('only an admitted prerelease %s: no admitted release waits, and nothing is claimed about prod', async (_, serving, versions, prodLine) => {
+    plane({ serving, versions });
+    const status = await readStatus({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'garden' });
+    expect(status.waiting).toBeNull();
+    const lines = formatStatus(status);
+    expect(lines).toEqual(expect.arrayContaining([prodLine, 'waiting: no admitted release waiting']));
+    expect(lines.join('\n')).not.toMatch(/serves the newest/);
   });
 
   it('prod on the newest admitted version: nothing waits', async () => {

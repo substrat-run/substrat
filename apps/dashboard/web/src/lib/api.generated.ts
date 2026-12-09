@@ -773,6 +773,13 @@ export interface DashboardClient {
   deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string }>;
 
   /**
+   * Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production
+   *
+   * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
+   */
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean }>;
+
+  /**
    * Delete one archive fork belonging to this app
    *
    * `DELETE /apps/{scopeId}/snapshots/{snapshotId}` — `dashboard/delete-app-snapshot`
@@ -1064,7 +1071,7 @@ export interface DashboardClient {
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request" }>;
+  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses
@@ -1085,7 +1092,7 @@ export interface DashboardClient {
    *
    * `POST /apps` — `dashboard/install-app`
    */
-  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string> }): Promise<AppRow>;
+  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string }): Promise<AppRow>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409
@@ -1155,7 +1162,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
    */
-  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; createdAt: string | null })[]>;
+  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; createdAt: string | null })[]>;
 
   /**
    * One page of an app's lifecycle trail (Activity panel), newest first
@@ -1370,6 +1377,13 @@ export interface DashboardClient {
   observabilityMetrics(input: { hours?: string; vertical?: string }): Promise<ObservabilityRow[]>;
 
   /**
+   * Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it
+   *
+   * `GET /install/people-master` — `dashboard/people-master-choices`
+   */
+  peopleMasterChoices(input: { verticalSlug: string }): Promise<{ master: string | null; candidates: { scopeId: string; name: string }[] }>;
+
+  /**
    * Promote a version to prod (self-serve while the vertical is private; the registry gates migration and permission changes on a bound acknowledgement)
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
@@ -1507,7 +1521,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/resume` — `dashboard/resume-app`
    */
-  resumeApp(input: { scopeId: string }): Promise<AppRow>;
+  resumeApp(input: { scopeId: string; peopleMaster?: string }): Promise<AppRow>;
 
   /**
    * End one receiver's pause now: its next send is the one probe, and a failure pauses it again
@@ -1601,6 +1615,13 @@ export interface DashboardClient {
   setAppEnv(input: { scopeId: string; entries?: { key: string; value: string; secret?: boolean }[] }): Promise<{ saved: number; delivered: boolean; note?: string }>;
 
   /**
+   * Give a named environment its own value for one declared setting, delivered over production's at once
+   *
+   * `PUT /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/set-app-environment-setting`
+   */
+  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; delivered: boolean; note?: string }>;
+
+  /**
    * Request, rotate or revoke one app's mail-in address; an allowlist replaces the address's senders
    *
    * `POST /apps/{scopeId}/mail-in` — `dashboard/set-app-mail-in`
@@ -1627,6 +1648,13 @@ export interface DashboardClient {
    * `PUT /findings/{id}/status` — `dashboard/set-finding-status`
    */
   setFindingStatus(input: { id: string; status: "open" | "acked" | "resolved" }): Promise<FindingEntry>;
+
+  /**
+   * Turn building on push on or off for a repo this team linked: the team owner's consent, stored with the link
+   *
+   * `POST /github/push-builds` — `dashboard/set-github-push-builds`
+   */
+  setGithubPushBuilds(input: { repo: string; on: boolean; branch?: string }): Promise<{ pushBuilds: { branch: string; by: string; at: string } | null }>;
 
   /**
    * One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret
@@ -1853,6 +1881,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/previews`, "POST", omit(input, ["slug"]), undefined),
     deleteAppEnv: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/env/${encodeURIComponent(String(input.key))}`, "DELETE", undefined, omit(input, ["scopeId","key"])),
+    deleteAppEnvironmentSetting: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "DELETE", undefined, omit(input, ["scopeId","name","key"])),
     deleteAppSnapshot: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots/${encodeURIComponent(String(input.snapshotId))}`, "DELETE", undefined, omit(input, ["scopeId","snapshotId"])),
     deleteDeployment: (input: Args) =>
@@ -2023,6 +2053,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       withHeaders(["x-substrat-logs-incomplete"], "/observability/logs", "GET", undefined, input),
     observabilityMetrics: (input: Args) =>
       send("/observability/metrics", "GET", undefined, input),
+    peopleMasterChoices: (input: Args) =>
+      send("/install/people-master", "GET", undefined, input),
     promoteDeployment: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote`, "POST", omit(input, ["slug"]), undefined),
     publicReads: (input: Args) =>
@@ -2089,6 +2121,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "POST", omit(input, ["scopeId"]), undefined),
     setAppEnv: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/env`, "PUT", omit(input, ["scopeId"]), undefined),
+    setAppEnvironmentSetting: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "PUT", omit(input, ["scopeId","name","key"]), undefined),
     setAppMailIn: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "POST", omit(input, ["scopeId"]), undefined),
     setAppPeerBinding: (input: Args) =>
@@ -2097,6 +2131,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/trace-sampling`, "POST", omit(input, ["scopeId"]), undefined),
     setFindingStatus: (input: Args) =>
       send(`/findings/${encodeURIComponent(String(input.id))}/status`, "PUT", omit(input, ["id"]), undefined),
+    setGithubPushBuilds: (input: Args) =>
+      send("/github/push-builds", "POST", input, undefined),
     setupGithubCi: (input: Args) =>
       send("/github/setup-ci", "POST", input, undefined),
     subjectAccess: (input: Args) =>

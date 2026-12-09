@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { connectLinkId, connectionProvider } from './connections.js';
+import { connectLinkId, connectionId, connectionProvider } from './connections.js';
 import { CONNECT_LINK_MAX_TTL_SECONDS } from './control-plane.js';
 import { entityRef } from './events.js';
-import { dataSubjectId, instant, platformRequestId } from './ids.js';
+import { dataSubjectId, instant, permissionKey, platformRequestId } from './ids.js';
 
 /**
  * A provider consent round, asked for by WRITING (K-58 step 6, #3374 decision (b)).
@@ -203,3 +203,168 @@ export const connectLinkSendOutcomeEvent = z
   .object({ type: z.enum([CONNECT_LINK_SENT, CONNECT_LINK_SEND_REFUSED]), entity: entityRef, payload: connectLinkSendOutcomePayload })
   .strict();
 export type ConnectLinkSendOutcomeEvent = z.infer<typeof connectLinkSendOutcomeEvent>;
+
+/**
+ * A pasted connection credential, asked for by WRITING (K-58 step 6, #3374 decision (b); broker RFC
+ * §8, the write-only door, #3476).
+ *
+ * A provider with no consent round takes a credential a person pastes: an API key, a client id and
+ * secret. A vertical used to take that value on its own screen and call up with it
+ * (`upsertConnection` in `@substrat-run/vertical-host`, `/internal/connections/upsert`) on the shared
+ * platform credential. An intent could not carry the value instead, because an intent rests in the
+ * scope's journal and travels with every dump, fork and restore.
+ *
+ * So the platform owns the form. The vertical's operation writes this request after its own check,
+ * naming the provider and, for a provider the platform runs, the fields to ask for. Its harness sends
+ * the browser to the platform's page for the request ({@link connectCredentialUrl}). That page reads
+ * the request out of the scope that wrote it, renders the form, and seals what is typed into the
+ * connection store where it is typed: probed first, as every door probes, then stored. The vertical
+ * never sees the value. What comes back into the scope is an event naming the connection
+ * (`connection.credential-stored`) or why not (`connection.credential-refused`).
+ *
+ * The payload names no tenant, scope or principal: which scope asked is the scope the page read the
+ * row from, and who asked is the kernel's stamp on the row, which the connection records as `createdBy`.
+ */
+export const CONNECT_CREDENTIAL_KIND = 'connect-credential';
+
+/** How long a request stays usable when it asks for nothing else: 15 minutes. */
+export const CONNECT_CREDENTIAL_DEFAULT_TTL_SECONDS = 900;
+/**
+ * The longest a request stays usable: 30 minutes. Longer than a consent round's ceiling, because the
+ * person may first have to make the key in the provider's own console.
+ */
+export const CONNECT_CREDENTIAL_MAX_TTL_SECONDS = 1800;
+/** The most fields one form asks for. */
+export const CONNECT_CREDENTIAL_FIELDS_MAX = 8;
+
+/**
+ * One field of the form, for a provider the platform runs. A namespaced provider's fields are its
+ * serving declaration's (`verticalConnectorField`), never the request's.
+ */
+export const connectCredentialField = z
+  .object({
+    /** The key the value is stored under in the credential record, as the provider's connector reads it. */
+    key: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier'),
+    label: z.string().min(1).max(80),
+    /** A secret field is a password input and never filled back in; one that is not is a plain text input. */
+    secret: z.boolean(),
+    placeholder: z.string().max(120).optional(),
+    optional: z.literal(true).optional(),
+  })
+  .strict();
+export type ConnectCredentialField = z.infer<typeof connectCredentialField>;
+
+export const connectCredentialRequest = z
+  .object({
+    /** Provider slug (`acme-files`, or a namespaced `crm.acme`). One with a consent round is refused: use `connect-provider`. */
+    provider: connectionProvider,
+    /**
+     * The fields to ask for, for a provider the platform runs. Refused for a namespaced provider,
+     * whose fields are its serving declaration's; required for any other.
+     */
+    fields: z
+      .array(connectCredentialField)
+      .min(1)
+      .max(CONNECT_CREDENTIAL_FIELDS_MAX)
+      .refine((fs) => new Set(fs.map((f) => f.key)).size === fs.length, { message: 'each field key appears once' })
+      .optional(),
+    /** Human label for a console; defaults to the provider slug. Rotation never changes it. */
+    label: z.string().min(1).max(200).optional(),
+    /** The provider's own account identifier, for a multi-account provider: part of the connection's key. */
+    externalAccountRef: z.string().min(1).max(256).optional(),
+    /** Permission keys granted to the connection on this scope, as the relay takes them. A namespaced provider's come from its declaration. */
+    grants: z.array(permissionKey).max(16).optional(),
+    /** Whose connection the form stores (#2732): `tenant` (the default) or this scope's own. */
+    owner: z.enum(['tenant', 'scope']).optional(),
+    /**
+     * Where the browser returns once the form is done, stored or refused. Must be `https:` on a
+     * hostname bound to the scope that wrote the request; checked against the hostname map before
+     * anyone is sent there.
+     */
+    returnUrl: z.string().url().optional(),
+    /** The vertical's own name for what is being connected, echoed on the return. Opaque to the platform. */
+    subjectRef: z.string().min(1).max(256).optional(),
+    /** Seconds the request stays usable, counted from the operation that wrote it. At most 30 minutes. */
+    ttlSeconds: z.number().int().positive().max(CONNECT_CREDENTIAL_MAX_TTL_SECONDS).optional(),
+  })
+  .strict()
+  // A namespaced provider (a dot in its slug, `isVerticalConnectorProvider`) asks for what its serving
+  // declaration names; any other provider's form is the request's, so it must say what to ask for.
+  .superRefine((m, issue) => {
+    const namespaced = m.provider.includes('.');
+    if (namespaced && m.fields !== undefined) {
+      issue.addIssue({ code: 'custom', path: ['fields'], message: "a namespaced provider's fields are its declaration's" });
+    }
+    if (!namespaced && m.fields === undefined) {
+      issue.addIssue({ code: 'custom', path: ['fields'], message: 'name the fields the form asks for' });
+    }
+    if (namespaced && m.grants !== undefined) {
+      issue.addIssue({ code: 'custom', path: ['grants'], message: "a namespaced provider's grants are its declaration's" });
+    }
+  });
+export type ConnectCredentialRequest = z.infer<typeof connectCredentialRequest>;
+
+/** The platform form's path, under the control plane's public origin, as {@link CONNECT_REQUEST_PATH_PREFIX} is. */
+export const CONNECT_CREDENTIAL_PATH_PREFIX = '/connect-credential';
+
+/**
+ * Where a vertical's harness sends the browser once its operation wrote a `connect-credential`
+ * request: the platform's form for it. A pure string: no call, and no credential.
+ *
+ * ```ts
+ * const { requestId } = await scope.invoke('crm/connect-acme', {});
+ * return Response.redirect(connectCredentialUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId }), 303);
+ * ```
+ */
+export function connectCredentialUrl(
+  controlPlaneUrl: string,
+  ids: { tenantId: string; scopeId: string; requestId: string },
+): string {
+  const base = controlPlaneUrl.replace(/\/+$/, '');
+  const seg = (s: string) => encodeURIComponent(s);
+  return `${base}${CONNECT_CREDENTIAL_PATH_PREFIX}/${seg(ids.tenantId)}/${seg(ids.scopeId)}/${seg(ids.requestId)}`;
+}
+
+/**
+ * Why the form stored nothing, as the `?error=` slug it returns to the vertical with (when the
+ * request named a return URL that checks out), or the page it renders. The consent page's five,
+ * plus `connect_credential_refused`: the provider refused what was typed, and nothing was stored.
+ */
+export const connectCredentialRefusal = z.enum([...connectRequestRefusal.options, 'connect_credential_refused']);
+export type ConnectCredentialRefusal = z.infer<typeof connectCredentialRefusal>;
+
+/** The credential typed into the platform's form was stored. Never the value. */
+export const CONNECTION_CREDENTIAL_STORED = 'connection.credential-stored';
+/** Nothing was stored: the provider refused it, the request expired, or the platform refused the request. */
+export const CONNECTION_CREDENTIAL_REFUSED = 'connection.credential-refused';
+
+/**
+ * What a `connect-credential` outcome says. No value, no field and no platform prose: the full
+ * refusal stays on the intent row (`ctx.platformRequests`).
+ */
+export const connectCredentialOutcomePayload = z
+  .object({
+    /** The id `requestConnectCredential` returned: how a vertical joins the event to what it asked. */
+    request: platformRequestId,
+    provider: connectionProvider,
+    /** The connection the value was stored in; `null` on a refusal. */
+    connectionId: connectionId.nullable(),
+    /** True when the form made the connection, false when it rotated a live one; `null` on a refusal. */
+    created: z.boolean().nullable(),
+    /** The taxonomy code of the refusal; always `null` on `connection.credential-stored`. */
+    code: z.string().min(1).nullable(),
+    /** The status the refusal carried; always `null` on `connection.credential-stored`. */
+    status: z.number().int().nullable(),
+  })
+  .strict();
+export type ConnectCredentialOutcomePayload = z.infer<typeof connectCredentialOutcomePayload>;
+
+/** The `connect-credential` outcome events a settle may write (one arm of `platformOutcomeEvent`). */
+export const connectCredentialOutcomeEvent = z
+  .object({
+    type: z.enum([CONNECTION_CREDENTIAL_STORED, CONNECTION_CREDENTIAL_REFUSED]),
+    entity: entityRef,
+    payload: connectCredentialOutcomePayload,
+  })
+  .strict();
+export type ConnectCredentialOutcomeEvent = z.infer<typeof connectCredentialOutcomeEvent>;

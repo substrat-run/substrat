@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -58,6 +58,12 @@ import {
 // a preview, not a second pointer at the same code.
 const CHANNELS: readonly ChannelName[] = ['prod'];
 const PAGE = 20;
+/**
+ * What a promote may be offered: an admitted RELEASE. Production moves to releases alone, so a
+ * prerelease (a PR preview's `0.23.1-pr-1048.2`, the test environment's `-test.<run>`) is neither
+ * the dialog's default nor among its choices.
+ */
+const promotable = (v: VerticalVersion): boolean => v.admission === 'admitted' && !isPrereleaseVersion(v.version);
 
 export interface VerticalDetailProps {
   api: Api;
@@ -949,12 +955,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={pageBusy || versions.every((x) => x.admission !== 'admitted')}
+                    disabled={pageBusy || !versions.some(promotable)}
                     onClick={() => {
                       setAck({});
-                      // The NEWEST admitted version, matching the order the picker lists
+                      // The NEWEST admitted release, matching the order the picker lists
                       // them in — an oldest-first default sat at the bottom of the list.
-                      setPromote({ channel: ch, versionId: newestFirst.find((x) => x.admission === 'admitted')?.id ?? '' });
+                      setPromote({ channel: ch, versionId: newestFirst.find(promotable)?.id ?? '' });
                     }}
                   >
                     Promote…
@@ -1298,7 +1304,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       <Dialog
         open={promote !== null}
         title={promote ? `Promote ${promote.channel}` : ''}
-        description="Point a channel at an admitted version."
+        description="Point a channel at an admitted release."
         confirmLabel="Promote"
         confirmDisabled={!ackSatisfied}
         busy={busy === 'promote'}
@@ -1315,7 +1321,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               value={promote.versionId}
               onChange={(e) => setPromote({ ...promote, versionId: e.target.value })}
               options={newestFirst
-                .filter((v) => v.admission === 'admitted')
+                .filter(promotable)
                 .map((v) => ({ value: v.id, label: `${v.version} — ${v.createdAt.slice(0, 16).replace('T', ' ')}` }))}
             />
             {current && (

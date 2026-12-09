@@ -142,7 +142,16 @@
 		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
 		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
 		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
-		"VERTICAL_PURGE_DUE": "event"
+		"VERTICAL_PURGE_DUE": "event",
+		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
+		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
+		// that route answers 501. Checked on TEST first (#4197).
+		"MANAGED_TENANT_USAGE": "on",
+		// D-85, #4107: a preview bound to a version by naming it remakes that script's pass-box
+		// container application if the operator's cleanup reaped it. Needs Account → Containers → Edit
+		// on this environment's Cloudflare token, which every push of a container-placed job already
+		// needs (secrets/README.md). Checked on TEST first (#4197). Roll back: remove it and deploy.
+		"PASS_APPLICATION_RESTORE": "on"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -474,7 +483,10 @@
 				// stays unset. Never take the mirror off while a tenant is on or draining.
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
-				"DIRECTORY_VERIFY": "on"
+				"DIRECTORY_VERIFY": "on",
+				// D-80, D-85: see the prod entries.
+				"MANAGED_TENANT_USAGE": "on",
+				"PASS_APPLICATION_RESTORE": "on"
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

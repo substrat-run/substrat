@@ -1,11 +1,12 @@
-import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -25,6 +26,11 @@ import {
   RESERVED_LABEL_SEPARATOR,
   adminAction,
   lakeEventsInput,
+  LAKE_TEAM_WINDOW_DAYS,
+  containerPassLedger,
+  containerPassLedgerInput,
+  containerPassPriceOf,
+  type UsageKind,
   ownerTransferInput,
   memberInviteInput,
   memberRoleInput,
@@ -161,6 +167,7 @@ import {
   substratError,
   errorCodeOf,
   envVarSpec,
+  type EnvVarSpec,
   capabilityFilterQuery,
   capabilityId as capabilityIdSchema,
   PLATFORM_FEATURES_HEADER,
@@ -213,7 +220,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -295,6 +302,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -539,6 +547,7 @@ import {
   LAKE_TRACE_DELIVERIES_MAX,
   LakeDeliveryOutsideError,
   LakeTenantMismatchError,
+  queryContainerPasses,
   queryLakeEvents,
   queryLakeTraceDeliveries,
   queryLakeTraceEvents,
@@ -889,6 +898,12 @@ export interface ControlPlaneApiOptions {
   sourceBuilds?: SourceBuildService;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
+  /** The largest request, as sent, read whole to judge whether its build can be accepted: `ACCEPTED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  acceptedSourceRequestBytesMax?: number;
+  /** The largest request body streamed with its snapshot last: `SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  sourceRequestBytesMax?: number;
+  /** The largest request body read whole, its snapshot not sent last: `BUFFERED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  bufferedSourceRequestBytesMax?: number;
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
@@ -1010,6 +1025,13 @@ export interface ControlPlaneApiOptions {
    * has, and a child left on the earlier script reads as unknown to its parent's host code.
    */
   childScopesFollow?: 'on';
+  /**
+   * D-80: whether a manager may read the usage of a tenant it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage`), amounts per meter and per
+   * day with no app or model named. Absent ⇒ the route answers 501 (the default), and a managed
+   * tenant's usage is read by staff and by the tenant itself, as before.
+   */
+  managedTenantUsage?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -1146,6 +1168,20 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
+   * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
+   * the markup in force. Absent (the default), that route answers 501. Needs `lakeQuery`.
+   */
+  containerPassLedger?: 'on';
+  /**
+   * #4107 (D-85): make sure a script's pass-box container application exists, making it again if the
+   * operator's cleanup reaped it (`restorePassBoxApplication`). Called by a preview create once its
+   * scope is bound, for the script the preview routes to: a create names a recorded version and
+   * uploads nothing, so a reaped application would fail every pass at start. Absent (the default):
+   * nothing is checked, as before.
+   */
+  restorePassApplication?: (scriptName: string) => Promise<'created' | 'present' | 'none'>;
   /**
    * Target §11 (#3472): `'lake'` adds the broker's delivery events in the lake to a trace's answer
    * (`GET /observability/trace`, `sources.deliveries`): each retry, dead letter and pause, found by
@@ -1703,6 +1739,27 @@ const addSiblingScopeBody = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
 });
+
+/**
+ * D-83 (#3530): why the app's version, as `manifestJson` declares it, does not let a named environment
+ * hold `key` of its own, or null when it does. Only a declared setting that is neither a secret, which
+ * the directory row would hold in the clear, nor a model choice, which is priced and judged against the
+ * platform's catalogue where an install's is set.
+ */
+export function environmentSettingRefusal(manifestJson: string | null, key: string): string | null {
+  let specs: EnvVarSpec[] = [];
+  try {
+    const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
+    if (parsed.success) specs = parsed.data;
+  } catch {
+    // An unreadable manifest declares nothing.
+  }
+  const spec = specs.find((s) => s.key === key);
+  if (!spec) return `the version this environment serves declares no setting '${key}'`;
+  if (spec.secret) return `'${key}' is a secret, and an environment holds no secret of its own yet`;
+  if (spec.kind === 'model') return `'${key}' is a model choice, which an environment does not hold of its own`;
+  return null;
+}
 
 const configureInstanceBody = z.object({
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
@@ -2366,6 +2423,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/role-assignments$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/entitlements$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
+  // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
+  // pin, and the handler judges the second against `provisionedByTenant`.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
@@ -2378,6 +2438,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
+  // D-85: the team's container passes, priced. The handler returns the price only for this credential.
+  { method: 'GET', re: /\/tenants\/[^/]+\/container-passes$/, pin: 'path' },
   // #3628: one trace in the tenant's own apps — the tenant forced through `?tenantId=`.
   { method: 'GET', re: /\/observability\/trace$/, pin: 'query' },
   // Findings (#1748): the tenant's inbox, its verdicts and its suppress rules. The dashboard
@@ -2414,6 +2476,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
+  // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -2612,6 +2676,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
+  const acceptedSourceRequestBytesMax = options.acceptedSourceRequestBytesMax ?? ACCEPTED_SOURCE_REQUEST_BYTES_MAX;
+  const sourceRequestBytesMax = options.sourceRequestBytesMax ?? SOURCE_REQUEST_BYTES_MAX;
+  const bufferedSourceRequestBytesMax = options.bufferedSourceRequestBytesMax ?? BUFFERED_SOURCE_REQUEST_BYTES_MAX;
   const copyMaxBytes = options.copyMaxBytes ?? COPY_MAX_BYTES;
 
   /** The stores of the version the scope's deployment runs (`scopeStoresOf`, #2207). */
@@ -3031,6 +3098,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The package versions the source builder builds with (#3503) — platform-wide and public on
     // npm, so it names no tenant; a deploy waits on it for the builder its release ships.
     { method: 'GET', re: /\/source-builds\/toolchain$/ },
+    // The file contents the builder holds (#4196), so a push names them instead of sending them —
+    // hashes of the platform's own public checkout, naming no tenant.
+    { method: 'GET', re: /\/source-builds\/held-files$/ },
     { method: 'GET', re: /\/projects$/ },
     { method: 'POST', re: /\/projects$/ },
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
@@ -3599,11 +3669,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // and no staff ledger row crosses the RPC. The 5-second cooperative budget stops new
   // reads, though it cannot interrupt one in flight. Every cap marks a lower bound.
   // The dashboard credential reaches this path only when its signed tenant pin matches.
-  app.get('/tenants/:tenantId/metered-usage', async (c) => {
-    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
-    const admin = c.var.admin;
-    const actor = c.get('actor');
+  //
+  // One function, two readers: the tenant's own read below, and its manager's amounts-only read
+  // (D-80, `managedTenantUsage`), which keeps the totals and drops every label.
+  const meteredUsageOf = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId) => {
     const usageNow = options.meteredUsageNow ?? (() => performance.now());
     const deadline = usageNow() + 5_000;
     const readAt = new Date().toISOString();
@@ -3821,7 +3890,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         breakdownTruncated: kept.length > 50,
       };
     }
-    return c.json({
+    return {
       readAt,
       retention: { storageMonths: STORAGE_GAUGE_RETENTION_MONTHS, modelDays: MODEL_USAGE_RETENTION_DAYS, buildDays: BUILD_USAGE_RETENTION_DAYS, requestMonths: BILLING_ROLLUP_RETENTION_MONTHS },
       storage,
@@ -3834,6 +3903,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         models: hasModelLedger ? { rows: modelDayRows, truncated } : null,
         storage: storageDays,
       }),
+    };
+  };
+  app.get('/tenants/:tenantId/metered-usage', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
+  // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
+  // which model, so paying for a tenant reads nothing of what it built. Path-pinned to the MANAGER
+  // (TENANT_ROUTES), which is how its own dashboard credential reaches it. The second tenant in the
+  // path is judged here, against the directory's `provisionedByTenant`: a tenant the caller did not
+  // provision and one that does not exist answer the same 404. Not a builder's route: an author of
+  // the managed tenant's apps reads that tenant's own usage, not its manager's. Behind
+  // `managedTenantUsage`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants/:managedId/metered-usage', async (c) => {
+    if (options.managedTenantUsage !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants\u2019 usage is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const managedId = tenantIdSchema.safeParse(c.req.param('managedId'));
+    const tenant = managedId.success ? await c.var.admin.getTenant(c.get('actor'), managedId.data) : undefined;
+    if (!tenant || tenant.provisionedByTenant !== manager) return refuse(c, 'not_found', 'no tenant this tenant provisioned has that id');
+    const u = await meteredUsageOf(c.var.admin, c.get('actor'), tenant.id);
+    // Literal output allowlist, as the tenant's own read keeps: every label is left out, and so is
+    // every price (a review's would-cost figure is the platform's rate, not the manager's).
+    return c.json({
+      tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name },
+      readAt: u.readAt,
+      retention: u.retention,
+      storage: {
+        state: u.storage.state, bytes: u.storage.bytes, lowerBound: u.storage.lowerBound,
+        sampled: u.storage.sampled, total: u.storage.total, oldestReadAt: u.storage.oldestReadAt,
+      },
+      requests: {
+        state: u.requests.state, requests: u.requests.requests, estimated: u.requests.estimated, lowerBound: u.requests.lowerBound,
+        coveredDays: u.requests.coveredDays, totalDays: u.requests.totalDays, sinceDay: u.requests.sinceDay, untilDay: u.requests.untilDay,
+      },
+      models: {
+        state: u.models.state, calls: u.models.calls, reportedCalls: u.models.reportedCalls,
+        inputTokens: u.models.inputTokens, outputTokens: u.models.outputTokens, lowerBound: u.models.lowerBound,
+        since: u.models.since, until: u.models.until,
+      },
+      builds: { state: u.builds.state, builds: u.builds.builds, ms: u.builds.ms, lowerBound: u.builds.lowerBound, since: u.builds.since, until: u.builds.until },
+      ...(u.reviews ? { reviews: {
+        state: u.reviews.state, calls: u.reviews.calls, reportedCalls: u.reviews.reportedCalls,
+        inputTokens: u.reviews.inputTokens, outputTokens: u.reviews.outputTokens, lowerBound: u.reviews.lowerBound,
+        since: u.reviews.since, until: u.reviews.until,
+      } } : {}),
+      days: u.days.map((d) => ({ day: d.day, requests: d.requests, modelCalls: d.modelCalls, tokens: d.tokens, storedBytes: d.storedBytes, storedScopes: d.storedScopes })),
     });
   });
 
@@ -10180,6 +10298,90 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(page);
   });
 
+  // D-85: the container pass ledger, one page of a tenant's passes newest first: each `job.pass-ended`
+  // its scopes wrote, read back from the lake (`queryContainerPasses`, which holds the tenant boundary
+  // as the lake read above does) and priced on the day it started (`containerPassPriceOf`): Cloudflare's
+  // list price for what its instance provisions, times the markup in force for the tenant and the
+  // pass's kind, 100 % by default and 0 % for a preview (owner decision 2026-12-08). A per-pass reading
+  // of usage the #3316 rollup already attributes; nothing here adds to platform usage.
+  //
+  // Off unless the host turns it on (`containerPassLedger: 'on'`), and it needs the lake. Staff, and a
+  // team's own credential (TENANT_ROUTES, path-pinned), which sees the price and never the cost. A
+  // window of at most `LAKE_TEAM_WINDOW_DAYS` for everyone, since that is what bounds the scan. Usage
+  // with no person in it, like `/platform-usage`, so no access row is written.
+  app.get('/tenants/:tenantId/container-passes', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (options.containerPassLedger !== 'on' || !options.lakeQuery) {
+      return refuseStatus(c, 501, 'the container pass ledger is off on this control plane');
+    }
+    const parsed = containerPassLedgerInput.safeParse(c.req.query());
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid container pass query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const q = parsed.data;
+    if (q.since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    if (Date.parse(q.until) - Date.parse(q.since) >= LAKE_TEAM_WINDOW_DAYS * 86_400_000) {
+      return refuse(c, 'validation_failed', `a container pass read spans at most ${LAKE_TEAM_WINDOW_DAYS} days`);
+    }
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const schedule = await markupScheduleFor(admin, actor, tenantId);
+    if (!schedule) return refuseStatus(c, 501, 'this control plane keeps no markup schedule');
+    const window = {
+      since: `${q.since}T00:00:00.000Z`,
+      until: new Date(Date.parse(`${q.until}T00:00:00.000Z`) + 86_400_000).toISOString(),
+    };
+    let page;
+    try {
+      page = await queryContainerPasses(options.lakeQuery, tenantId, window, { limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) });
+    } catch (err) {
+      if (err instanceof LakeQueryError) return refuseStatus(c, 502, err.message);
+      throw err;
+    }
+    // A pass's kind is its scope's, as the rollup reads it: a fork or a clean-room preview is
+    // `preview`, any other scope `live`. A scope the directory no longer names has no kind to read: a
+    // deleted preview's row is gone while its passes stay in the lake, and calling it live would price
+    // it at the live markup. Its kind is `null` and so is its price; never a guess.
+    const kinds = new Map<string, UsageKind | null>(
+      await Promise.all(
+        [...new Set(page.passes.map((p) => p.scopeId))].map(async (id): Promise<[string, UsageKind | null]> => {
+          const scopeId = scopeIdSchema.safeParse(id);
+          const record = scopeId.success ? await admin.getScopeRecord(actor, tenantId, scopeId.data) : undefined;
+          if (!record) return [id, null];
+          return [id, record.forkedFrom != null || record.kind === 'preview' ? 'preview' : 'live'];
+        }),
+      ),
+    );
+    const staff = staffCaller(c);
+    const passes = page.passes.map(({ scopeId, pass }) => {
+      const kind = kinds.get(scopeId) ?? null;
+      // The cost does not depend on the kind; the price does, so it is withheld where the kind is unknown.
+      const priced = containerPassPriceOf(pass.instanceType, pass.durationMs, pass.startedAt.slice(0, 10), { schedule, tenantId, kind: kind ?? 'live' });
+      return {
+        passId: pass.passId,
+        runId: pass.runId,
+        scopeId,
+        app: pass.app,
+        version: pass.version,
+        module: pass.module,
+        job: pass.job,
+        instance: pass.instance,
+        runtime: pass.runtime,
+        instanceType: pass.instanceType,
+        startedAt: pass.startedAt,
+        endedAt: pass.endedAt,
+        durationMs: pass.durationMs,
+        outcome: pass.outcome,
+        kind,
+        egressBytes: pass.egress.reduce((sum, e) => sum + e.bytes, 0),
+        priceUsd: kind ? (priced?.priceUsd ?? null) : null,
+        ...(staff ? { costUsd: priced?.costUsd ?? null } : {}),
+      };
+    });
+    return c.json(containerPassLedger.parse({ since: q.since, until: q.until, passes, nextCursor: page.nextCursor, consistency: 'eventual' }));
+  });
+
   app.post('/tenants/:tenantId/scopes/:scopeId/reap', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -13049,6 +13251,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        // #3491: what a request the broker relays may target, held by the relay binding's props.
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
@@ -13354,6 +13558,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.usesModels ? { usesModels: true } : {}),
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
+        // #3491: what a request the broker relays may target, held by the relay binding's props.
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(manifest.assets
@@ -14182,6 +14388,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return toolchain ? c.json(toolchain) : refuse(c, 'not_found', 'the build service does not report the versions it builds with yet');
   });
 
+  // What the source builder holds by content (#4196): every file of the platform checkout its image
+  // was built from, by SHA-256. A push names any file whose content is listed instead of sending it,
+  // which for an in-repo app is most of the snapshot. A builder that lists none is a 404, and the
+  // push sends every file inline, as it did before.
+  app.get('/source-builds/held-files', async (c) => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' && p.kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const held = await options.sourceBuilds.heldFiles?.() ?? null;
+    return held ? c.json(held) : refuse(c, 'not_found', 'the build service does not list the files it holds');
+  });
+
   app.post('/source/github-access', async (c) => {
     if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
     if (!options.githubRepositoryAccess) return refuseStatus(c, 501, 'GitHub source access is not configured');
@@ -14564,6 +14782,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // #1902: the platform's scope sweeper, as decided above and recorded with the version.
           ...(sweeper.supply ? { supplySweeper: true } : {}),
           ...(brokerSupply.supply ? { supplyBroker: true } : {}),
+          // #3491: what a request the broker relays may target, held by the relay binding's props.
+          ...(manifest.calls ? { calls: manifest.calls } : {}),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
@@ -14713,63 +14933,113 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       // The snapshot can be tens of MB, and a build runs for minutes. An async frame keeps a
       // local alive across every later await, used or not, so the request is read past Hono's
-      // body cache and `input` is dropped once handed over: only its scalars outlive the build.
-      let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
-      const { tenant: pin, allowFork } = input;
-      const bare = c.req.param('slug');
-      let sourceSlug = bare;
-      let sourceTenant: string | null = null;
-      if (p.kind === 'builder') {
-        if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
-          return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
+      // body cache, judged without keeping what it parses to (`input` has no snapshot), and the
+      // body is dropped once handed over: only the scalars outlive the build. The body goes to the
+      // builder as it came rather than serialised again, since the parsed snapshot, its
+      // serialisation and their encoding at once took a push of about 34 MB past this worker's
+      // memory limit.
+      //
+      // A client that sends the snapshot last says so (`SOURCE_SNAPSHOT_HEADER`), and then not even
+      // the body is held: only the scalars before the snapshot are read and parsed here, every
+      // decision below is made on them, and the body streams through to the builder, its shape
+      // checked as it passes (`streamedSourceBody`). The builder parses the same bytes and refuses a
+      // request whose scalars differ from the ones judged here. A request whose client asked for the
+      // build to be accepted is still read whole when it is small enough, as sent, to be: an accepted
+      // build keeps its snapshot, and its paths and framing count against the request, not the
+      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
+      // (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`): by its declared length before any of it is read, and
+      // by counting as it is read when it declares none, so an older client's large push is refused
+      // with a 413 naming the CLI that streams it, not the isolate's memory limit.
+      const sourceBuilds = options.sourceBuilds;
+      const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
+      const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
+      const streams = sentLast && sourceBuilds.buildStream !== undefined &&
+        !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
+      if (streams && declaredBytes > sourceRequestBytesMax) {
+        return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
+      }
+      if (!streams && declaredBytes > bufferedSourceRequestBytesMax) {
+        return refuseStatus(c, 413, bufferedSourceRequestRefusal(bufferedSourceRequestBytesMax, sentLast).message);
+      }
+      let streamed: StreamedSourceBody | undefined;
+      let received: string | undefined;
+      let input: SourceBuildRequest;
+      let submittedBytes: number;
+      if (streams) {
+        streamed = await streamedSourceBody(c.req.raw.body, sourceRequestBytesMax);
+        input = streamed.scalars;
+        // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
+        submittedBytes = Number.POSITIVE_INFINITY;
+      } else {
+        received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax, sentLast);
+        ({ request: input, submittedBytes } = judgedSourceBuildRequest(received));
+      }
+      try {
+        const { tenant: pin, allowFork } = input;
+        const bare = c.req.param('slug');
+        let sourceSlug = bare;
+        let sourceTenant: string | null = null;
+        if (p.kind === 'builder') {
+          if (pin && pin !== p.tenantId && pin !== p.tenantSlug) {
+            return refuse(c, 'forbidden', `push is pinned to workspace '${pin}' but this session acts for '${p.tenantSlug}'`);
+          }
+          sourceTenant = p.tenantId;
+          sourceSlug = effectiveSlug(p, bare);
+        } else if (pin) {
+          const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
+          if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
+          sourceTenant = tenant.id;
+          sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
         }
-        sourceTenant = p.tenantId;
-        sourceSlug = effectiveSlug(p, bare);
-      } else if (pin) {
-        const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
-        if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
-        sourceTenant = tenant.id;
-        sourceSlug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
-      }
-      const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
-      if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
-      sourceTenant ??= owner ?? null;
-      verticalSlug.parse(sourceSlug);
-      if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
-      requestedVersion = input.version;
-      // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
-      // answered at once, then follows it at the progress route below; the builder publishes the
-      // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
-      // above, the pin and ownership checks, has been judged for the caller by then. A preference is
-      // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
-      // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-      // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-      if (options.sourceBuilds.accept && sourceTenant && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC) && submittedSourceBytes(input) <= acceptedSourceBytesMax) {
-        const accepting = options.sourceBuilds.accept(sourceTenant, sourceSlug, input);
-        input = undefined;
-        const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
-        const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
-          (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
-        c.header('Preference-Applied', RESPOND_ASYNC);
-        return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
-      }
-      const building = options.sourceBuilds.build(sourceTenant ?? 'platform', sourceSlug, input);
-      input = undefined;
-      built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
-      // A metering failure never fails the deploy: the release is built and the caller wants it.
-      if (built.usage && sourceTenant) {
-        try {
-          await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
-        } catch (e) {
-          console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
+        const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
+        if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        sourceTenant ??= owner ?? null;
+        verticalSlug.parse(sourceSlug);
+        if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
+        requestedVersion = input.version;
+        // #2951: a client that asks for it (`Prefer: respond-async`) has the build accepted and is
+        // answered at once, then follows it at the progress route below; the builder publishes the
+        // release through `publishRelease` once built, as it does a staff-accepted build's. Everything
+        // above, the pin and ownership checks, has been judged for the caller by then. A preference is
+        // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
+        // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
+        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
+        if (sourceBuilds.accept && received !== undefined && sourceTenant && acceptable && submittedBytes <= acceptedSourceBytesMax) {
+          // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
+          const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+          received = undefined;
+          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
+          const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
+            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
+          c.header('Preference-Applied', RESPOND_ASYNC);
+          return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
+        const buildTenant = sourceTenant ?? 'platform';
+        const building = streamed
+          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
+          : sourceBuilds.build(buildTenant, sourceSlug, input, received);
+        received = undefined;
+        built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
+        // A metering failure never fails the deploy: the release is built and the caller wants it.
+        if (built.usage && sourceTenant) {
+          try {
+            await c.var.admin.recordBuildUsage({ ...built.usage, tenantId: sourceTenant as TenantId, vertical: sourceSlug, at: new Date().toISOString() });
+          } catch (e) {
+            console.error('source-build.usage-unrecorded', { buildId: built.usage.buildId }, e);
+          }
+        }
+        form = built.form;
+        // Addressing is the authenticated caller's, never a field emitted by project code.
+        form.delete('tenant');
+        if (pin) form.set('tenant', pin);
+        form.delete('allowFork');
+        if (allowFork) form.set('allowFork', '1');
+      } finally {
+        // A push answered without a build (a refused pin, a reserved name) still reads its body to
+        // the end, so its client reads that answer rather than a connection closed under its upload.
+        await streamed?.discard();
       }
-      form = built.form;
-      // Addressing is the authenticated caller's, never a field emitted by project code.
-      form.delete('tenant');
-      if (pin) form.set('tenant', pin);
-      form.delete('allowFork');
-      if (allowFork) form.set('allowFork', '1');
     } else {
       return refuseStatus(c, 501, 'platform source builds are not configured');
     }
@@ -16307,6 +16577,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     };
 
+    // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
+    // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
+    // carry. A key the version being served does not declare, or declares secret or a model choice, stays
+    // on the environment's row and is not delivered; `substrat environment ls` still lists it.
+    const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
+      const own = environment?.settings;
+      if (!own || Object.keys(own).length === 0) return;
+      const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
+      const entries = Object.entries(own)
+        .filter(([key]) => environmentSettingRefusal(manifest, key) === null)
+        .map(([key, value]) => ({ key, value }));
+      if (entries.length === 0) return;
+      const deliverTo = target;
+      if (!deliverTo) throw new ControlPlaneError(501, `no deployment resolves for this version to deliver the environment '${opts.tag}' its own settings`);
+      await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+    };
+
     // The preview's own login (#1704), once it serves this version. Delivered into `target` —
     // THIS push's version deployment — and never "whatever the scope is bound to now", so an
     // older push can never overwrite a newer push's config store. A failure lands an
@@ -16495,6 +16782,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, p.previewId, opts.tag, surface);
       await assertServesBoundVersion(p.previewId);
       await carrySettings(p.previewId, p.parent);
+      await deliverOwnSettings(p.previewId);
       const auth = await wireLogin(p.previewId, hostname, p.parent, true);
       return {
         scopeId: p.previewId,
@@ -16596,6 +16884,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // declared settings are wired on every serve, as on every reuse.
       const parent = existing.forkedFrom ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null) : null;
       await carrySettings(existing.id, parent);
+      await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -16793,6 +17082,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null)
         : null;
       await carrySettings(existing.id, parent);
+      await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -17181,6 +17471,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         c.header('Retry-After', String(out.retryAfter));
         return c.json(out, 202);
       }
+      // #4107: the bind uploaded nothing, so the script it routes to may have lost its pass-box
+      // application to the operator's cleanup. After the bind, so a cleanup that reads the scopes from
+      // here on keeps it, and one already deleting restores it itself once it reads them again.
+      if (options.restorePassApplication) {
+        const bound = await c.var.admin.getVersion(actor, out.versionId, slug);
+        const record = await c.var.admin.getScopeRecord(actor, tenantId, out.scopeId);
+        const script = record?.servingRef ?? bound?.deploymentRef;
+        if (script) {
+          try {
+            await options.restorePassApplication(script);
+          } catch (err) {
+            throw new ControlPlaneError(
+              502,
+              `preview '${body.tag}' is bound, but the container application its passes need could not be checked or made again ` +
+                `(${err instanceof Error ? err.message : String(err)}); create it again to retry`,
+            );
+          }
+        }
+      }
       return c.json(out, out.reused ? 200 : 201);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
@@ -17493,6 +17802,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
+  // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
+  // Judged against the version the environment serves (declared, not secret, not a model choice), held on
+  // its row (`setEnvironmentSetting`, audited without the value), and delivered to its scope at once and
+  // again on every serve after what the app carries from production, so its own value wins. A delivery
+  // that fails leaves the value held, and the next serve delivers it; the answer says which happened.
+  app.put('/verticals/:slug/environments/:name/settings/:key', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentSettingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const { tenantId, slug } = gate;
+    const name = c.req.param('name');
+    const key = c.req.param('key');
+    const actor = c.get('actor');
+    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    if (!env) return refuse(c, 'not_found', `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
+    const scope = env.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
+    if (!scope?.verticalVersionId) {
+      return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
+    }
+    const refusal = environmentSettingRefusal(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    if (refusal) return refuse(c, 'validation_failed', refusal);
+    const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, parsed.data.value);
+    let delivered = false;
+    let note: string | undefined;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) {
+      note = `held, but not delivered: ${await diagnoseUnboundScope(c.var.admin, actor, scope)}. The environment's next serve delivers it`;
+    } else {
+      try {
+        await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [{ key, value: parsed.data.value }] });
+        delivered = true;
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
+      }
+    }
+    return c.json({ name, key, set: true, changed: out.changed, delivered, ...(note ? { note } : {}) });
+  });
+  // Stops delivering the environment's own value. The configure door only writes, so the running app keeps
+  // the value it was last given until something replaces it: for a key the app carries from production,
+  // production's value at the environment's next serve.
+  app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const key = c.req.param('key');
+    const out = await c.var.admin.setEnvironmentSetting(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, key, null);
+    return c.json({ name, key, set: false, changed: out.changed });
+  });
+
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
   // the script and moves the preview's data onto it once; every later one moves only the version, and
   // a `preview create --tag <name>` for the environment then serves in place too. Owner only, like
@@ -17727,6 +18087,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
+  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+    const actor = c.get('actor');
+    const operationId = ulid();
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    return auditedChange({
+      flow: 'peer-binding', operationId,
+      run: async () => {
+        try {
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+        } catch (e) {
+          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
+          throw e;
+        }
+      },
+      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
+      record: (row) => c.var.admin.recordPeerBindingChange(actor,
+        row.phase === 'applied'
+          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
+          : { ...base, ...row }),
+    });
+  };
+
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own
   // app-management permission; this route confines the tenant and both directory endpoints.
   const peerBindingBody = z.object({ vertical: verticalSlug, targetScopeId: scopeIdSchema.nullable() }).strict();
@@ -17752,25 +18135,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
     if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
-    const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical: body.vertical, targetScopeId: body.targetScopeId };
-    const done = await auditedChange({
-      flow: 'peer-binding', operationId,
-      run: async () => {
-        try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, body.vertical, body.targetScopeId);
-        } catch (e) {
-          if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
-          throw e;
-        }
-      },
-      refused: (e) => e instanceof ControlPlaneError && e.status < 500,
-      record: (row) => c.var.admin.recordPeerBindingChange(actor,
-        row.phase === 'applied'
-          ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
-          : { ...base, ...row }),
-    });
+    const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
+  });
+  // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
+  // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's
+  // install calls it as its `people` step; the tenant's alone, as the PUT above. The body may name
+  // the master install the tenant chose (`{ targetScopeId }`), for a tenant with several; without
+  // one, only a scope with exactly one candidate is written. A write is audited as that PUT is;
+  // every other answer writes nothing, and a binding already held is never replaced.
+  const peopleMasterBody = z.object({ targetScopeId: scopeIdSchema.optional() }).strict();
+  app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    // No body is the install that names no choice, as every caller before the choice sent.
+    const body = await readJsonBody(c, peopleMasterBody);
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const plan = await planPeopleBinding(c.var.admin, actor, scope, body.targetScopeId);
+    if ('done' in plan) return c.json(plan.done);
+    // Not 404: a caller reads 404 here as a control plane that predates the route.
+    if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
+    const { master, targetScopeId } = plan.bind;
+    const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
+    return auditedAnswer(c, done, 'the people binding', (result, audit) =>
+      c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —

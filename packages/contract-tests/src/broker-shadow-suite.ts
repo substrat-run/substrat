@@ -23,11 +23,17 @@
  * the environment reaches the environment's broker. The suite tells each scope what the control plane
  * would (`deliveryEnvironmentOf` over the scope's record and its connection reach). A hosted scope
  * acts on what it is told; the pure host also decides from its own directory, and must agree.
+ *
+ * B18 (K-74, owner decision 2026-12-08): both fixtures run with the intent-caps switch on
+ * (`SUBSTRAT_INTENT_CAPS=broker`, `intentCaps: 'broker'`), so a scope told `live` for production's
+ * broker refuses at `MAX_PENDING_BROKER_LIVE_REQUESTS` rather than `MAX_PENDING_PLATFORM_REQUESTS`, while one in shadow, and one of a named
+ * environment even when live, keeps the refusal as it always read.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   dataSubjectId,
   isUndecodablePlatformRequest,
+  MAX_PENDING_PLATFORM_REQUESTS,
   platformActorId,
   PRODUCTION_ENVIRONMENT,
   principalId,
@@ -105,6 +111,14 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
     const pending = async (t: TenantId, s: ScopeId) =>
       (await host.listPlatformRequests(t, s)).filter((r) => !isUndecodablePlatformRequest(r) && r.status === 'pending').map((r) => String(r.id));
     const timesRun = (id: string) => runs.filter((r) => r === id).length;
+    /** B18: raise `n` intents in the scope, none of them delivered, and answer their ids. */
+    const fill = async (t: TenantId, s: ScopeId, n: number): Promise<string[]> => {
+      const ids: string[] = [];
+      for (let i = 0; i < n; i++) ids.push(await raise(t, s));
+      return ids;
+    };
+    /** The refusal a full scope answers, byte for byte as it always read. */
+    const FULL = `too many pending platform requests (${MAX_PENDING_PLATFORM_REQUESTS}); retry once some have drained`;
 
     beforeAll(async () => {
       fixture = await makeFixture();
@@ -167,6 +181,23 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       expect(await pending(t, s)).toEqual([]);
       // The event is recorded, never handed to the real receiver.
       expect(await fixture.recorded(t)).toHaveLength(2);
+    });
+
+    it('live for production, admits an intent past the cap: the broker, not the drain, owns its back-pressure (B18)', async () => {
+      const { t, s } = await fresh();
+      live.add(t);
+      await fixture.applyMode(t, s, 'live');
+      const ids = await fill(t, s, MAX_PENDING_PLATFORM_REQUESTS + 1);
+      expect(new Set(ids).size).toBe(MAX_PENDING_PLATFORM_REQUESTS + 1);
+      expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS + 1);
+    });
+
+    it('in shadow, still refuses past the cap: the drain is still its delivery (B18)', async () => {
+      const { t, s } = await fresh();
+      await fixture.applyMode(t, s, 'shadow');
+      await fill(t, s, MAX_PENDING_PLATFORM_REQUESTS);
+      await expect(() => raise(t, s)).rejects.toThrow(FULL);
+      expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS);
     });
 
     it('cut over with an intent in flight: what was handed off in shadow stays the drain’s, nothing is lost or run twice', async () => {
@@ -360,6 +391,13 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
 
         expect(await bodies()).not.toContain('erased-staging');
         expect(await bodies()).toContain('kept-staging');
+      });
+
+      it("still refuses past the cap in a named environment's scope, even live (B18)", async () => {
+        const w = await world();
+        await fixture.applyMode(w.t, w.staging, 'live', 'staging');
+        await fill(w.t, w.staging, MAX_PENDING_PLATFORM_REQUESTS);
+        await expect(() => raise(w.t, w.staging)).rejects.toThrow(FULL);
       });
 
       it('hands off nothing once the environment is taken back to no effects, and keeps what its broker took', async () => {

@@ -1,3 +1,4 @@
+import { isPrereleaseVersion } from '@substrat-run/contracts';
 import type { AppRow, Deployment } from './api';
 import { installsOf } from './app-objects';
 import { relativeTime } from './format';
@@ -11,9 +12,14 @@ import { relativeTime } from './format';
  * Three states, each only about the team's OWN apps: an install of somebody else's listed
  * app is told about its publisher's releases on its own Deployments tab, never here.
  *
- * - `ready`: an admitted version newer than prod's. A promote is all it waits for.
- * - `review`: a newer push that is still waiting for admission, with nothing admitted
+ * - `ready`: an admitted release newer than prod's. A promote is all it waits for.
+ * - `review`: a newer release that is still waiting for admission, with no release admitted
  *   past prod. It cannot be promoted yet; the row says so rather than offering it.
+ *
+ * Only a RELEASE is ever offered: production moves to releases alone, so a prerelease
+ * (`0.23.1-pr-1048.2`, a PR preview's push) is never the waiting version and never counted.
+ * It still counts for the schema: a promote crosses every version between prod and the
+ * release, and a migration a prerelease added runs with it.
  * - `stalled`: prod was promoted, but its in-place serve failed (#321), so the installs
  *   still run an older version. The same state the app's Deployments tab surfaces.
  */
@@ -27,7 +33,7 @@ export interface WaitingRow {
   version: string;
   /** What production serves now, or null when the app has never been promoted. */
   prodVersion: string | null;
-  /** Admitted versions past prod, the waiting one included; 0 for review and stalled. */
+  /** Admitted releases past prod, the waiting one included; 0 for review and stalled. */
   newer: number;
   /** Any version between prod and the waiting one changes the schema, so its promote runs migrations. */
   schemaChange: boolean;
@@ -40,7 +46,7 @@ export interface WaitingRow {
 
 const RANK: Record<WaitingState, number> = { stalled: 0, ready: 1, review: 2 };
 
-/** One app's waiting version, or null when production serves its newest. */
+/** One app's waiting release, or null when production serves its newest (newer prereleases alone wait for nothing). */
 export function waitingVersionOf(d: Deployment, apps: readonly AppRow[]): WaitingRow | null {
   const prod = d.channels.find((c) => c.channel === 'prod');
   const byId = (id: string | null | undefined) => (id ? d.versions.find((v) => v.id === id) : undefined);
@@ -67,26 +73,28 @@ export function waitingVersionOf(d: Deployment, apps: readonly AppRow[]): Waitin
   const at = prod ? d.versions.findIndex((v) => v.id === prod.versionId) : d.versions.length;
   if (at < 0) return null;
   const newer = d.versions.slice(0, at);
-  const admitted = newer.filter((v) => v.admission === 'admitted');
+  const releases = newer.filter((v) => !isPrereleaseVersion(v.version));
+  const admitted = releases.filter((v) => v.admission === 'admitted');
   const prodName = prodVersion?.version ?? null;
+  // Every version from a target down to prod is crossed by its promote, prereleases included;
+  // any schema change among them runs.
+  const crossesSchema = (target: (typeof newer)[number]) => newer.slice(newer.indexOf(target)).some((v) => v.schemaChange);
 
   if (admitted.length > 0) {
     const target = admitted[0]!;
-    // Every version from the target down to prod is crossed by the promote; any schema change among them runs.
-    const crossed = newer.slice(newer.indexOf(target));
     return {
       ...base,
       state: 'ready',
       version: target.version,
       prodVersion: prodName,
       newer: admitted.length,
-      schemaChange: crossed.some((v) => v.schemaChange),
+      schemaChange: crossesSchema(target),
       pushedAt: target.createdAt,
     };
   }
 
-  const pending = newer.find((v) => v.admission === 'pending');
-  if (pending) return { ...base, state: 'review', version: pending.version, prodVersion: prodName, newer: 0, schemaChange: pending.schemaChange, pushedAt: pending.createdAt };
+  const pending = releases.find((v) => v.admission === 'pending');
+  if (pending) return { ...base, state: 'review', version: pending.version, prodVersion: prodName, newer: 0, schemaChange: crossesSchema(pending), pushedAt: pending.createdAt };
   return null;
 }
 

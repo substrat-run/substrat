@@ -3,7 +3,7 @@ id: K-68
 date: 2026-11-25
 layer: kernel
 title: "The control-plane directory is a small global registry and one directory object per tenant, and a change across them commits its intent first"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3325", "#3326", "#1343"]
@@ -11,8 +11,10 @@ tracking: ["#3325", "#3326", "#1343"]
 
 # K-68 — The control-plane directory is a small global registry and one directory object per tenant, and a change across them commits its intent first
 
-> **Proposed 2026-11-25, not ratified.** The design, the numbers and the migration order are in
+> **Proposed 2026-11-25, ratified 2026-12-09.** The design, the numbers and the migration order are in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§7, §12). Nothing in it is built.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

@@ -110,11 +110,21 @@ export function classifyPassApplications(inventory) {
       orphaned.push({ ...row, reason: "no script in the account's dispatch namespaces binds its namespace" });
     }
   }
-  return { account: inventory.account, complete: gaps.length === 0, gaps, active, orphaned, unknown };
+  // #4107: a namespace a script binds that no application names, read only from a whole inventory (an
+  // incomplete one cannot tell absent from unread). What a delete left behind, which a later run can see
+  // again, since the name is the uploader's own (`${PASS_APPLICATION_PREFIX}<namespace id>`).
+  const missing = [];
+  if (gaps.length === 0) {
+    const assigned = new Set(inventory.applications.entries.map((a) => a?.durable_objects?.namespace_id).filter(Boolean));
+    for (const [namespaceId, by] of binders) {
+      if (!assigned.has(namespaceId)) missing.push({ name: `${PASS_APPLICATION_PREFIX}${namespaceId}`, id: null, namespaceId, boundBy: by });
+    }
+  }
+  return { account: inventory.account, complete: gaps.length === 0, gaps, active, orphaned, unknown, missing };
 }
 
 /** True when a single-shot Cloudflare list answer is provably the whole list. */
-function wholeList(body, n) {
+export function wholeList(body, n) {
   const info = body?.result_info;
   if (info?.total_pages != null && info.total_pages > 1) return false;
   if (info?.total_count != null && info.total_count > n) return false;
@@ -255,9 +265,12 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  *   try a pass. Such a pass would fail at start once the application is gone, which is the moved
  *   scope's leftover, never the live scope's.
  * - a preview a person later binds to a retired version by naming it (`POST /verticals/:slug/previews`
- *   with its `versionId`), which uploads nothing. Its passes fail at start until that script is
- *   uploaded again: nothing restores an application on a bind. That is why `retired` is a level of its
- *   own, which only the operator sets.
+ *   with its `versionId`), which uploads nothing. With the control plane's `PASS_APPLICATION_RESTORE`
+ *   on, that bind restores the application after it binds its scope (#4107), and the cleanup re-reads
+ *   the scopes after it deletes and restores any application a scope took meanwhile
+ *   (`restorePassApplications`), so whichever acts last leaves it in place. With the setting off, the
+ *   preview's passes fail at start until that script is uploaded again. Either way `retired` stays a
+ *   level of its own, which only the operator sets.
  *
  * @param {object} input
  * @param {{ complete: boolean, active: Array<{ name: string, id: string | null, namespaceId: string | null, boundBy: Array<{ namespace: string, script: string }> }> }} input.classified
@@ -325,6 +338,17 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
     }
   }
 
+  /** Why a live scope needs `script`'s application: it is served from it, or runs one of its versions. */
+  const scopeOn = (script) => {
+    const scope = onScript.get(script);
+    if (scope) return `the scope ${scope.id} (${scope.status}) is served from it`;
+    for (const v of versionsByRef.get(script) ?? []) {
+      const bound = onVersion.get(v.id);
+      if (bound) return `the scope ${bound.id} (${bound.status}) runs its version ${v.id} on per-version dispatch`;
+    }
+    return null;
+  };
+
   /** Why `binder` keeps its application, or null when it is a retired version script. */
   const keeps = ({ namespace: ns, script }) => {
     if (ns !== namespace) return `'${ns}/${script}' binds it, and '${ns}' is not the dispatch namespace this directory describes ('${namespace}')`;
@@ -340,13 +364,8 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
       const why = reusable.get(v.id);
       if (why) return `'${script}' binds it, and its version ${v.id} is ${why}, which the studio's Run may bind a preview to`;
     }
-    const scope = onScript.get(script);
-    if (scope) return `'${script}' binds it, and the scope ${scope.id} (${scope.status}) is served from it`;
-    for (const v of recorded) {
-      const bound = onVersion.get(v.id);
-      if (bound) return `'${script}' binds it, and the scope ${bound.id} (${bound.status}) runs its version ${v.id} on per-version dispatch`;
-    }
-    return null;
+    const scope = scopeOn(script);
+    return scope ? `'${script}' binds it, and ${scope}` : null;
   };
 
   const retired = [];
@@ -364,7 +383,18 @@ export function retiredPassApplications({ classified, namespace, verticals, vers
     if (reason) kept.push({ ...a, reason });
     else retired.push({ ...a, reason: `only retired version scripts bind it (${a.boundBy.map((b) => b.script).join(', ')})` });
   }
-  return { retired, kept };
+  // #4107: an application gone while a live scope still needs it, which is what a delete leaves when a
+  // preview bound its version meanwhile and neither the bind's restore nor the cleanup's own re-read
+  // put it back (a failed read or write). Restored by any later run, so a retry repairs it.
+  const restore = [];
+  for (const m of classified.missing ?? []) {
+    const reason = m.boundBy.filter((b) => b.namespace === namespace).map((b) => {
+      const scope = scopeOn(b.script);
+      return scope ? `'${b.script}' binds its namespace, and ${scope}` : null;
+    }).find((r) => r !== null);
+    if (reason) restore.push({ ...m, reason });
+  }
+  return { retired, kept, restore };
 }
 
 /**
@@ -389,6 +419,57 @@ export async function deletePassApplications({ fetch, account, token, applicatio
       else results.push({ name: a.name, id: a.id, ok: false, error: `DELETE answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` });
     } catch (err) {
       results.push({ name: a.name, id: a.id, ok: false, error: `DELETE failed: ${err?.message ?? err}` });
+    }
+  }
+  return results;
+}
+
+/** The application holding `name` after a 409, paged through: ours only if it is assigned to `namespaceId`. */
+async function heldFor({ fetch, base, token, name, namespaceId }) {
+  for (let page = 1; page <= APPLICATION_MAX_PAGES; page += 1) {
+    const res = await fetch(`${base}/containers/applications?page=${page}&per_page=${APPLICATION_PAGE_SIZE}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) return { ok: false, error: `POST answered 409, and listing the applications to see who holds the name answered ${res.status}` };
+    const apps = (await res.json())?.result ?? [];
+    const held = apps.find((x) => x?.name === name);
+    if (held) {
+      const ns = held.durable_objects?.namespace_id;
+      return ns === namespaceId
+        ? { ok: true, held: true }
+        : { ok: false, error: `the name is held by an application assigned to ${ns ? `namespace ${ns}` : 'no namespace'}, not ${namespaceId}` };
+    }
+    if (apps.length < APPLICATION_PAGE_SIZE) break;
+  }
+  return { ok: false, error: 'POST answered 409, and no application of that name was found' };
+}
+
+/**
+ * #4107: make each application handed again, for its namespace, as the uploader makes it
+ * (`ensurePassBoxApplication`, `packages/control-plane-api/src/wfp.ts`): the same name and the same
+ * body. A 409 is success only when the application holding the name is assigned to the namespace asked
+ * for (a preview bind's own restore made it), as the uploader's `assignPassBoxApplication` judges it;
+ * one assigned elsewhere, or none found, is a failure, since the scope still cannot start a pass. Run by the
+ * cleanup after it deleted retired applications, for those a scope took while it ran, and on any run
+ * for an application that is missing while a live scope needs it (`retiredPassApplications`' `restore`).
+ */
+export async function restorePassApplications({ fetch, account, token, applications }) {
+  const base = `https://api.cloudflare.com/client/v4/accounts/${account}`;
+  const results = [];
+  for (const a of applications) {
+    if (!a.namespaceId) {
+      results.push({ name: a.name, ok: false, error: 'it names no Durable Object namespace' });
+      continue;
+    }
+    try {
+      const res = await fetch(`${base}/containers/applications`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: a.name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: a.namespaceId } }),
+      });
+      if (res.ok) results.push({ name: a.name, ok: true });
+      else if (res.status === 409) results.push({ name: a.name, ...(await heldFor({ fetch, base, token, name: a.name, namespaceId: a.namespaceId })) });
+      else results.push({ name: a.name, ok: false, error: `POST answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` });
+    } catch (err) {
+      results.push({ name: a.name, ok: false, error: `POST failed: ${err?.message ?? err}` });
     }
   }
   return results;

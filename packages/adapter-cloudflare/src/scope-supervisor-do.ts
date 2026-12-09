@@ -89,6 +89,7 @@ import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+import { FACET_EGRESS_ENTRYPOINT, FACET_EGRESS_GATE, type FacetEgressProps } from './facet-egress.js';
 import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 import { isSystemDoorMoved } from './system-door.js';
 
@@ -130,6 +131,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_PROCESS_RESUME?: string;
+  SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
@@ -146,6 +148,15 @@ export interface ScopeSupervisorEnv {
    */
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
+  /**
+   * #3476, owner decision 2026-12-08: `gate` loads the facet with its `globalOutbound` pointed at this
+   * script's `SubstratFacetEgress` entrypoint (`facet-egress.ts`), which names the pinned tenant as a
+   * claim and hands every call to the platform's gate (`SUBSTRAT_EGRESS_GATE`, bound at upload with the
+   * app, version and declared hosts as its props). Anything else, or no gate bound, and the facet has
+   * no network, as before. Off in every environment.
+   */
+  SUBSTRAT_FACET_EGRESS?: string;
+  SUBSTRAT_EGRESS_GATE?: Fetcher;
   /**
    * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
    * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
@@ -168,6 +179,11 @@ export interface ScopeSupervisorEnv {
 }
 
 export interface ScopeSupervisorOptions {
+  /**
+   * #3476: the export naming this script's facet exit (`FacetEgressEntrypoint`), read off `ctx.exports`
+   * when `SUBSTRAT_FACET_EGRESS` is `gate`. Default `SubstratFacetEgress`.
+   */
+  readonly egressEntrypoint?: string;
   /** The facet's code, or how to read it from the env (a Text module, a var). */
   readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
   /** The app's slug when the env names none. */
@@ -611,6 +627,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
+    ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
@@ -862,9 +879,27 @@ export function defineScopeSupervisorDO(
           [FACET_ENTRY_MODULE]: facetEntrySource(code.mainModule, code.className ?? 'ScopeFacet', constants),
         },
         env: {},
-        globalOutbound: null,
+        globalOutbound: this.#facetOutbound(),
         ...(options.limits ? { limits: { ...options.limits } } : {}),
       };
+    }
+
+    /**
+     * The facet's network: none, unless the switch says `gate` and the platform's gate is bound, when
+     * it is this script's own exit to the gate with the pinned tenant in its props. Read at the
+     * facet's load; the isolate id names the tenant once it is pinned, so a pin reloads the facet and
+     * its exit names it. An exit the script does not export leaves the facet with no network.
+     */
+    #facetOutbound(): Fetcher | null {
+      if (this.env.SUBSTRAT_FACET_EGRESS !== FACET_EGRESS_GATE || !this.env.SUBSTRAT_EGRESS_GATE) return null;
+      const exits = (this.ctx as unknown as { exports?: Record<string, ((options: { props: FacetEgressProps }) => Fetcher) | undefined> })
+        .exports;
+      const exit = exits?.[options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT];
+      if (typeof exit !== 'function') {
+        console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
+        return null;
+      }
+      return exit({ props: { tenant: this.#tenant() } });
     }
 
     // -- the alarm --------------------------------------------------------------------------

@@ -57,6 +57,7 @@ import type {
   PrincipalId,
   PeerGrantsStatusEntry,
   PeerBinding,
+  PeopleMasterBinding,
   EdgeHealthReport,
   FindingEntry,
   FindingKind,
@@ -84,7 +85,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -2232,6 +2233,23 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Give a named environment its own value for a declared setting, or stop delivering it with `null`
+   * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
+   * judges the key against the version the environment serves and answers the vertical's owner alone.
+   */
+  setEnvironmentSetting(
+    verticalSlug: string,
+    name: string,
+    key: string,
+    value: string | null,
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }> {
+    const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
+    return value === null
+      ? this.call(path, { method: 'DELETE' })
+      : this.call(path, { method: 'PUT', body: JSON.stringify({ value }), headers: { 'content-type': 'application/json' } });
+  }
+
+  /**
    * Create (or reuse, per `tag`) a preview of an already-pushed version — the builder
    * surface behind the dashboard's Previews/Environments panel. The browser doesn't build,
    * so it names an existing `versionId` rather than pushing a tree the way `substrat preview
@@ -2495,6 +2513,28 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
     });
+  }
+
+  /**
+   * Bind a dependent install to its master (K-63): the control plane reads the scope's running
+   * version's `people.master` and binds the master install the tenant chose (`chosen`), or without
+   * a choice the tenant's one install of it, writing nothing when there is none, several, or a
+   * binding already held. A choice that is not a live install of the master is refused (409).
+   * Tenant-pinned like the binding it writes.
+   */
+  bindPeopleMaster(scopeId: ScopeId, chosen?: ScopeId): Promise<PeopleMasterBinding> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
+      method: 'POST',
+      ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * #3611: the apps the version a new install of `vertical` would bind names (`calls`, `people`),
+   * and the tenant's live installs of each. Reads only; 404 for an app this tenant may not read.
+   */
+  installPreflight(vertical: string): Promise<InstallPreflight> {
+    return this.call(`/tenants/${this.tenantId}/install-preflight?${new URLSearchParams({ vertical })}`);
   }
 
   /** Move one peer's switch on a scope of this tenant (#1706). `reason` is required. */

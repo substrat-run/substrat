@@ -149,6 +149,8 @@ export interface ScopePlatformSwitches {
   readonly passRecords?: string;
   /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
   readonly processResume?: string;
+  /** `SUBSTRAT_INTENT_CAPS` (B18). */
+  readonly intentCaps?: string;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
   /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
@@ -279,7 +281,7 @@ export const SCOPE_RPC_METHODS = [
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
-  'storeProofRedeemReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
+  'storeProofRedeemReply', 'storeProofConfirmReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
   'systemAttachmentAuthorize', 'systemAttachmentAuthorizeReply', 'attachmentRemove', 'attachmentRemoveReply',
   'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
   'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
@@ -312,7 +314,8 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeClassHere', 'setScopeClassHere', 'requestFacetMove',
+  'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];

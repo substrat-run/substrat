@@ -7,8 +7,13 @@ import { DurableObject } from 'cloudflare:workers';
 import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../../src/control-plane-do.js';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
+import { defineEgressGate, EGRESS_CLAIMED_TENANT_HEADER, type EgressGateLine } from '../../src/egress-gate.js';
+import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
+import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
+import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
@@ -36,6 +41,16 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   FACET_DIRECTORY: DurableObjectNamespace;
   /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
   SCOPE_WORK_SCOPE: DurableObjectNamespace;
+  /** A supervised scope whose facet's network is the egress gate (`FixtureGate`). */
+  EGRESS_SCOPE: DurableObjectNamespace;
+  /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
+  OBJECT_SCOPE: DurableObjectNamespace;
+  /** The same, with the move switch off. */
+  OBJECT_SCOPE_OFF: DurableObjectNamespace;
+  /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
+  TYPED_FACET_BUNDLE: string;
+  TYPED_SCOPE: DurableObjectNamespace;
+  TYPED_OBJECT_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -54,6 +69,41 @@ export const ScopeDO = defineScopeSupervisorDO({
 });
 
 export class ScratchDO extends DurableObject {}
+
+/**
+ * Track B (`scope-facet-move.ts`): the fixture app as the object form, the class every scope runs
+ * as today, in an app that runs both: `SCOPE`'s supervisor is the class a scope moves into, under a
+ * class name of its own, so the same scope id names one object in each. The move switch is on.
+ */
+const ObjectFormBase = defineScopeDO(MODULES, {}, { permissions });
+export class ObjectScopeDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+/** The typed twin: a home type with a `room` child, as the supervisor and as the object form. */
+export const TypedScopeDO = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).TYPED_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: 'facets-typed',
+  prearmMs: FIXTURE_PREARM_MS,
+});
+export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions: typedPermissions }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
+  }
+}
+
+/** The same object form with the supervisor class bound and the move switch off, as it ships. */
+export class ObjectScopeOffDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
 
 /**
  * #3466: a supervised scope given every platform switch a facet now reaches through its supervisor,
@@ -292,3 +342,61 @@ export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
 
 /** No routes: the suite reaches the scope through the host, the way the platform does. */
 export default {};
+
+/**
+ * #3476, owner decision 2026-12-08: the facet's exit to the gate, exported under the name the
+ * supervisor reads off `ctx.exports`, as a script with the switch on exports it.
+ */
+export { FacetEgressEntrypoint as SubstratFacetEgress } from '../../src/facet-egress.js';
+
+/** What the fixture gate logged, handed on and counted: the suite and the gate share this isolate. */
+export const gateLines: EgressGateLine[] = [];
+export const gateForwarded: { url: string; claimed: string | null }[] = [];
+export const gateLimited: EgressRateKey[] = [];
+
+export { EGRESS_APP, EGRESS_DECLARED_HOST, EGRESS_PLATFORM_HOST, EGRESS_VERSION } from './egress.js';
+
+/**
+ * The gate, standing in for the platform worker's: judged by `defineEgressGate`, and what it admits
+ * is recorded and answered here instead of sent. Its caller is its props, as an upload binds them.
+ */
+export const FixtureGate = defineEgressGate({
+  platformDeny: [EGRESS_PLATFORM_HOST],
+  limiter: {
+    take: (key) => {
+      gateLimited.push(key);
+      return true;
+    },
+  },
+  log: (line) => void gateLines.push(line),
+  forward: async (request) => {
+    gateForwarded.push({
+      url: request.url,
+      claimed: request.headers.get(EGRESS_CLAIMED_TENANT_HEADER),
+    });
+    return new Response('sent', { status: 200 });
+  },
+});
+
+/**
+ * A supervised scope with the gate switched on: its facet's network is the script's own exit, which
+ * hands each call to the gate the script binds (`SUBSTRAT_EGRESS_GATE`, with the static props an
+ * upload would give it, in the suite's config). Every other supervisor here has the same gate bound
+ * and the switch off, so its facet has no network.
+ */
+const EgressBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: EGRESS_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'egressFetch'],
+});
+export class EgressScopeDO extends EgressBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_VERTICAL: EGRESS_APP, SUBSTRAT_FACET_EGRESS: 'gate' } as FixtureEnv);
+  }
+}

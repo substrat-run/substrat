@@ -1,5 +1,118 @@
 # @substrat-run/builder
 
+## 0.16.29
+
+### Patch Changes
+
+- Updated dependencies [e2ba156]
+- Updated dependencies [e10c654]
+- Updated dependencies [017322a]
+- Updated dependencies [2fd5b6f]
+- Updated dependencies [3e7d269]
+  - @substrat-run/control-plane-api@0.254.0
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/adapter-cloudflare@0.254.0
+  - @substrat-run/cli@0.86.1
+  - @substrat-run/contracts@0.248.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.29
+  - @substrat-run/model-providers@0.6.33
+  - @substrat-run/builder-generator@0.12.65
+
+## 0.16.28
+
+### Patch Changes
+
+- 5b670f6: A pushed source snapshot names the files the platform's builder already holds by their SHA-256 instead of carrying them (#4196). The builder's image keeps its own checkout by content and lists it at `GET /source-builds/held-files`, behind the builder's `SOURCE_HELD_FILES` switch, off by default; `substrat push` asks for a snapshot of 2 MiB or more and sends the rest inline, and sends every file inline to a platform that lists none or no longer holds one it named.
+- 61e529b: A studio page reloaded or reopened while it follows an accepted build (`STUDIO_ASYNC_BUILD`) picks the build up again: **Build release** reopens on it and Run resumes on the slot it was for, counting the follow's bound from when the build was accepted.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [3391b7f]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/cli@0.86.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.28
+  - @substrat-run/model-providers@0.6.32
+  - @substrat-run/builder-generator@0.12.64
+
+## 0.16.27
+
+### Patch Changes
+
+- d504f6a: A push's snapshot no longer passes through the control plane's memory. `substrat push` writes the snapshot as the request's last key and says so (`x-substrat-snapshot: last`). The control plane then reads and judges only the fields before it, and streams the rest on to the builder, refusing the request as it streams if it leaves that shape: a key twice, a key after the snapshot, anything after the closing brace, or more than `SOURCE_REQUEST_BYTES_MAX` bytes. The builder refuses a request whose fields differ from the ones the control plane judged. A push of about 35 MB failed with Cloudflare error 1102 because the control plane held its snapshot as text and parsed at once. A CLI that does not send the header is read whole, as before. `@substrat-run/contracts` adds `sourceBuildScalars`, `sameSourceBuildScalars`, the header constants, `SOURCE_REQUEST_BYTES_MAX` and the optional `SourceBuildService.buildStream`.
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+  - @substrat-run/cli@0.85.2
+  - @substrat-run/control-plane-api@0.252.1
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/adapter-cloudflare@0.252.1
+  - @substrat-run/builder-workspace@0.14.27
+  - @substrat-run/kernel@0.252.1
+  - @substrat-run/model-providers@0.6.31
+  - @substrat-run/builder-generator@0.12.63
+
+## 0.16.26
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/control-plane-api@0.252.0
+  - @substrat-run/kernel@0.252.0
+  - @substrat-run/adapter-cloudflare@0.252.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.26
+  - @substrat-run/cli@0.85.1
+  - @substrat-run/model-providers@0.6.30
+  - @substrat-run/builder-generator@0.12.62
+
+## 0.16.25
+
+### Patch Changes
+
+- f669f0a: The builder's model prompt, tool descriptions and skills say app, module, scope, store and dependency.
+- Updated dependencies [f669f0a]
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [87cefa0]
+- Updated dependencies [072f479]
+- Updated dependencies [5f8679a]
+- Updated dependencies [d38d8d2]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1b1a5e5]
+- Updated dependencies [1ce79a1]
+  - @substrat-run/builder-generator@0.12.61
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/control-plane-api@0.251.0
+  - @substrat-run/adapter-cloudflare@0.251.0
+  - @substrat-run/cli@0.85.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.25
+  - @substrat-run/model-providers@0.6.29
+
 ## 0.16.24
 
 ### Patch Changes

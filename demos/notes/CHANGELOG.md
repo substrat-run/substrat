@@ -1,5 +1,86 @@
 # @substrat-run/demo-notes
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/adapter-sqlite@0.254.0
+  - @substrat-run/adapter-cloudflare@0.254.0
+  - @substrat-run/contracts@0.248.0
+  - @substrat-run/demo-todo@1.1.4
+  - @substrat-run/vertical-host@0.254.0
+
+## 0.4.3
+
+### Patch Changes
+
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-sqlite@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/demo-todo@1.1.3
+  - @substrat-run/vertical-host@0.253.0
+
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+  - @substrat-run/demo-todo@1.1.2
+
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/kernel@0.252.0
+  - @substrat-run/adapter-sqlite@0.252.0
+  - @substrat-run/adapter-cloudflare@0.252.0
+  - @substrat-run/demo-todo@1.1.1
+  - @substrat-run/vertical-host@0.252.0
+
+## 0.4.0
+
+### Minor Changes
+
+- 5c02466: Notes delegates `item-note:read` to Todo (the write stays Notes'), and Todo's item-note panels read through Todo's own routes as the signed-in person; the dev proxy to Notes is gone.
+
+### Patch Changes
+
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [87cefa0]
+- Updated dependencies [072f479]
+- Updated dependencies [5f8679a]
+- Updated dependencies [4cf9780]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5c02466]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1b1a5e5]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/vertical-host@0.251.0
+  - @substrat-run/adapter-sqlite@0.251.0
+  - @substrat-run/adapter-cloudflare@0.251.0
+  - @substrat-run/dev-issuer@0.14.0
+  - @substrat-run/demo-todo@1.1.0
+
 ## 0.3.28
 
 ### Patch Changes

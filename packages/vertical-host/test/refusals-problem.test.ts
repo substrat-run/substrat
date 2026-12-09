@@ -62,6 +62,7 @@ const NOT_IMPLEMENTED: readonly (readonly [string, 'GET' | 'POST', Record<string
   ['/internal/wipe-carried', 'POST', { scopeId: s, expectLoadStamp: null, carriedTo: 'other', at }],
   ['/internal/redrain-count', 'POST', { scopeId: s, drainedBefore: at }],
   ['/internal/database-size', 'GET', {}],
+  ['/internal/store-proof-confirm', 'POST', { scopeId: s, proof: 'sbsp_' + 'A'.repeat(43), binding: 'GRAPH', operation: 'read' }],
   ['/internal/attachment-size', 'GET', {}],
   ['/internal/scope-object-id', 'GET', {}],
   ['/internal/attachment-sweep', 'POST', { ...ids, dryRun: true, copiesSettled: true, expectedVersionId: 'v1' }],

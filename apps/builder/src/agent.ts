@@ -48,6 +48,7 @@ import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, keepSource, SourceNotKept, stageKeptSource } from './kept-source.js';
+import { streamedScalarsDiffer } from './streamed-scalars.js';
 import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
@@ -1140,10 +1141,16 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (url.pathname === '/internal/build' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
 			return orBuildFailure(buildId, async () => {
-				const { slug, request } = await req.json() as { slug: string; request: unknown };
+				const { slug, request, scalars } = await req.json() as { slug: string; request: unknown; scalars?: unknown };
 				// A request the contract refuses is the caller's 400, not an unexplained 500.
 				const parsed = sourceBuildRequest.safeParse(request);
 				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
+				// A request the control plane streamed here comes with the scalars it judged the push by,
+				// parsed from the bytes before the snapshot. They are the same bytes this parse read, so
+				// a difference means the two parses disagree about what was asked: nothing is built.
+				if (scalars !== undefined && streamedScalarsDiffer(scalars, parsed.data)) {
+					return refuse(400, 'the build request differs from the one the control plane judged');
+				}
 				return await this.#build(slug, parsed.data, buildId);
 			});
 		}

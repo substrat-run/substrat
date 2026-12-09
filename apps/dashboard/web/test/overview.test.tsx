@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type DeploymentVersion } from '../src/lib/api';
 import { requestFailed, requestOk } from '@substrat-run/ui/wa';
-import { waitingText, waitingVersions } from '../src/lib/waiting-versions';
+import { waitingText, waitingVersionOf, waitingVersions } from '../src/lib/waiting-versions';
 import { fleetRows } from '../src/lib/fleet-rows';
 import { actionWords, attentionRows, errorWords, filterApps, integrationRows, statusSentence } from '../src/lib/overview-status';
 import { Overview } from '../src/views/Overview';
@@ -217,6 +217,21 @@ describe('waitingVersions', () => {
     expect(waitingText(rows[1]!, now)).toBe('Production runs 1.0.1; 1.0.3, pushed yesterday, is ready to promote (2 newer versions).');
     expect(waitingText(rows[2]!, now)).toBe('Not in production yet; 1.0.1, pushed 3d ago, is ready to promote. The Substrat team promotes a listed app.');
     expect(waitingText(rows[3]!, now)).toBe('Production runs 1.0.1. 1.0.2, pushed 2d ago, is waiting for admission before it can be promoted.');
+  });
+});
+
+describe('waitingVersionOf — production moves to releases alone', () => {
+  // A prerelease label, as a PR preview's push names it: `<next>-pr-<n>.<k>`.
+  const pre = (id: string, admission: string, label: string, schemaChange = false): DeploymentVersion => ({ ...v(id, admission, schemaChange), version: label });
+  it.each<[string, DeploymentVersion[], [string, string, number, boolean] | null]>([
+    ['prereleases alone wait for nothing', [pre('3', 'admitted', '1.0.2-pr-12.2', true), pre('2', 'pending', '1.0.2-pr-12.1'), v('1', 'admitted')], null],
+    ['a release under newer prereleases is offered, and only it is counted', [pre('4', 'admitted', '1.0.3-pr-7.1'), v('3', 'admitted'), pre('2', 'admitted', '1.0.2-pr-5.1'), v('1', 'admitted')], ['ready', '1.0.3', 1, false]],
+    ['a schema change in a crossed prerelease runs with the release', [v('3', 'admitted'), pre('2', 'admitted', '1.0.2-pr-5.1', true), v('1', 'admitted')], ['ready', '1.0.3', 1, true]],
+    ['a schema change in a prerelease past the release is not crossed', [pre('4', 'admitted', '1.0.4-pr-9.1', true), v('3', 'admitted'), v('1', 'admitted')], ['ready', '1.0.3', 1, false]],
+    ['an admitted prerelease does not stand in for a release still in review', [v('3', 'pending'), pre('2', 'admitted', '1.0.2-pr-5.1', true), v('1', 'admitted')], ['review', '1.0.3', 0, true]],
+  ])('%s', (_, versions, expected) => {
+    const row = waitingVersionOf(deployment('todo', versions, '1'), [app('a')]);
+    expect(row && [row.state, row.version, row.newer, row.schemaChange]).toEqual(expected);
   });
 });
 

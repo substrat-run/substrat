@@ -58,6 +58,8 @@
  */
 import {
   ENVIRONMENT_CHECKPOINT_REASON,
+  ENVIRONMENT_SETTINGS_MAX,
+  ENVIRONMENT_SETTING_VALUE_MAX,
   PEER_PAIRS_PER_ENVIRONMENT_MAX,
   PEER_RECORDINGS_PER_ENVIRONMENT_MAX,
   PRODUCTION_ENVIRONMENT,
@@ -152,6 +154,20 @@ export const APP_ENVIRONMENT_PEER_PAIRS_COLUMNS = ['peer_pairs TEXT'] as const;
 const peerPairsOfColumn = (v: string | null | undefined): Record<string, string> =>
   v ? (JSON.parse(v) as Record<string, string>) : {};
 
+/**
+ * D-83 (#3530): the settings a person gave a named environment of its own, a JSON object from a declared
+ * key to its value, ALTERed onto `app_environments` by both adapters (and copied into the K-68 objects'
+ * column list). NULL on every row from before it, which reads as none: the environment's scope is given
+ * only what the app carries from production (`previewCarry`), as it was.
+ */
+export const APP_ENVIRONMENT_SETTINGS_COLUMNS = ['settings TEXT'] as const;
+
+const settingsOfColumn = (v: string | null | undefined): Record<string, string> =>
+  v ? (JSON.parse(v) as Record<string, string>) : {};
+
+/** A setting's key as an app declares it (`envVarSpec.key`): upper snake case. */
+const SETTING_KEY = /^[A-Z][A-Z0-9_]*$/;
+
 /** The entry of `all` for the target app `vertical`: the exact name first, then a spelling of it (#2252). */
 function byPeerName<T>(all: Record<string, T>, vertical: string, tenantSlug: string | null): T | null {
   if (Object.hasOwn(all, vertical)) return all[vertical]!;
@@ -237,12 +253,12 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
   };
   const rows = sql.all(
     `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors,
-            peer_recordings, peer_pairs
+            peer_recordings, peer_pairs, settings
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
   ) as unknown as ({
     name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null; peer_recordings: string | null;
-    peer_pairs: string | null;
+    peer_pairs: string | null; settings: string | null;
   } & ServingRow)[];
   return [
     production,
@@ -252,6 +268,8 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
       const recorded = Object.keys(peerRecordingsOfColumn(r.peer_recordings)).sort();
       const pairs = peerPairsOfColumn(r.peer_pairs);
       const paired = Object.keys(pairs).sort();
+      const settings = settingsOfColumn(r.settings);
+      const set = Object.keys(settings).sort();
       return {
         tenantId, vertical, name: r.name, production: false,
         scopeIds: preview ? [preview.scope_id as ScopeId] : [],
@@ -261,6 +279,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
         ...(recorded.length > 0 ? { peerRecordings: recorded } : {}),
         ...(paired.length > 0 ? { peerPairs: Object.fromEntries(paired.map((k) => [k, pairs[k]!])) } : {}),
+        ...(set.length > 0 ? { settings: Object.fromEntries(set.map((k) => [k, settings[k]!])) } : {}),
       };
     }),
   ];
@@ -978,6 +997,53 @@ export function setEnvironmentPeerPairIn(
     Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
   );
   return { changed: true, before, scopeId };
+}
+
+/**
+ * Give a named environment its own value for the setting `key`, or take it away (`value: null`), in the
+ * caller's one directory transaction with its admin row (D-83, #3530). A choice a person makes per
+ * environment, never production's: naming production is `not_found`, as is a name that is no
+ * environment. The key is judged here by its shape alone (upper snake case, `validation_failed`
+ * otherwise); whether the app declares it, and declares it neither secret nor a model choice, is the
+ * caller's to judge against the version the environment serves, which the directory does not read. A
+ * value over `ENVIRONMENT_SETTING_VALUE_MAX` is `validation_failed`, and a sixty-fifth-plus key is
+ * `conflict`. `changed: false`, with nothing written, when the row already holds `value` for `key`, or
+ * there is nothing to take away.
+ */
+export function setEnvironmentSettingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  key: string,
+  value: string | null,
+): { changed: boolean; had: boolean; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  if (!SETTING_KEY.test(key)) {
+    throw substratError('validation_failed', `'${key}' is not a setting's key: a declared setting is named in upper snake case, e.g. SUPPORT_EMAIL`);
+  }
+  if (value !== null && value.length > ENVIRONMENT_SETTING_VALUE_MAX) {
+    throw substratError('validation_failed', `the value for '${key}' is longer than ${ENVIRONMENT_SETTING_VALUE_MAX} characters, the most an environment's setting may hold`);
+  }
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT settings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { settings: string | null }
+    | undefined;
+  const all = settingsOfColumn(row?.settings);
+  const had = Object.hasOwn(all, key);
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  if ((!had && value === null) || (had && all[key] === value)) return { changed: false, had, scopeId };
+  if (value === null) delete all[key];
+  else {
+    if (!had && Object.keys(all).length >= ENVIRONMENT_SETTINGS_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' already holds ${ENVIRONMENT_SETTINGS_MAX} settings of its own, the most it may: take one away first`);
+    }
+    all[key] = value;
+  }
+  sql.run(
+    'UPDATE app_environments SET settings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, had, scopeId };
 }
 
 /**

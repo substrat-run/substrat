@@ -44,7 +44,7 @@ beforeAll(async () => {
   platformKey = platform.privateKey;
   callerKid = caller.kid;
   platformKid = platform.kid;
-  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
     script: SCRIPT,
@@ -59,7 +59,7 @@ beforeAll(async () => {
     }));
   const modules = modulesOf(uploaded.modules);
   // K-67: the one script the control plane's setting names is uploaded with the envelope minimum.
-  const minimum = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+  const minimum = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
     script: SCRIPT,

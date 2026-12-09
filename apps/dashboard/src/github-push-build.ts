@@ -138,7 +138,8 @@ export function parsePushWebhook(eventName: string, rawBody: string): PushEvent 
 /**
  * A vertical's explicit consent to have pushes build (#2955: opt-in per project). It names the
  * vertical and the branch consented to, so a project later moved to another branch does not carry
- * the consent with it. Where it is stored, and who may give it, is not decided yet.
+ * the consent with it. D-66: the team owner gives it, stored with the repository's link
+ * (`push-build-consent.ts`); the link's `pushBuilds` is read as `{ slug: link.slug, branch }`.
  */
 export interface PushBuildOptIn {
   slug: string;

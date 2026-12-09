@@ -393,6 +393,26 @@ serves**, not against production: a permission or migration change is refused un
 acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with the `--review` token
 the refusal prints), and production's acknowledgement does not count.
 
+**An environment has settings of its own.** A setting your app declares in its `envSpec`, other than
+a secret or a model choice, can be given a value for one environment:
+
+```bash
+substrat environment set test SUPPORT_EMAIL=qa@example.com   # delivered now, and on every serve
+substrat environment unset test SUPPORT_EMAIL                # no longer delivered
+```
+
+It is never production's value, and production never sees it. On every serve the environment gets
+it after anything your app carries from production (`previewCarry`), so its own value wins. A key
+the version being served does not declare is kept but not delivered, and `substrat environment ls`
+lists the keys an environment holds. Unsetting stops the delivery. The running app keeps the value
+it was last given until a serve replaces it: with production's value for a key your app carries,
+otherwise with nothing. Secrets of an environment's own are not supported yet.
+
+In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
+can hold is listed with production's value beside it. **Save** gives the environment its own value,
+and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
+until another delivery replaces it, which a serve does only for a key your app carries from production.
+
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:
 `substrat environment rm test --delete-data` reaps the preview and then **deletes the environment's

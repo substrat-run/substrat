@@ -79,8 +79,38 @@ contract is **untouched**.
 
 While an app runs broker-live, the scheduled pass leaves young intents with the broker even if the
 scope's wake has not asked for a drain. Outside that broker window, the usual K-69 scope-wake check
-applies. Both holds yield when the pending journal reaches half its cap so the scope can keep
-accepting intents during delivery trouble.
+applies. Both holds yield once the scope holds 16 pending rows (`PLATFORM_REQUEST_HOLD_CEILING`, half
+of the 32-intent cap) so the scope can keep accepting intents during delivery trouble. The number is
+fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
+not from half of its 256 ceiling.
+
+The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
+`VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
+on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
+A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
+`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
+ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
+and 4 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
+`PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
+the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
+RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
+go through that read. A payload may be any size, so a row count alone would not keep that read
+bounded, and past its limits neither path could settle a single row. The budget is sized for the
+read's largest form, not its stored one: the app's pending route serializes the list with
+`c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
+a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
+the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
+(#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
+(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. A kind the
+platform builds itself, such as a `connector:` delivery's, does not pass that parse; it is counted
+toward the budget like any other column, not capped. The ceiling and
+the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
+bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
+scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
+call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
+the refusal unchanged, and so does every scope while the setting is unset, which is the default.
+The drain kick and the pass are unchanged: a crowded scope's young intents are still run by the
+drain itself, which only drains more.
 
 A `provision-reconcile` intent settled while its app runs broker-live includes `deliveryPath` in its
 journal result. `broker-kick` means the drain ran with a broker's kick and `drain` means the ordinary
@@ -418,7 +448,8 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. It stays on the relay, as the drain prompts do. Minting a mailed connect link is not a relay
+scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
+not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
 write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
 result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
@@ -463,6 +494,62 @@ then lost is mailed again for the same link: the row still opens once.
 request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
 unchanged either way, and stays accepted until K-58 step 7.
 
+### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
+
+`upsertConnection` (`@substrat-run/vertical-host`) called `/internal/connections/upsert` up with the
+shared credential and the value a person had pasted into the app's own screen. An intent cannot
+carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the app writes a
+request that names no value, and the person types the value into a page the **platform** owns.
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectCredential` | `connect-credential` | `/internal/connections/upsert` | `connection.credential-stored`, `connection.credential-refused` |
+
+The payload is the relay's body without the value and the caller's identity: `provider`, `fields` (for
+a provider the platform runs; a namespaced provider's are its serving declaration's), and optionally
+`label`, `externalAccountRef`, `grants` (refused for a namespaced provider), `owner`, `returnUrl`,
+`subjectRef` and `ttlSeconds` (15 minutes by default, 30 at most). The harness redirects the browser to
+`connectCredentialUrl`. Like `connect-provider`, the kind is settled by a page, never by a drain:
+
+- **GET** renders the form for a pending request read out of the scope's own journal, and spends
+  nothing. A requester who is not a person acting as themselves, a provider with a consent round or
+  none the platform runs, a namespaced provider its serving version does not declare, a `returnUrl`
+  this scope does not answer on, and an expired request are refused, spending the request with
+  `connection.credential-refused`. The form sets a per-request `__Host-` cookie and carries the same
+  random token.
+- **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
+  the fields the form asked for are read; a required one left empty shows the form again. The value
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
+  before the store (#605) are the relay's. Stored, the intent settles `done` with
+  `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
+  refusal settles it `failed` with `connection.credential-refused`; a deployment that cannot store or
+  probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
+  vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
+  the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
+- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
+  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
+  its event (status `503`). Off, the page renders no form.
+- **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
+  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
+  same switch and the scope's reach before anything else, so it refuses such a request (and any other
+  scope's that is not an install) without spending it, whether or not the drain has reached it yet.
+  On, the drain leaves it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
+  never the tenant's. `connect-provider` and `connect-link-send` stay inert in an environment either
+  way: both end at the platform's one consent callback, which stores the tenant's connection.
+
+The value is never written to the intent row, its result, an event, an error or a log line: the
+page answers a failure it did not expect with a fixed sentence (on a submission, that the outcome
+could not be confirmed, since the failure may follow the store) and logs only that it happened. A
+refused store leaves a fixed sentence per status on the row, never the provider's answer, which can
+quote the value. The settle carrying `connection.credential-stored` is retried while it fails
+transiently, and sent without its event only when the app's platform surface refuses the event (a
+`400`). A namespaced provider's candidate probe is the app's own connector code, handed the value
+to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
+as on the relay (#605). A
+double submission stores twice, the second a rotation of the first with the same value, and one
+settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and
@@ -482,7 +569,11 @@ window cost one drain and a trailing one.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-delivery that finds the room full is not an attempt. It stays due, and the call, the scope's sweeper
+scope whose caps are lifted (B18, above) counts every pending row against one ceiling and byte budget,
+so a routed delivery there stops short of a reserve kept for the app's own intents:
+`BROKER_LIVE_MODULE_RESERVE_ROWS` (32) rows and `BROKER_LIVE_MODULE_RESERVE_BYTES` (1 MiB), so a
+connector backlog still never refuses `ctx.requestPlatform`. A delivery that finds the room full is
+not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
 which is audited as `redriveDelivery`.
@@ -596,7 +687,8 @@ every scope, so the idle cost falls only when that lands.
   the request `failed` with a clear `last_error`** — never a silent drop. The kernel stays agnostic
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
-  pending requests** (the operation fails, surfacing to the user), and the drain processes a
+  pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
+  whose caps are lifted refuses at 256 pending rows or 4 MiB instead, B18), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation

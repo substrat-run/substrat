@@ -1,5 +1,64 @@
 # create-substrat
 
+## 0.20.33
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.254.0`
+  - `@substrat-run/contracts`: `^0.248.0`
+  - `@substrat-run/dev-issuer`: `^0.14.4`
+  - `@substrat-run/attachment-extractors`: `^0.2.115`
+  - `@substrat-run/model-emit`: `^0.24.4`
+  - `@substrat-run/cli`: `^0.86.1`
+
+## 0.20.32
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.253.0`
+  - `@substrat-run/contracts`: `^0.247.0`
+  - `@substrat-run/dev-issuer`: `^0.14.3`
+  - `@substrat-run/attachment-extractors`: `^0.2.114`
+  - `@substrat-run/model-emit`: `^0.24.3`
+  - `@substrat-run/cli`: `^0.86.0`
+
+## 0.20.31
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.252.1`
+  - `@substrat-run/contracts`: `^0.246.0`
+  - `@substrat-run/dev-issuer`: `^0.14.2`
+  - `@substrat-run/model-emit`: `^0.24.2`
+  - `@substrat-run/cli`: `^0.85.2`
+
+## 0.20.30
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.252.0`
+  - `@substrat-run/contracts`: `^0.245.0`
+  - `@substrat-run/dev-issuer`: `^0.14.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.113`
+  - `@substrat-run/model-emit`: `^0.24.1`
+  - `@substrat-run/cli`: `^0.85.1`
+
+## 0.20.29
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.251.0`
+  - `@substrat-run/contracts`: `^0.244.0`
+  - `@substrat-run/dev-issuer`: `^0.14.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.112`
+  - `@substrat-run/model-emit`: `^0.24.0`
+  - `@substrat-run/cli`: `^0.85.0`
+
 ## 0.20.28
 
 ### Patch Changes

@@ -625,6 +625,29 @@ export async function setEnvironmentPeerPair(opts: {
   );
 }
 
+/**
+ * Give the environment its own value for a setting the app declares, or stop delivering it with `null`
+ * (D-83, #3530). Refused for a key the version it serves does not declare, or declares secret or a model
+ * choice. `delivered` says whether the running environment took it now; held either way.
+ */
+export async function setEnvironmentSetting(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  key: string;
+  value: string | null;
+}): Promise<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }> {
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/settings/${encodeURIComponent(opts.key)}`;
+  return request<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }>(
+    'environment setting failed',
+    previewPlane(opts),
+    path,
+    opts.value === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ value: opts.value }) },
+    { retry: 'idempotent' },
+  );
+}
+
 /** Render environments as an aligned table (the `substrat environment ls` output). Production first. */
 export function formatEnvironments(rows: AppEnvironmentView[]): string {
   const width = Math.max(...rows.map((r) => r.name.length), 4);
@@ -638,7 +661,8 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
             ? '(its preview is being replaced)'
             : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}` +
               `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}` +
-              `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}`,
+              `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}` +
+              `${r.settings && Object.keys(r.settings).length ? `  settings: ${Object.keys(r.settings).join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

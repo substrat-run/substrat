@@ -2,7 +2,7 @@ import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppAuthChoice, type AppRow, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_DEPLOYMENTS, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { removalRefusalDetail } from './lib/bound-scopes';
 import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
@@ -25,7 +25,8 @@ import { Apps } from './views/Apps';
 import { Overview } from './views/Overview';
 import { AddFromCode, VerticalDetail, VerticalDetailSkeleton } from './views/Verticals';
 import { installsOf, ownedVerticalOf } from './lib/app-objects';
-import { CreateApp } from './views/CreateApp';
+import { CreateApp, type CreateAppInput } from './views/CreateApp';
+import { ResumePeopleDialog, peopleChoiceOwed } from './components/PeopleMasterPicker';
 import { AppDetail } from './views/AppDetail';
 import { Team } from './views/Team';
 import { Domains } from './views/Domains';
@@ -312,6 +313,13 @@ export function App() {
     [currentTeamId],
   );
 
+  // K-63: where an install of a vertical would take its people from, for the form and the resume.
+  const loadPeopleChoices = useCallback(
+    (verticalSlug: string): Promise<PeopleMasterChoices> =>
+      DEV_MOCK || !currentTeamId ? Promise.resolve({ master: null, candidates: [] }) : teamApi(currentTeamId).peopleMasterChoices({ verticalSlug }),
+    [currentTeamId],
+  );
+
   // ⌘K Ask (#2283): offered only where this deployment writes AI text, asked once per team.
   const [aiOffered, setAiOffered] = useState(false);
   useEffect(() => {
@@ -543,7 +551,7 @@ export function App() {
   }, [apps, reloadApps]);
 
   const createApp = useCallback(
-    async (input: { verticalSlug: string; name: string; auth?: AppAuthChoice; config?: Record<string, string> }) => {
+    async (input: CreateAppInput) => {
       let name = input.name;
       try {
         if (DEV_MOCK) {
@@ -635,6 +643,13 @@ export function App() {
     [reloadApps, teamClient],
   );
 
+  // K-63: a resume of an app that takes its people from another, in a team with several installs of
+  // that one, asks which first; the stuck install's own choice was not recorded.
+  const [resumeAsk, setResumeAsk] = useState<{
+    appName: string;
+    choices: PeopleMasterChoices & { master: string };
+    resolve: (peopleMaster: string | null) => void;
+  } | null>(null);
   const resumingRef = useRef(false);
   const resumeApp = useCallback(
     async (scopeId: string) => {
@@ -644,7 +659,16 @@ export function App() {
         if (DEV_MOCK) {
           setApps((a) => a.map((x) => (x.app_scope_id === scopeId ? { ...x, status: 'active' } : x)));
         } else {
-          await teamClient().resumeApp({ scopeId });
+          const row = apps.find((a) => a.app_scope_id === scopeId);
+          // Unreadable choices offer none: the resume then binds as it would without one.
+          const choices = row ? await loadPeopleChoices(row.vertical_slug).catch(() => null) : null;
+          let peopleMaster = '';
+          if (row && peopleChoiceOwed(choices)) {
+            const answer = await new Promise<string | null>((resolve) => setResumeAsk({ appName: row.name, choices, resolve }));
+            if (answer === null) return;
+            peopleMaster = answer;
+          }
+          await teamClient().resumeApp({ scopeId, ...(peopleMaster ? { peopleMaster } : {}) });
           await reloadApps();
         }
         setToast({ status: 'success', title: 'Resumed', detail: 'Setup finished — the app is active.' });
@@ -657,7 +681,7 @@ export function App() {
         resumingRef.current = false;
       }
     },
-    [reloadApps, teamClient],
+    [apps, loadPeopleChoices, reloadApps, teamClient],
   );
 
   const promoteDeployment = useCallback(
@@ -1123,6 +1147,7 @@ export function App() {
           onCancel={() => go('/apps')}
           onCreate={createApp}
           loadModelCatalog={loadModelCatalog}
+          loadPeopleChoices={loadPeopleChoices}
         />
       ) : route.section === 'apps' && openApp ? (
         <AppDetail
@@ -1293,6 +1318,17 @@ export function App() {
           <Input label="Team name" placeholder="Acme Inc" value={newTeamName} onChange={(e) => setNewTeamName(e.target.value)} />
         </div>
       </Dialog>
+
+      {resumeAsk && (
+        <ResumePeopleDialog
+          appName={resumeAsk.appName}
+          choices={resumeAsk.choices}
+          onAnswer={(answer) => {
+            resumeAsk.resolve(answer);
+            setResumeAsk(null);
+          }}
+        />
+      )}
 
       {promoteAsk && (
         <PromoteDialog

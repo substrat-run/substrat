@@ -100,3 +100,12 @@ it('offers the trace delivery source only with BROKER_TRACE_DELIVERIES=lake', as
     else expect(body).not.toHaveProperty('sources.deliveries');
   }
 });
+
+it('names the router service the broker relay binds only when the setting is a Worker name (#3491)', () => {
+  const base = { CF_API_TOKEN: 'token', CF_ACCOUNT_ID: 'account', DISPATCH_NAMESPACE: 'substrat-verticals-test' } as unknown as WorkerEnv;
+  const relay = (setting: string | undefined) => wfpUploaderOptionsFor({ ...base, SUPERVISOR_RELAY_SERVICE: setting } as WorkerEnv)!.supervisorRelay;
+  expect(relay(' substrat-router-test ')).toEqual({ service: 'substrat-router-test' });
+  expect(relay(undefined)).toBeUndefined();
+  expect(relay('  ')).toBeUndefined();
+  expect(relay('Not A Worker')).toBeUndefined();
+});

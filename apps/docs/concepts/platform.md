@@ -149,9 +149,12 @@ const id = ctx.requestPlatform({
 - The platform's drain reads that scope's DO, so it **knows the tenant inherently** — the
   tenant is not in the payload and cannot be forged into it.
 - `kind` selects the platform-side handler, which validates the payload. To the kernel the
-  payload is opaque, like an event's.
+  payload is opaque, like an event's. A kind is a name: one over 256 UTF-8 bytes
+  (`MAX_PLATFORM_REQUEST_KIND_BYTES`) is refused.
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
-  `requestPlatform` throws. A stuck or runaway app cannot flood the drain.
+  `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can raise
+  the cap to 256 intents, or 4 MiB of them, for an app whose scopes the delivery broker serves live, since the broker then
+  paces delivery itself; it does so app by app, and shadow or a named environment keeps the 32.
 
 Authorization is the app's; isolation is the platform's. That split is why the intent is
 enqueued *after* the app's own `ctx.check`.
@@ -258,6 +261,19 @@ credentials, capped and logged; everything else its container asks for is refuse
 same pass runs in process against the same door (`localContainerPasses`), and each job may be given
 its own `fetch` for what lies outside it, so a job with a public read and one without run as they
 would hosted.
+
+**What a pass costs.** A pass is priced like the rest of a team's platform usage: Cloudflare's list
+price for what its instance size holds (its vCPU, memory and disk) for as long as it ran, times the
+markup the platform's schedule sets for the team, which is 100 % by default and 0 % in a preview.
+Memory and disk are priced as Cloudflare bills them; CPU is priced as if the pass's vCPU were busy
+the whole time, so the figure is an upper bound of what Cloudflare bills on active CPU. What a pass
+reads from public hosts is counted on it but not priced. Where the platform records passes, a pass
+that ends, however it ends (its commit, its failure, its container vanishing, or an erasure that
+ended its run), is recorded with its duration, its outcome and its reads per host, and that record is
+kept for good. Where the platform also has the pass ledger on, `GET /tenants/:tenantId/container-passes`
+lists a team's passes with their price, a few minutes after each ends. A pass's price is a per-pass view of
+the container usage already in the team's [platform usage](/reference/control-plane-api), never
+added to it.
 
 ## Entitlements gate operations and carry plans
 

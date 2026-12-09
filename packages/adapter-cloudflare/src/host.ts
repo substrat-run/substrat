@@ -790,6 +790,15 @@ import type {
   RepliedMethod,
 } from './control-plane-do.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
+import {
+  copyAndSeal,
+  FacetMoveError,
+  type CopyAndSealAnswer,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+} from './scope-facet-move.js';
 
 /**
  * `CloudflareScopeHost` — the coordinator (design doc §5.7). It runs in the
@@ -1165,6 +1174,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerPairAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; before: string | null }>;
+  /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
+  setEnvironmentSettingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -2298,6 +2311,24 @@ interface ScopeStubRpc {
   orphanSweepLicenceReply(op: 'record' | 'read' | 'consume', ids: string[], now: string, tenantId: TenantId, vouched?: boolean, expectedVersionId?: string): Promise<DoReply<string[]>>;
   /** #2314: the receipt's tenant (or null) and whether any attachment row is held; read without migrating. */
   sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }>;
+  /** Track B (`scope-facet-move.ts`): what a move checks on each side. */
+  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** Track B: the object form's record of which class serves the scope. */
+  scopeClassHere(): Promise<ScopeClass>;
+  /** Track B: move the route, once the side it leaves is sealed. */
+  setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
+  /** Track B: register a move the scope's own wake runs. */
+  requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
+  /** Track B: the class serving the scope, and a move registered on it. */
+  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  /** Track B: claim (or renew) the one move or rollback under way on the scope. */
+  claimScopeTransition(
+    id: string,
+    to: ScopeClass,
+    ttlMs?: number,
+  ): Promise<{ claimed: true; fence: number } | { refused: 'held' | 'not-serving' }>;
+  /** Track B: release that claim. */
+  releaseScopeTransition(id: string): Promise<{ released: boolean }>;
   /**
    * Look an upload link up without spending it; `target` is judged before its state. With
    * `idempotencyKey`, a link spent by a redemption that carried it answers `replay` (#2315).
@@ -2313,6 +2344,8 @@ interface ScopeStubRpc {
   downloadLinkResolveReply(secret: string, attachmentId: string, tenantId: TenantId, scopeId: ScopeId): Promise<DoReply<PrincipalId>>;
   /** #2996 (K-64): spend a store proof on one call; refused `forbidden` unless it is live and matches. */
   storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
+  /** B5: the router's ask whether a store proof is one this scope's door spent; confirmed once, refused `forbidden` otherwise. */
+  storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -3218,6 +3251,14 @@ export interface CloudflareScopeHostOptions {
   servicePrincipals?: (tenantId: TenantId, scopeId: ScopeId) => Promise<readonly PrincipalId[]>;
   scope: DurableObjectNamespace;
   /**
+   * Track B (`scope-facet-move.ts`): the scope supervisor, exported under a class name of its own
+   * beside the object form `scope` names, in an app that runs both. Given, every call to a scope
+   * reads the per-scope record of its class in the object form's object first and goes where it
+   * says, and the host can move a scope into a facet and back. Absent (the default, and every
+   * deployment today), every call goes to `scope`, as before.
+   */
+  supervisedScope?: DurableObjectNamespace;
+  /**
    * The shared directory DO. Optional: a **CP-less** vertical (docs/architecture/scope-
    * local-permissions.md, Phase 3) runs with no control plane — it evaluates
    * permissions from its scopes' own storage, trusts the router-asserted node for
@@ -3889,6 +3930,8 @@ export class CloudflareScopeHost implements ScopeHost {
   readonly admin: HostAdmin;
 
   private readonly scopeNs: DurableObjectNamespace;
+  /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
+  private readonly supervisedNs: DurableObjectNamespace | undefined;
   private readonly scopeStoreRunners: Map<string, ScopeStoreRunner>;
   private readonly scopeStoreVertical?: string;
   private readonly scopeStoreLifecycle: ScopeStoreLifecycle;
@@ -4060,6 +4103,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeLocalPermissions = options.scopeLocalPermissions ?? false;
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
+    this.supervisedNs = options.supervisedScope;
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
     this.scopeStoreTransport = scopeStoreTransportOf(options);
@@ -10273,6 +10317,15 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('setEnvironmentPeerPairAndAudit', { ...input, vertical }, target, pair,
           this.adminEntry(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, vertical }, null, null));
       },
+      // D-83 (#3530): an environment's own value for a declared setting.
+      setEnvironmentSetting: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
+        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
+      },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
       resolveHostname: async (raw: string) =>
@@ -13877,9 +13930,142 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
+    const objectForm = this.objectFormStub(scopeId);
+    const supervised = this.supervisedNs;
+    if (!supervised) return objectForm;
+    // Track B: in an app that runs both classes, the record in the object form's object says which
+    // serves the scope, read again on every call, so a route never outlives a move or a rollback.
+    return routedScopeStub(objectForm, () => supervised.get(supervised.idFromName(scopeId)) as unknown as ScopeStubRpc);
+  }
+
+  /** The scope's object under the object form's class, whatever serves the scope. */
+  private objectFormStub(scopeId: ScopeId): ScopeStubRpc {
     // Deterministic DO id in milestone 1. Production mints per-jurisdiction ids
     // via newUniqueId (K-7) and stores the mapping in the directory — deferred.
     return this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as ScopeStubRpc;
+  }
+
+  /** The scope's object under the supervisor class, refused where none is configured. */
+  private supervisedStub(scopeId: ScopeId, door: string): ScopeStubRpc {
+    const supervised = this.supervisedNs;
+    if (!supervised) {
+      throw substratError('precondition_failed', `${door} needs the scope supervisor class beside the object form (option supervisedScope), and this host has none; nothing was moved`);
+    }
+    return supervised.get(supervised.idFromName(scopeId)) as unknown as ScopeStubRpc;
+  }
+
+  // -- Track B: an existing scope moved into a facet, and back (`scope-facet-move.ts`) ---------
+
+  /** Which class serves this scope: the record in its object-form object. */
+  async scopeClassLocal(scopeId: ScopeId): Promise<ScopeClass> {
+    return this.objectFormStub(scopeId).scopeClassHere();
+  }
+
+  /**
+   * Move one scope's data from its object-form object into a facet under the supervisor class, in
+   * the corrected order: copy with a capture, check, tombstone the source fenced on what the copy
+   * read, then move the route. A move that does not finish leaves the scope where it was, whole.
+   */
+  async moveScopeIntoFacetLocal(
+    scopeId: ScopeId,
+    opts: { tenantId?: TenantId; maxBytes?: number } = {},
+  ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
+    const to = this.supervisedStub(scopeId, 'a move into a facet');
+    const from = this.objectFormStub(scopeId);
+    return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
+      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
+      const sealed = await copyAndSeal({
+        scopeId,
+        tenantId,
+        from: from as unknown as FacetMoveSide,
+        to: to as unknown as FacetMoveSide,
+        toClass: 'supervised',
+        beforeAttempt,
+        fence,
+        beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
+        ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+      });
+      const routed = await from.setScopeClassHere('supervised', fence);
+      if ('refused' in routed) throw new FacetMoveError(`the source was sealed but the route did not move (${routed.refused})`);
+      return { class: 'supervised' as const, ...sealed };
+    });
+  }
+
+  /**
+   * Roll a moved scope back: the same copy from its facet into the scope's own object-form object
+   * (the only one its id names, a tombstone the load replaces), checked, the facet's copy tombstoned
+   * fenced, then the route moved back. The route stays on the facet until the facet is sealed.
+   */
+  async rollbackScopeFromFacetLocal(
+    scopeId: ScopeId,
+    opts: { tenantId?: TenantId; maxBytes?: number } = {},
+  ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
+    const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
+    const to = this.objectFormStub(scopeId);
+    return this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
+      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
+      const sealed = await copyAndSeal({
+        scopeId,
+        tenantId,
+        from: from as unknown as FacetMoveSide,
+        to: to as unknown as FacetMoveSide,
+        toClass: 'object',
+        beforeAttempt,
+        fence,
+        beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
+        ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+      });
+      const routed = await to.setScopeClassHere('object', fence);
+      if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+      return { class: 'object' as const, ...sealed };
+    });
+  }
+
+  /**
+   * Run one move or rollback under the scope's transition claim, held in its object-form object from
+   * before the copy until the route is written, renewed before each attempt, released after. The
+   * claim's fencing token goes with the load, the tombstone and the route, so an attempt whose lease
+   * lapsed and was taken over writes none of them.
+   */
+  private async underTransition<T>(
+    scopeId: ScopeId,
+    objectForm: ScopeStubRpc,
+    to: ScopeClass,
+    run: (beforeAttempt: () => Promise<void>, fence: number) => Promise<T>,
+  ): Promise<T> {
+    const claim = ulid();
+    const claimNow = async (): Promise<number> => {
+      const out = await objectForm.claimScopeTransition(claim, to);
+      if (!('refused' in out)) return out.fence;
+      throw substratError(
+        'precondition_failed',
+        out.refused === 'held'
+          ? `scope ${scopeId} has another move or rollback under way; nothing was copied`
+          : to === 'supervised'
+            ? `scope ${scopeId} is not served by its object form (a facet serves it, or a rollback is under way); nothing was moved`
+            : `scope ${scopeId} is served by its object form already; nothing was rolled back`,
+      );
+    };
+    const fence = await claimNow();
+    try {
+      return await run(async () => void (await claimNow()), fence);
+    } finally {
+      await objectForm.releaseScopeTransition(claim);
+    }
+  }
+
+  /** Register a move this scope's own wake runs (K-69), where the scope's switch is on. */
+  async requestFacetMoveLocal(
+    scopeId: ScopeId,
+  ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+    return this.objectFormStub(scopeId).requestFacetMove(scopeId);
+  }
+
+  /** Where one scope's move stands: the class serving it, and a move still owed. */
+  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+    return this.objectFormStub(scopeId).facetMoveState();
   }
 
   /** The shared coordinator has only a placeholder ScopeDO for a scope served by another deployment.
@@ -14932,6 +15118,16 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async roleStateLocal(tenantId: TenantId, scopeId: ScopeId): Promise<RoleState> {
     return this.scopeStub(scopeId).roleStateHere(tenantId);
+  }
+
+  /**
+   * B5 (owner decision 2026-12-08): whether a store call's proof is one `scopeId`'s door spent for
+   * `binding` and `operation`, inside its minute, confirmed once (`confirmStoreProof`). The router asks
+   * it through `/internal/store-proof-confirm` before it signs the call to the store. Throws the door's
+   * `store_proof_refused` otherwise.
+   */
+  async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
+    unwrapReply(await this.scopeStub(scopeId).storeProofConfirmReply(input.proof, input.binding, input.operation));
   }
 
   /**
@@ -16007,4 +16203,24 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
     unit: r.unit ?? null,
     quantity: r.quantity ?? null,
   });
+}
+
+/**
+ * Track B (`scope-facet-move.ts`): a scope stub that asks the object form's object which class
+ * serves the scope before every call, and makes the call there. Never thenable, so it can be
+ * returned from an async function as itself.
+ */
+function routedScopeStub(objectForm: ScopeStubRpc, supervised: () => ScopeStubRpc): ScopeStubRpc {
+  return new Proxy(
+    {},
+    {
+      get(_target, method) {
+        if (typeof method !== 'string' || method === 'then') return undefined;
+        return async (...args: unknown[]) => {
+          const target = (await objectForm.scopeClassHere()) === 'supervised' ? supervised() : objectForm;
+          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
+        };
+      },
+    },
+  ) as ScopeStubRpc;
 }

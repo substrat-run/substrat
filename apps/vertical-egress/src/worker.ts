@@ -62,7 +62,9 @@
  * declared.
  *
  * The declared surface bounds where a request LANDS, not only where it starts (#2011): this
- * worker never follows a redirect itself, so every hop comes back through here (`passThrough`).
+ * worker never follows a redirect itself, so every hop comes back through here (`passThrough`). A
+ * public read is the one exception: the platform follows its chain itself, judging every hop, and
+ * stops it after `PUBLIC_READ_MAX_REDIRECTS` (D-86).
  *
  * Honest limits (self-serve-deploy.md §4.2): Cloudflare outbound workers do not
  * intercept subrequests made from inside Durable Objects, so a DO-originated fetch
@@ -101,7 +103,9 @@ import {
   PUBLIC_READ_DROPPED_REQUEST_HEADERS,
   PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
   PUBLIC_READ_MAX_BYTES_CEILING,
+  PUBLIC_READ_MAX_REDIRECTS,
   PUBLIC_READ_TIMEOUT_MS,
+  publicReadRedirect,
   publicReadRefusal,
   RELAY_CALLER_HEADER,
   substratError,
@@ -111,7 +115,7 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
-import { budgetLimitsOf, reservationOf, secondsToUtcMidnight, utcDay, type BudgetDay } from './public-read-budget.js';
+import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
 export { PublicReadBudget } from './public-read-budget.js';
@@ -169,6 +173,12 @@ export interface OutboundPolicy {
    * it. Absent (a router that predates it) or null, a call naming a person is refused.
    */
   signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment the router dispatched, set beside `stores`. Passed back with a store call, so
+   * the router can ask that deployment's scope whether the call's proof is live. Absent (a router that
+   * predates it): passed on as null, and a router asking refuses the call.
+   */
+  deploymentRef?: string | null;
 }
 
 export interface Env extends InjectionEnv {
@@ -482,17 +492,21 @@ function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPo
  * A public read (D-86): a request to a host the version did not declare, admitted only as a read
  * that cannot act as the tenant. Judged by contracts' `publicReadRefusal` against the platform's own
  * domains and the relay's host, so a public read never reaches the platform. Sent without the
- * credentials a header carries and without following a redirect, so each hop comes back here and
- * is judged on its own, as every request is (`passThrough`). The response loses its cookies, its
- * body is cut off at the version's maximum (at most the platform's) and the whole read at the
- * platform's time limit. One `public-read` datapoint per read carries its bytes, written when the
- * body ends, is cut off (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ * credentials a header carries. The response loses its cookies, its body is cut off at the version's
+ * maximum (at most the platform's) and the whole read at the platform's time limit. One
+ * `public-read` datapoint per read carries its bytes, written when the body ends, is cut off
+ * (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ *
+ * The platform follows a public read's redirects itself, whatever the vertical asked for (owner
+ * decision 2026-12-08): each hop is sent with `redirect: 'manual'`, and a redirect's next hop is
+ * judged here by the same rule as a read of its own, whether or not the version declares its host,
+ * admitted against the budget and metered (`redirect`, then the hop's `public-read`). At most
+ * `PUBLIC_READ_MAX_REDIRECTS` are followed: a response that would send the read on one more is
+ * refused, with nothing sent for it. A cap the vertical's `fetch` counted would be one it could opt
+ * out of. The vertical sees the answer the chain ended at, under the address it asked for.
  *
  * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), reserving
  * its maximum, and the part it did not carry is given back when the datapoint is written.
- *
- * Not here yet: the five-hop count over a redirect chain, which waits on a contract naming the hops
- * of one chain (D-86, as ratified).
  */
 async function publicRead(
   request: Request,
@@ -502,10 +516,8 @@ async function publicRead(
   ctx?: ExecutionContext,
 ): Promise<Response> {
   const own = relayHost(env);
-  const why = publicReadRefusal(
-    { method: request.method, url: request.url, hasBody: request.body !== null },
-    [...baseDomains(env), ...(own ? [own] : [])],
-  );
+  const domains = [...baseDomains(env), ...(own ? [own] : [])];
+  const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
   if (why !== null) {
     return outboundRefused(
       env,
@@ -516,19 +528,52 @@ async function publicRead(
         `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
     );
   }
-  const budget = await admitBudget(hostname, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
-  if (budget instanceof Response) return budget;
-  const max = budget.reserved;
   const headers = new Headers(request.headers);
   for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
-  const upstream = await fetch(request.url, {
-    method: request.method,
-    headers,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS),
-  });
-  const location = upstream.status >= 300 && upstream.status < 400 ? upstream.headers.get('location') : null;
-  if (location !== null) meter(env, hostname, 'redirect', locationHost(location, request.url));
+  // One time limit for the whole chain: it bounds the read, from its first request to its body's end.
+  const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
+  let url = request.url;
+  let host = hostname;
+  for (let redirects = 0; ; redirects++) {
+    const budget = await admitBudget(host, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
+    if (budget instanceof Response) return budget;
+    const upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+    const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url);
+    if (next === null) return publicReadAnswer(request, upstream, host, policy, budget, env, ctx);
+    // A hop of the chain: its body is never the vertical's, so it carries nothing and is counted as a read of none.
+    await upstream.body?.cancel();
+    meter(env, host, 'redirect', 'url' in next ? new URL(next.url).hostname : '');
+    meter(env, host, 'public-read', undefined, 0);
+    // Settled before the next hop is admitted, so the chain never holds its own reservation against itself.
+    await budget.record(0, ctx);
+    const from = host;
+    const refuse = (detail: string) =>
+      outboundRefused(env, 'refused', from, policy.slug, `'${from}' answered this public read with a redirect, and it is not followed: ${detail} (D-86).`);
+    if ('refusal' in next) return refuse(next.refusal);
+    if (redirects === PUBLIC_READ_MAX_REDIRECTS) {
+      return refuse(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects, and this would be one more`);
+    }
+    const hop = publicReadRefusal({ method: request.method, url: next.url, hasBody: false }, domains);
+    if (hop !== null) return refuse(`its next hop is not a public read: ${hop}`);
+    url = next.url;
+    host = new URL(url).hostname;
+  }
+}
+
+/**
+ * The answer a public read's chain ended at, as the vertical gets it (D-86): its cookies dropped, its
+ * body cut off at the read's maximum, and its bytes metered and settled on the budget once it is done.
+ */
+async function publicReadAnswer(
+  request: Request,
+  upstream: Response,
+  hostname: string,
+  policy: OutboundPolicy,
+  budget: BudgetHold,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const max = budget.reserved;
   const out = new Headers(upstream.headers);
   for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
   out.delete(EGRESS_HEADER);
@@ -591,7 +636,8 @@ async function publicRead(
 interface BudgetHold {
   /** The most the read may carry: its maximum, within the day's budget. */
   readonly reserved: number;
-  record(bytes: number, ctx?: ExecutionContext): void;
+  /** Settles the read at `bytes`; the promise is for a caller that must see it settled, as a redirect's next hop does. */
+  record(bytes: number, ctx?: ExecutionContext): Promise<void>;
 }
 
 /**
@@ -608,49 +654,29 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
   const ns = env.PUBLIC_READ_BUDGET;
   if (!ns) return unavailable('public reads are not available in this environment: the egress worker has no PUBLIC_READ_BUDGET binding to count them against (D-86)');
   if (!policy.slug || !policy.tenant) return unavailable('a public read is counted against its app and tenant, and this dispatch names neither (D-86)');
-  const now = new Date();
-  const day = utcDay(now);
   const limits = budgetLimitsOf(env);
-  const reserved = reservationOf(maxBytes, limits);
-  const stub = ns.get(ns.idFromName(`${policy.tenant}/${policy.slug}`));
-  let verdict: { ok: boolean; used: BudgetDay };
-  try {
-    const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits, reserve: reserved }) });
-    if (!res.ok) throw new Error(`the budget answered ${res.status}`);
-    const answer = (await res.json()) as Partial<{ ok: unknown; used: Partial<BudgetDay> }>;
-    if (typeof answer.ok !== 'boolean' || typeof answer.used?.requests !== 'number' || typeof answer.used.bytes !== 'number') {
-      throw new Error('the budget answered no verdict');
-    }
-    verdict = answer as { ok: boolean; used: BudgetDay };
-  } catch {
+  const tenant = policy.tenant;
+  const app = policy.slug;
+  const admission = await admitOnBudget(ns, tenant, app, maxBytes, limits);
+  if (admission.kind === 'unreachable') {
     return unavailable('the budget public reads are counted against could not be reached or gave no verdict, so none is sent; try again (D-86)');
   }
-  if (!verdict.ok) {
-    const reset = secondsToUtcMidnight(now);
+  if (admission.kind === 'spent') {
     meter(env, hostname, 'budget');
     logRefusal(env, 'budget', hostname, policy.slug);
     return problemResponse(
-      byCode(
-        'rate_limited',
-        `the public reads of '${policy.slug}' for this tenant have used today's budget: ${verdict.used.requests} of ` +
-          `${limits.requests} reads, ${verdict.used.bytes} of ${limits.bytes} bytes (a read still running counts at its ` +
-          `${reserved}-byte maximum until it ends). It opens again at 00:00 UTC, in ` +
-          `${reset} seconds. A host the version declares in package.json substrat.outbound is not counted against it (D-86).`,
-      ),
-      { [EGRESS_HEADER]: 'refused', 'retry-after': String(reset) },
+      byCode('rate_limited', spentDetail(app, admission, 'A host the version declares in package.json substrat.outbound is not counted against it')),
+      { [EGRESS_HEADER]: 'refused', 'retry-after': String(admission.retryAfter) },
       { error: 'outbound refused', host: hostname, vertical: policy.slug },
     );
   }
+  const { day, reserved, hold } = admission;
   return {
     reserved,
     record(bytes, ctx) {
-      const sent = stub
-        .fetch('https://public-read-budget/record', { method: 'POST', body: JSON.stringify({ day, bytes, reserved }) })
-        .then((r) => r.body?.cancel())
-        .catch(() => {
-          // A lost settle leaves the read counted at its maximum; it never fails the read that already went out.
-        });
+      const sent = settleOnBudget(ns, tenant, app, day, hold, bytes);
       ctx?.waitUntil(sent);
+      return sent;
     },
   };
 }
@@ -850,6 +876,8 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
         scopeId: policy.scope,
         stores: policy.stores ?? null,
         signIn: policy.signIn ?? null,
+        // B5: the deployment the router dispatched, which it asks whether the call's proof is live.
+        deploymentRef: policy.deploymentRef ?? null,
       },
       parsed.data,
       ...(trace.traceparent ? [trace] : []),

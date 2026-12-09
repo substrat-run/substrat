@@ -12,7 +12,7 @@ import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOS
 import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
 import { updatePlacement } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
-import { oidcCallbackUrl } from '@substrat-run/contracts';
+import { isPrereleaseVersion, oidcCallbackUrl } from '@substrat-run/contracts';
 import { relativeTime, shortDate, shortId, untilTime } from '../lib/format';
 import { Ic } from '../lib/icons';
 import { Page } from '../components/layout';
@@ -233,6 +233,11 @@ export function AppDetail({
   }, [teamId, app.app_scope_id, app.hostname]);
   const shown = shownEnvironment(environment, environments);
   const showProduction = () => onEnvironment?.(PRODUCTION_ENVIRONMENT);
+  // #3530: the page's row is the one copy of an environment's settings. Each successful write is
+  // applied to it key by key, to whatever the rows hold when it lands, so a write the tab started
+  // before it was closed and opened again is kept, and a later one never drops it.
+  const onEnvironmentSetting = (name: string, key: string, value: string | null) =>
+    setEnvironments((rows) => rows?.map((e) => (e.name === name ? { ...e, settings: withSetting(e.settings, key, value) } : e)) ?? rows);
   // #1916: a request opened from a record's timeline (Data tab) is part of the address, as
   // on the Observability pages — linkable, kept on reload, closed by Back.
   const openRequest = useRequestInUrl();
@@ -284,7 +289,7 @@ export function AppDetail({
         onChange={onTab}
       />
 
-      {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} />}
+      {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} onSetting={onEnvironmentSetting} />}
       {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} />}
       {shown.kind === 'production' && main === 'data' && (
         <Data
@@ -318,7 +323,7 @@ export function AppDetail({
  * the section says so and offers production.
  */
 function EnvironmentTab({
-  shown, main, sub, teamId, app, onTab, canRestore, onProduction,
+  shown, main, sub, teamId, app, onTab, canRestore, onProduction, onSetting,
 }: {
   shown: Exclude<ShownEnvironment<AppEnvironmentRow>, { kind: 'production' }>;
   main: string;
@@ -328,6 +333,7 @@ function EnvironmentTab({
   onTab: (t: string) => void;
   canRestore: boolean;
   onProduction: () => void;
+  onSetting: (name: string, key: string, value: string | null) => void;
 }) {
   if (shown.kind === 'loading') return <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Reading {app.name}’s environments…</div>;
   if (shown.kind === 'missing') {
@@ -355,7 +361,170 @@ function EnvironmentTab({
       />
     );
   }
+  if (main === 'settings' && (sub === undefined || sub === 'environment')) {
+    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value) => onSetting(env.name, key, value)} />;
+  }
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
+}
+
+/**
+ * A named environment's own settings (#3530): a declared, non-secret setting given a value here is
+ * delivered to the environment over the one production carries onto it, at once and on every serve.
+ * Production's values are read beside it, so what the environment runs with is plain; a secret or a
+ * model setting is production's alone until an environment can hold one. The plane judges the key
+ * against the version the environment serves, and its refusal is shown as it said it.
+ */
+export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting }: {
+  teamId: string;
+  app: AppRow;
+  /** The page's row: `env.settings` is the one copy of the environment's own values, never a local snapshot. */
+  env: AppEnvironmentRow;
+  onProduction: () => void;
+  /** One successful write (`null` = follows production again), for the page to apply to its row. */
+  onSetting: (key: string, value: string | null) => void;
+}) {
+  const [view, setView] = useState<AppEnvView | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const own = env.settings;
+  // Only what the user typed and has not saved: every other input shows the page's row, so a write
+  // that lands from an earlier mount moves it too, and Save never offers an old value back (#4215 review).
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const dropDraft = (key: string, unlessEditedFrom?: string) =>
+    setDrafts((d) => {
+      if (!(key in d) || (unlessEditedFrom !== undefined && d[key] !== unlessEditedFrom)) return d;
+      const { [key]: _was, ...others } = d;
+      return others;
+    });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setView(MOCK_APP_ENV);
+      return;
+    }
+    let live = true;
+    teamApi(teamId)
+      .getAppEnv({ scopeId: app.app_scope_id })
+      .then((v) => live && setView(v))
+      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id]);
+
+  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the declared settings — {err}</div>;
+  if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading settings…</div>;
+
+  const settable = view.spec.filter((s) => !s.secret && s.kind !== 'model');
+  const productions = view.spec.filter((s) => s.secret || s.kind === 'model');
+  const declared = new Set(view.spec.map((s) => s.key));
+  const undeclared = Object.keys(own).filter((k) => !declared.has(k));
+  // Production's stored value, else what the app declares as the setting's default: the values read holds
+  // stored rows only, so a setting production never set still runs with its default.
+  const productionValue = (key: string): { value: string; isDefault: boolean } | null => {
+    const stored = view.values.find((v) => v.key === key && !v.isSecret)?.value;
+    if (stored !== undefined && stored !== null) return { value: stored, isDefault: false };
+    const fallback = settable.find((s) => s.key === key)?.default;
+    return fallback !== undefined && fallback !== null && fallback !== '' ? { value: fallback, isDefault: true } : null;
+  };
+
+  const write = async (key: string, value: string | null) => {
+    setBusy(key);
+    setNote(null);
+    try {
+      if (value === null) {
+        if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        onSetting(key, null);
+        dropDraft(key);
+        // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
+        setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
+      } else {
+        const r = DEV_MOCK
+          ? { key, changed: true, delivered: true }
+          : await teamApi(teamId).setAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key, value });
+        onSetting(key, value);
+        // The row now holds what was saved; a draft typed over it while the save was in flight stays.
+        dropDraft(key, value);
+        setNote(r.delivered ? `Saved ${key} and applied it to ${environmentLabel(env.name)}.` : (('note' in r ? r.note : undefined) ?? `Saved ${key}; it applies on the environment’s next serve.`));
+      }
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const row = (key: string, opts: { label?: string; description?: string; placeholder?: string; declared: boolean }) => {
+    const held = key in own;
+    const prod = productionValue(key);
+    const input = drafts[key] ?? own[key] ?? '';
+    return (
+      <div key={key} data-environment-setting={key} style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
+          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{opts.label ?? key}</span>
+          <MonoTag color="var(--text-tertiary)">{key}</MonoTag>
+          <Pill kind={held ? 'info' : 'neutral'}>{held ? 'own value' : 'follows production'}</Pill>
+          {!opts.declared && <span style={{ fontSize: 11, color: 'var(--status-warning-fg)' }}>no longer declared</span>}
+        </div>
+        {opts.description && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8, lineHeight: 1.5 }}>{opts.description}</div>}
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+          Production: {prod !== null ? <><MonoTag>{prod.value}</MonoTag>{prod.isDefault && <span> (default)</span>}</> : <span>no value</span>}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {opts.declared && (
+            <Input
+              mono
+              value={input}
+              onChange={(e) => setDrafts((m) => ({ ...m, [key]: e.target.value }))}
+              ariaLabel={opts.label ?? key}
+              placeholder={prod?.value ?? opts.placeholder ?? ''}
+              style={{ maxWidth: 460, flex: 1 }}
+            />
+          )}
+          {opts.declared && (
+            <Button size="sm" disabled={busy !== null || input === '' || input === own[key]} onClick={() => write(key, input)}>
+              {busy === key ? 'Saving…' : 'Save'}
+            </Button>
+          )}
+          {held && (
+            <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => write(key, null)}>Follow production</Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div data-environment-settings={env.name} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <HonestyBanner>
+        A value saved here is {environmentLabel(env.name)}’s own: it is delivered to the environment at once and again on every
+        serve, over the value production carries onto it. Production is unchanged by anything done here.
+      </HonestyBanner>
+      {settable.length === 0 && undeclared.length === 0 ? (
+        <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>{app.name} declares no setting an environment can hold.</div>
+      ) : (
+        <div style={{ ...card, overflow: 'hidden' }}>
+          {settable.map((s) => row(s.key, {
+            ...(s.label !== undefined ? { label: s.label } : {}),
+            description: s.description,
+            ...(s.placeholder !== undefined ? { placeholder: s.placeholder } : {}),
+            declared: true,
+          }))}
+          {undeclared.map((k) => row(k, { declared: false }))}
+        </div>
+      )}
+      {productions.length > 0 && (
+        <div style={{ ...card, padding: 16, fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 240 }}>
+            {productions.map((s) => s.key).join(', ')} {productions.length === 1 ? 'is a secret or model setting, which stays' : 'are secret or model settings, which stay'} production’s: an environment cannot hold one of its own yet.
+          </span>
+          <Button size="sm" variant="secondary" onClick={onProduction}>Show production</Button>
+        </div>
+      )}
+      {note && <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</span>}
+    </div>
+  );
 }
 
 /** What a named environment is: its address, the version it runs, where it runs and what it may cause. */
@@ -401,6 +570,13 @@ function EnvironmentVersion({ env }: { env: AppEnvironmentRow }) {
 }
 
 /** A section that reads production's install and is not narrowed to an environment says so, rather than showing production's data under the environment's name. */
+/** An environment's settings with one key set, or removed when `value` is null (it follows production again). */
+function withSetting(settings: Record<string, string>, key: string, value: string | null): Record<string, string> {
+  if (value !== null) return { ...settings, [key]: value };
+  const { [key]: _gone, ...rest } = settings;
+  return rest;
+}
+
 function NotThisEnvironment({ name, what, onProduction }: { name: string; what: string; onProduction: () => void }) {
   return (
     <div data-not-narrowed={name} style={{ ...card, padding: 20, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -931,6 +1107,9 @@ const ADMITTED_SEARCH_CAP = 200;
  *   Nothing of the publisher's: no version list, no admission, no channel, and no "a newer
  *   version is waiting for prod" — which is a fact about the publisher's pushes.
  */
+/** An admitted RELEASE: what a promote to production may be offered. A prerelease never is. */
+const isAdmittedRelease = (v: DeploymentVersion): boolean => v.admission === 'admitted' && !isPrereleaseVersion(v.version);
+
 export function Deployments({
   teamId,
   app,
@@ -1016,12 +1195,12 @@ export function Deployments({
     }
   };
 
-  // "Is an admitted push waiting for prod?" is a question about the NEWEST admitted version,
-  // and the first page can hold only pending or rejected pushes. Keep walking older pages
+  // "Is an admitted release waiting for prod?" is a question about the NEWEST admitted release,
+  // and the first page can hold only pending, rejected or prerelease pushes. Keep walking older pages
   // until one is found, the history ends, or the cap is hit — the answer must come from
   // complete data, or the card must say it does not have it (#1782 review).
   // Only the owner asks it: an install of somebody else's app is shown nothing of their pushes.
-  const lookingForAdmitted = !DEV_MOCK && !!dep && dep.owned && !!dep.nextCursor && !dep.versions.some((v) => v.admission === 'admitted') && !searchGaveUp;
+  const lookingForAdmitted = !DEV_MOCK && !!dep && dep.owned && !!dep.nextCursor && !dep.versions.some(isAdmittedRelease) && !searchGaveUp;
   useEffect(() => {
     if (!lookingForAdmitted || loadingOlder || !dep) return;
     if (dep.versions.length >= ADMITTED_SEARCH_CAP) {
@@ -1065,13 +1244,19 @@ export function Deployments({
     await onPromote(versionId);
     setNonce((n) => n + 1); // re-read: the channel moved, and so may the offered update
   };
-  // The stuck state this tab must not leave unexplained: the newest admitted version
+  // The stuck state this tab must not leave unexplained: the newest admitted release
   // isn't what prod points at, so no update can be offered until someone promotes it.
-  const newestAdmitted = dep.versions.find((v) => v.admission === 'admitted');
-  // Newest-first pages: the first admitted one found IS the newest. Not found and more
+  // A release only: production moves to releases alone, so a newer prerelease (a PR
+  // preview's `0.23.1-pr-1048.2`) is never the version this card offers.
+  const newestAdmitted = dep.versions.find(isAdmittedRelease);
+  // Newest-first pages: the first admitted release found IS the newest. Not found and more
   // history unread is "not known", never "there is none".
   const admittedKnown = !!newestAdmitted || !dep.nextCursor;
-  const awaitingPromotion = owner && !updateAvailable && !!newestAdmitted && newestAdmitted.id !== prod?.versionId;
+  // Newer than prod, not merely other: prod may name a prerelease newer than every release,
+  // and offering the release under it would be a downgrade. A prod not loaded is older still.
+  const prodAt = prod ? dep.versions.findIndex((v) => v.id === prod.versionId) : -1;
+  const awaitingPromotion =
+    owner && !updateAvailable && !!newestAdmitted && (prodAt < 0 || dep.versions.indexOf(newestAdmitted) < prodAt);
   // Prod was promoted but its in-place serve failed (#321): the channel points at a version
   // the scopes are NOT running. Surface it — this is exactly the silent state the field
   // report spent a migration-journal diff to uncover.
@@ -1355,7 +1540,8 @@ export function Deployments({
                   </Button>
                   {/* Promote moves the APP's prod — every install following it — through the same
                       checkpointed promote as the app's own page; Bind moves this install alone. */}
-                  {canPromote && v.admission === 'admitted' && !chans.includes('prod') ? (
+                  {/* A prerelease is a preview or test build: production is never offered one. */}
+                  {canPromote && isAdmittedRelease(v) && !chans.includes('prod') ? (
                     <Button variant="ghost" size="sm" disabled={promoting} onClick={() => void promote(v.id)}>→ prod</Button>
                   ) : null}
                   {canManageApp && v.admission === 'admitted' && v.id !== runningPin ? (

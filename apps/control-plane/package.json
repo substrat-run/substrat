@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/control-plane",
-  "version": "0.20.2",
+  "version": "0.20.7",
   "private": true,
   "description": "The shared control-plane deployment — ControlPlaneDO + the audited HTTP surface (first-flow.md §4, slice 1)",
   "type": "module",
@@ -39,7 +39,7 @@
     "@substrat-run/console": "workspace:*",
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
-    "ai": "7.0.185",
+    "ai": "7.1.1",
     "esbuild": "^0.28.2",
     "typescript": "catalog:",
     "vitest": "catalog:",

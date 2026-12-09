@@ -549,6 +549,16 @@ export const JOB_PASS_OPEN_OF_SQL = `SELECT id FROM _substrat_job_passes WHERE r
 export const JOB_PASS_VANISHED_SQL = `SELECT id FROM _substrat_job_passes WHERE run_id = ? AND lease_owner <> ? AND ended_at IS NULL`;
 
 /**
+ * D-85: every open pass record whose run no longer holds its lease: a run an erasure or a scope copy
+ * settled under the pass, a run gone, or a takeover no claim has closed for. The open records
+ * `JOB_PASS_LIST_SQL` reads as `lost`. Read by an erasure after it settles runs, in its transaction,
+ * and by a copy's load after it settles the copied ones.
+ */
+export const JOB_PASS_SETTLED_SQL = `SELECT p.id FROM _substrat_job_passes p LEFT JOIN _substrat_job_runs r ON r.id = p.run_id
+    WHERE p.ended_at IS NULL AND COALESCE(r.status = 'running' AND r.lease_owner = p.lease_owner, 0) = 0
+    ORDER BY p.id`;
+
+/**
  * D-85: close a vanished pass's record as `lost`, at its last stamp: the last moment it was known to
  * run. The same answer `JOB_PASS_LIST_SQL` reads for it, written so the close can be announced.
  *

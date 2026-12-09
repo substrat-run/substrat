@@ -15,9 +15,16 @@
  *      the sweep hasn't caught up. Reaped via the orchestrated
  *      `DELETE /tenants/:t/scopes/:s` — fork-only below the seam, so a
  *      mislabeled row fails closed there.
- *   3. WfP DISPATCH SCRIPTS with no recorded version: deploy is upload-then-
- *      record (api.ts), so a failed record leaves a namespace script nothing
- *      references. Removed via the Cloudflare API (needs CLOUDFLARE_API_TOKEN).
+ *   3. WfP DISPATCH SCRIPTS nothing references: deploy is upload-then-record
+ *      (api.ts), so a failed record leaves a namespace script nothing references.
+ *      Referenced means named by a version (`deploymentRef`), an app (`servingRef`,
+ *      earlier majors), a scope (`servingRef`) or a named environment (its own
+ *      script, earlier majors); tools/dispatch-scripts.mjs decides (#4206: serving
+ *      scripts were once listed here). If any app's environments cannot be read,
+ *      none is called orphaned. Removed via the Cloudflare API (needs
+ *      CLOUDFLARE_API_TOKEN). `--namespace` must be the namespace of the control
+ *      plane `--cp` names: the TEST and production namespaces share one account, and
+ *      every script of the other one is unreferenced by this directory.
  *
  *   4. D-85 PASS-BOX CONTAINER APPLICATIONS (opt-in, `--pass-applications`): the
  *      uploader makes one per uploaded script and never deletes one. Reported as
@@ -28,6 +35,10 @@
  *      when `--reap-pass-applications <level>` is set too, and only up to that level:
  *      `orphaned` reaps the apparently orphaned ones (no script binds them), and
  *      `retired` reaps those and the retired ones. An unknown one is never reaped.
+ *      Every namespace in the account is read, and a partial script list of ANY of
+ *      them makes the reap refuse: an unread script may bind an application. On an
+ *      account two control planes share, the other's namespace can be too large for
+ *      the single-page list, so the reap refuses there, by design, until it pages.
  *
  * What it deliberately does NOT touch: tenant tombstones, archived primary
  * scopes and their DO storage, revoked tuples/entitlements — those are the
@@ -52,17 +63,24 @@
  *                         that level (implies --pass-applications; deleting needs Containers Edit).
  *                         Unset, they are reported and never deleted. `retired` is not safe against a
  *                         preview a person later binds to such a version by naming it: it uploads
- *                         nothing, and its passes fail at start until that script is uploaded again.
+ *                         nothing, and its passes fail at start until that script is uploaded again,
+ *                         unless the control plane restores it on that bind (PASS_APPLICATION_RESTORE).
+ *                         With the setting at either level, --apply also restores an application that is
+ *                         missing while a live scope needs it, so a restore that failed is repaired on retry.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { orphanDispatchScripts } from './dispatch-scripts.mjs';
 import {
+  LIST_PAGE_SIZE,
   REAP_LEVELS,
   classifyPassApplications,
   deletePassApplications,
   readPassApplicationInventory,
+  restorePassApplications,
   retiredPassApplications,
+  wholeList,
 } from './pass-applications.mjs';
 
 const args = process.argv.slice(2);
@@ -189,6 +207,8 @@ const cfToken = process.env.CLOUDFLARE_API_TOKEN ?? process.env.CF_API_TOKEN;
 const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906c77214a3';
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
+/** The platform's own scripts in the namespace (scope stores, connectors): reported, never deleted. */
+let platformScripts = [];
 let wfpNote = '';
 /** Each vertical's rows under `/verticals/:slug/<what>`, stamped with the vertical's slug. */
 const perVertical = (verticals, what) =>
@@ -207,19 +227,38 @@ if (flag('--skip-wfp')) {
 } else if (!cfToken) {
   wfpNote = 'skipped — set CLOUDFLARE_API_TOKEN to include dispatch scripts';
 } else {
-  const { versions } = await recordedVersions();
-  const recordedRefs = new Set(versions.map((v) => v.deploymentRef).filter((r) => r != null));
+  const { verticals, versions } = await recordedVersions();
+  // #4206: a script is an orphan only if NOTHING references it: versions, apps' and scopes'
+  // serving scripts, and named environments' scripts (tools/dispatch-scripts.mjs).
+  const environmentGaps = [];
+  const environments = (await Promise.all(verticals.map(async (v) => {
+    const res = await fetch(`${cpUrl}/api/verticals/${encodeURIComponent(v.slug)}/environments`, { headers: authHeader });
+    if (res.ok) return res.json();
+    // The route answers 409 only for an app with no owner tenant, which can have no named environment.
+    if (res.status === 409) return [];
+    environmentGaps.push(`${v.slug} (${res.status})`);
+    return [];
+  }))).flat();
   const cfBase = `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/workers/dispatch/namespaces/${namespace}`;
   const cfHeaders = { authorization: `Bearer ${cfToken}` };
-  const listed = await fetch(`${cfBase}/scripts?per_page=1000`, { headers: cfHeaders });
+  const listed = await fetch(`${cfBase}/scripts?per_page=${LIST_PAGE_SIZE}`, { headers: cfHeaders });
   if (!listed.ok) {
     wfpNote = `skipped — CF list scripts failed (${listed.status})`;
   } else {
-    const scripts = (await listed.json()).result ?? [];
-    orphanScripts = scripts
-      .map((s) => s.id ?? s.script_name ?? s.name)
-      .filter((name) => name && !recordedRefs.has(name));
-    wfpNote = `${scripts.length} scripts in '${namespace}', ${recordedRefs.size} recorded versions`;
+    const body = await listed.json();
+    const rows = body.result ?? [];
+    const names = rows.map((s) => s?.id ?? s?.script_name ?? s?.name).filter((n) => typeof n === 'string' && n);
+    const judged = orphanDispatchScripts({
+      listing: { scripts: names, complete: wholeList(body, rows.length) && names.length === rows.length },
+      verticals, versions, scopes, environments, environmentGaps,
+    });
+    orphanScripts = judged.orphaned;
+    platformScripts = judged.platform;
+    wfpNote = [
+      `${names.length} scripts in '${namespace}', ${judged.referenced} referenced by the directory`,
+      judged.partial ? 'the script list may be partial, so orphans beyond it are not seen' : null,
+      judged.refused ? `NONE deleted or counted: ${judged.refused}; ${judged.unreferenced.length} unreferenced as read` : null,
+    ].filter(Boolean).join('; ');
   }
 }
 
@@ -230,6 +269,8 @@ if (flag('--skip-wfp')) {
 
 let passApplications = null;
 let passRetirement = null;
+let passChannels = [];
+let passChannelsGap;
 let passNote = '';
 if (!flag('--pass-applications') && REAP_PASSES === null) {
   passNote = 'not read (pass --pass-applications)';
@@ -241,19 +282,19 @@ if (!flag('--pass-applications') && REAP_PASSES === null) {
   );
   const { verticals, versions } = await recordedVersions();
   // Only the retired judgement reads channels. A failed read retires nothing (`channelsGap`).
-  let channels = [];
-  let channelsGap;
   try {
-    channels = (await perVertical(verticals, 'channels')).flat();
+    passChannels = (await perVertical(verticals, 'channels')).flat();
   } catch (err) {
-    channelsGap = err.message;
+    passChannelsGap = err.message;
   }
-  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels, channelsGap, scopes, now });
+  passRetirement = retiredPassApplications({ classified: passApplications, namespace, verticals, versions, channels: passChannels, channelsGap: passChannelsGap, scopes, now });
 }
 /** What --apply deletes in phase 4: nothing, unless the setting names a level. */
 const passReap = !passApplications || REAP_PASSES === null
   ? []
   : [...passApplications.orphaned, ...(REAP_PASSES === 'retired' ? passRetirement.retired : [])];
+/** #4107: what --apply restores in phase 4, under the same setting: an application missing while a live scope needs it. */
+const passRestore = !passApplications || REAP_PASSES === null ? [] : passRetirement.restore;
 
 // -- report -------------------------------------------------------------------
 
@@ -268,6 +309,10 @@ list('orphaned hostname rows (unbind)', orphanHostnames,
   (h) => `${h.row.hostname} [${h.row.status}] → scope ${h.row.scopeId} — ${h.reason}`);
 console.log(`\norphaned dispatch scripts: ${orphanScripts.length}${wfpNote ? ` (${wfpNote})` : ''}`);
 for (const name of orphanScripts) console.log(`  - ${name}`);
+if (platformScripts.length) {
+  list('report only — platform-owned dispatch scripts (kept: no directory row names them)', platformScripts,
+    (s) => `${s.name} — ${s.reason}`);
+}
 
 if (!passApplications) {
   console.log(`\npass-box applications: ${passNote}`);
@@ -278,8 +323,9 @@ if (!passApplications) {
     : `--apply reaps the ${REAP_PASSES === 'retired' ? 'apparently orphaned and the retired' : 'apparently orphaned'} ones`;
   console.log(`\npass-box applications in account ${p.account} — ${reaps}:`);
   if (REAP_PASSES === 'retired') {
-    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing, so its passes');
-    console.log('  fail at start until that script is uploaded again. Nothing restores an application on a bind.');
+    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing. Unless the');
+    console.log('  control plane runs with PASS_APPLICATION_RESTORE=on, which restores the application on that bind, its');
+    console.log('  passes fail at start until that script is uploaded again.');
   }
   console.log(`  active (bound by a script): ${p.active.length}`);
   list('    retired (only retired version scripts bind it)', passRetirement.retired,
@@ -289,6 +335,8 @@ if (!passApplications) {
   list('  apparently orphaned (no script binds its namespace; every inventory read to the end)', p.orphaned,
     (a) => `${a.name} (namespace ${a.namespaceId})`);
   list('  unknown (ownership not established)', p.unknown, (a) => `${a.name} — ${a.reason}`);
+  list(`  missing while a live scope needs it (${REAP_PASSES === null ? 'reported only' : '--apply restores it'})`, passRetirement.restore,
+    (a) => `${a.name} — ${a.reason}`);
   if (!p.complete) {
     console.log('  inventory incomplete, so nothing is reported as orphaned:');
     for (const gap of p.gaps) console.log(`    - ${gap}`);
@@ -315,7 +363,7 @@ if (pinnedForks.length) {
 // -- apply --------------------------------------------------------------------
 
 // Pass-box applications (phase 4) count only as far as --reap-pass-applications reaches (`passReap`).
-const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length;
+const total = orphanForks.length + orphanHostnames.length + orphanScripts.length + passReap.length + passRestore.length;
 if (total === 0) {
   console.log('\nnothing to clean up.');
   process.exit(0);
@@ -362,14 +410,60 @@ if (orphanScripts.length) {
     });
   }
 }
+if (passRestore.length) {
+  // #4107: what an earlier run (or a bind's own restore) left undone: a failed read or write there is
+  // repaired here, since the application is read as missing for as long as a live scope needs it.
+  console.log('\nrestoring pass-box applications a live scope needs…');
+  for (const r of await restorePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passRestore })) {
+    if (r.ok) console.log(`  restored pass-box application ${r.name}${r.held ? ' (already held)' : ''}`);
+    else {
+      failed += 1;
+      console.error(`  FAILED to restore pass-box application ${r.name}: ${r.error}`);
+    }
+  }
+}
 if (passReap.length) {
   // Only with --reap-pass-applications set: `passReap` is empty otherwise.
   console.log(`\nreaping pass-box applications (--reap-pass-applications ${REAP_PASSES})…`);
+  const deleted = [];
   for (const r of await deletePassApplications({ fetch, account: cfAccount, token: cfToken, applications: passReap })) {
-    if (r.ok) console.log(`  deleted pass-box application ${r.name}${r.gone ? ' (already gone)' : ''}`);
-    else {
+    if (r.ok) {
+      deleted.push(r.name);
+      console.log(`  deleted pass-box application ${r.name}${r.gone ? ' (already gone)' : ''}`);
+    } else {
       failed += 1;
       console.error(`  FAILED pass-box application ${r.name}: ${r.error}`);
+    }
+  }
+  // #4107: a preview may have bound one of those versions while this ran. Its bind restores the
+  // application only if it ran after the delete, so re-read the scopes now and restore every retired
+  // one a scope took since: whichever of the two acts last leaves the application in place.
+  const retiredDeleted = passRetirement.retired.filter((a) => deleted.includes(a.name));
+  let rescopes = null;
+  if (retiredDeleted.length > 0) {
+    try {
+      rescopes = await cpAll('/scopes');
+    } catch (err) {
+      failed += 1;
+      console.error(`  FAILED to re-read the scopes, so no deleted application was checked for a scope that took it while this ran: ${err.message}`);
+      console.error(`  deleted unchecked: ${retiredDeleted.map((a) => a.name).join(', ')}. A re-run with the same flags restores`);
+      console.error('  any of them a live scope needs (read as missing), as a preview created again with PASS_APPLICATION_RESTORE=on does.');
+    }
+  }
+  if (rescopes) {
+    const { verticals, versions } = await recordedVersions();
+    const fresh = retiredPassApplications({
+      classified: passApplications, namespace, verticals, versions, channels: passChannels, channelsGap: passChannelsGap,
+      scopes: rescopes, now: new Date().toISOString(),
+    });
+    const stillRetired = new Set(fresh.retired.map((a) => a.name));
+    const taken = retiredDeleted.filter((a) => !stillRetired.has(a.name));
+    for (const r of await restorePassApplications({ fetch, account: cfAccount, token: cfToken, applications: taken })) {
+      if (r.ok) console.log(`  restored pass-box application ${r.name}: a scope took its version while this ran`);
+      else {
+        failed += 1;
+        console.error(`  FAILED to restore pass-box application ${r.name}, which a scope took while this ran: ${r.error}`);
+      }
     }
   }
 }

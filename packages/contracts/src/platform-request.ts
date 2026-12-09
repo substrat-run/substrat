@@ -17,13 +17,27 @@ export const platformRequestStatus = z.enum(['pending', 'done', 'failed']);
 export type PlatformRequestStatus = z.infer<typeof platformRequestStatus>;
 
 /**
+ * B18: the longest `kind` `ctx.requestPlatform` accepts, in UTF-8 bytes. A kind names a handler
+ * (`send-email`, `connector:<provider>`), so a real one is a few dozen bytes. Every pending row's
+ * kind travels in the drain's one pending read, counted toward the kernel's
+ * `MAX_PENDING_BROKER_LIVE_BYTES`, and JSON escaping can grow it sixfold on the way out; bounded
+ * here, the one free-form column a module names stays small. 256 rows × 256 bytes is 64 KiB.
+ */
+export const MAX_PLATFORM_REQUEST_KIND_BYTES = 256;
+
+/**
  * What module code passes to `ctx.requestPlatform`. `kind` selects the platform-side handler;
  * `payload` is opaque to the kernel (validated by the handler for that kind at drain time),
  * exactly as `domainEventInput.payload` is opaque to the emit path. Origin fields (id, requestedAt,
  * requestedBy) are stamped kernel-side and are deliberately absent here.
  */
 export const platformRequestInput = z.object({
-  kind: z.string().min(1),
+  kind: z
+    .string()
+    .min(1)
+    .refine((k) => new TextEncoder().encode(k).byteLength <= MAX_PLATFORM_REQUEST_KIND_BYTES, {
+      message: `kind is at most ${MAX_PLATFORM_REQUEST_KIND_BYTES} UTF-8 bytes`,
+    }),
   payload: z.unknown(),
 });
 export type PlatformRequestInput = z.infer<typeof platformRequestInput>;

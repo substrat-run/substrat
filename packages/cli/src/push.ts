@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
@@ -71,6 +71,12 @@ import {
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
+  SOURCE_SNAPSHOT_HEADER,
+  HELD_SOURCE_UNRESOLVED,
+  heldSourceIndex,
+  inlineSourceBytes,
+  type SourceSnapshot,
+  SOURCE_SNAPSHOT_LAST,
   sourceDeployAccepted,
   sourceDeployProgress,
   publicReadDeclarationOf,
@@ -2510,8 +2516,11 @@ export const BUILDER_BUSY_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 120_000
 const builderBusy = (status: number, body: string): boolean =>
   status === 409 && /\boperation already in progress\b/.test(body);
 
-/** What a push answers with: the version a deploy published, as the deploy route answers it. */
-export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck };
+/**
+ * What a push answers with: the version a deploy published, as the deploy route answers it. A
+ * followed build's release also carries the version's label, which a resumed follow never chose.
+ */
+export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
 
 /** Whether a push asked for an accepted build: --async-build, or SUBSTRAT_ASYNC_BUILD=1/true/yes. */
 export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
@@ -2519,19 +2528,92 @@ export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv 
 }
 
 /** Submit persisted source input; the platform returns the release after building it. */
+/**
+ * The inline snapshot from which a push asks the platform which files its builder holds (#4196).
+ * The index runs to a few hundred KB, so a smaller snapshot, which is any project that is not a
+ * member of the platform's own workspace, is sent whole without asking.
+ */
+export const HELD_INDEX_WORTH_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The file contents the platform's builder holds (#4196), or null when it lists none: a plane or
+ * builder from before it, the builder's switch off, or a read that failed. Asking is an
+ * optimisation, so no answer here ever fails a push; the snapshot is then sent inline.
+ */
+async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<ReadonlySet<string> | null> {
+  try {
+    const res = await plane.request('/source-builds/held-files');
+    if (!res.ok) return null;
+    const index = heldSourceIndex.safeParse(await res.json().catch(() => null));
+    return index.success ? new Set(index.data.files) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A snapshot with every file whose content the builder holds named by its SHA-256 instead of
+ * carried (#4196): the builder writes those from its own copy, checking the hash, so it stages the
+ * same tree. Answers the bytes left inline beside the bytes before.
+ */
+export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string>): { snapshot: SourceSnapshot; inline: number; before: number } {
+  const files = snapshot.files.map((file) => {
+    if (file.base64 === undefined) return file;
+    const sha256 = createHash('sha256').update(Buffer.from(file.base64, 'base64')).digest('hex');
+    return held.has(sha256) ? { path: file.path, sha256, executable: file.executable } : file;
+  });
+  return { snapshot: { ...snapshot, files }, inline: inlineSourceBytes(files), before: inlineSourceBytes(snapshot.files) };
+}
+
+/**
+ * Submits a build of a snapshot or a pinned revision. A snapshot of at least
+ * `HELD_INDEX_WORTH_BYTES` names the files the platform's builder already holds by content and
+ * sends the rest (#4196); for an app inside the platform's workspace that is most of the platform's
+ * own packages. A builder rolled over between the index and the build may not hold one, and refuses
+ * the tree in `HELD_SOURCE_UNRESOLVED`'s words: the same tree is then sent again with every file
+ * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
+ */
 export async function uploadSource(
   opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  const whole = input.snapshot && inlineSourceBytes(input.snapshot.files) >= HELD_INDEX_WORTH_BYTES ? input.snapshot : undefined;
+  const held = whole ? await heldSourceOfPlane(plane) : null;
+  const named = whole && held ? nameHeldFiles(whole, held) : undefined;
+  if (!named || named.inline === named.before) return sendSource(plane, opts, input);
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  try {
+    return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
+  } catch (e) {
+    if (!(e instanceof Error) || !e.message.includes(HELD_SOURCE_UNRESOLVED)) throw e;
+    console.warn('the platform builder no longer holds every file this push named by content (it was redeployed meanwhile); sending the source again with every file inline');
+    return sendSource(plane, opts, input);
+  }
+}
+
+async function sendSource(
+  plane: ReturnType<typeof planeFor>,
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  input: SourceBuildRequest,
+): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
   console.log(`submitting source → ${url}`);
-  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes.
-  const sent = JSON.stringify(input);
+  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
+  // is written last and the header says so, so the control plane can decide the push by the fields
+  // before it and stream the snapshot on to the builder rather than hold it; one that reads the
+  // body whole reads it in any order, and ignores the header.
+  const { snapshot, ...scalars } = input;
+  const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
   // #2951: asked for, the platform accepts the build and answers 202 at once; a platform that cannot
   // ignores the preference and answers once it has built, so the rest of this reads either answer.
-  const headers = { 'content-type': 'application/json', ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}) };
+  const headers = {
+    'content-type': 'application/json',
+    ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
+    ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}),
+  };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
   for (let attempt = 1; ; attempt++) {
     const res = await plane.request(path, { method: 'POST', headers, body: sent });
@@ -2543,9 +2625,62 @@ export async function uploadSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (opts.asyncBuild && res.status === 202) return followAcceptedBuild(plane, parseJsonBody(body, url), url);
+    if (opts.asyncBuild && res.status === 202) {
+      const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
+      if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
+      const { buildId, status } = accepted.data;
+      console.log(`build ${buildId} accepted; following it until it is published`);
+      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status);
+    }
     return parseJsonBody(body, url);
   }
+}
+
+/** The progress route of build `buildId` of app `slug`, as the deploy route names it to a builder. */
+const progressPath = (slug: string, buildId: string): string =>
+  `/verticals/${encodeURIComponent(slug)}/deploy/${encodeURIComponent(buildId)}`;
+
+/** A progress route the platform answered: one app's, one build's, and, for staff, one workspace's. */
+const PROGRESS_PATH = /^\/verticals\/[^/?#]+\/deploy\/([^/?#]+)(\?tenantId=[^&#]+)?$/;
+
+/**
+ * What `--follow` is told to pick a build up again by: the progress route the platform answered,
+ * whole. It names the slug the build was accepted for (a push's `--slug` included) and, for staff,
+ * the workspace, and a builder addressing its own full id is not prefixed twice, so it reads the
+ * same record whoever follows it and from wherever.
+ */
+const resumeReference = (status: string): string => `'${status}'`;
+
+/**
+ * The build `substrat push --follow <ref>` names: a build id of the app in `slug`, or a progress route
+ * the platform answered when it accepted one (`resumeReference`), which is read as it is.
+ */
+export function followTarget(ref: string, slug: string): { buildId: string; status: string } {
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('/')) {
+    const route = PROGRESS_PATH.exec(trimmed);
+    if (!route) throw new Error(`--follow takes a build id, or the progress route a push printed (/verticals/<slug>/deploy/<buildId>); got ${trimmed}`);
+    return { buildId: decodeURIComponent(route[1]!), status: trimmed };
+  }
+  if (!trimmed || /[/?#\s]/.test(trimmed)) throw new Error(`--follow takes a build id, or the progress route a push printed; got '${ref}'`);
+  if (!slug) throw new Error('no --slug given and none in package.json — run `substrat push --follow` in the app\'s directory, or pass --slug');
+  return { buildId: trimmed, status: progressPath(slug, trimmed) };
+}
+
+/**
+ * Follow a build the platform already accepted (`substrat push --follow`), as a push that asked for
+ * an accepted build follows it: what the build's record says, to the version it published or the
+ * sentence it was refused with. A push that stopped following, its terminal closed or its network
+ * gone, loses nothing the platform keeps.
+ */
+export async function followSourceBuild(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  target: { buildId: string; status: string },
+): Promise<PushedRelease> {
+  const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status);
 }
 
 /**
@@ -2569,11 +2704,9 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unknown, url: string): Promise<PushedRelease> {
-  const accepted = sourceDeployAccepted.safeParse(raw);
-  if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
-  const { buildId, status } = accepted.data;
-  console.log(`build ${buildId} accepted; following it until it is published`);
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+  // Said whenever the push stops following with the build's outcome still to come: the build goes on.
+  const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
   let seen: string = 'building';
   let failures = 0;
@@ -2581,20 +2714,21 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unkn
     await new Promise((resolve) => setTimeout(resolve, ACCEPTED_BUILD_POLL_MS[Math.min(read, ACCEPTED_BUILD_POLL_MS.length - 1)]));
     if (Date.now() - started > ACCEPTED_BUILD_FOLLOW_MS) {
       throw new Error(
-        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of being accepted; ` +
-          'the platform may still finish it — `substrat versions` lists what it published',
+        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of this push following it` + resume,
       );
     }
     let res: Response;
     try {
       res = await plane.request(status);
     } catch (e) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw e;
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) {
+        throw new Error(`reading build ${buildId} failed: ${e instanceof Error ? e.message : String(e)}${resume}`, { cause: e });
+      }
       continue;
     }
     const body = await res.text();
     if (res.status >= 500 || res.status === 429) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body) + resume);
       continue;
     }
     if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));

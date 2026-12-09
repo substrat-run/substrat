@@ -134,6 +134,8 @@ declare namespace Cloudflare {
     SHADOW_BROKER_SCOPE: DurableObjectNamespace;
     SHADOW_WAKE_SCOPE: DurableObjectNamespace;
     SHADOW_DELIVERY_BROKER: DurableObjectNamespace;
+    /** #3491: the platform broker with the relay's hosted transport bound to a stand-in. */
+    RELAY_BOUND_BROKER: DurableObjectNamespace;
     SUPPLIED_BROKER_SCOPE: DurableObjectNamespace;
     SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace;
     /** #2498: a real R2 bucket for the streamed upload — attachment-stream.test.ts. */
