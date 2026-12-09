@@ -194,11 +194,13 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   allowance (5 USD). `?month=YYYY-MM`, default the current UTC month, back two months. It answers
   `usedUsd`, `remainingUsd` and `overUsd`, each part on its own (`platform`, `models`), and
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
-  only once it has closed. Price only, and nothing is charged yet. Behind the control plane's
-  `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  only once it has closed. The allowance starts with December 2026: an earlier month in the window
+  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
+  and nothing is charged yet. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
-  promote, preview, environment, app registration and new project are refused with a `forbidden`
+  promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
+  or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
   problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
   card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
