@@ -54,6 +54,7 @@ export type {
   ScopedSql,
   ScopeFilter,
   ScopeHost,
+  TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
   ScopeStub,

@@ -1056,6 +1056,13 @@ export interface ControlPlaneApiOptions {
    */
   billingGate?: 'on';
   /**
+   * D-80 (#3439): a manager's list of the tenants it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
+   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
+   * route answers 501.
+   */
+  managedTenantList?: 'on';
+  /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
    * every install that runs the version. Absent ⇒ the route answers 501 and no date can be set (the
@@ -2448,6 +2455,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
   // pin, and the handler judges the second against `provisionedByTenant`.
+  // D-80: the tenants a manager provisioned, read by the manager: the path's tenant is the pin and the
+  // filter, so the list is its own provisioned tenants and nothing else.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
@@ -3935,6 +3945,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): the tenants a manager provisioned, the directory read by `provisionedByTenant`, so
+  // a manager can find the tenants whose usage it pays for. Path-pinned to the MANAGER
+  // (TENANT_ROUTES); the path's tenant is also the filter, so no credential lists another's. Each row
+  // is what the manager already named when it provisioned the tenant, plus its status: no scope, app
+  // or person. Paged like the registry. Behind `managedTenantList`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants', async (c) => {
+    if (options.managedTenantList !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const page = pageParams(c);
+    const entries = await c.var.admin.listTenants(c.get('actor'), { ...page, provisionedByTenant: manager });
+    return c.json(pageOf(
+      entries.map((t) => ({ id: t.id, slug: t.slug, name: t.name, status: t.status, createdAt: t.createdAt })),
+      page.limit,
+      (t) => t.id,
+    ));
   });
   // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
   // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or

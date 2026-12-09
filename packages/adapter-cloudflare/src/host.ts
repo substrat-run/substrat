@@ -907,7 +907,7 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
-  listTenants(page?: ListPage): Promise<Tenant[]>;
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
   getTenantStore(
     tenantId: string,
     vertical: string,
@@ -11270,10 +11270,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('reapTenant', tenantId,
           this.adminEntry(actor, 'reapTenant', { tenantId }, null, { status: 'reaped' }), opts?.deletingBy);
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
-        const tenants = (await this.cp.listTenants(page)).map((t) => tenantSchema.parse(t));
-        // Enumerating every tenant on the platform is the read this log exists for.
-        await this.recordAccess(actor, 'listTenants', {}, page ?? null, tenants.length);
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
+        const tenants = (await this.cp.listTenants(filter)).map((t) => tenantSchema.parse(t));
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list (D-80) is recorded against the manager.
+        await this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, tenants.length);
         return tenants;
       },
       getTenant: async (actor, tenantId): Promise<Tenant | undefined> => {

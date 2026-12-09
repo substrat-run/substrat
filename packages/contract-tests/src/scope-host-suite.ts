@@ -13766,6 +13766,20 @@ export function scopeHostContractSuite(
       // (A vertical has exactly one channel since #509, so there is no channel list to page.)
     });
 
+    it('narrows the tenant registry to the tenants one manager provisioned, still paged (D-80)', async () => {
+      const manager = tenantId.parse(ulid());
+      const [a, b] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+      await host.admin.createTenant(staff, { id: manager, slug: `mgr-${manager.slice(-6).toLowerCase()}`, name: 'Manager' });
+      for (const [id, n] of [[a, 'a'], [b, 'b']] as const) {
+        await host.admin.createTenant(staff, { id, slug: `managed-${n}-${id.slice(-6).toLowerCase()}`, name: n, provisionedByTenant: manager });
+      }
+      const mine = await host.admin.listTenants(staff, { provisionedByTenant: manager });
+      const ids = [a, b].sort();
+      expect(mine.map((t) => t.id)).toEqual(ids);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: manager, limit: 1, cursor: ids[0] })).toEqual([mine[1]]);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
+    });
+
     it('walks a list to completion by cursor, visiting every row exactly once', async () => {
       // Seed to at least five verticals so limit-2 paging takes three fetches.
       for (const slug of ['pag-a', 'pag-b', 'pag-c']) {

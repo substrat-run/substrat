@@ -3978,9 +3978,14 @@ export class ControlPlaneDO extends DurableObject {
     return this.readTenant(tenantId);
   }
 
-  listTenants(page?: ListPage): Tenant[] {
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
+    // D-80: one manager's tenants only.
+    if (page?.provisionedByTenant) {
+      where.push('provisioned_by_tenant = ?');
+      params.push(page.provisionedByTenant);
+    }
     const tail = keysetTail(where, params, 'tenant_id', page);
     const sql =
       'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
