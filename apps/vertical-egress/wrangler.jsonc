@@ -1,6 +1,8 @@
 {
 	"name": "substrat-vertical-egress",
-	"main": "src/worker.ts",
+	// The outbound worker (`src/worker.ts`) and the `PassPublicReads` entrypoint a script carrying
+	// the pass box is bound to (D-86). A named entrypoint must be exported from the main module.
+	"main": "src/index.ts",
 	"compatibility_date": "2025-01-01",
 
 	// Two bindings, both to the router, as services (a direct in-process call, not an edge

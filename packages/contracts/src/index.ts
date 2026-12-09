@@ -154,6 +154,7 @@ export * from './relay-intents.js';
 export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
+export * from './pass-public-reads.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';

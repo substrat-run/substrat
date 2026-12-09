@@ -51,6 +51,8 @@ const SCOPE_DUE_HOST_KEY = 'substrat.scope-due-host';
 const BINDING = 'SUBSTRAT_PASSES';
 const DOOR_ENTRYPOINT = 'SubstratPassDoor';
 const EGRESS_ENTRYPOINT = 'SubstratPassEgress';
+/** D-86: the egress worker's `PassPublicReads`, bound by the uploader with the app in its props (contracts' `PASS_PUBLIC_READS_BINDING`). */
+const PUBLIC_READS_BINDING = 'SUBSTRAT_PUBLIC_READS';
 /** Where the platform's base domains reach the box: a plain-text binding the uploader writes. */
 const PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
 /** D-85, K-70: the scope's pass-record switch (`PASS_RECORDS_BINDING`); `on` counts each read on the pass's record. */
@@ -338,6 +340,14 @@ export class SubstratPassDoor extends WorkerEntrypoint {
   }
 }
 
+/** What the egress worker's `PassPublicReads` answers (contracts' `PassPublicReadAdmission`). */
+type Admission = { ok: true; day: string; reserved: number; hold: string } | { ok: false; status: number; detail: string; retryAfter?: number };
+/** The binding to it. The app is the binding's props, which the uploader writes; the box names only its run's tenant and scope. */
+interface PublicReadsBinding {
+  admit(claim: { tenantId: string; scopeId: string }, request: { maxBytes: number }): Promise<Admission>;
+  settle(claim: { tenantId: string; scopeId: string }, settle: { day: string; hold: string; bytes: number }): Promise<boolean>;
+}
+
 interface EgressProps {
   readonly tenantId: string;
   readonly scopeId: string;
@@ -357,6 +367,14 @@ interface EgressProps {
  * container's bytes, naming where it went (`to`). While pass records are on, each request that went
  * out is also counted on the pass's record, under its own host, with its bytes (K-70: carried by
  * `job.pass-ended`).
+ *
+ * Each hop is admitted against the daily budget of its `(tenant, app)` before it is sent, and settled
+ * once it is done, through the egress worker's `PassPublicReads` the uploader binds
+ * (`SUBSTRAT_PUBLIC_READS`, owner decision 2026-12-09): the budget the app's worker reads are counted
+ * against. A hop reserves the job's maximum, and the read is cut off at what it reserved; a redirect's
+ * hop is settled at none of its bytes before the next is admitted. Past the budget a read is refused
+ * with a 429 that says when it opens (a `budget` line), and a budget that answers no verdict refuses
+ * it with a 503 (`unbudgeted`). A script uploaded without the binding reads as it did before it.
  */
 export class SubstratPassEgress extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
@@ -390,10 +408,45 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         }),
       );
     // `counted` when the request that went out is already on the record, as a redirect's hop is.
-    const refuse = async (status: number, detail: string, counted = false) => {
-      line('refused', { detail });
+    const refuse = async (status: number, detail: string, counted = false, verdict = 'refused', headers: Record<string, string> = {}) => {
+      line(verdict, { detail });
       if (!counted) await count(0);
-      return Response.json({ type: 'about:blank', title: 'public read refused', status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
+      return Response.json(
+        { type: 'about:blank', title: 'public read refused', status, detail },
+        { status, headers: { 'content-type': 'application/problem+json', ...headers } },
+      );
+    };
+    // D-86: the hold the hop in flight has on its (tenant, app)'s budget, and how it is let go.
+    const budget = env[PUBLIC_READS_BINDING] as PublicReadsBinding | undefined;
+    const claim = { tenantId: props.tenantId, scopeId: props.scopeId };
+    let hold: { day: string; reserved: number; hold: string } | undefined;
+    const admit = async (maxBytes: number): Promise<Response | undefined> => {
+      if (!budget) return undefined;
+      let a: Admission;
+      try {
+        a = await budget.admit(claim, { maxBytes });
+      } catch (err) {
+        a = { ok: false, status: 503, detail: `the budget public reads are counted against could not be reached, so none is sent; try again: ${messageOf(err)}` };
+      }
+      if (a.ok) {
+        hold = { day: a.day, reserved: a.reserved, hold: a.hold };
+        return undefined;
+      }
+      // Nothing went out for this hop, so it is not counted; a hop before it already was.
+      const spent = a.status === 429;
+      return refuse(a.status, a.detail, true, spent ? 'budget' : 'unbudgeted', spent && a.retryAfter ? { 'retry-after': String(a.retryAfter) } : {});
+    };
+    const settle = async (bytes: number): Promise<void> => {
+      const held = hold;
+      hold = undefined;
+      if (!budget || !held) return;
+      try {
+        // Never past what the hop reserved: the budget gives back the rest.
+        await budget.settle(claim, { day: held.day, hold: held.hold, bytes: Math.min(bytes, held.reserved) });
+      } catch (err) {
+        // Counted at its maximum, as a read nobody finishes is; it never fails the read.
+        console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, unsettled: messageOf(err) }));
+      }
     };
     if (props.maxBytes === null) {
       return refuse(403, `the job '${props.ticket.job}' declares no public read, so its container reaches nothing but its door. Declare publicRead on the job in package.json substrat.jobs (D-86)`);
@@ -407,10 +460,13 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
     let upstream: Response;
     for (let redirects = 0; ; redirects++) {
+      const over = await admit(props.maxBytes);
+      if (over) return over;
       sent = true;
       try {
         upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
       } catch (err) {
+        await settle(0);
         line('failed', { detail: String(err) });
         await count(0);
         return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
@@ -419,6 +475,8 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       if (next === null) break;
       // A hop of the chain: its body never reaches the container, so it is a read of none of its bytes.
       await upstream.body?.cancel();
+      // Settled before the next hop is admitted, so the chain never holds its own reservation against itself.
+      await settle(0);
       line('public-read', { status: upstream.status, bytes: 0, ...('url' in next ? { to: new URL(next.url).hostname } : {}) });
       await count(0);
       const from = url.hostname;
@@ -431,18 +489,21 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     }
     const out = new Headers(upstream.headers);
     for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
+    // The most this read may carry: the job's maximum, within what the budget reserved for it.
+    const max = Math.min(props.maxBytes, hold?.reserved ?? props.maxBytes);
     const declared = Number(upstream.headers.get('content-length') ?? NaN);
-    if (Number.isFinite(declared) && declared > props.maxBytes) {
+    if (Number.isFinite(declared) && declared > max) {
       await upstream.body?.cancel();
-      return refuse(413, `'${url.hostname}' answered with ${declared} bytes, past the ${props.maxBytes} this job's public read may carry`);
+      await settle(0);
+      return refuse(413, `'${url.hostname}' answered with ${declared} bytes, past the ${max} this job's public read may carry`);
     }
     if (!upstream.body) {
+      await settle(0);
       line('public-read', { status: upstream.status, bytes: 0 });
       await count(0);
       return new Response(null, { status: upstream.status, headers: out });
     }
     let bytes = 0;
-    const max = props.maxBytes;
     const reader = upstream.body.getReader();
     // The request is on the record before the container has the answer, so a pass that reads only the
     // status and commits still carries it; each chunk's bytes are, before the chunk reaches the
@@ -451,6 +512,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       async pull(controller) {
         const next = await reader.read();
         if (next.done) {
+          await settle(bytes);
           line('public-read', { status: upstream.status, bytes });
           controller.close();
           return;
@@ -460,6 +522,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         if (total > max) {
           line('capped', { status: upstream.status, bytes: total });
           await reader.cancel().catch(() => {});
+          await settle(total);
           controller.error(new Error(`the public read passed its ${max}-byte maximum`));
           return;
         }
@@ -467,7 +530,10 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         await count(next.value.byteLength, 0);
         controller.enqueue(next.value);
       },
-      cancel: (reason) => reader.cancel(reason),
+      cancel: async (reason) => {
+        await settle(bytes);
+        await reader.cancel(reason);
+      },
       // No speculative pull: a chunk is read, and counted, only when the container asks for one.
     }, { highWaterMark: 0 });
     await count(0);

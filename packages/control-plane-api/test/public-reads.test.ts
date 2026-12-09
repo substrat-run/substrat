@@ -100,17 +100,20 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
   };
   const apps = [{ app: 'meridian', service: 'meridian' }];
 
-  it("sums the tenant's public-read and capped lines into the meter's rows, and counts no other tenant or verdict", async () => {
+  it("sums the tenant's public-read, capped and budget lines into the meter's rows, and counts no other tenant or verdict", async () => {
     const at = new Date(Date.now() - 30 * 60_000).toISOString();
     const telemetry = stub([
       { time: at, tenant: 'T1', host: 'example.org', verdict: 'public-read', count: 3, bytes: 300 },
       { time: at, tenant: 'T1', host: 'example.org', verdict: 'capped', count: 1, bytes: 50 },
       { time: at, tenant: 'T1', host: 'feeds.example', verdict: 'refused', count: 5, bytes: 0 },
+      { time: at, tenant: 'T1', host: 'feeds.example', verdict: 'unbudgeted', count: 4, bytes: 0 },
+      // A read the (tenant, app)'s daily budget refused (owner decision 2026-12-09): over the budget, not a read.
+      { time: at, tenant: 'T1', host: 'example.org', verdict: 'budget', count: 2, bytes: 0 },
       { time: at, tenant: 'T2', host: 'example.org', verdict: 'public-read', count: 9, bytes: 900 },
     ]);
     const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
     const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
-    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 3 }]);
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 5 }]);
     const asked = telemetry[0]!.parameters;
     expect(asked.filters).toContainEqual({ key: 'substrat', operation: 'eq', type: 'string', value: 'egress' });
     expect(asked.calculations).toEqual([

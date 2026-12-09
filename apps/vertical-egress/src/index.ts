@@ -1,0 +1,12 @@
+/**
+ * The egress worker's deployment entry.
+ *
+ * The split is the router's (`apps/router/src/index.ts`): `fetch` is the outbound worker
+ * (`worker.ts`, which imports nothing from the workers runtime so its tests run in plain node), and
+ * `PassPublicReads` is the named entrypoint only a script carrying the pass box is bound to (D-86).
+ * A named entrypoint must be exported from the script's main module, which is why this file exists
+ * rather than the class living beside the fetch handler.
+ */
+export { default, PublicReadBudget } from './worker.js';
+export { PassPublicReads } from './pass-public-reads-entry.js';
+export type { Env, OutboundPolicy } from './worker.js';

@@ -69,9 +69,10 @@ const {
 /**
  * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
  * written, 14 120 once it watched its container start, #3995, 16 639 once it followed a public read's
- * redirects itself, D-86); this refuses one that grew a dependency.
+ * redirects itself, D-86, 18 262 once it counted each hop against its (tenant, app)'s budget through
+ * the egress worker, owner decision 2026-12-09); this refuses one that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 18_000;
+const PASS_BOX_CEILING_BYTES = 19_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /**

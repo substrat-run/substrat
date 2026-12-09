@@ -385,8 +385,9 @@ export interface PublicReadApp {
 /**
  * D-86: one tenant's container reads, per app and host, from the egress cube: the `egress` lines
  * its apps' pass boxes wrote. A `public-read` or `capped` line is a read that left, with the bytes
- * it carried; `refused` and `failed` lines are not reads. A container has no daily budget yet, so
- * `overBudget` is 0. The cube carries every tenant the script served, so the tenant is applied
+ * it carried; `refused`, `unbudgeted` and `failed` lines are not reads. A `budget` line is a read
+ * refused for its `(tenant, app)`'s daily budget (D-86, owner decision 2026-12-09), counted as
+ * `overBudget` as the worker's meter counts its own. The cube carries every tenant the script served, so the tenant is applied
  * before anything is counted. A source with no egress cube answers no rows.
  */
 export async function containerPublicReads(
@@ -422,16 +423,26 @@ export async function containerPublicReads(
   const rows = new Map<string, PublicReadRow>();
   for (const { app, cube } of cubes) {
     for (const r of cube.rows) {
-      if (r.tenantId !== input.tenantId || (r.verdict !== 'public-read' && r.verdict !== 'capped')) continue;
+      if (r.tenantId !== input.tenantId || (r.verdict !== 'public-read' && r.verdict !== 'capped' && r.verdict !== 'budget')) continue;
       const key = JSON.stringify([app, r.host]);
       const row = rows.get(key) ?? { app, host: r.host, reads: 0, bytes: 0, capped: 0, overBudget: 0 };
+      rows.set(key, row);
+      if (r.verdict === 'budget') {
+        row.overBudget += r.count;
+        continue;
+      }
       row.reads += r.count;
       row.bytes += r.bytes;
       if (r.verdict === 'capped') row.capped += r.count;
-      rows.set(key, row);
     }
   }
-  return [...rows.values()].map((r) => ({ ...r, reads: Math.round(r.reads), bytes: Math.round(r.bytes), capped: Math.round(r.capped) }));
+  return [...rows.values()].map((r) => ({
+    ...r,
+    reads: Math.round(r.reads),
+    bytes: Math.round(r.bytes),
+    capped: Math.round(r.capped),
+    overBudget: Math.round(r.overBudget),
+  }));
 }
 
 /** Two sets of public-read rows as one, summed per (app, host), busiest first and bounded. */

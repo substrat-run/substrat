@@ -115,7 +115,7 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
-import { budgetLimitsOf, reservationOf, secondsToUtcMidnight, utcDay, type BudgetDay } from './public-read-budget.js';
+import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
 export { PublicReadBudget } from './public-read-budget.js';
@@ -654,48 +654,27 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
   const ns = env.PUBLIC_READ_BUDGET;
   if (!ns) return unavailable('public reads are not available in this environment: the egress worker has no PUBLIC_READ_BUDGET binding to count them against (D-86)');
   if (!policy.slug || !policy.tenant) return unavailable('a public read is counted against its app and tenant, and this dispatch names neither (D-86)');
-  const now = new Date();
-  const day = utcDay(now);
   const limits = budgetLimitsOf(env);
-  const reserved = reservationOf(maxBytes, limits);
-  const stub = ns.get(ns.idFromName(`${policy.tenant}/${policy.slug}`));
-  let verdict: { ok: boolean; used: BudgetDay };
-  try {
-    const res = await stub.fetch('https://public-read-budget/admit', { method: 'POST', body: JSON.stringify({ day, limits, reserve: reserved }) });
-    if (!res.ok) throw new Error(`the budget answered ${res.status}`);
-    const answer = (await res.json()) as Partial<{ ok: unknown; used: Partial<BudgetDay> }>;
-    if (typeof answer.ok !== 'boolean' || typeof answer.used?.requests !== 'number' || typeof answer.used.bytes !== 'number') {
-      throw new Error('the budget answered no verdict');
-    }
-    verdict = answer as { ok: boolean; used: BudgetDay };
-  } catch {
+  const tenant = policy.tenant;
+  const app = policy.slug;
+  const admission = await admitOnBudget(ns, tenant, app, maxBytes, limits);
+  if (admission.kind === 'unreachable') {
     return unavailable('the budget public reads are counted against could not be reached or gave no verdict, so none is sent; try again (D-86)');
   }
-  if (!verdict.ok) {
-    const reset = secondsToUtcMidnight(now);
+  if (admission.kind === 'spent') {
     meter(env, hostname, 'budget');
     logRefusal(env, 'budget', hostname, policy.slug);
     return problemResponse(
-      byCode(
-        'rate_limited',
-        `the public reads of '${policy.slug}' for this tenant have used today's budget: ${verdict.used.requests} of ` +
-          `${limits.requests} reads, ${verdict.used.bytes} of ${limits.bytes} bytes (a read still running counts at its ` +
-          `${reserved}-byte maximum until it ends). It opens again at 00:00 UTC, in ` +
-          `${reset} seconds. A host the version declares in package.json substrat.outbound is not counted against it (D-86).`,
-      ),
-      { [EGRESS_HEADER]: 'refused', 'retry-after': String(reset) },
+      byCode('rate_limited', spentDetail(app, admission, 'A host the version declares in package.json substrat.outbound is not counted against it')),
+      { [EGRESS_HEADER]: 'refused', 'retry-after': String(admission.retryAfter) },
       { error: 'outbound refused', host: hostname, vertical: policy.slug },
     );
   }
+  const { day, reserved, hold } = admission;
   return {
     reserved,
     record(bytes, ctx) {
-      const sent = stub
-        .fetch('https://public-read-budget/record', { method: 'POST', body: JSON.stringify({ day, bytes, reserved }) })
-        .then((r) => r.body?.cancel())
-        .catch(() => {
-          // A lost settle leaves the read counted at its maximum; it never fails the read that already went out.
-        });
+      const sent = settleOnBudget(ns, tenant, app, day, hold, bytes);
       ctx?.waitUntil(sent);
       return sent;
     },
