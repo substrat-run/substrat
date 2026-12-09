@@ -24,7 +24,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
@@ -6136,7 +6136,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
   const production: z.infer<typeof appEnvironmentRow> = {
     name: 'prod', production: true, scopeId: row.app_scope_id, versionId: null,
     hostname: row.hostname, url: row.hostname ? `https://${row.hostname}` : null,
-    effects: null, ownScript: false, createdAt: null,
+    effects: null, ownScript: false, settings: {}, createdAt: null,
   };
   const cp = teamPlane(ctx);
   if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) return [production];
@@ -6145,9 +6145,31 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
     production,
     ...named.map((e) => ({
       name: e.name, production: false, scopeId: e.scopeIds[0] ?? null, versionId: e.versionId,
-      hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving, createdAt: e.createdAt,
+      hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving,
+      settings: e.settings ?? {}, createdAt: e.createdAt,
     })),
   ];
+}
+
+/**
+ * A named environment's own value for one declared setting (#3530), or `null` to stop giving it one.
+ * Whoever may manage apps, on a vertical this team owns, as the app's other owner settings are; the
+ * plane judges the key against the version the environment serves and answers in its own words,
+ * which reach the page as they are. Production has no own settings: its values are the app's.
+ */
+async function appEnvironmentSettingIn(ctx: TeamContext, appScopeId: string, name: string, key: string, value: string | null) {
+  await assertMayManageApps(ctx.host, ctx.node);
+  const row = await appByScopeId(await teamScope(ctx), appScopeId);
+  if (!row) throw new HTTPException(404, { message: 'app not found' });
+  if (name === PRODUCTION_ENVIRONMENT) throw new HTTPException(409, { message: "Production's settings are the app's own: set them under Settings → Environment on production." });
+  const cp = teamPlane(ctx);
+  await assertOwnedFromCp(cp, row.vertical_slug);
+  try {
+    return await cp.setEnvironmentSetting(row.vertical_slug, name, key, value);
+  } catch (e) {
+    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    throw e;
+  }
 }
 
 /** Data reads resolve the addressed app or secondary scope in the path team's dashboard scope. */
@@ -6503,6 +6525,14 @@ const routeHandlers = {
     controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
+  'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {
+    const r = await appEnvironmentSettingIn(ctx, app, name, key, value);
+    return { key: r.key, changed: r.changed, delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
+  },
+  'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
+    const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
+    return { key: r.key, changed: r.changed };
+  },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),

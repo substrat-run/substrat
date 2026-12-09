@@ -419,6 +419,11 @@ export const appEnvironmentRow = z.object({
   effects: z.string().nullable(),
   /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
   ownScript: z.boolean(),
+  /**
+   * A named environment's own values for declared, non-secret settings (#3530), by key: delivered over
+   * what production carries onto it. Empty for production, and for an environment that holds none.
+   */
+  settings: z.record(z.string(), z.string()),
   createdAt: z.string().nullable(),
 });
 
@@ -1854,6 +1859,27 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1) }),
     output: z.array(appEnvironmentRow),
     http: { method: 'GET', path: '/apps/{scopeId}/environments' },
+  },
+  // #3530: a named environment's own value for one declared setting, saved by the vertical's owner
+  // and delivered to the environment at once. Gated like the app's other owner settings (email
+  // sender, trace rates): whoever may manage apps, on a vertical this team owns. The plane judges
+  // the key against the version the environment serves and refuses a secret or a model setting.
+  'dashboard/set-app-environment-setting': {
+    summary: "Give a named environment its own value for one declared setting, delivered over production's at once",
+    input: z.object({
+      scopeId: z.string().min(1),
+      name: z.string().min(1),
+      key: z.string().min(1),
+      value: z.string(),
+    }),
+    output: z.object({ key: z.string(), changed: z.boolean(), delivered: z.boolean(), note: z.string().optional() }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
+  },
+  'dashboard/delete-app-environment-setting': {
+    summary: "Stop giving a named environment its own value for one setting, so production's carried value applies again",
+    input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
+    output: z.object({ key: z.string(), changed: z.boolean() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/list-app-hostnames': {
     summary: "An app's hostname bindings, the surfaces its vertical declares, and its untouchable default",
