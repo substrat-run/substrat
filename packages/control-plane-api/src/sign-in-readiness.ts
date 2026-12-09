@@ -9,12 +9,15 @@
  * A staff read: one page of the app's active and suspended scopes, each scope's record read through
  * `scopeSignIn` (audited as a read of the scope's record). It writes nothing and names no issuer.
  */
-import type { PlatformActorId, Scope, ScopeSignIn } from '@substrat-run/contracts';
+import { isSubstratError, type PlatformActorId, type Scope, type ScopeId, type ScopeSignIn, type TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
+import { deliveredSignIn, deliverSignIn } from './sign-in-record.js';
 
 /** At most this many scopes a page; a larger `limit` is refused rather than clamped. */
 export const SIGN_IN_READINESS_LIMIT_MAX = 50;
 export const SIGN_IN_READINESS_LIMIT_DEFAULT = 25;
+/** At most this many scopes an adopt pass: each costs up to two reads of the instance. */
+export const SIGN_IN_ADOPT_LIMIT_MAX = 20;
 
 /** One instance, by its ids and kind: never its issuer or its client. */
 export interface SignInReadinessScope {
@@ -68,4 +71,86 @@ export async function signInReadinessPage(
     else missing.push(named);
   }
   return { vertical: input.vertical, recorded, missing, unread, next: page.length < input.limit ? null : page.at(-1)!.id };
+}
+
+/**
+ * W5b's second half: record, for a scope with none, the sign-in its instance already holds. The
+ * control plane keeps no copy of what it delivered (the record is the issuer and the client, never
+ * the secret), and a managed tenant's client cannot be delivered again without a new secret, so
+ * nothing is sent: the instance's own `substrat:auth` is read (`/internal/preview-config`, the
+ * platform's read of an instance's settings), and the sign-in it names is recorded.
+ *
+ * The record is written by `deliverSignIn`, under the scope's hold, with a second read as its
+ * "delivery": a real delivery that raced the first read is refused while the hold stands, and one
+ * that landed between the two reads makes them differ, which records nothing. The secret the reads
+ * carry is parsed away at once (`deliveredSignIn`), and is never kept, logged or answered.
+ */
+
+/** The key the instance's sign-in is read from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
+export const SIGN_IN_ADOPT_KEY = 'substrat:auth';
+
+/** What adopting did for one scope. */
+export type SignInAdoptOutcome =
+  /** It had a record already: nothing read. */
+  | 'recorded-already'
+  /** Dry run: the instance holds a sign-in the router could verify against, and it would be recorded. */
+  | 'would-record'
+  /** Applied: recorded. */
+  | 'recorded'
+  /** The instance holds no sign-in the router could verify against (none, another mode, not https): nothing to record. */
+  | 'no-sign-in'
+  /** Its settings could not be read: no deployment, or one that predates the read (501), or a failure. */
+  | 'unreadable'
+  /** A delivery of its sign-in was in progress: try again. */
+  | 'busy'
+  /** What the instance holds changed between the two reads: nothing recorded; try again. */
+  | 'changed'
+  /** The record could not be written. */
+  | 'failed';
+
+/** One scope's outcome, by ids alone. */
+export interface SignInAdoptScope extends SignInReadinessScope {
+  readonly outcome: SignInAdoptOutcome;
+}
+
+class SignInChanged extends Error {}
+
+/**
+ * Adopt one scope's instance sign-in. `read` reads the named settings from the scope's instance, or is
+ * `undefined` when the scope has no deployment to read. With `apply` false, reads only.
+ */
+export async function adoptScopeSignIn(
+  deps: { readonly admin: HostAdmin; readonly actor: PlatformActorId },
+  scope: { readonly tenantId: TenantId; readonly scopeId: ScopeId },
+  read: ((keys: readonly string[]) => Promise<readonly { key: string; value: string }[]>) | undefined,
+  apply: boolean,
+): Promise<SignInAdoptOutcome> {
+  const { admin, actor } = deps;
+  try {
+    if (await admin.scopeSignIn!(actor, scope.tenantId, scope.scopeId)) return 'recorded-already';
+  } catch {
+    return 'unreadable';
+  }
+  if (!read) return 'unreadable';
+  const held = async () => (await read([SIGN_IN_ADOPT_KEY])).filter((e) => e.key === SIGN_IN_ADOPT_KEY);
+  let entries: readonly { key: string; value: string }[];
+  try {
+    entries = await held();
+  } catch {
+    return 'unreadable';
+  }
+  const signIn = deliveredSignIn(entries);
+  if (!signIn) return 'no-sign-in';
+  if (!apply) return 'would-record';
+  const same = (other: ScopeSignIn | null | undefined) => other?.issuer === signIn.issuer && other.clientId === signIn.clientId;
+  try {
+    await deliverSignIn({ admin, actor, enabled: true }, scope.tenantId, scope.scopeId, entries, async () => {
+      if (!same(deliveredSignIn(await held()))) throw new SignInChanged();
+    });
+    return 'recorded';
+  } catch (e) {
+    if (e instanceof SignInChanged) return 'changed';
+    if (isSubstratError(e) && e.code === 'conflict') return 'busy';
+    return 'failed';
+  }
 }

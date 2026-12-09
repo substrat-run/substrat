@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { adoptScopeSignIn } from '../src/sign-in-readiness.js';
 
 /**
  * K-67 (W5b): which of an app's instances have a recorded sign-in, read by a person, a page at a time.
@@ -89,5 +90,113 @@ describe('POST /sign-in-records/readiness (K-67, W5b)', () => {
     } finally {
       delete (host.admin as { scopeSignIn?: unknown }).scopeSignIn;
     }
+  });
+});
+
+describe('adopting an instance’s own sign-in (K-67, W5b)', () => {
+  const actor = platformActorId.parse(ulid());
+  const at = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+  const ISSUER = 'https://auth.acme.test';
+  const auth = (over: Record<string, unknown> = {}) => [
+    { key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: ISSUER, clientId: 'app-client', clientSecret: 'never-recorded', ...over }) },
+  ];
+  /** A stand-in directory: what it records, and whether a hold is free. */
+  const world = (opts: { recorded?: ScopeSignIn | null; busy?: boolean } = {}) => {
+    const calls: string[] = [];
+    const admin = {
+      scopeSignIn: async () => opts.recorded ?? null,
+      beginScopeSignIn: async () => (calls.push('begin'), opts.busy ? null : 'hold-1'),
+      recordScopeSignIn: async (_a: unknown, _t: unknown, _s: unknown, signIn: ScopeSignIn | null, hold?: string) => void calls.push(`record ${JSON.stringify(signIn)} ${hold}`),
+      abandonScopeSignIn: async () => void calls.push('abandon'),
+    } as unknown as HostAdmin;
+    return { admin, calls };
+  };
+  const reading = (...answers: ({ key: string; value: string }[] | Error)[]) => {
+    let i = 0;
+    return async () => {
+      const a = answers[Math.min(i++, answers.length - 1)]!;
+      if (a instanceof Error) throw a;
+      return a;
+    };
+  };
+  const recorded = `record ${JSON.stringify({ issuer: ISSUER, clientId: 'app-client' })} hold-1`;
+
+  it.each([
+    ['a scope with a record is left alone, unread', { recorded: { issuer: ISSUER, clientId: 'x' } }, reading(auth()), true, 'recorded-already', []],
+    ['no deployment to read', {}, undefined, true, 'unreadable', []],
+    ['a read that fails (a deployment that predates it answers 501)', {}, reading(new Error('501')), true, 'unreadable', []],
+    ['no sign-in the router could verify against', {}, reading(auth({ mode: 'header' })), true, 'no-sign-in', []],
+    ['no substrat:auth at all', {}, reading([]), true, 'no-sign-in', []],
+    ['a dry run reads and writes nothing', {}, reading(auth()), false, 'would-record', []],
+    ['applied: recorded under the hold, issuer and client only', {}, reading(auth()), true, 'recorded', ['begin', recorded]],
+    ['changed between the two reads: nothing recorded, the hold abandoned', {}, reading(auth(), auth({ clientId: 'other' })), true, 'changed', ['begin', 'abandon']],
+    ['a delivery in progress holds the scope', { busy: true }, reading(auth()), true, 'busy', ['begin']],
+  ] as const)('%s', async (_name, opts, read, apply, outcome, calls) => {
+    const w = world(opts);
+    expect(await adoptScopeSignIn({ admin: w.admin, actor }, at, read, apply)).toBe(outcome);
+    expect(w.calls).toEqual(calls);
+  });
+});
+
+describe('POST /sign-in-records/adopt (K-67, W5b)', () => {
+  const person = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const [holds, holdsNone] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+  const records = new Map<string, ScopeSignIn | null>();
+  const value = JSON.stringify({ mode: 'oidc', issuer: 'https://auth.acme.test', clientId: 'app-client', clientSecret: 'never-recorded' });
+  let dir: string;
+  let host: SqliteScopeHost;
+  const planes = {} as Record<'on' | 'off', ReturnType<typeof createControlPlaneApi>>;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-sign-in-adopt-'));
+    host = new SqliteScopeHost({ dir });
+    // The pure host records no sign-in: stand the directory's three calls in.
+    Object.assign(host.admin, {
+      scopeSignIn: async (_a: unknown, _t: string, s: string) => records.get(s) ?? null,
+      beginScopeSignIn: async () => 'hold',
+      recordScopeSignIn: async (_a: unknown, _t: string, s: string, signIn: ScopeSignIn | null) => void records.set(s, signIn),
+    });
+    const vertical = {
+      readPreviewConfig: async (input: { scopeId: string; keys: string[] }) =>
+        input.scopeId === holds && input.keys.includes('substrat:auth') ? [{ key: 'substrat:auth', value }] : [],
+    } as unknown as VerticalClient;
+    for (const on of [true, false]) {
+      planes[on ? 'on' : 'off'] = createControlPlaneApi({
+        host,
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
+        verticals: { 'demo-vert': vertical },
+        recordSignIns: on,
+      });
+    }
+    await host.admin.createTenant(person, { id: t, slug: 'acme', name: 'Acme' });
+    for (const s of [holds, holdsNone]) {
+      await host.provisionScope(person, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
+      await host.admin.activateScope(person, t, s);
+    }
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const adopt = (plane: 'on' | 'off', body: unknown) =>
+    planes[plane].request('/sign-in-records/adopt', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const outcomes = async (res: Response) => {
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain('never-recorded');
+    return Object.fromEntries((JSON.parse(text) as { scopes: { scopeId: string; outcome: string }[] }).scopes.map((s) => [s.scopeId, s.outcome]));
+  };
+
+  it('is dry by default; applied, it records what the instance holds and only that; refused while recording is off', async () => {
+    expect((await adopt('off', { vertical: 'demo-vert', apply: true })).status).toBe(409);
+    expect(await outcomes(await adopt('on', { vertical: 'demo-vert' }))).toEqual({ [holds]: 'would-record', [holdsNone]: 'no-sign-in' });
+    expect(records.size).toBe(0);
+    expect(await outcomes(await adopt('on', { vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded', [holdsNone]: 'no-sign-in' });
+    expect([...records]).toEqual([[holds, { issuer: 'https://auth.acme.test', clientId: 'app-client' }]]);
+    expect(await outcomes(await adopt('on', { vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded-already', [holdsNone]: 'no-sign-in' });
   });
 });
