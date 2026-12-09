@@ -20,12 +20,12 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type StudioDataPreview, type StudioPersona, type StudioPreview, type StudioPreviewBuilding } from './api.js';
 import { retryWhileBusy } from './busy-retry.js';
-import { followRelease } from './release-follow.js';
+import { browserStore, followedBuild, followRemembered, type FollowedAt, type FollowedBuild } from './followed-build.js';
 
 type DevState = 'stopped' | 'starting' | 'running' | 'error';
 
-export function PreviewPane(props: { hosted: boolean }) {
-	return props.hosted ? <HostedPreview /> : <LocalPreview />;
+export function PreviewPane(props: { hosted: boolean; project: string }) {
+	return props.hosted ? <HostedPreview project={props.project} /> : <LocalPreview />;
 }
 
 function LocalPreview() {
@@ -118,7 +118,11 @@ type HostedState = 'idle' | 'building' | 'ready' | 'error';
 /** Which slot Run deploys to: the sample world, or a copy of the installed app's data. */
 type DataKind = 'sample' | 'production';
 
-function HostedPreview() {
+/** Where a Run on `kind`'s slot remembers the build it follows, so a reload picks it up (D-66). */
+const runFollowedAt = (project: string, kind: DataKind): FollowedAt =>
+	({ store: browserStore(), project, kind: kind === 'production' ? 'run-production' : 'run-sample' });
+
+function HostedPreview(props: { project: string }) {
 	const [kind, setKind] = useState<DataKind>('sample');
 	const [state, setState] = useState<HostedState>('idle');
 	const [url, setUrl] = useState<string | null>(null);
@@ -200,6 +204,21 @@ function HostedPreview() {
 		reloadFrame();
 	}
 
+	// A Run this project was following when the page went away, on either slot: picked up again, the
+	// slot it was for shown, as the press that asked for it would have left it. The production slot's
+	// wins when both were, since it is the one the person chose last to wait on a copy for.
+	useEffect(() => {
+		for (const k of ['production', 'sample'] as const) {
+			const build = props.project ? followedBuild(runFollowedAt(props.project, k)) : null;
+			if (!build) continue;
+			setKind(k);
+			shown.current = k;
+			void run({ kind: k, build });
+			return;
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+
 	useEffect(() => {
 		void api.studioPreview().then((p) => {
 			slots.current.sample = p;
@@ -223,31 +242,40 @@ function HostedPreview() {
 		}
 	}
 
-	async function run(): Promise<void> {
+	/**
+	 * Follow an accepted build of `running`'s slot until the worker has bound it, remembered so a
+	 * reload picks it up (D-66). The version the last copy named goes back; the studio continues a
+	 * copy only if it is this build's (#2450).
+	 */
+	const followRun = (running: DataKind, build: FollowedBuild, signal: AbortSignal) =>
+		followRemembered<StudioPreview>(runFollowedAt(props.project, running), build, {
+			read: (last) => running === 'production'
+				? api.followStudioDataPreview(build.buildId, build.slug, last?.state === 'copying' ? last.versionId : null)
+				: api.followStudioPreview(build.buildId, build.slug),
+			signal,
+		});
+
+	async function run(resumed?: { kind: DataKind; build: FollowedBuild }): Promise<void> {
 		ran.current = true;
-		const running = kind;
+		const running = resumed?.kind ?? kind;
 		setState('building');
 		setError(null);
 		setNote(null);
 		const abort = new AbortController();
 		waitAbort.current = abort;
 		try {
-			const started = await retryWhileBusy(
-				(): Promise<StudioPreview | StudioPreviewBuilding> => {
-					setWaiting(null);
-					return running === 'production' ? api.runStudioDataPreview() : api.runStudioPreview();
-				},
-				{ onWait: setWaiting, signal: abort.signal },
-			);
+			const started = resumed
+				? { state: 'building' as const, buildId: resumed.build.buildId, slug: resumed.build.slug }
+				: await retryWhileBusy(
+					(): Promise<StudioPreview | StudioPreviewBuilding> => {
+						setWaiting(null);
+						return running === 'production' ? api.runStudioDataPreview() : api.runStudioPreview();
+					},
+					{ onWait: setWaiting, signal: abort.signal },
+				);
 			// Accepted (the builder's STUDIO_ASYNC_BUILD): follow the build until the worker has bound it.
 			const p = started.state === 'building'
-				? await followRelease<StudioPreview>(started.buildId, {
-					// The version the last copy named goes back; the studio continues it only if it is this build's (#2450).
-					read: (last) => running === 'production'
-						? api.followStudioDataPreview(started.buildId, started.slug, last?.state === 'copying' ? last.versionId : null)
-						: api.followStudioPreview(started.buildId, started.slug),
-					signal: abort.signal,
-				})
+				? await followRun(running, { buildId: started.buildId, slug: started.slug, acceptedAt: resumed?.build.acceptedAt ?? Date.now() }, abort.signal)
 				: started;
 			slots.current[running] = p;
 			failures.current[running] = null;
