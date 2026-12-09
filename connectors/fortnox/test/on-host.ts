@@ -155,7 +155,7 @@ async function sweepCall(host: ScopeHost, id: string, scopeId: string, options: 
       state: [],
       config: fortnoxCallConfig(options),
     },
-    { fetch, state, scope, attachments, rethrow: true, ...(pass ? { pass } : {}), ...(options.now ? { options: { now: options.now } } : {}) },
+    { fetch, state, scope, attachments, ...(pass ? { pass } : {}), ...(options.now ? { options: { now: options.now } } : {}) },
   );
   if (!response.ok) throw new Error(response.error);
   return response.result as { poll: FortnoxScopePoll; swept: FortnoxSweepResult };
@@ -225,7 +225,7 @@ export async function probeFortnoxConnection(
       },
       state: [],
     },
-    { fetch: recording(host, open.id, bound(open.secret as Record<string, string>, deadlineFetch(options.fetch, options.timeoutMs ?? 15_000), options.oauthBase)), options: callOptions, rethrow: true },
+    { fetch: recording(host, open.id, bound(open.secret as Record<string, string>, deadlineFetch(options.fetch, options.timeoutMs ?? 15_000), options.oauthBase)), options: callOptions },
   );
   if (!response.ok) throw new Error(response.error);
   for (const { key, value } of response.state) await host.admin.putConnectorState(open.id, key, value);
