@@ -105,8 +105,10 @@ team (a plugin, [Identity](/concepts/identity)) has no seat of its own either: t
 app its people come from and offers no link, since its door would refuse one. Installing such an
 app binds it to the team's install of that app, as the install's last step (**Bind where its
 people come from**), so it keeps asking that install even after a second one is added. When the
-team has none, or several, the step says so and the app installs unbound: install the app its
-people come from, or choose one under the app's peers. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
+team has several, the install form asks which one (**People from**), and so does a resume of an
+install that stopped part-way; a binding already made is kept whatever is chosen. When the team
+has none, or the choice is left for later, the step says so and the app installs unbound: install
+the app its people come from, or choose one under the app's peers. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
 seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks an app
 wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-push).
 

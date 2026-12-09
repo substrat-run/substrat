@@ -306,14 +306,18 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   again. Queued peer calls read the binding when they execute.
 - **People master binding** — `POST /tenants/:t/scopes/:s/people-master` (K-63): binds an
   app that takes its people from another (its running version declares `people.master`) to
-  the one install of that app the tenant has, as the scope's peer binding for the master's
-  app, so the person question always reaches that install. The dashboard's install runs it
-  as its `people` step. Answers `{ "outcome": … }`: `bound` (with `master`, `targetScopeId`,
-  `changed` and the admin log's operation id), or, writing nothing, `kept` (the scope already
-  holds a live binding, the tenant's choice), `bound-unavailable` (it holds one whose install
-  went away, and nothing moves it to another), `not-installed`, `ambiguous` (with the
-  `candidates` to choose between with `PUT …/peer-bindings`), `no-master` and `no-version`.
-  The tenant's own credential only; staff are refused 403.
+  an install of that app, as the scope's peer binding for the master's app, so the person
+  question always reaches that install. The body is optional: `{ "targetScopeId": … }` names
+  the install the tenant chose, for a tenant with several; without it, the tenant's one
+  install is bound. The dashboard's install and its resume run it as their `people` step.
+  Answers `{ "outcome": … }`: `bound` (with `master`, `targetScopeId`, `changed` and the admin
+  log's operation id), or, writing nothing, `kept` (the scope already holds a live binding, the
+  tenant's earlier choice, which a new choice does not replace), `bound-unavailable` (it holds
+  one whose install went away, and nothing moves it to another), `not-installed`, `ambiguous`
+  (no choice was named; with the `candidates` to choose between, here or with
+  `PUT …/peer-bindings`), `no-master` and `no-version`. A `targetScopeId` that is not a live
+  install of the master in the tenant is refused `409 conflict`, writing nothing. The tenant's
+  own credential only; staff are refused 403.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were

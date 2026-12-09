@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
+import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -4480,7 +4480,29 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     ...(appConfig.length > 0 ? { appConfig } : {}),
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
+    ...(body.peopleMaster ? { peopleMaster: scopeId.parse(body.peopleMaster) } : {}),
   });
+}
+
+/**
+ * K-63: where a new install of `verticalSlug` would take its people from, for the install form and
+ * the resume to offer a choice when the team has several installs of the master. The master is read
+ * from the control plane's install preflight (#3611), from the version an install would bind; the
+ * candidates are the team's live installs of it, the same set the control plane binds from and the
+ * app's peers panel offers. A control plane without the preflight (404, 501), or an app this team may
+ * not read, offers no choice: the install then binds as it would without one.
+ */
+async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof peopleMasterChoices>> {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const none = { master: null, candidates: [] };
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  const master = preflight?.named.find((n) => n.via.includes('people'))?.app;
+  if (!master) return none;
+  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
+  return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
@@ -4549,7 +4571,7 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
  * to `active` — or surfaces the real blocker and marks the row `failed`, which unlocks
  * Retry. Only a `provisioning` app is resumable; it must be the team's own.
  */
-async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string): Promise<DashboardAppRow> {
+async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, peopleMaster?: string): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, appScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
@@ -4571,6 +4593,7 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string): 
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),
+    ...(peopleMaster ? { peopleMaster: scopeId.parse(peopleMaster) } : {}),
   });
 }
 
@@ -6449,7 +6472,7 @@ const routeHandlers = {
     return { removed: true as const };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed }) => thenSyncDelegations(ctx, retryAppIn(ctx, failed)),
-  'dashboard/resume-app': async (ctx, { scopeId: stuck }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck)),
+  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster)),
   'dashboard/update-installed-app': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, updateInstalledAppIn(ctx, app, body)),
   'dashboard/bind-installed-app': async (ctx, { scopeId: app, ...body }) =>
@@ -6564,6 +6587,7 @@ const routeHandlers = {
   'dashboard/app-log-volume': async (ctx, input) => appLogCountsIn(ctx, input, 'volume') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-volume']['output']>>,
   'dashboard/app-log-facets': async (ctx, input) => appLogCountsIn(ctx, input, 'facets') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-facets']['output']>>,
   'dashboard/list-catalog': async (ctx) => teamCatalogIn(ctx),
+  'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
   'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),

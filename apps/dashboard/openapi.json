@@ -19092,6 +19092,10 @@
                     "additionalProperties": {
                       "type": "string"
                     }
+                  },
+                  "peopleMaster": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -25207,6 +25211,103 @@
         }
       }
     },
+    "/api/teams/{teamId}/install/people-master": {
+      "get": {
+        "operationId": "dashboard-people-master-choices",
+        "summary": "Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verticalSlug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "master": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "master",
+                    "candidates"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/deployments/{slug}/promote": {
       "post": {
         "operationId": "dashboard-promote-deployment",
@@ -29562,6 +29663,10 @@
                 "type": "object",
                 "properties": {
                   "scopeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "peopleMaster": {
                     "type": "string",
                     "minLength": 1
                   }

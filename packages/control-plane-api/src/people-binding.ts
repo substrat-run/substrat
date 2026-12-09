@@ -14,9 +14,12 @@
  * router asks that install, and when it goes away the binding is invalidated and the dependent
  * admits nobody until the tenant chooses again, which is K-63's failure mode, never a silent move.
  *
- * Only an install with exactly one candidate is bound. Zero or several bind nothing and say so, for
- * the tenant to install the master or choose one on the app's peers panel. A binding the scope
- * already holds is the tenant's choice and is never replaced here, invalidated or not.
+ * Without a choice, only an install with exactly one candidate is bound. Zero or several bind
+ * nothing and say so, for the tenant to install the master or choose one on the app's peers panel.
+ * With a choice (the install form's, or the resume's, when the tenant has several masters), the
+ * chosen install is bound if it is one of the candidates, and refused if it is not: a choice is
+ * never widened to "any install of the master". A binding the scope already holds is the tenant's
+ * earlier choice and is never replaced here, invalidated or not, with a choice or without one.
  *
  * Target architecture: the binding is the first half of §3's "binding an install makes", written
  * through today's peer binding. The dependency's own record of the edge replaces it when §3 builds
@@ -39,10 +42,14 @@ export type PeopleBindingAdmin = Pick<
   'verticalServing' | 'versionManifest' | 'peerBinding' | 'getTenant' | 'listScopes'
 >;
 
-/** What to bind, before anything is written: either a final answer, or the one write to make. */
+/**
+ * What to bind, before anything is written: a final answer, the one write to make, or a refusal of
+ * the tenant's choice (it names no live install of the master), which the route answers as 409.
+ */
 export type PeopleBindingPlan =
   | { readonly done: PeopleMasterBinding }
-  | { readonly bind: { readonly master: string; readonly targetScopeId: ScopeId } };
+  | { readonly bind: { readonly master: string; readonly targetScopeId: ScopeId } }
+  | { readonly refused: string };
 
 /** The tenant's active scopes, every page: a master's install may be spelled `<tenantSlug>/<slug>`. */
 async function activeScopesOf(admin: PeopleBindingAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<Scope[]> {
@@ -58,12 +65,14 @@ async function activeScopesOf(admin: PeopleBindingAdmin, actor: PlatformActorId,
 
 /**
  * Decide the binding for `scope`, a dependent install, reading only. The write, when there is one,
- * is the caller's, so it can audit it as every peer binding is audited.
+ * is the caller's, so it can audit it as every peer binding is audited. `chosen` is the master
+ * install the tenant picked, when it picked one.
  */
 export async function planPeopleBinding(
   admin: PeopleBindingAdmin,
   actor: PlatformActorId,
   scope: Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
+  chosen?: ScopeId,
 ): Promise<PeopleBindingPlan> {
   const { versionId } = await runningVersionOf(admin, actor, scope);
   if (!scope.vertical || !versionId) return { done: { outcome: 'no-version' } };
@@ -79,6 +88,12 @@ export async function planPeopleBinding(
 
   const tenant = { id: scope.tenantId, slug: (await admin.getTenant(actor, scope.tenantId))?.slug ?? null };
   const scopes = (await activeScopesOf(admin, actor, scope.tenantId)).filter((s) => s.id !== scope.id);
+  if (chosen !== undefined) {
+    // Every live install of the master is a candidate the tenant may choose, under either spelling.
+    return scopes.some((s) => s.id === chosen && isPeerInstanceOf(s, tenant, master))
+      ? { bind: { master, targetScopeId: chosen } }
+      : { refused: `the chosen install is not a live install of '${master}', which this app takes its people from, in this tenant` };
+  }
   const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
   if (resolution.outcome === 'resolved') return { bind: { master, targetScopeId: resolution.instance.scopeId } };
   if (resolution.outcome === 'not-installed') return { done: { outcome: 'not-installed', master } };

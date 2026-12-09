@@ -31,6 +31,8 @@ export type FieldCoverageRow = EntityCoverage['fields'][number];
 export type ConnectorCallsBucket = ConnectorCallsView['buckets'][number];
 /** D-86: this team's public reads per app and host, and whether the plane can read them at all. */
 export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>>;
+/** K-63: where a new install would take its people from, and the team's installs it may be bound to. */
+export type PeopleMasterChoices = Awaited<ReturnType<DashboardClient['peopleMasterChoices']>>;
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
 export type OverlaySpan = AppOverlays['spans'][number];
