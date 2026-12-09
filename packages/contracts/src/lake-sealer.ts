@@ -8,6 +8,15 @@
 export const LAKE_SEALER_BINDING = 'SUBSTRAT_LAKE_SEALER';
 export const LAKE_SEALER_ENTRYPOINT = 'LakeSealerCalls';
 
+/**
+ * The outbox stream the writer ships to, bound as a Pipelines binding beside the sealer: the same
+ * stream the control plane's own drain writes. With {@link OUTBOX_LAKE_TRACE_ID_BINDING} set to `on`,
+ * the stream was provisioned with the `trace_id` column and a row carries it, as the control plane's
+ * `LAKE_EVENTS_TRACE_ID` says of its own rows.
+ */
+export const OUTBOX_LAKE_BINDING = 'SUBSTRAT_OUTBOX_LAKE';
+export const OUTBOX_LAKE_TRACE_ID_BINDING = 'SUBSTRAT_OUTBOX_LAKE_TRACE_ID';
+
 /** The most payloads one seal call takes: one batch of a scope's event drain. */
 export const LAKE_SEALER_MAX_ITEMS = 200;
 

@@ -101,6 +101,10 @@
 		// #3472: bind the dedicated delivery-events stream only to the pilot app.
 		"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@sha256:256d729837e2e1bf",
 		"BROKER_DELIVERY_LAKE_APPS": "t-5ra4yxscep/triangle",
+		// K-74: the outbox stream a listed app's own script writes its lake to, the same stream
+		// SUBSTRAT_OUTBOX_STREAM binds. Inert until DELIVERY_BROKER_LAKE_WRITER_APPS (a secret, unset)
+		// names an app and LAKE_SEALER_SERVICE names this Worker. Production only: no test twin.
+		"OUTBOX_LAKE_STREAM": "${CF_PIPELINE_OUTBOX_STREAM_ID}",
 		// #3316: the daily Cloudflare cost rollup. The analytics it reads are the ACCOUNT's, so
 		// only this environment, whose directory names the account's scripts, opts in; TEST
 		// shares the account and leaves it unset. Needs Account Analytics Read and Workers
