@@ -386,7 +386,15 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const own = env.settings;
-  const [inputs, setInputs] = useState<Record<string, string>>(env.settings);
+  // Only what the user typed and has not saved: every other input shows the page's row, so a write
+  // that lands from an earlier mount moves it too, and Save never offers an old value back (#4215 review).
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const dropDraft = (key: string, unlessEditedFrom?: string) =>
+    setDrafts((d) => {
+      if (!(key in d) || (unlessEditedFrom !== undefined && d[key] !== unlessEditedFrom)) return d;
+      const { [key]: _was, ...others } = d;
+      return others;
+    });
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
@@ -428,7 +436,7 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
       if (value === null) {
         if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
-        setInputs(({ [key]: _was, ...others }) => others);
+        dropDraft(key);
         // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
         setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps it until the environment is served again, which gives it production’s value if the app carries ${key} from production.`);
       } else {
@@ -436,6 +444,8 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
           ? { key, changed: true, delivered: true }
           : await teamApi(teamId).setAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key, value });
         onSetting(key, value);
+        // The row now holds what was saved; a draft typed over it while the save was in flight stays.
+        dropDraft(key, value);
         setNote(r.delivered ? `Saved ${key} and applied it to ${environmentLabel(env.name)}.` : (('note' in r ? r.note : undefined) ?? `Saved ${key}; it applies on the environment’s next serve.`));
       }
     } catch (e) {
@@ -448,7 +458,7 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
   const row = (key: string, opts: { label?: string; description?: string; placeholder?: string; declared: boolean }) => {
     const held = key in own;
     const prod = productionValue(key);
-    const input = inputs[key] ?? '';
+    const input = drafts[key] ?? own[key] ?? '';
     return (
       <div key={key} data-environment-setting={key} style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
@@ -466,7 +476,7 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
             <Input
               mono
               value={input}
-              onChange={(e) => setInputs((m) => ({ ...m, [key]: e.target.value }))}
+              onChange={(e) => setDrafts((m) => ({ ...m, [key]: e.target.value }))}
               ariaLabel={opts.label ?? key}
               placeholder={prod?.value ?? opts.placeholder ?? ''}
               style={{ maxWidth: 460, flex: 1 }}

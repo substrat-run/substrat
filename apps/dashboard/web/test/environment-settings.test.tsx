@@ -139,6 +139,9 @@ it('a save that lands after the tab was opened again is kept, and a later save d
   expect(row('EMAIL_FROM').textContent).toContain('follows production');
   await act(async () => land({ key: 'EMAIL_FROM', changed: true, delivered: true }));
   expect(row('EMAIL_FROM').textContent).toContain('own value');
+  // The reopened tab's untouched input follows the landed write, so Save offers nothing to write back (#4215 review).
+  expect(row('EMAIL_FROM').querySelector<HTMLElement & { value: string }>('wa-input')!.value).toBe('staging@acme.com');
+  expect(button('Save', row('EMAIL_FROM'))!.hasAttribute('disabled')).toBe(true);
 
   client.setAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true, delivered: true });
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://next.acme.com'));
