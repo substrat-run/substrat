@@ -31,9 +31,9 @@ container time it ran on, so a build is not charged twice. Code reviews stay fre
 preview, and logs and traces are not priced.
 
 **Past the allowance, a team with no card on file cannot make changes.** Push, promote, deploy, a hosted
-build, a preview, an environment, a new project and a studio turn are each refused. Installing an app is
-not: the same route re-provisions an install to deliver an entitlement change, so refusing it would also
-hold back what a team is already owed. The refusal is a
+build, a preview, an environment, a new install, a new site, a new project and a studio turn are each
+refused; resuming an install that stopped part-way is refused with them, since it runs the same install.
+The refusal is a
 problem document that tells the owner to add a card in Billing: `forbidden` (403), narrowed by the reason
 `payment_required`, since the problem taxonomy is closed and a refusal narrows a code rather than adding one. Apps that already
 run keep serving, and nothing is suspended. Reading, Billing itself and adding a card are never gated. The
