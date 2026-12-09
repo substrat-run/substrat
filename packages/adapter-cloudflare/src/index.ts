@@ -251,10 +251,14 @@ export {
   lakeShipAnswerOf,
   definePlatformDeliveryBrokerDO,
   registerPlatformDeliveryBroker,
+  platformBrokerRelay,
+  type PlatformBrokerRelayHost,
   type PlatformBrokerEnv,
   type PlatformBrokerFactory,
   type ScopeDeliveryRpc,
 } from './delivery-broker-platform.js';
+// #3491: the sending broker's end of the relay's hosted transport.
+export { supervisorRelayRouter, type SupervisorRelayBinding } from './supervisor-relay-router.js';
 export type {
   ScopeSweeperDo,
   ScopeSweeperDoConfig,

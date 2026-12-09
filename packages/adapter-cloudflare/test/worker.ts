@@ -59,6 +59,7 @@ import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
+import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
@@ -909,6 +910,40 @@ export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {
   /** The suite drives each pass (`drive`); an alarm armed by a handoff would race it. */
   override async alarm(): Promise<void> {}
   /** One delivery pass, driven by the suite. */
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
+/**
+ * #3491: the platform's broker with the relay's hosted transport bound, as the uploader binds it
+ * (`SUBSTRAT_BROKER_RELAY`), over a stand-in for the router's `SupervisorRelayCalls` that records each
+ * call and answers what the suite says (`supervisorRelaySendTest().answer`). The relay's scope ends
+ * are the host over the shadow suite's scopes, with the module its scopes run.
+ */
+export const SUPERVISOR_RELAY_SEND_TEST = Symbol.for('substrat.test.supervisor-relay-send');
+export interface SupervisorRelaySendState {
+  calls: { method: 'relay' | 'subscribers'; sender: unknown; argument: unknown }[];
+  answer: (method: 'relay' | 'subscribers') => unknown;
+}
+export const supervisorRelaySendTest = (): SupervisorRelaySendState =>
+  ((globalThis as Record<symbol, SupervisorRelaySendState>)[SUPERVISOR_RELAY_SEND_TEST] ??= { calls: [], answer: () => undefined });
+const recordingRelayBinding: SupervisorRelayBinding = {
+  relay: async (sender, handoff) => {
+    supervisorRelaySendTest().calls.push({ method: 'relay', sender, argument: handoff });
+    return supervisorRelaySendTest().answer('relay');
+  },
+  subscribers: async (sender, query) => {
+    supervisorRelaySendTest().calls.push({ method: 'subscribers', sender, argument: query });
+    return supervisorRelaySendTest().answer('subscribers');
+  },
+};
+const RelayBoundBrokerBase = definePlatformDeliveryBrokerDO<ShadowBrokerEnv>({ relayHost: { modules: [orderedSenderMod] } });
+export class RelayBoundBrokerDO extends RelayBoundBrokerBase {
+  constructor(ctx: DurableObjectState, env: ShadowBrokerEnv) {
+    super(ctx, { ...env, SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_BROKER_RELAY: recordingRelayBinding });
+  }
+  /** The suite drives each pass (`drive`). */
+  override async alarm(): Promise<void> {}
   async drive(): Promise<DeliveryPass> {
     return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
   }

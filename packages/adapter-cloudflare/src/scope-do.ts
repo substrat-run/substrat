@@ -2108,8 +2108,10 @@ function scopeClass(
   // #3488: the sender's delivery declarations by type, which every handoff reads. Two modules
   // declaring one type differently fail here, at the worker's first import.
   const senders = senderDeliveryOf(modules.map((m) => m.manifest));
-  // A5 (#3471): the broker the platform's supplied class forwards to is this kernel's.
-  registerPlatformDeliveryBroker();
+  // A5 (#3471): the broker the platform's supplied class forwards to is this kernel's. #3491: with the
+  // app's modules, so a broker whose script binds the relay's transport relays through the app's doors.
+  // A facet's registration names none: a facet's env is empty, and its broker never relays.
+  registerPlatformDeliveryBroker(runtime === 'object' ? { modules, ...(options.permissions ? { permissions: options.permissions } : {}) } : undefined);
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
   const declaredReserved = new Set<string>();
   const declaredListed = new Set<string>();
