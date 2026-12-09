@@ -100,8 +100,10 @@ export type PaymentChange = z.infer<typeof paymentChange>;
  * A saved card, as the provider now holds it for one holder (D-88, #3186): what a connector lands when
  * a card is added, replaced or removed through the provider's own pages (a hosted setup page, a customer
  * portal). It is a second shape beside {@link paymentChange}, never a member of it, so a vertical that
- * switches over a payment's `record` is not handed one it has no case for. Only a landing operation
- * whose binding was asked to set up cards receives it.
+ * switches over a payment's `record` is not handed one it has no case for. It lands through the
+ * operation bound to the scope a card setup was opened for, and only there. A binding records no
+ * purpose, so whoever opens a card setup opens it only on a scope whose landing operation takes this
+ * shape: the platform opens one only on its billing app's own install, never on a shop's.
  *
  * - **`holder` is the opener's own.** What the caller named when it asked for the setup page (the
  *   platform's billing app names a team), handed back unchanged.
