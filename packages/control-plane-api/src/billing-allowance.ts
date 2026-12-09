@@ -135,3 +135,30 @@ export function foldTeamAllowance({ window, readAt, platform, models }: Allowanc
     },
   };
 }
+
+/**
+ * The `reason` a change refused by D-88's gate carries, on a `forbidden` problem: the taxonomy is
+ * closed (`errorCode`), so the gate narrows an existing code rather than adding `payment_required`.
+ */
+export const PAYMENT_REQUIRED_REASON = 'payment_required';
+
+/** A decimal string as dollars and cents, cut rather than rounded: a usage that is a lower bound is never overstated. */
+function dollars(usd: string): string {
+  const [whole = '0', frac = ''] = usd.split('.');
+  return `$${whole}.${frac.padEnd(2, '0').slice(0, 2)}`;
+}
+
+/**
+ * The gate's sentence for a team past its month's allowance, or null when it is not past it (or the
+ * month has no allowance). It says what was used, that apps keep serving, and where to add a card.
+ */
+export function paymentRequiredDetail(allowance: TeamBillingAllowance): string | null {
+  if (allowance.allowanceUsd == null || allowance.overUsd == null) return null;
+  if (compareDecimal(allowance.overUsd, '0') <= 0) return null;
+  const used = `${allowance.lowerBound ? 'at least ' : ''}${dollars(allowance.usedUsd)}`;
+  return (
+    `this team has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ${allowance.month} ` +
+    'and has no card on file, so changes are paused: add a card in Billing to make changes again. ' +
+    'Apps already running keep serving.'
+  );
+}

@@ -139,6 +139,8 @@ import {
   costRollupReading,
   staffPlatformCosts,
   teamBillingAllowance,
+  PAYMENT_METHOD_ENTITLEMENT,
+  type TeamBillingAllowance,
   tenantPlatformUsage,
   utcMonth,
   costAttribution,
@@ -544,7 +546,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -1041,6 +1043,17 @@ export interface ControlPlaneApiOptions {
    * 501 (the default), and Billing shows no allowance.
    */
   billingAllowance?: 'on';
+  /**
+   * D-88 (#3186): whether a team past its month's free allowance with no card on file (the
+   * `payment-method` entitlement) is refused changes: a push, a deploy, a promote, a preview, an
+   * environment, an install (`POST /scopes` with `install: true`) or a new site (`POST
+   * /tenants/:tenantId/scopes`), an app's registration and a new studio project, each as a team's own
+   * credential asks (staff are never judged here; the builder studio asks
+   * `GET /tenants/:tenantId/billing/change-standing` before each change it makes for a team). A
+   * managed tenant (D-80) is not judged, and a usage read that fails lets the change through. Absent
+   * ⇒ nothing is refused (the default), and the standing route answers every team open.
+   */
+  billingGate?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -2439,6 +2452,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
   // D-88: the team's month against its free allowance, at the platform's price. Prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/billing\/allowance$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/billing\/change-standing$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
   // grant (`tenantGrantableEntitlement`): the pin alone would let it grant itself any.
   { method: 'PUT', re: /\/tenants\/[^/]+\/entitlements\/[^/]+$/, pin: 'path' },
@@ -4418,6 +4432,66 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
   });
 
+  /**
+   * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it,
+   * or null when this plane keeps no cost rollup, request or storage history, or markup schedule
+   * (every source or none, as platform usage asks: a host missing one would read as less usage).
+   */
+  const readTeamAllowance = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    window: AllowanceWindow,
+    now: Date,
+  ): Promise<TeamBillingAllowance | null> => {
+    const markup = await markupScheduleFor(admin, actor, tenantId);
+    if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
+    let platform = null;
+    if (window.lastClosedDay !== null) {
+      const inputs = await platformUsageInputs(admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId);
+      if (inputs) platform = foldTenantPlatformUsage(inputs, tenantId);
+    }
+    const models = await admin.summarizeModelUsage(
+      actor,
+      { tenantId, since: window.modelsSince, until: window.modelsUntil },
+      platformModelMargin(markup, window.modelsUntil),
+      { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
+    );
+    return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt: now.toISOString(), platform, models: models.totals }));
+  };
+
+  /**
+   * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
+   * current month's free allowance with no card on file, or null to let it through. Null when the
+   * switch is off, when no team is named (a staff call: the studio asks the standing route itself),
+   * for a managed tenant (D-80: billed through its manager, no allowance yet), for a team holding an
+   * unexpired `payment-method`, and when anything in the read fails: a team is never refused on a
+   * usage it may not have. The month is compared as a lower bound (closed days and calls so far), so a
+   * refusal is never early.
+   */
+  const paymentRefusal = async (c: Context<{ Variables: Vars }>, tenantId: TenantId | null): Promise<Response | null> => {
+    if (options.billingGate !== 'on' || tenantId === null) return null;
+    let detail: string | null = null;
+    try {
+      const admin = c.var.admin;
+      const actor = c.get('actor');
+      const tenant = await admin.getTenant(actor, tenantId);
+      if (!tenant || tenant.provisionedByTenant) return null;
+      const now = new Date();
+      const at = now.toISOString();
+      const grants = await admin.listEntitlements(actor, tenantId);
+      if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
+      const window = allowanceWindow(at.slice(0, 7), now);
+      if (typeof window === 'string') return null;
+      const allowance = await readTeamAllowance(admin, actor, tenantId, window, now);
+      detail = allowance ? paymentRequiredDetail(allowance) : null;
+    } catch (e) {
+      console.warn(JSON.stringify({ event: 'billing-gate.read-failed', tenantId, error: e instanceof Error ? e.message : String(e) }));
+      return null;
+    }
+    return detail === null ? null : refuse(c, 'forbidden', detail, { reason: PAYMENT_REQUIRED_REASON });
+  };
+
   // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
   // usage (the fold above) plus its model calls so far (the ledger, as `/model-usage/summary` prices
   // them, a zero-rated review at nothing), both at the platform's price. `?month=YYYY-MM`, default the
@@ -4432,25 +4506,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (typeof month !== 'string' && !month.success) return refuse(c, 'validation_failed', 'month is a UTC month, YYYY-MM');
     const window = allowanceWindow(typeof month === 'string' ? month : month.data, now);
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
-    const admin = c.var.admin;
-    const actor = c.get('actor');
-    // Every source or none, as platform usage asks: a host missing one would read as less usage.
-    const markup = await markupScheduleFor(admin, actor, tenantId);
-    if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) {
-      return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
-    }
-    let platform = null;
-    if (window.lastClosedDay !== null) {
-      const inputs = await platformUsageInputs(admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId);
-      if (inputs) platform = foldTenantPlatformUsage(inputs, tenantId);
-    }
-    const models = await admin.summarizeModelUsage(
-      actor,
-      { tenantId, since: window.modelsSince, until: window.modelsUntil },
-      platformModelMargin(markup, window.modelsUntil),
-      { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
-    );
-    return c.json(teamBillingAllowance.parse(foldTeamAllowance({ window, readAt: now.toISOString(), platform, models: models.totals })));
+    const allowance = await readTeamAllowance(c.var.admin, c.get('actor'), tenantId, window, now);
+    if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+    return c.json(allowance);
+  });
+
+  // D-88's gate (#3186), as the builder studio asks it before a change it makes for a team: 200
+  // `{ open: true }`, or the refusal the plane's own change routes answer (`forbidden`, reason
+  // `payment_required`), so the studio hands the person the same document. With `billingGate` off
+  // every team is open.
+  app.get('/tenants/:tenantId/billing/change-standing', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    return (await paymentRefusal(c, tenantId)) ?? c.json({ open: true });
   });
 
   // The daily meter snapshot (#2501): meters 1 and 2 as the first scheduled pass of each UTC day
@@ -5473,6 +5541,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.post('/scopes', async (c) => {
     const input = provisionScopeBody.parse(await c.req.json());
+    // D-88: an install starts new usage, so a team past its allowance with no card is refused one.
+    // Only an install, and only on the team's own credential: staff, and the scopes the platform
+    // provisions without installing an app, are not judged.
+    if (input.install === true) {
+      const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
+      if (paused) return paused;
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
@@ -5500,6 +5575,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (outsideTenant(p, tenantId)) {
       return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${input.parentScopeId})`);
     }
+    // D-88: a new site starts new usage like an install, so it is refused the same way.
+    const paused = await paymentRefusal(c, confinedTenant(p));
+    if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {
@@ -12288,6 +12366,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (owner !== undefined && owner !== p.tenantId) return refuse(c, 'forbidden', 'forbidden');
       input.ownerTenant = p.tenantId;
     }
+    const paused = await paymentRefusal(c, confinedTenant(p));
+    if (paused) return paused;
     const claimed = await slugClaimsSku(c.var.admin, c.get('actor'), input.slug);
     if (claimed) return refuseStatus(c, 422, claimed);
     // #2388: the same declaration rule as a push, for any principal that is not staff.
@@ -12351,6 +12431,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (await notOwned(p, slug)) {
       return refuse(c, 'forbidden', 'forbidden');
     }
+    const paused = await paymentRefusal(c, confinedTenant(p));
+    if (paused) return paused;
     input.verticalSlug = slug;
     let scopeStores: readonly ScopeStoreNeed[] = [];
     // `manifestJson` is a string the schema cannot look inside, and every reader parses it
@@ -14119,6 +14201,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', listedPromoteRefusal().message);
       }
     }
+    const paused = await paymentRefusal(c, promotePin);
+    if (paused) return paused;
     const { versionId, acknowledge, earlierMajorEndsAt, earlierMajor } = promoteVersionBody.parse(await c.req.json());
     // K-65 (#3539): an earlier major's release is prod's, and states no end: that is the new major's.
     if (earlierMajor !== undefined && (channel !== 'prod' || earlierMajorEndsAt !== undefined)) {
@@ -14365,6 +14449,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!tenants.some((t) => t.id === tenant)) return refuse(c, 'not_found', 'unknown workspace');
     let body: string | undefined;
     if (c.req.method === 'POST') {
+      const paused = await paymentRefusal(c, confinedTenant(p));
+      if (paused) return paused;
       const input = z.object({ slug: z.string().min(1), name: z.string().min(1), repository: z.unknown().optional() }).parse(await c.req.json());
       const team = tenants.find((t) => t.id === tenant)!;
       const slug = await ownerOf(c.var.admin, c.get('actor'), input.slug) === tenant || input.slug.startsWith(`${team.slug}/`) ? input.slug : `${team.slug}/${input.slug}`;
@@ -15041,6 +15127,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
         sourceTenant ??= owner ?? null;
+        const paused = await paymentRefusal(c, confinedTenant(p));
+        if (paused) return paused;
         verticalSlug.parse(sourceSlug);
         if (platformScriptCollision(sourceSlug)) return refuseStatus(c, 422, 'reserved platform script name');
         requestedVersion = input.version;
@@ -17468,6 +17556,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/previews', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
+    if (paused) return paused;
     const { tenantId, slug } = gate;
     const body = createPreviewBody.parse(await c.req.json());
     const actor = c.get('actor');
@@ -17686,6 +17776,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/environments', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
+    if (paused) return paused;
     const parsed = defineEnvironmentBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
     const out = await c.var.admin.defineEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });

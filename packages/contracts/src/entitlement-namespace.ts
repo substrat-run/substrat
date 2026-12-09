@@ -29,8 +29,17 @@ export const ENGINE_ENTITLEMENT_KEYS: readonly string[] = [
   'assistant',
 ];
 
-/** Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, and the hosted review runner's. */
-export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review'];
+/**
+ * A team's card on file (D-88, #3186): the one fact the platform's billing app tells the control plane,
+ * whose change gate is its only reader. Platform-granted, so no app can declare it.
+ */
+export const PAYMENT_METHOD_ENTITLEMENT = 'payment-method';
+
+/**
+ * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
+ * review runner's, and a team's card on file.
+ */
+export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT];
 
 /** The key-legal tail of a possibly workspace-prefixed registry slug (`<tenant>/name` → `name`). */
 export const bareSlug = (slug: string): string => slug.split('/').pop() || slug;
