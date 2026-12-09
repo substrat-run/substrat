@@ -2575,6 +2575,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/verticals\/[^/]+\/versions$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/registry$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/, pin: 'owner' },
+  // #3613: one version's install review, what a listing's approval reads; the owner's, like its migrations.
+  { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/concept$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/flow$/, pin: 'owner' },
@@ -3092,6 +3094,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The SQL migrations one version adds on top of another (#1677), owner-narrowed the same
     // way; the promote dialog and `substrat promote` read it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/ },
+    { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/ },
     // The emitted entity model of one version (#1214) — owner-narrowed the same way;
     // the dashboard's Model tab reads it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/ },
@@ -11236,31 +11239,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // #3613 (plugin-listing.md §5), the read half: the install review of `vertical`, over the version a
   // new install would bind. Its permission registry and owner grants, its migrations with what each
-  // declares, the apps it names and its dependency declaration, and the hosts it declares, with the
-  // digest (`review`) over all of it. It is what a listing's staff approval reads and what an
-  // installer may see; it refuses nothing, and no install is refused on it (owner decision
-  // 2026-12-09: a published app is approved before it is listed, and an install of an approved
-  // listing is no consent step). Visible exactly as the preflight is: staff, and a tenant credential
-  // pinned to the path's tenant, for its own app or a listed one; anything else answers the same 404
-  // as an unknown app. `?versionId=` reads one version of the app, a pending one included, for its
-  // owner and staff only; anyone else, and a version the app does not have, gets that 404. The SQL is
-  // withheld from a caller that does not own the app, as the rebind review withholds it (#2347), and
-  // stays in the digest. 409 when nothing serves yet and no version is named.
+  // declares, the apps it names and its dependency declaration, and the hosts it declares, with a
+  // digest (`review`) over all of it. It is what an installer may see; it refuses nothing, and no
+  // install is refused on it (owner decision 2026-12-09: a published app is approved by staff before
+  // it is listed, and an install of an approved listing is no consent step). Visible exactly as the
+  // preflight is: staff, and a tenant credential pinned to the path's tenant, for its own app or a
+  // listed one; anything else answers the same 404 as an unknown app. The SQL is withheld from a
+  // caller that does not own the app, as the rebind review withholds it (#2347), and stays in the
+  // digest. 409 when nothing serves yet.
   app.get('/tenants/:tenantId/install-review', async (c) => {
     tenantIdSchema.parse(c.req.param('tenantId'));
     const vertical = z.string().min(1).parse(c.req.query('vertical'));
-    const versionId = z.string().min(1).max(200).optional().parse(c.req.query('versionId'));
     const p = c.get('principal');
     const actor = c.get('actor');
     if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
-    const withholdSql = await notOwned(p, vertical);
-    if (versionId !== undefined && withholdSql) return crossingNotFound(c);
-    const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql, ...(versionId ? { versionId } : {}) }).catch((e: unknown) => {
-      // A version of another app is refused by the host's reads; it answers as an unknown one.
-      if (versionId !== undefined && errorCodeOf(e) === 'not_found') return null;
-      throw e;
-    });
-    if (!review && versionId !== undefined) return crossingNotFound(c);
+    const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
     return c.json(review);
   });
@@ -12589,6 +12582,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const assets = json ? (storedDeployManifest.parse(JSON.parse(json)).assets ?? null) : null;
     return c.json({ assets });
+  });
+
+  // #3613: the install review of ONE version, a pending one included: what a listing's staff approval
+  // reads before it admits the version (owner decision 2026-12-09). Owner-narrowed like
+  // `/migrations`, since the SQL is shown in full: staff and the app's owner; anyone else, and a
+  // version of another app, answer the same 404.
+  app.get('/verticals/:slug/versions/:id/install-review', async (c) => {
+    const p = c.get('principal');
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    if (await notOwned(p, slug)) return refuse(c, 'not_found', 'not found');
+    const review = await installReviewOf({ admin: c.var.admin, actor: c.get('actor') }, slug, { withholdSql: false, versionId: c.req.param('id') }).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
+    if (!review) return refuse(c, 'not_found', 'not found');
+    return c.json(review);
   });
 
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {

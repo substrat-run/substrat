@@ -26,8 +26,8 @@
  * install is refused on it: by the owner's decision of 2026-12-09, an app published to the store is
  * reviewed and approved by staff before it is listed, an app the tenant owns is not reviewed, and an
  * install of an approved listing is not a consent step. So the app's owner and staff may also read
- * the review of any one version of the app (`versionId`), a pending one included, which is the
- * version a listing's approval is about.
+ * the review of any one version of the app (`GET /verticals/:slug/versions/:id/install-review`), a
+ * pending one included, which is the version a listing's approval is about.
  *
  * Target architecture: the "apps it names" half reads today's `calls` and `people`, which the one
  * dependency of target §3 replaces, and a plugin's host contracts (app-contracts.md) are not built.

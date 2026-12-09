@@ -142,21 +142,21 @@ describe('the install review (#3613)', () => {
     expect((await read('notes', asInstaller, publisher)).status).toBe(403);
     expect((await read('idle')).status).toBe(409);
 
-    // A listing's approval reads one version, a pending one included: its owner and staff may name it.
+    // A listing's approval reads one version, a pending one included: its owner and staff, by version.
     const pending = ulid();
     await host.admin.publishVersion(staff, await heldVersion({
       id: pending, verticalSlug: 'idle', version: '2.0.0', manifestDigest: 'm-idle', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `idle-${pending.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], registry, migrations }),
     }));
-    const byVersion = (headers: Record<string, string>, t = installer, id = pending) =>
-      app.request(`/tenants/${t}/install-review?vertical=idle&versionId=${id}`, { headers });
-    const owned = await byVersion(asPublisher, publisher);
+    const byVersion = (headers: Record<string, string>, slug = 'idle', id = pending) =>
+      app.request(`/verticals/${slug}/versions/${id}/install-review`, { headers });
+    const owned = await byVersion(asPublisher);
     expect(owned.status, await owned.clone().text()).toBe(200);
-    expect(await owned.json()).toMatchObject({ version: { versionId: pending, version: '2.0.0' }, migrationsWithheld: false, review: { versionId: pending } });
+    expect(await owned.json()).toMatchObject({ version: { versionId: pending, version: '2.0.0' }, migrationsWithheld: false, migrations: [{ sql: migrations[0]!.sql }], review: { versionId: pending } });
     expect((await byVersion(asStaff)).status).toBe(200);
-    // An installer names no version, and a version the app does not have is an unknown one.
-    const [named, missing] = [await byVersion(asInstaller), await byVersion(asPublisher, publisher, ulid())];
-    expect([named.status, missing.status]).toEqual([404, 404]);
-    expect(await named.text()).toBe(await (await read('nope')).text());
+    // An installer, a version the app does not have and a version of another app are the same 404.
+    const answers = [await byVersion(asInstaller), await byVersion(asPublisher, 'idle', ulid()), await byVersion(asPublisher, 'hidden')];
+    expect(answers.map((r) => r.status)).toEqual([404, 404, 404]);
+    expect(new Set(await Promise.all(answers.map((r) => r.text()))).size).toBe(1);
   });
 });
