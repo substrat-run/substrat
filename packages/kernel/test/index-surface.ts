@@ -319,6 +319,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PENDING_COPY_KEEP_ALIVE_SQL',
   // B18: a scope's pending rows and bytes, the one statement both adapters judge the budget by.
   'PENDING_INTENT_LOAD_SQL',
+  // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  'PIPELINES_MAX_REQUEST_BYTES',
   'PLATFORM_REQUEST_COLUMNS',
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
@@ -685,6 +687,8 @@ export const INDEX_VALUE_EXPORTS = [
   'createEntityStateVerbs',
   'createFindingRule',
   'createJobVerbs',
+  // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  'createPipelinesEventSink',
   'createSubjectKeys',
   'createTrashedReads',
   'createTupleEvaluator',
@@ -1078,6 +1082,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
   // to count each statement's rows only when it is, as `guardSpine` does.
   'piecesReproduce',
+  // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  'pipelineRowBytes',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'planDumpSample',
   'planExportBatch',
@@ -1370,6 +1376,8 @@ export const INDEX_VALUE_EXPORTS = [
   'secretBoxCanaryPreflight',
   // #3464: the K-24 receipt that preflight leaves, verdicts only, the same on both adapters.
   'secretBoxCanaryReceipt',
+  // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  'sendPacked',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
   'senderDeliveryOf',
   'serveContainerPassDoor',
