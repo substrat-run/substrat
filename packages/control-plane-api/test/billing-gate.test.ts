@@ -26,6 +26,8 @@ describe('the change gate (D-88)', () => {
   const MANAGED = tenantId.parse(ulid());
   /** Over, provisioned by CARD (D-80): judged by CARD's card. */
   const MANAGED_BY_CARD = tenantId.parse(ulid());
+  /** Provisioned by MANAGED_BY_CARD, which holds no card: judged by the root, CARD. */
+  const NESTED_BY_CARD = tenantId.parse(ulid());
   // The first instant of the current month: inside the month the gate reads, whatever day this runs.
   const MONTH_START = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
 
@@ -56,6 +58,7 @@ describe('the change gate (D-88)', () => {
     }
     await host.admin.createTenant(staff, { id: MANAGED, slug: 'tenant-m', name: 'tenant-m', provisionedByTenant: OVER });
     await host.admin.createTenant(staff, { id: MANAGED_BY_CARD, slug: 'tenant-n', name: 'tenant-n', provisionedByTenant: CARD });
+    await host.admin.createTenant(staff, { id: NESTED_BY_CARD, slug: 'tenant-o', name: 'tenant-o', provisionedByTenant: MANAGED_BY_CARD });
     await host.admin.grantEntitlement(staff, CARD, PAYMENT_METHOD_ENTITLEMENT, {});
     // $5 at list each: $6.50 at the model-calls markup, past the $5 allowance.
     for (const tenant of [OVER, CARD, MANAGED, MANAGED_BY_CARD]) {
@@ -97,6 +100,7 @@ describe('the change gate (D-88)', () => {
     ['a team under its allowance', UNDER],
     ['a team with a card on file', CARD],
     ['a managed tenant whose manager has a card', MANAGED_BY_CARD],
+    ['a nested tenant whose root has a card', NESTED_BY_CARD],
   ] as const)('lets %s change', async (_, t) => {
     const res = await standing(t);
     expect(res.status).toBe(200);

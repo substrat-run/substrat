@@ -199,9 +199,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
   only once it has closed. The allowance starts with December 2026: an earlier month in the window
   still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
-  and nothing is charged yet. A team's month counts every tenant it provisioned (D-80): `managed`
-  lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
-  managed tenant's own read names the team it is billed through (`billedThrough`) and has no
+  and nothing is charged yet. A team's month counts every tenant below it (D-80), the ones its
+  managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
+  managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
   allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
@@ -210,8 +210,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
   card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
-  turn, a preview, a release or a new project. A managed tenant is judged by the team that provisioned
-  it, that team's card and month, and its refusal says so. A usage read that fails lets the change
+  turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
+  its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
   through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
   refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like

@@ -141,6 +141,7 @@ import {
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
   type TeamBillingAllowance,
+  type Tenant,
   tenantPlatformUsage,
   utcMonth,
   costAttribution,
@@ -230,7 +231,7 @@ import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@s
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, comparisonSince, holdDependents, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, comparisonSince, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -4499,9 +4500,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * or null when this plane keeps none of the sources (`readOwnMonth`). D-80: the team's month counts
    * every tenant it provisioned, each read on its own and itemised, against the team's one allowance,
    * so the gate and the overage charge bill the team for them; `MANAGED_MONTHS_MAX` at most, past which
-   * the figure is a lower bound. A managed tenant's own month names the team it is billed through and
-   * has no allowance of its own. One level: a tenant a managed tenant provisioned is counted by its
-   * direct manager only.
+   * the figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
+   * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
+   * names the team it is billed through and has no allowance of its own.
    */
   const readTeamAllowance = async (
     admin: HostAdmin,
@@ -4513,11 +4514,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const own = await readOwnMonth(admin, actor, tenantId, window);
     if (!own) return null;
     const readAt = now.toISOString();
-    const tenant = await admin.getTenant(actor, tenantId);
-    if (tenant?.provisionedByTenant) {
-      return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: tenant.provisionedByTenant }));
+    const payer = await payerOf(admin, actor, tenantId);
+    if (payer !== null && payer !== tenantId) {
+      return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer }));
     }
-    const provisioned = await admin.listTenants(actor, { provisionedByTenant: tenantId, limit: MANAGED_MONTHS_MAX + 1 });
+    // Every tenant below the team, level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep.
+    const provisioned: Tenant[] = [];
+    let level: TenantId[] = [tenantId];
+    for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= MANAGED_MONTHS_MAX; depth++) {
+      const next: Tenant[] = [];
+      for (const parent of level) {
+        if (provisioned.length + next.length > MANAGED_MONTHS_MAX) break;
+        next.push(...(await admin.listTenants(actor, { provisionedByTenant: parent, limit: MANAGED_MONTHS_MAX + 1 })));
+      }
+      provisioned.push(...next);
+      level = next.map((t) => t.id);
+    }
     const tenants: ManagedMonth[] = [];
     // A few at a time: each is several directory reads.
     for (let i = 0; i < Math.min(provisioned.length, MANAGED_MONTHS_MAX); i += 5) {
@@ -4550,7 +4562,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const actor = c.get('actor');
       const tenant = await admin.getTenant(actor, tenantId);
       if (!tenant) return null;
-      const team = tenant.provisionedByTenant ?? tenantId;
+      // D-80: the root of the provisioning chain pays, so its card and month decide.
+      const team = (await payerOf(admin, actor, tenantId)) ?? tenantId;
       const now = new Date();
       const at = now.toISOString();
       const grants = await admin.listEntitlements(actor, team);
