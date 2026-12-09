@@ -24,11 +24,49 @@ export function excludedSourcePath(path: string): boolean {
     /^(?:\.env|\.dev\.vars)(?:\.|$)/i.test(s) || /^(?:\.npmrc|\.netrc|credentials)$/i.test(s) || /\.(?:pem|key|p12|pfx)$/i.test(s));
 }
 
+/** A file's content as its SHA-256, lowercase hex: how a held file is named (#4196). */
+export const sourceSha256 = z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex SHA-256');
+
+/**
+ * One file of a submitted tree. Its content travels inline as `base64`, or, when the platform's
+ * builder already holds a file with that content, as its `sha256` alone (#4196): a held file. The
+ * builder's image keeps every file of the platform checkout it was built from, named by content
+ * (`apps/builder/held-store.mjs`), and writes a held file from there, checking the hash again, so the
+ * tree it builds is byte for byte the tree an inline snapshot would have staged. A client offers a
+ * held file only for a hash the plane listed (`GET /source-builds/held-files`, `heldSourceIndex`):
+ * for an in-repo app that is nearly all the platform's own packages, which are most of its snapshot.
+ */
 export const sourceFile = z.object({
   path: sourcePath.refine((p) => !excludedSourcePath(p), 'credential or generated path is excluded'),
-  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64'),
+  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64').optional(),
+  sha256: sourceSha256.optional(),
   executable: z.boolean().default(false),
-}).strict();
+}).strict().refine((f) => (f.base64 === undefined) !== (f.sha256 === undefined), 'a source file carries exactly one of base64 or sha256');
+export type SourceFile = z.infer<typeof sourceFile>;
+
+/** The bytes a snapshot's files carry inline, as `SOURCE_BYTES_MAX` counts them: a held file carries none. */
+export function inlineSourceBytes(files: readonly { path: string; base64?: string }[]): number {
+  return files.reduce((bytes, file) => bytes + (file.base64?.length ?? 0), 0);
+}
+
+/**
+ * The file contents the platform's builder holds (#4196), as `GET /source-builds/held-files` answers:
+ * each a SHA-256 in lowercase hex. A client may send any of its files whose content hashes to one of
+ * these as `{ path, sha256 }` instead of its base64. `id` names the index (a hash of the sorted
+ * list), so a client and a log can say which one a push was cut against.
+ */
+export const heldSourceIndex = z.object({
+  id: z.string().min(1).max(100),
+  files: z.array(sourceSha256).max(200_000),
+});
+export type HeldSourceIndex = z.infer<typeof heldSourceIndex>;
+
+/**
+ * How every refusal of a held file the builder does not hold begins. A builder rolled over between
+ * a client reading the index and its build staging the tree can meet one; a client that sent held
+ * files and is refused in these words sends the same tree again with every file inline.
+ */
+export const HELD_SOURCE_UNRESOLVED = 'the builder does not hold';
 
 export const sourceSnapshot = z.object({
   files: z.array(sourceFile).min(1).max(SOURCE_FILES_MAX),
@@ -41,7 +79,7 @@ export const sourceSnapshot = z.object({
     const folded = file.path.toLowerCase();
     if (paths.has(folded)) ctx.addIssue({ code: 'custom', message: 'duplicate source path' });
     paths.add(folded);
-    bytes += file.base64.length;
+    bytes += file.base64?.length ?? 0;
     const parent = file.path.split('/');
     while (parent.length > 1) {
       parent.pop();
@@ -302,6 +340,12 @@ export interface SourceBuildService {
    * before #3503). Optional for the same reason on the control plane's side.
    */
   toolchain?(): Promise<SourceBuilderToolchain | null>;
+  /**
+   * The file contents the builder holds (#4196), which a push may name by SHA-256 instead of
+   * sending; null when the builder lists none (switched off, or from before #4196). Optional: a
+   * service without it lists none, and a client then sends every file inline.
+   */
+  heldFiles?(): Promise<HeldSourceIndex | null>;
   /**
    * `received` is the request JSON exactly as the client sent it, `request` being what it parsed to.
    * Given it, the service forwards those bytes rather than serialising `request` again, and reads

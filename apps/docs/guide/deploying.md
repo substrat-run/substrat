@@ -350,6 +350,10 @@ A push then:
 1. **Captures source**, including uncommitted and untracked files. Ignored files, local
    secrets, dependencies and generated output are excluded. A monorepo snapshot includes
    the selected app, nested UI packages, workspace dependencies and build configuration.
+   A snapshot of 2 MiB or more asks the platform which files its builder already holds and
+   names those by their SHA-256 instead of sending them; the builder writes them from its own
+   copy and checks each hash, so it builds the same tree. If the builder no longer holds one
+   (it was redeployed meanwhile), the CLI sends the snapshot again with every file inline.
 2. **Persists the revision** in the project's hosted source storage before requesting a
    build. A CLI-created project appears in the builder's project menu.
 3. **Builds on the platform** in a fresh container: runs `pnpm install --frozen-lockfile`,

@@ -1010,6 +1010,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
   AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
   /**
+   * #3491: this environment's router Worker service name. Set, every pushed script that carries the
+   * platform's delivery broker is given the broker relay's binding to the router's
+   * `SupervisorRelayCalls`, its app in the binding's props (`supervisorRelay` on the uploader).
+   * Unset, the default, binds nothing; no wrangler config sets it. The router holds every call.
+   */
+  SUPERVISOR_RELAY_SERVICE?: string;
+  /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
    * is off. Production installs only, and only where the scope's drain object can ship the lake.
@@ -1905,8 +1912,29 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // B18: no app unless named; no wrangler config sets it.
     ...intentCapsUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
+    // #3491: off unless set; no wrangler config sets it.
+    ...supervisorRelayUploadOptions(env),
   };
 }
+
+/**
+ * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
+ * is named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function supervisorRelayUploadOptions(env: Pick<Env, 'SUPERVISOR_RELAY_SERVICE'>): { supervisorRelay?: { service: string } } {
+  const service = env.SUPERVISOR_RELAY_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!supervisorRelayRefusalLogged) {
+      supervisorRelayRefusalLogged = true;
+      console.warn('No pushed script is given the broker relay binding: SUPERVISOR_RELAY_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { supervisorRelay: { service } };
+}
+
+let supervisorRelayRefusalLogged = false;
 
 /**
  * #3628: the broker's dataset setting, judged once for both halves (`brokerDatasetReadiness`): the

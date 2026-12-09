@@ -141,8 +141,10 @@ Then, for K-63's profile copy:
 
 Not built:
 - **A declaration `substrat push` reads.** A dependent says so in its host wiring and in
-  `substrat.calls`. Nothing refuses a push whose master does not implement the contract, and install
-  does not bind the two.
+  `substrat.calls`. Nothing refuses a push whose master does not implement the contract. Install
+  binds the two only in a first form: the dashboard's install records the tenant's one install of
+  the master as the dependent's peer binding for it, and binds nothing when there is none or several
+  ([target-architecture.md](../target-architecture.md) §4).
 - **The owner seat of a dependent scope.** Provisioning still expects an owner to claim it.
 - **Access per plugin.** The reference master keeps one flag per member for all plugins, because an
   operation cannot read which peer is calling it.
@@ -307,4 +309,4 @@ not have; it is the same authority at a different moment. A plugin, or any other
 - **Third-party masters.** A third party's app could be declared as identity source by a plugin it
   ships, and would then act for its own people in its own plugin, which is no wider than it has. A
   plugin may not declare a master the tenant did not bind it to; install binding (§4) is where that
-  is enforced, and it is unbuilt.
+  is enforced. The binding is built in a first form, and the refusal is not.

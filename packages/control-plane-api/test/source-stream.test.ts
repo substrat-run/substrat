@@ -8,6 +8,7 @@ import { ulid } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { createControlPlaneApi, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { SourceBodyScanner } from '../src/source-stream.js';
+import { ACCEPTED_SOURCE_REQUEST_BYTES_MAX } from '../src/source-builds.js';
 
 const encoder = new TextEncoder();
 const revision = 'a'.repeat(40);
@@ -133,6 +134,34 @@ describe('a push sent with its snapshot last', () => {
     expect(response.status).toBe(413);
     expect(current.pulls).toBe(0);
     expect(buildStream).not.toHaveBeenCalled();
+  });
+
+  it('asking for an answer at once, is read whole and accepted up to the request bound as sent, its paths included, and streams past it', async () => {
+    expect(ACCEPTED_SOURCE_REQUEST_BYTES_MAX).toBe(17 * 1024 * 1024);
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    // Its snapshot is 4 bytes of base64, at the accepted bound; only its paths decide how long it is as sent.
+    const body = (dir: string) => `{"version":"1.0.0","snapshot":{"files":[{"path":"${dir}/package.json","base64":"e30=","executable":false}],"directory":"${dir}"}}`;
+    const atBound = body('p'.repeat(40));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, buildStream, accept, projects: vi.fn(), record: vi.fn(), changes: vi.fn() }, deployVertical: deploy,
+      sourceRequestBytesMax: 1024, acceptedSourceBytesMax: 4, acceptedSourceRequestBytesMax: atBound.length,
+    });
+    const asked = (sent: string) => ({ ...headers, prefer: 'respond-async', 'content-length': String(sent.length) });
+
+    const accepted = await push([atBound], asked(atBound));
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: expect.objectContaining({ files: [expect.objectContaining({ base64: 'e30=' })] }) }));
+    expect(buildStream).not.toHaveBeenCalled();
+
+    // A longer path, and it is past the bound: still streamed, its snapshot unread here, and built while its caller waits.
+    const over = body('p'.repeat(41));
+    const streamed = await push([over], asked(over));
+    expect(streamed.status, await streamed.clone().text()).toBe(201);
+    expect(streamed.headers.get('preference-applied')).toBeNull();
+    expect(forwarded).toEqual([over]);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(build).not.toHaveBeenCalled();
   });
 
   it('is read to its end when the build service fails before taking it, so its client reads the answer', async () => {

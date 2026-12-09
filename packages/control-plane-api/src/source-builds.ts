@@ -1,4 +1,4 @@
-import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -13,9 +13,23 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
  */
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
-/** What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's base64, 0 for a pinned revision. */
+/**
+ * The largest deploy request, as sent, that the deploy route reads whole to judge whether its build
+ * can be accepted, when its client sends the snapshot last and asks for `Prefer: respond-async`. The
+ * accepted bound counts a snapshot's base64 alone, while a request carries its paths, JSON framing
+ * and scalars too, so one sized by the snapshot alone would stream a tree of many long paths whose
+ * base64 is within the bound, and build it while its caller waits. Twice the bound plus 1 MiB covers
+ * that overhead. A request this size read whole held well under the control plane's memory limit
+ * when measured (#4186). A larger one streams to the builder unread and builds while its caller waits.
+ */
+export const ACCEPTED_SOURCE_REQUEST_BYTES_MAX = 2 * ACCEPTED_SOURCE_BYTES_MAX + 1024 * 1024;
+
+/**
+ * What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's inline base64, 0 for a
+ * pinned revision. A held file (#4196) is not kept with the snapshot, so it counts nothing.
+ */
 export function submittedSourceBytes(request: SourceBuildRequest): number {
-  return request.snapshot?.files.reduce((bytes, file) => bytes + file.base64.length, 0) ?? 0;
+  return request.snapshot ? inlineSourceBytes(request.snapshot.files) : 0;
 }
 
 /**
@@ -161,6 +175,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const toolchain = sourceBuilderToolchain.safeParse(await response.json().catch(() => null));
       if (!toolchain.success) throw new ControlPlaneError(502, 'the build service answered its versions in a shape this control plane does not know');
       return toolchain.data;
+    },
+    async heldFiles() {
+      // Platform-wide, like the toolchain: the tenant header is only the transport's.
+      const response = await request('platform', 'held-files');
+      // Switched off, or a builder from before #4196: it lists none, and a push sends every file.
+      if (response.status === 404) return null;
+      if (!response.ok) throw new ControlPlaneError(502, 'the build service refused the read');
+      const index = heldSourceIndex.safeParse(await response.json().catch(() => null));
+      if (!index.success) throw new ControlPlaneError(502, 'the build service answered its held files in a shape this control plane does not know');
+      return index.data;
     },
     async repository(tenantId, slug, association) {
       // #2953: a read names the slug in the query; an association is a PUT carrying the repository.

@@ -113,6 +113,18 @@ describe('the install preflight (#3611)', () => {
     });
   });
 
+  it("finds the tenant's pinned install of an app it names by the bare slug, as the peer call resolves it", async () => {
+    // A push pinned to the tenant registers `<tenantSlug>/<slug>`, and the app naming it says `crm`.
+    const crm100 = await served('installer/crm', '1.0.0', { calls: [] });
+    await served('installer/board', '1.0.0', { calls: ['crm'], people: { master: 'crm' } });
+    const pinned = await install(installer, 'installer/crm', crm100);
+    // The major is the one the pinned app serves, read under its registered name.
+    expect(await (await preflight('installer/board')).json()).toMatchObject({
+      named: [{ app: 'crm', via: ['calls', 'people'], installs: [{ scopeId: pinned, status: 'active', major: 1, versionId: crm100 }] }],
+      missing: [],
+    });
+  });
+
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
     expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
     expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });

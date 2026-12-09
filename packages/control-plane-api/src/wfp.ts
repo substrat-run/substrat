@@ -8,6 +8,9 @@ import {
   PLATFORM_WORKER_FIRST_PREFIXES,
   STORE_CALL_PERSON_BINDING,
   STORE_CALL_PERSON_ON,
+  SUPERVISOR_RELAY_BINDING,
+  SUPERVISOR_RELAY_ENTRYPOINT,
+  supervisorRelayProps,
 } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
@@ -150,6 +153,15 @@ export interface WfpUploaderOptions {
   brokerDeliveryLakeApps?: ReadonlySet<string>;
   /** An exact app and this environment's control-plane service, selected by the platform. */
   issuerMailBroker?: { app: string; service: string };
+  /**
+   * #3491 (owner decision 2026-12-08, broker RFC §4.3): the broker relay's hosted transport. With this
+   * environment's router service named, every script that carries the platform's delivery broker is
+   * given `SUBSTRAT_BROKER_RELAY`, a service binding to the router's `SupervisorRelayCalls` whose
+   * `props` name the app and the version's declared `substrat.calls`, which only an upload can set.
+   * Undefined binds nothing. Not kept by an in-place serve (only secrets are), so each upload follows
+   * the setting. The router answers every call over it `held` until the owner opens it (§6.4).
+   */
+  supervisorRelay?: { service: string };
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -381,6 +393,12 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const issuerMailBroker = opts.issuerMailBroker;
     const bindIssuerMailBroker = issuerMailBroker && bundle.supplyBroker &&
       app?.type === 'plain_text' && 'text' in app && app.text === issuerMailBroker.app;
+    // #3491: the relay's transport for a script whose platform broker the supervisor runs. The app is
+    // the upload's own reserved binding, never anything the bundle declared.
+    const relayApp = app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' ? app.text : undefined;
+    const relayProps = opts.supervisorRelay && bundle.supplyBroker && relayApp !== undefined
+      ? supervisorRelayProps.parse({ app: relayApp, calls: [...(bundle.calls ?? [])] })
+      : undefined;
     // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
     // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
     // the broker, so they are still the drain's however the scope was told.
@@ -423,6 +441,15 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             service: issuerMailBroker.service,
             entrypoint: ISSUER_MAIL_BROKER_ENTRYPOINT,
             props: { app: issuerMailBroker.app },
+          }]
+        : []),
+      ...(relayProps && opts.supervisorRelay
+        ? [{
+            type: 'service',
+            name: SUPERVISOR_RELAY_BINDING,
+            service: opts.supervisorRelay.service,
+            entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
+            props: relayProps,
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),

@@ -96,7 +96,9 @@ Not built, and owed by this record:
   when the master erases them.
 - **The profile copy.** No contract carries a name, and no platform-held copy exists.
 - **A declaration `substrat push` reads, and an install that binds a dependent to its master.** It
-  belongs to the dependency of the one-model RFC's phase 2.
+  belongs to the dependency of the one-model RFC's phase 2. Since built in a first form: the
+  declaration is a dependency's `people`, and an install records the tenant's one install of the
+  master as the dependent's peer binding for it ([target-architecture.md](../target-architecture.md) §4).
 
 ## Revisit
 
