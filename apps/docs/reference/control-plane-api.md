@@ -196,6 +196,15 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
   only once it has closed. Price only, and nothing is charged yet. Behind the control plane's
   `BILLING_ALLOWANCE=on`; unset, it answers 501.
+- **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
+  and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
+  promote, preview, environment, app registration and new project are refused with a `forbidden`
+  problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
+  card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
+  (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
+  turn, a preview, a release or a new project. A managed tenant is not judged, and a usage read that
+  fails lets the change through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
   default yesterday) what the team's apps used of the platform (rows written and read, storage,
