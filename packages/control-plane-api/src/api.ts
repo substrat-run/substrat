@@ -302,6 +302,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -2505,6 +2506,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/release-notice$/, pin: 'path' },
   // #3611: before an install, the apps the version it would bind names, and which this tenant has.
   { method: 'GET', re: /\/tenants\/[^/]+\/install-preflight$/, pin: 'path' },
+  // #3613: before an install, what the version it would bind asks of the tenant, with a digest.
+  { method: 'GET', re: /\/tenants\/[^/]+\/install-review$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-vertical$/, pin: 'path' },
   // #2347: the review a rebind's migration acknowledgement answers; visible exactly as the rebind is.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-review$/, pin: 'path' },
@@ -11183,6 +11186,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return crossingNotFound(c);
     }
     return c.json(await installPreflightOf({ admin: c.var.admin, actor, majorsServed: (app) => majorsServedOf(c, app) }, tenantId, vertical));
+  });
+
+  // #3613 (plugin-listing.md §5), the read half: the install review of `vertical`, over the version a
+  // new install would bind. Its permission registry and owner grants, its migrations with what each
+  // declares, the apps it names and its dependency declaration, and the hosts it declares, with the
+  // binding (`review`) an install acknowledging it would carry. Refuses nothing, and no install is
+  // refused on it yet (owner question Q4). Visible exactly as the preflight is: staff, and a tenant
+  // credential pinned to the path's tenant, for its own app or a listed one; anything else answers
+  // the same 404 as an unknown app. The SQL is withheld from a caller that does not own the app, as
+  // the rebind review withholds it (#2347), and stays in the digest. 409 when nothing serves yet.
+  app.get('/tenants/:tenantId/install-review', async (c) => {
+    tenantIdSchema.parse(c.req.param('tenantId'));
+    const vertical = z.string().min(1).parse(c.req.query('vertical'));
+    const p = c.get('principal');
+    const actor = c.get('actor');
+    if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
+    const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
+    if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
+    return c.json(review);
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
