@@ -426,7 +426,16 @@ import {
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { boxCanaryOf } from './box-canary.js';
-import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import {
+  BROKER_KICK,
+  BROKER_LAKE_KICK,
+  brokerAskedFor,
+  brokerHoldFrom,
+  deliveryBrokerSwitchesOf,
+  drainRetiredConfigured,
+  drainRetiredTally,
+  type DeliveryBrokerMode,
+} from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GAUGE_HANDOFF_FRESH_MS,
@@ -1039,6 +1048,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  /**
+   * G (#3473): the tenants or exact `<tenant id>:<registry app slug>` pairs whose drain no longer runs
+   * intents, where they are live: only the broker's own kick does, and the pass and every other kick
+   * count what they would have run (`brokerOverdue`, the `delivery-drain-retired` line). Retired
+   * without live is off. Unset or `off` (the default): none, and the drain keeps its backstop.
+   */
+  DELIVERY_DRAIN_RETIRED?: string;
   /**
    * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
    * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
@@ -4583,6 +4599,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'DELIVERY_DRAIN_RETIRED'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
     | 'PLATFORM_DRAIN_KICK'
@@ -4593,22 +4610,26 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
   switches = deliveryBrokerSwitchesOf(env),
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true; drainRetired?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
+  // G (#3473): only where the scope is live, which `drainRetiredFor` already requires of the tenant.
+  const retired = switches.drainRetiredFor(rec.tenantId, rec.vertical) ? { drainRetired: true as const } : {};
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
     return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
-      ? { mode, issuerMail: true }
+      ? { mode, issuerMail: true, ...retired }
       : { mode: 'shadow', ...named };
   }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
-  return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { mode, ...named, lake: true } : { mode, ...named };
+  return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env)
+    ? { mode, ...named, lake: true, ...retired }
+    : { mode, ...named, ...retired };
 }
 
 type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
@@ -4937,7 +4958,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[] }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -4962,7 +4983,12 @@ async function drainOneScope(
   const delivery = await effectiveDeliveryOfScope(env, rec, reach);
   const deliveryPath = delivery.mode === 'live' ? (opts?.byBroker ? 'broker-kick' : 'drain') : undefined;
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
-  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
+  const now = Date.now();
+  // G (#3473): a retired scope leaves every intent to its broker, and counts what the hold would have run.
+  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, now, opts?.brokerHoldMs, delivery.drainRetired === true);
+  const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
+    ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
+    : undefined;
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
   // handlers are ALWAYS registered: an ungranted vertical's refusal settles `failed`
@@ -5096,11 +5122,12 @@ async function drainOneScope(
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
+      ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       attempted,
     },
   );
-  return { ...report, attempted };
+  return { ...report, attempted, ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}) };
 }
 
 /**
@@ -5387,12 +5414,15 @@ export default {
       const wakePhases = scopeWakeAnswerFor(env);
       const holdFrom = new Date(passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS).toISOString();
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
+      // G (#3473): what the retired scopes' broker left behind, on every pass while the switch names anyone.
+      const retiredCheck = drainRetiredConfigured(env.DELIVERY_DRAIN_RETIRED) ? drainRetiredTally() : null;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
         const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
         intentCheck?.add(r);
+        retiredCheck?.add(r);
         return r;
       });
       // #1232: the durable sweep record. Not awaited where it is made — a recorder failure must
@@ -5539,6 +5569,7 @@ export default {
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
       const wakeCheck = scopeWakeCheckLogOf(intentCheck, report.eventDrain?.check);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
+      if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.

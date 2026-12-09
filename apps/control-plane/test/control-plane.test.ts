@@ -756,6 +756,11 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // G (#3473): a retired drain is told to the drain only where the scope is live, environments included.
+    const retired = { DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t, DELIVERY_DRAIN_RETIRED: t };
+    expect(deliveryOfScope(retired, install)).toEqual({ mode: 'live', drainRetired: true });
+    expect(deliveryOfScope(retired, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', drainRetired: true });
+    expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
   });
 
   it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {

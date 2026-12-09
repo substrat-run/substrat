@@ -307,6 +307,17 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       expect(report).toMatchObject({ done: 2, leftToBroker: 1 });
     });
 
+    it('G: a retired hold leaves old and young to the broker, counting the old ones it would have run', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(20) });
+      const older = intent('provision-sibling', { requestedAt: at(5) });
+      const { client, settled } = fakeTransport([older, young]);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, {
+        holdFrom: hold, brokerHoldFrom: new Date(0).toISOString(), brokerOverdueBefore: at(10), scopeWokeAt: async () => null,
+      });
+      expect(settled).toEqual([]);
+      expect(report).toEqual({ drained: 0, done: 0, failed: 0, pending: 2, leftToBroker: 2, brokerOverdue: 1 });
+    });
+
     it('keeps the scope-wake hold for an intent older than the broker window', async () => {
       const young = intent('provision-sibling', { requestedAt: at(20) });
       const older = intent('provision-sibling', { requestedAt: at(5) });

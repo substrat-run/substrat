@@ -232,6 +232,11 @@ export interface PlatformDrainReport {
   /** Young live intents left for the broker, independent of the scope's wake. */
   leftToBroker?: number;
   /**
+   * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
+   * than it, which the drain would have run before it was retired. Absent when none were.
+   */
+  brokerOverdue?: number;
+  /**
    * #3461, with `PlatformDrainOptions.scopeWokeAt`: intents run because the scope's own wake had not
    * asked for a drain since they were requested (an older adapter that never wakes itself, or a
    * kick that was lost). Young or old, they are the pass's, as before check mode. Absent when none.
@@ -338,6 +343,11 @@ export interface PlatformDrainOptions {
   holdFrom?: string;
   /** A non-broker drain leaves live intents at or after this instant for the broker. */
   brokerHoldFrom?: string;
+  /**
+   * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
+   * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
+   */
+  brokerOverdueBefore?: string;
   /** Issuer mail needs an acknowledged live fence from the serving journal, even while configured. */
   issuerMailBroker?: boolean;
   /**
@@ -686,13 +696,14 @@ export async function drainScopePlatformRequests(
     }
     const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
     const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
-      ? await holdOf(listed, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter)
+      ? await holdOf(listed, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
       : null;
     const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
     if (first && hold) {
       report.pending += hold.held.size;
       if (hold.leftToScope > 0) report.leftToScope = hold.leftToScope;
       if (hold.leftToBroker > 0) report.leftToBroker = hold.leftToBroker;
+      if (hold.brokerOverdue > 0) report.brokerOverdue = hold.brokerOverdue;
       if (hold.unwoken) report.unwoken = hold.unwoken;
       if (hold.overdue) report.overdue = hold.overdue;
       if (hold.crowded) report.crowded = hold.crowded;
@@ -737,9 +748,10 @@ async function holdOf(
   brokerHoldFrom: string | undefined,
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
   issuerMailAfter?: string,
+  brokerOverdueBefore?: string,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
-  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, unwoken: 0, overdue: 0, crowded: 0 };
+  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
   const heldByBroker = (e: PlatformRequest) =>
@@ -755,6 +767,7 @@ async function holdOf(
       else {
         out.held.add(e);
         out.leftToBroker++;
+        if (brokerOverdueBefore !== undefined && e.requestedAt < brokerOverdueBefore) out.brokerOverdue++;
       }
     } else if (holdFrom !== undefined) {
       if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
