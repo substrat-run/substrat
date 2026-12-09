@@ -228,6 +228,21 @@ describe('drainScopePlatformRequests — the pending read in pages (#4183)', () 
     expect(v.pages).toEqual([2]);
   });
 
+  it('ends a walk whose cursor does not advance, and stops at the page cap with more', async () => {
+    const rows = [intent('k'), intent('k')];
+    let reads = 0;
+    const stuck = {
+      listPlatformRequests: async () => [],
+      listPlatformRequestPage: async () => (reads++, { requests: rows, next: rows[1]!.id, pending: 9 }),
+      settlePlatformRequest: async () => {},
+    };
+    expect(await drainScopePlatformRequests(stuck, ctx, { k: done })).toMatchObject({ drained: 2 });
+    expect(reads).toBe(2);
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 1);
+    expect(await drainScopePlatformRequests(v.client, ctx, { k: done }, { maxPages: 2 })).toEqual({ drained: 2, done: 2, failed: 0, pending: 0, more: true });
+    expect(v.pages).toEqual([1, 1]);
+  });
+
   it("judges a crowded scope by its whole pending count, not by one page's", async () => {
     const young = new Date().toISOString() as PlatformRequest['requestedAt'];
     const v = pagedVertical(Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, () => intent('k', { requestedAt: young })), 2);
