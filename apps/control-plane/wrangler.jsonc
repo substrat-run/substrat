@@ -502,7 +502,13 @@
 				"DIRECTORY_VERIFY": "on",
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
-				"PASS_APPLICATION_RESTORE": "on"
+				"PASS_APPLICATION_RESTORE": "on",
+				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
+				// and its dispatch carries what this process opened for it, rather than being handed both live.
+				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
+				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
+				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
