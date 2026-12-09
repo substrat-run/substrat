@@ -1,4 +1,4 @@
-import { isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -216,7 +216,15 @@ describe('connector registry', () => {
       'connector:microsoft365',
     ]);
     // An environment's mail (`send-email`) joins them in the drain, with no switch (D-83, 2026-12-06).
-    expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(drainOwnConnectionKind)).toEqual(['connector:scrive', 'send-email']);
+    expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(drainOwnConnectionKind({}))).toEqual(['connector:scrive', 'send-email']);
+    // A pasted credential for the environment's own connection (#3476) joins them only while
+    // `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`; a consent round and a mailed link never do, and
+    // neither is the kind an own connection's dispatch.
+    for (const [setting, pasted] of [[undefined, false], ['off', false], ['on', true]] as const) {
+      const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_CONNECT_CREDENTIAL: setting });
+      expect(['connect-credential', 'connect-provider', 'connect-link-send'].filter(kind)).toEqual(pasted ? ['connect-credential'] : []);
+    }
+    expect(['connect-credential'].filter(ownConnectionKind)).toEqual([]);
     // An environment's queued peer call (#3530 step 5) is a kind of its own, not an own connection's.
     expect(['peer-invoke'].filter(ownConnectionKind)).toEqual([]);
     // Scrive's, Bolagsverket's and Microsoft 365's connections are an environment's own alone: no
@@ -346,6 +354,24 @@ describe('connector registry', () => {
 
   it('opens a checkout only through a connector that takes payments (#3189)', () => {
     expect(Object.keys(paymentCheckoutsFor(ENV))).toEqual(['stripe']);
+  });
+
+  it('refuses a Stripe checkout for an unbound scope before opening the connection, as a contract call too (#3377)', async () => {
+    const id = connectionId.parse('01JZ0000000000000000000031');
+    const t = tenantId.parse('01JZ0000000000000000000032');
+    const scope = scopeId.parse('01JZ0000000000000000000033');
+    const opened: string[] = [];
+    const host = {
+      admin: {
+        getConnectorState: async () => undefined,
+        openConnection: async () => void opened.push('opened'),
+      },
+    } as unknown as ScopeHost;
+    const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' } as never;
+    const checkout = paymentCheckoutsFor({ ...ENV, CONNECTOR_CHECKOUT_CALL: 'stripe' })['stripe']!;
+    await expect(checkout(host, row, scope, request)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/nowhere to land/) });
+    expect(opened).toEqual([]);
   });
 
   it("judges a Stripe key before the relay stores it, refusing in the relay's own terms (#3189)", async () => {
@@ -811,10 +837,13 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     });
 
   /** A drain context whose state lives in a map, holding a Scrive connection or not. */
-  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string> } = {}) {
+  function world(connected = true, opts: { failWith?: number; unseal?: () => Promise<string>; env?: Record<string, string>; attachment?: Uint8Array } = {}) {
     const mock = new ScriveMock(opts.failWith === undefined ? {} : { failWith: opts.failWith });
     const state = new Map<string, unknown>();
     const unsealed: string[] = [];
+    const attached: string[] = [];
+    // Compared as the host compares: the stored JSON, `undefined` for no row.
+    const holds = (key: string, expected: unknown) => (state.has(key) ? JSON.stringify(state.get(key)) === JSON.stringify(expected) : expected === undefined);
     const ctx = {
       tenantId: T,
       scopeId: S,
@@ -824,6 +853,12 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
         getConnectorState: async (id: string, key: string) => (id === C ? state.get(key) : undefined),
         putConnectorState: async (id: string, key: string, value: unknown) => void (id === C && state.set(key, value)),
         listConnectorState: async () => [...state].map(([key, value]) => ({ key, value })),
+        swapConnectorState: async (id: string, key: string, expected: unknown, value: unknown) => id === C && holds(key, expected) && (state.set(key, value), true),
+        putConnectorStateFenced: async (id: string, fence: { key: string; expected: unknown }, writes: { key: string; value: unknown }[]) => {
+          if (id !== C || !holds(fence.key, fence.expected)) return false;
+          for (const w of writes) state.set(w.key, w.value);
+          return true;
+        },
       },
       connection: async (provider: string) => {
         if (!connected) throw new Error(`no live '${provider}' connection`);
@@ -839,13 +874,16 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
             unsealed.push(cell.ciphertext);
             return opts.unseal ? opts.unseal() : JSON.stringify({ email: 'anstalld@example.se' });
           },
-          openAttachmentStream: async () => null,
+          openAttachmentStream: async (id: string) => {
+            attached.push(id);
+            return opts.attachment ? { record: { id, filename: 'avtal.pdf' }, body: bytesStream(opts.attachment), contentType: 'application/pdf' } : null;
+          },
           grants: async () => [],
         };
       },
     };
-    const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!(ENV, null as never)(ctx as never, e as never);
-    return { mock, state, unsealed, run };
+    const run = (e: ReturnType<typeof event>) => CONNECTORS.find((c) => c.provider === 'scrive')!.dispatch!({ ...ENV, ...opts.env }, null as never)(ctx as never, e as never);
+    return { mock, state, unsealed, attached, run };
   }
 
   it('sends through the delivery\'s own doors and keeps its ledger live, so a redelivery sends nothing', async () => {
@@ -886,6 +924,42 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     expect(attributeFailure(platform)).toEqual({ origin: 'platform', code: null, permission: 'protocol:read' });
     expect(isConnectorRefusal(platform)).toBe(false);
     expect(w.mock.documents.size).toBe(0);
+  });
+
+  // D-73's state half: with Scrive in CONNECTOR_STATE_IN_CALL the ledger rides in the call and this process applies the
+  // answered writes, fenced on the signing instance's lease; a withdrawal while the request holds it waits for it.
+  it('carries the ledger in the call and applies its writes when the switch names Scrive, a withdrawal waiting on the request', async () => {
+    const w = world(true, { env: { CONNECTOR_STATE_IN_CALL: 'scrive' } });
+    const LEASE = `substrat:call-lease:scrive:dispatch:${INSTANCE}`;
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, instanceId: INSTANCE });
+    expect(w.state.get(LEASE)).toBeNull();
+    await w.run(requested());
+    expect(w.mock.documents.size).toBe(1);
+
+    w.state.set(LEASE, { holder: 'the request', until: new Date(Date.now() + 60_000).toISOString() });
+    await expect(w.run(event('protocol.voided', { instanceId: INSTANCE }))).rejects.toMatchObject({ name: 'CarriedStateBusy' });
+    expect([...w.mock.documents.values()][0]!.status).toBe('pending');
+    w.state.set(LEASE, null);
+    await w.run(event('protocol.voided', { instanceId: INSTANCE }));
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ withdrawn: { by: 'protocol.voided', providerStatus: 'canceled' } });
+  });
+
+  // D-73's delivery half: with Scrive in CONNECTOR_DELIVERY_IN_CALL this process opens the contacts and the bound
+  // document the connector names, off the ledger the call carries, and the call carries them; a redelivery opens nothing.
+  it('opens the contacts and the bound document here and carries them in the call when the switch names Scrive, a redelivery opening nothing', async () => {
+    const pdf = new TextEncoder().encode('%PDF-1.7 the bound contract');
+    const w = world(true, { env: { CONNECTOR_STATE_IN_CALL: 'scrive', CONNECTOR_DELIVERY_IN_CALL: 'scrive' }, attachment: pdf });
+    const bound = () => event('protocol.signatures-requested', { ...(requested().payload as object), documentAttachmentId: 'att-1' });
+    await w.run(bound());
+    expect([...w.mock.documents.values()].map((d) => d.file)).toEqual([{ name: 'avtal.pdf', bytes: pdf.byteLength }]);
+    expect(w.unsealed).toEqual(['sealed']);
+    expect(w.attached).toEqual(['att-1']);
+    await w.run(bound());
+    expect(w.mock.documents.size).toBe(1);
+    expect(w.unsealed).toEqual(['sealed']);
+    expect(w.attached).toEqual(['att-1']);
   });
 
   it('passes over a withdrawal for a tenant with no Scrive connection, and fails a request without one', async () => {

@@ -1,14 +1,14 @@
 ---
 status: built
 layer: kernel
-description: How a sandbox-clean vertical requests a privileged platform action.
+description: How a sandbox-clean app requests a privileged platform action.
 ---
 
-# Platform intents — how a sandbox-clean vertical requests a privileged platform action
+# Platform intents — how a sandbox-clean app requests a privileged platform action
 
 > **Target architecture — this document describes today's shape.** The target changes who delivers
 > an intent after it commits ([target §5](../target-architecture.md#5-delivery-the-broker)) and
-> which credential a vertical holds
+> which credential an app holds
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 > Whether each change is decided, and how much of it is built, is in
 > [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
@@ -16,32 +16,32 @@ description: How a sandbox-clean vertical requests a privileged platform action.
 
 **Status:** **built** — the durable pull, the router kick and the sweep backstop run in
 production (#444, verified against the prod cron). · **First consumer:** Manyfold self-serve
-site creation (`multi-scope-manyfold.md` M3) · **Related:** #303 (outbound policy), K-27 (verticals
+site creation (`multi-scope-manyfold.md` M3) · **Related:** #303 (outbound policy), K-27 (apps
 reach the platform only through the router), K-31 (the platform owns provisioning).
 
 ## The problem (general, not Manyfold-specific)
 
-A hosted, **sandbox-clean** vertical sometimes needs to cause a **privileged, platform-owned
+A hosted, **sandbox-clean** app sometimes needs to cause a **privileged, platform-owned
 mutation** — provision a sibling scope, request more quota, bind a custom domain, provision a
 tenant-store — **on behalf of a user it has authorized with its own roles**. Today it cannot,
 and every obvious way to let it erodes something load-bearing:
 
 - **It has no upward channel.** `assertSandboxContract` ([`deploy.ts`](../../packages/control-plane-api/src/deploy.ts))
-  refuses `CONTROL_PLANE`/`service`/`dispatch_namespace` bindings — a vertical reaches the
+  refuses `CONTROL_PLANE`/`service`/`dispatch_namespace` bindings — an app reaches the
   platform "only through the router (K-27), never a service binding." Its only secrets are the
-  **global** `PLATFORM_SECRET` and `ROUTER_SECRET` (the same value in every vertical), so a
+  **global** `PLATFORM_SECRET` and `ROUTER_SECRET` (the same value in every app), so a
   secret it holds can never *identify* it, and accepting that secret inbound would authorize
-  "any vertical" as "the platform."
-- **A synchronous outbound call erodes the sandbox.** Giving the vertical a URL + `fetch` to the
+  "any app" as "the platform."
+- **A synchronous outbound call erodes the sandbox.** Giving the app a URL + `fetch` to the
   control plane means an injected endpoint, an egress hole (the outbound policy #303 is still
   undecided), and a credential to mint/rotate — spending the isolation invariant for one feature.
 
 Site creation is merely the **first** instance of this shape. The right answer is a *general
 primitive*, and it should not cost the sandbox contract.
 
-## The idea: verticals don't push to the platform — the platform pulls from them
+## The idea: apps don't push to the platform — the platform pulls from them
 
-Substrat already has this pattern. A vertical records intent in its **own** DO; a platform
+Substrat already has this pattern. An app records intent in its **own** DO; a platform
 component drains it and acts with `HostAdmin` authority. That is exactly how **executors** work
 today — the scope DO's `pendingExecutorEvents` is a *read* in the DO, and "executors run on the
 COORDINATOR, not here: they act through `HostAdmin`, which is outside this DO"
@@ -49,7 +49,7 @@ COORDINATOR, not here: they act through `HostAdmin`, which is outside this DO"
 (`_substrat_outbox`) → delivery (`_substrat_deliveries`) → coordinator-side effect is the same
 shape.
 
-**Platform intents apply that shape to platform lifecycle actions.** A vertical enqueues a typed
+**Platform intents apply that shape to platform lifecycle actions.** An app enqueues a typed
 intent in its scope DO; the platform drains it and executes with `HostAdmin`. The decisive
 property: **identity is inherent, never asserted.** The platform is reading *a specific scope's
 DO*, so it already knows `(tenant, scope)` — there is no secret to identify the caller, no
@@ -67,7 +67,7 @@ platform drains it (knows THIS scope's tenant inherently) ──▶ host.provisi
 result recorded on the request row; the app polls and the new site appears
 ```
 
-Nothing here is an outbound call. The vertical writes to its own DO (allowed) — the sandbox
+Nothing here is an outbound call. The app writes to its own DO (allowed) — the sandbox
 contract is **untouched**.
 
 ## Latency: durable pull, router-kicked, sweep-backstopped
@@ -79,8 +79,38 @@ contract is **untouched**.
 
 While an app runs broker-live, the scheduled pass leaves young intents with the broker even if the
 scope's wake has not asked for a drain. Outside that broker window, the usual K-69 scope-wake check
-applies. Both holds yield when the pending journal reaches half its cap so the scope can keep
-accepting intents during delivery trouble.
+applies. Both holds yield once the scope holds 16 pending rows (`PLATFORM_REQUEST_HOLD_CEILING`, half
+of the 32-intent cap) so the scope can keep accepting intents during delivery trouble. The number is
+fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
+not from half of its 256 ceiling.
+
+The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
+`VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
+on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
+A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
+`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
+ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
+and 4 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
+`PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
+the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
+RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
+go through that read. A payload may be any size, so a row count alone would not keep that read
+bounded, and past its limits neither path could settle a single row. The budget is sized for the
+read's largest form, not its stored one: the app's pending route serializes the list with
+`c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
+a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
+the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
+(#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
+(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. A kind the
+platform builds itself, such as a `connector:` delivery's, does not pass that parse; it is counted
+toward the budget like any other column, not capped. The ceiling and
+the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
+bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
+scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
+call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
+the refusal unchanged, and so does every scope while the setting is unset, which is the default.
+The drain kick and the pass are unchanged: a crowded scope's young intents are still run by the
+drain itself, which only drains more.
 
 A `provision-reconcile` intent settled while its app runs broker-live includes `deliveryPath` in its
 journal result. `broker-kick` means the drain ran with a broker's kick and `drain` means the ordinary
@@ -88,7 +118,7 @@ drain settled it. This field identifies the runner even when the scope was alrea
 results and results written with broker-live off omit the field.
 
 Successful connector dispatches also include `deliveryPath` in the journal result during broker-live.
-The control plane supplies it for both platform and vertical-defined connectors. The event payload
+The control plane supplies it for both platform and namespaced connectors. The event payload
 does not determine the path, and a pending retry records the path only once a delivery succeeds.
 A sent `send-email` intent, a landed `sweep-runs` intent, a recorded `model-usage` intent, a
 delivered `peer-invoke` intent, a settled intent of the provisioning family (`provision-sibling`,
@@ -111,11 +141,11 @@ Three layers, each doing one job:
 
 1. **Durable queue (reliability).** The intent is a committed row in the scope DO. It cannot be
    lost; it will execute even if every fast path fails.
-2. **Router kick (interactivity).** The vertical returns its response with a header flagging
+2. **Router kick (interactivity).** The app returns its response with a header flagging
    "I enqueued a platform request" (e.g. `x-substrat-platform-request: 1`). The router, already
    relaying that response and already knowing `(tenant, scope)` from routing
    ([`router worker`](../../apps/router/src/worker.ts)), fires `ctx.waitUntil(promptDrain(tenant, scope))`.
-   This is **router→platform, not vertical→platform** — the vertical made no outbound call. The
+   This is **router→platform, not app→platform** — the app made no outbound call. The
    intent executes in **seconds**.
 3. **Periodic sweep (backstop).** The existing 15-minute sweep gains a platform-request drain
    phase, so a missed kick still lands — within a quarter of an hour, not seconds.
@@ -172,9 +202,9 @@ A new `OperationContext` method, sibling to `ctx.emit`/`ctx.check`/`ctx.link`:
 ctx.requestPlatform({ kind: string, payload: unknown }): string  // returns the request id
 ```
 
-Called by a vertical operation **after its own permission check**, in the same transaction as
+Called by an app operation **after its own permission check**, in the same transaction as
 the operation. The kernel records the row (stamping `requested_by` from `ctx`) and returns the
-id so the vertical can report "pending" and the app can poll it. **The kernel does not interpret
+id so the app can report "pending" and the app can poll it. **The kernel does not interpret
 `kind`** — it is an opaque, durable, typed queue, exactly as the outbox is agnostic to event
 types. Intent vocabulary is the *platform's*, keeping the kernel domain-free (three-layer rule).
 
@@ -186,7 +216,7 @@ types. Intent vocabulary is the *platform's*, keeping the kernel domain-free (th
 > ([target §5](../target-architecture.md#5-delivery-the-broker)).
 
 The write had been a first-class verb since day one and the read was nothing, which meant a
-vertical could ask the platform to do something and then had no supported way to learn whether
+app could ask the platform to do something and then had no supported way to learn whether
 it happened. An app showed a contract as "out for signature" while its `connector:scrive` intent
 had been `failed` for a fortnight.
 
@@ -195,7 +225,7 @@ ctx.platformRequests({ kind?: string, status?: PlatformRequestStatus, limit?: nu
 ```
 
 Synchronous, scope-local (it is this scope's own spine table), newest first. Rule 3 already
-permits a projection read of `_substrat_*`, but a hand-rolled `SELECT` pins a vertical to a
+permits a projection read of `_substrat_*`, but a hand-rolled `SELECT` pins an app to a
 private schema — this is the stable shape, returning the same `PlatformRequest` the platform
 settles. Read-only by construction: the kernel owns every write to that table, so an intent's
 status is only ever the platform's answer.
@@ -238,13 +268,13 @@ For each `pending` request the handler runs with `HostAdmin` authority. `provisi
 parse the payload (Zod), and — reading *this* scope's DO, so the tenant and the parent scope are
 known — mint the sibling scope id **once** and write it to `result` before provisioning
 (two-phase, like previews/snapshots), then `provisionScope` + `provisionInstance` for the sibling
-under the same tenant + vertical, and mark the row `done`. Failure increments `attempts`, records
+under the same tenant + app, and mark the row `done`. Failure increments `attempts`, records
 `last_error`, and leaves it `pending` for retry. Idempotency key = the request id; the
 pre-recorded sibling id makes a retried provision a no-op (K-31).
 
 ### 3b. `send-email` — an intent that reports back as an event (#2102)
 
-Email was the first intent whose outcome a vertical must *act on* without a domain effect to
+Email was the first intent whose outcome an app must *act on* without a domain effect to
 watch. Module code calls `requestEmail(ctx, mail)`, which writes a `send-email` row with
 the operation, so a rolled-back operation sends nothing. The control plane's handler
 (`packages/control-plane-api/src/email-intent.ts`) routes it as the synchronous relay does:
@@ -264,7 +294,7 @@ Three additions to the general mechanism, each usable by later kinds:
   nothing is settled and no attempt is counted. The email handler keeps its earliest next try
   in `result` (`Retry-After`, else a doubling backoff from 30 s, capped at 30 min) and defers
   until then. Without this, the router's kick after every intent-writing operation would
-  retry a throttled mailbox as fast as the vertical writes. Within one pass, a sender that
+  retry a throttled mailbox as fast as the app writes. Within one pass, a sender that
   answered `429` is not tried again.
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
@@ -326,7 +356,7 @@ install.
 
 ### 3d. `connect-provider` — a request a page redeems, not the drain (#3374)
 
-A vertical asks for a provider consent round with `requestConnect(ctx, …)` and redirects its user to
+An app asks for a provider consent round with `requestConnect(ctx, …)` and redirects its user to
 the platform's page for the request (connections.md §3.5.3, *Asked for by writing*). The page, not the
 drain, reads the row out of the scope and spends it. So the kind's drain handler never runs the
 request: it answers `deferred` while the request is fresh, and settles it `failed` once it has expired,
@@ -369,7 +399,7 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
 
 ### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
 
-Four writes a vertical's worker used to make by calling up with the shared credential are intents
+Four writes an app's worker used to make by calling up with the shared credential are intents
 now. Module code writes each after its own `ctx.check`, with a helper from `@substrat-run/kernel`:
 
 | Helper | Kind | Replaces | Outcome events |
@@ -418,12 +448,107 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. Minting a mailed connect link (`/internal/connections/connect-links`): its URL carries a state
-the platform signs for the link's life, up to thirty days, so a result holding it would be a bearer
-credential at rest. Both stay on the relay, as the drain prompts do, until the owner decides their
-replacement.
+scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
+not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
+write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
+result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
 The relay routes stay accepted until K-58 step 7, so a version not rebuilt keeps working.
+
+### 3g. A mailed connect link — the platform mints it and mails it (#3374, decision (b))
+
+`mintConnectLink` (`@substrat-run/vertical-host`) called `/internal/connections/connect-links` up with
+the shared credential and got the link's URL back, which the app mailed itself. Decision (b): the
+app writes a request, and the platform mints the link and owns it. Because the URL is a bearer
+capability, the platform also **mails** it, so the URL never reaches the scope:
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectLink` | `connect-link-send` | `/internal/connections/connect-links` | `connect-link.sent`, `connect-link.send-refused` |
+
+The payload is the relay's body without the caller's identity, plus the mail: `provider`, `to`,
+`subject`, `message` (plain text), and optionally `fromName`, `returnUrl`, `subjectRef`, `ttlSeconds`
+(7 days by default, 30 at most) and `subjectId`. The control plane's handler (`connectLinkSendHandler`,
+`control-plane-api`):
+
+- **Mints** the link with the relay's own core (`mintConnectLinkUrl`): the app from the directory,
+  a preview or fork refused, the `returnUrl` held to the hostname map. The link's `createdBy` is the
+  kernel's `requestedBy` stamp, so the requester must be a person acting as themselves: a schedule, a
+  consumer or an impersonated principal is refused.
+- **Mails** it through the platform's own sender, as `send-email` does with no `from`, and only for an
+  app holding the email-sender capability. The message is the app's words, escaped for the
+  HTML part; the platform appends the link and its expiry.
+- **Settles** `done` with `{ linkId, expiresAt, messageId }` and writes `connect-link.sent`, whose
+  payload names the link by id. That id is all the list (the proven-caller read) and the revoke
+  (`connect-link-revoke`, §3f) take. No row, result, retry state or event holds the URL or the state.
+
+**Retries.** A refusal of the mint (a 4xx) is final. A mail the sender refused for good is final too,
+and the handler revokes the link it minted, so nothing nobody holds stays openable. A transient failure
+waits (`Retry-After` when given, else a doubling wait from 30 s capped at 30 minutes) and is deferred
+between. The minted link's id rides in the retry state, so a retry signs and mails the **same** link
+rather than minting another; a link revoked, used or expired meanwhile ends the request refused. At 10
+attempts the handler revokes the link and gives up with `gaveUp: true`. A mail accepted whose settle is
+then lost is mailed again for the same link: the row still opens once.
+
+**Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
+request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
+unchanged either way, and stays accepted until K-58 step 7.
+
+### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
+
+`upsertConnection` (`@substrat-run/vertical-host`) called `/internal/connections/upsert` up with the
+shared credential and the value a person had pasted into the app's own screen. An intent cannot
+carry that value (§3f). Decision (b), and the write-only door of broker RFC §8: the app writes a
+request that names no value, and the person types the value into a page the **platform** owns.
+
+| Helper | Kind | Replaces | Outcome events |
+|---|---|---|---|
+| `requestConnectCredential` | `connect-credential` | `/internal/connections/upsert` | `connection.credential-stored`, `connection.credential-refused` |
+
+The payload is the relay's body without the value and the caller's identity: `provider`, `fields` (for
+a provider the platform runs; a namespaced provider's are its serving declaration's), and optionally
+`label`, `externalAccountRef`, `grants` (refused for a namespaced provider), `owner`, `returnUrl`,
+`subjectRef` and `ttlSeconds` (15 minutes by default, 30 at most). The harness redirects the browser to
+`connectCredentialUrl`. Like `connect-provider`, the kind is settled by a page, never by a drain:
+
+- **GET** renders the form for a pending request read out of the scope's own journal, and spends
+  nothing. A requester who is not a person acting as themselves, a provider with a consent round or
+  none the platform runs, a namespaced provider its serving version does not declare, a `returnUrl`
+  this scope does not answer on, and an expired request are refused, spending the request with
+  `connection.credential-refused`. The form sets a per-request `__Host-` cookie and carries the same
+  random token.
+- **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
+  the fields the form asked for are read; a required one left empty shows the form again. The value
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
+  before the store (#605) are the relay's. Stored, the intent settles `done` with
+  `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
+  refusal settles it `failed` with `connection.credential-refused`; a deployment that cannot store or
+  probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
+  vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
+  the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
+- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
+  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
+  its event (status `503`). Off, the page renders no form.
+- **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
+  inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
+  same switch and the scope's reach before anything else, so it refuses such a request (and any other
+  scope's that is not an install) without spending it, whether or not the drain has reached it yet.
+  On, the drain leaves it to the form, and the upsert core stores it only as the environment's own (`owner: 'scope'`),
+  never the tenant's. `connect-provider` and `connect-link-send` stay inert in an environment either
+  way: both end at the platform's one consent callback, which stores the tenant's connection.
+
+The value is never written to the intent row, its result, an event, an error or a log line: the
+page answers a failure it did not expect with a fixed sentence (on a submission, that the outcome
+could not be confirmed, since the failure may follow the store) and logs only that it happened. A
+refused store leaves a fixed sentence per status on the row, never the provider's answer, which can
+quote the value. The settle carrying `connection.credential-stored` is retried while it fails
+transiently, and sent without its event only when the app's platform surface refuses the event (a
+`400`). A namespaced provider's candidate probe is the app's own connector code, handed the value
+to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
+as on the relay (#605). A
+double submission stores twice, the second a rotation of the first with the same value, and one
+settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 
 ### 4. The router kick
 
@@ -444,7 +569,11 @@ window cost one drain and a trailing one.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-delivery that finds the room full is not an attempt. It stays due, and the call, the scope's sweeper
+scope whose caps are lifted (B18, above) counts every pending row against one ceiling and byte budget,
+so a routed delivery there stops short of a reserve kept for the app's own intents:
+`BROKER_LIVE_MODULE_RESERVE_ROWS` (32) rows and `BROKER_LIVE_MODULE_RESERVE_BYTES` (1 MiB), so a
+connector backlog still never refuses `ctx.requestPlatform`. A delivery that finds the room full is
+not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
 which is audited as `redriveDelivery`.
@@ -463,7 +592,7 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   for an intent, five minutes for the lake, which coalesces a busy scope's shipping.
 - The alarm checks again and, if the work is still there, posts the router's kick body to
   `/internal/drain-scope` with `events` and `source: 'scope'`, over the `CONTROL_PLANE_URL` and
-  `PLATFORM_SECRET` every pushed vertical is given. Without them nothing is armed.
+  `PLATFORM_SECRET` every pushed app is given. Without them nothing is armed.
 - The answer's `wake` says who owns each phase. `scope`: the scope's drain object (`PlatformDrainKickDO`)
   drains it, and the scope looks again after one, two, four, eight and then every 15 minutes while
   the work stays. `pass`: the pass drains it as always, and the scope makes no retries, since an
@@ -481,7 +610,7 @@ For intents, check mode holds only where holding can delay an intent and never f
 (`source: 'scope'`), and the pass holds an intent only if that ask came after the intent was
 requested. That ask's drain runs every pending intent, and the wake keeps asking while one stays.
 An intent no such ask covers is drained by the pass as before check mode and counted `unwoken`.
-These are mostly verticals on an adapter that does not wake itself, whose intents made outside a
+These are mostly apps on an adapter that does not wake itself, whose intents made outside a
 router-served request would otherwise wait the full hour and fill the scope toward the cap. And
 no hold applies in a scope that already holds half of `MAX_PENDING_PLATFORM_REQUESTS`; those
 intents are counted `crowded`, since `ctx.requestPlatform` refuses at the cap. `unwoken` falling to
@@ -491,19 +620,19 @@ every scope, so the idle cost falls only when that lands.
 
 ## Authorization & isolation
 
-> **Target architecture — the target replaces the shared credential.** Calls down to a vertical
-> carry a signed envelope, a vertical holds public keys only, and its few calls up to the control
+> **Target architecture — the target replaces the shared credential.** Calls down to an app
+> carry a signed envelope, an app holds public keys only, and its few calls up to the control
 > plane move to its outbox
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
-- **Authorization is the vertical's.** It calls `ctx.requestPlatform` only after checking its own
+- **Authorization is the app's.** It calls `ctx.requestPlatform` only after checking its own
   role (Manyfold: the tenant-wide `admin`, or a `manyfold:manage-sites` permission). The platform
   does **not** re-check a domain permission it does not own; it records `requested_by` for audit
   and applies **platform** policy (quota, entitlement) at drain time — the natural gate.
 - **Isolation is the platform's, and inherent.** An intent physically lives in one tenant's scope
   DO. The platform executes it against *that* tenant — it never reads a tenant from a claim. A
-  vertical can only write intents to scope DOs it owns, so it can only ever cause actions for its
-  own tenants. A buggy/hostile vertical's blast radius: extra scopes for tenants that already run
+  app can only write intents to scope DOs it owns, so it can only ever cause actions for its
+  own tenants. A buggy/hostile app's blast radius: extra scopes for tenants that already run
   it, bounded by quota. **No global secret, no outbound channel, no cross-tenant reach.**
 
 ## First consumer — Manyfold site creation (M3)
@@ -522,26 +651,26 @@ every scope, so the idle cost falls only when that lands.
 
 - **Not general synchronous RPC.** Intents are fire-and-forget with polled results, for occasional
   privileged *lifecycle* actions — not a hot-path request/response channel.
-- **No tenant naming by the vertical.** Identity is inherent to the DO; a vertical can never target
+- **No tenant naming by the app.** Identity is inherent to the DO; an app can never target
   another tenant.
-- **No relaxation of the sandbox contract.** The vertical stays purely inbound. This is the whole
+- **No relaxation of the sandbox contract.** The app stays purely inbound. This is the whole
   point.
 
 ## Resolved decisions (implementation-ready)
 
 - **Router→drain wiring.** The router gets a **service binding to the control-plane worker** (it is
-  privileged platform infrastructure, not a sandbox-clean vertical, so a service binding is
+  privileged platform infrastructure, not a sandbox-clean app, so a service binding is
   legitimate — the same pattern the dashboard already uses). On seeing the
-  `x-substrat-platform-request` response header from a dispatched vertical, it fires
+  `x-substrat-platform-request` response header from a dispatched app, it fires
   `ctx.waitUntil(cp.drainScope(tenant, scope))` against a new **platform-secret-gated
   `POST /internal/drain-scope`** on the control plane, which runs the drain-executor scoped to that
   one scope. Best-effort: a failed kick is caught by the 15-minute sweep.
 - **Result delivery.** v1 relied on the **domain-observable effect** — `provision-sibling` completes
   when the site shows up in the M2 registry, so the app polls `GET /api/sites`. The generic form
   landed with **#618**, when the first intent kind with no observable domain effect arrived:
-  a `connector:<provider>` delivery that fails leaves the vertical's own state (a contract in
+  a `connector:<provider>` delivery that fails leaves the app's own state (a contract in
   `pending_signature`) looking exactly like success. Three reads, one journal:
-  `ctx.platformRequests` in the vertical (2b above), `ScopeHost.listPlatformRequestHistory` for the
+  `ctx.platformRequests` in the app (2b above), `ScopeHost.listPlatformRequestHistory` for the
   platform, and `GET /tenants/:t/scopes/:s/intents` on the control plane — which is what the
   dashboard's integration detail renders, `lastError` **verbatim and untruncated**.
 - **Retry classification (#618).** `pending` means *try again*, and a handler that throws gets it by
@@ -558,7 +687,8 @@ every scope, so the idle cost falls only when that lands.
   the request `failed` with a clear `last_error`** — never a silent drop. The kernel stays agnostic
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
-  pending requests** (the operation fails, surfacing to the user), and the drain processes a
+  pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
+  whose caps are lifted refuses at 256 pending rows or 4 MiB instead, B18), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation
@@ -567,9 +697,9 @@ every scope, so the idle cost falls only when that lands.
 ## Why this is the right long-term shape
 
 It resolves the tension that broke every other design: **sandbox purity vs. interactive latency.**
-Durable pull keeps the vertical purely inbound (the invariant intact); the router kick gives
+Durable pull keeps the app purely inbound (the invariant intact); the router kick gives
 seconds-scale latency; the sweep guarantees delivery. It is **general** — one primitive for every
-privileged action a vertical needs — and it reuses the machinery the platform already runs
+privileged action an app needs — and it reuses the machinery the platform already runs
 (spine queue + coordinator-side execution + the kickable sweeper). Site creation is intent #1.
 
 ## Auth Server mail

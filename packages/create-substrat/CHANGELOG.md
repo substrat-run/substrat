@@ -1,5 +1,94 @@
 # create-substrat
 
+## 0.20.33
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.254.0`
+  - `@substrat-run/contracts`: `^0.248.0`
+  - `@substrat-run/dev-issuer`: `^0.14.4`
+  - `@substrat-run/attachment-extractors`: `^0.2.115`
+  - `@substrat-run/model-emit`: `^0.24.4`
+  - `@substrat-run/cli`: `^0.86.1`
+
+## 0.20.32
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.253.0`
+  - `@substrat-run/contracts`: `^0.247.0`
+  - `@substrat-run/dev-issuer`: `^0.14.3`
+  - `@substrat-run/attachment-extractors`: `^0.2.114`
+  - `@substrat-run/model-emit`: `^0.24.3`
+  - `@substrat-run/cli`: `^0.86.0`
+
+## 0.20.31
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.252.1`
+  - `@substrat-run/contracts`: `^0.246.0`
+  - `@substrat-run/dev-issuer`: `^0.14.2`
+  - `@substrat-run/model-emit`: `^0.24.2`
+  - `@substrat-run/cli`: `^0.85.2`
+
+## 0.20.30
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.252.0`
+  - `@substrat-run/contracts`: `^0.245.0`
+  - `@substrat-run/dev-issuer`: `^0.14.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.113`
+  - `@substrat-run/model-emit`: `^0.24.1`
+  - `@substrat-run/cli`: `^0.85.1`
+
+## 0.20.29
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.251.0`
+  - `@substrat-run/contracts`: `^0.244.0`
+  - `@substrat-run/dev-issuer`: `^0.14.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.112`
+  - `@substrat-run/model-emit`: `^0.24.0`
+  - `@substrat-run/cli`: `^0.85.0`
+
+## 0.20.28
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.250.0`
+  - `@substrat-run/contracts`: `^0.243.0`
+  - `@substrat-run/dev-issuer`: `^0.13.4`
+  - `@substrat-run/attachment-extractors`: `^0.2.111`
+  - `@substrat-run/model-emit`: `^0.23.0`
+  - `@substrat-run/cli`: `^0.84.0`
+
+## 0.20.27
+
+### Patch Changes
+
+- 415e795: What a builder's tools write and say uses app and published module instead of vertical and engine (D-75): the `PERMISSIONS.md` text and the generated entry's and client's comments, `model-emit`'s refusals, `boundary-lint`'s rule messages, and the bump classifier's labels. The classifier reads a `PERMISSIONS.md` written in the earlier words as the same surface, so regenerating one ranks as prose only.
+
+## 0.20.26
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.248.0`
+  - `@substrat-run/contracts`: `^0.241.0`
+  - `@substrat-run/dev-issuer`: `^0.13.2`
+  - `@substrat-run/attachment-extractors`: `^0.2.109`
+  - `@substrat-run/model-emit`: `^0.22.0`
+  - `@substrat-run/cli`: `^0.82.0`
+
 ## 0.20.25
 
 ### Patch Changes

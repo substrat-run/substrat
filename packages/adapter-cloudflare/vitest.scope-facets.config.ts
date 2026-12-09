@@ -18,6 +18,7 @@ import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-e
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+import { EGRESS_APP, EGRESS_DECLARED_HOST, EGRESS_VERSION } from './scope-facets/fixture/egress.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, 'scope-facets', 'fixture');
@@ -49,6 +50,18 @@ writeFileSync(
         // #3466: a supervised scope that takes signed relays, and the broker they reach.
         { name: 'SIGNED_RELAY_SCOPE', class_name: 'SignedRelayScopeDO' },
         { name: 'SIGNED_RELAY_BROKER', class_name: 'SignedRelayBrokerDO' },
+        // A supervised scope whose checks read the directory through its supervisor.
+        { name: 'DIRECTORY_SCOPE', class_name: 'DirectoryScopeDO' },
+        { name: 'FACET_DIRECTORY', class_name: 'FacetDirectoryDO' },
+        // A supervised scope whose supervisor writes the facet's scope-work counts.
+        { name: 'SCOPE_WORK_SCOPE', class_name: 'ScopeWorkScopeDO' },
+        // A supervised scope whose facet's network is the egress gate.
+        { name: 'EGRESS_SCOPE', class_name: 'EgressScopeDO' },
+        // Track B (`scope-facet-move.ts`): the object form a scope moves out of, switch on and off.
+        { name: 'OBJECT_SCOPE', class_name: 'ObjectScopeDO' },
+        { name: 'OBJECT_SCOPE_OFF', class_name: 'ObjectScopeOffDO' },
+        { name: 'TYPED_SCOPE', class_name: 'TypedScopeDO' },
+        { name: 'TYPED_OBJECT_SCOPE', class_name: 'TypedObjectScopeDO' },
       ],
     },
     migrations: [
@@ -58,11 +71,26 @@ writeFileSync(
       { tag: 'v4', new_sqlite_classes: ['UnconfirmedScopeDO'] },
       { tag: 'v5', new_sqlite_classes: ['StandaloneScopeDO'] },
       { tag: 'v6', new_sqlite_classes: ['CredentialOnlyScopeDO', 'LocalServeScopeDO'] },
+      { tag: 'v7', new_sqlite_classes: ['DirectoryScopeDO', 'FacetDirectoryDO'] },
+      { tag: 'v8', new_sqlite_classes: ['ScopeWorkScopeDO'] },
+      { tag: 'v9', new_sqlite_classes: ['EgressScopeDO'] },
+      { tag: 'v10', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
+    // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
+    // props. Every supervisor sees it; only `EgressScopeDO` switches its facet's network onto it.
+    services: [
+      {
+        binding: 'SUBSTRAT_EGRESS_GATE',
+        service: 'scope-facets-fixture',
+        entrypoint: 'FixtureGate',
+        props: { app: EGRESS_APP, version: EGRESS_VERSION, hosts: [EGRESS_DECLARED_HOST] },
+      },
+    ],
     vars: {
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
+      TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
       SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
       SUBSTRAT_VERTICAL: 'facets-fixture',
       SIGNED_RELAY_ROUTER_PUBLIC: routerPair.publicKey,

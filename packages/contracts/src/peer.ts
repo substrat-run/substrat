@@ -118,6 +118,33 @@ export const peerBinding = z.object({
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
 
+/**
+ * K-63, target §4: what an install's binding of a dependent to its master found or did.
+ *
+ * A dependent's master is always an app it calls (`substrat push` refuses a `people.master` its
+ * `calls` does not name), so the person question rides the peer call, and the binding is the
+ * dependent scope's `peerBinding` for the master's app: the router's peer resolution then asks
+ * that one install, and a binding whose install goes away refuses (`bound-unavailable`) rather
+ * than moving to another master's people.
+ *
+ * - `no-version`: the scope runs no version whose manifest can be read, so nothing is known.
+ * - `no-master`: its running version declares no master. Nothing to bind.
+ * - `bound`: the tenant's one live install of the master was bound (`changed: false` on a repeat).
+ * - `kept`: the scope already holds a live binding for the master, the tenant's choice; untouched.
+ * - `bound-unavailable`: it holds one whose install went away; untouched, the tenant chooses again.
+ * - `not-installed` and `ambiguous`: no binding is written, and the tenant installs or chooses one.
+ */
+export const peopleMasterBinding = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('no-version') }),
+  z.object({ outcome: z.literal('no-master') }),
+  z.object({ outcome: z.literal('bound'), master: verticalSlug, targetScopeId: scopeId, changed: z.boolean() }),
+  z.object({ outcome: z.literal('kept'), master: verticalSlug, targetScopeId: scopeId }),
+  z.object({ outcome: z.literal('bound-unavailable'), master: verticalSlug, targetScopeId: scopeId }),
+  z.object({ outcome: z.literal('not-installed'), master: verticalSlug }),
+  z.object({ outcome: z.literal('ambiguous'), master: verticalSlug, candidates: z.array(scopeId).min(2) }),
+]);
+export type PeopleMasterBinding = z.infer<typeof peopleMasterBinding>;
+
 /** A stale explicit choice refuses the call, even if another instance is now the only live one. */
 export const peerInstanceResolution = z.discriminatedUnion('outcome', [
   ...verticalResolution.options,

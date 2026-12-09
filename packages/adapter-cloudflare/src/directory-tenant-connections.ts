@@ -11,18 +11,37 @@
  * and the object already held a copy of every sealed row through 3b's dual-write: moving where it is
  * first written moves no secret anywhere it was not.
  *
- * **Not here: a connection's grants** (`_substrat_connection_grants`). That table declares no primary
- * key, so the dual-write keys its rows by `rowid`, and a row first written in a tenant's object would
- * take a rowid the directory may already have given another tenant's row. They stay the directory's:
- * a revocation's cascade to them rides the object's write to the directory (`CarriedWrite`), as a
- * tenant-level grant's record already does.
+ * **A connection's grants** (`_substrat_connection_grants`, the eighth family) are here too. That table
+ * declares no primary key, so the dual-write keyed its rows by `rowid`, which each store assigns on its
+ * own: a row first written in a tenant's object would have taken a rowid the directory may already have
+ * given another tenant's row. They are keyed instead by what the row holds, (connection, permission,
+ * target), the target `''` for a tenant-wide grant (`MIRROR_DECLARED_KEYS`): the key the table's unique
+ * index already enforces in both stores, so both derive the same key from the same row. A tenant flipped
+ * before this family keeps its grants in the directory: a revocation's cascade to them, and a
+ * tenant-level grant's record, ride the object's write there (`CarriedWrite`).
  */
-import type { ConnectionDoRow } from './control-plane-do.js';
+import type { ConnectionDoRow, ConnectionGrantDoRow } from './control-plane-do.js';
 
 export const CONNECTIONS = '_substrat_connections';
 export const CONNECTION_SECRETS = '_substrat_connection_secrets';
 export const CONNECTION_KEYS = '_substrat_connection_keys';
 export const CONNECTOR_STATE = '_substrat_connector_state';
+export const CONNECTION_GRANTS = '_substrat_connection_grants';
+
+/** A grant record's key, as the dual-write keys it (`MIRROR_DECLARED_KEYS`): the target `''` tenant-wide. */
+export const connectionGrantKeyOf = (connectionId: string, permission: string, scopeId: string | null): string[] => [connectionId, permission, scopeId ?? ''];
+
+/** A connection grant's record (#592), as `grantToConnection` writes it. */
+export interface ConnectionGrantRecord {
+  connectionId: string;
+  tenantId: string;
+  vertical: string;
+  permission: string;
+  scopeId: string | null;
+  expiresAt: string | null;
+  grantedBy: string;
+  grantedAt: string;
+}
 
 /** A store a unit writes: its SQL, and the keys it wrote (the object records them owed). */
 export interface ConnectionStore {
@@ -139,7 +158,7 @@ export function readLiveConnectionIn(
   // arbitrary one of the tenant's provider accounts (scope-host.ts).
   if (rows.length > 1) {
     throw new Error(
-      `tenant ${tenantId} has multiple live '${provider}' connections for vertical ` +
+      `tenant ${tenantId} has multiple live '${provider}' connections for app ` +
         `'${vertical}' — pass externalAccountRef to select one`,
     );
   }
@@ -190,7 +209,7 @@ export function insertConnectionIn(store: ConnectionStore, row: ConnectionInsert
     return {
       refused:
         `tenant ${row.tenantId} already has a live '${row.provider}' connection ` +
-        `for vertical '${row.vertical}'${account}${owner} — revoke it before connecting another`,
+        `for app '${row.vertical}'${account}${owner} — revoke it before connecting another`,
     };
   }
   store.sql.exec(
@@ -260,13 +279,92 @@ export function revokeConnectionIn(store: ConnectionStore, id: string, at: strin
   for (const s of state) store.touched?.(CONNECTOR_STATE, [id, s.state_key]);
   // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
   // next gather, so no later provision/reconcile delivers them again.
-  if (grants) tombstoneConnectionGrantsIn(store.sql, id, at);
+  if (grants) tombstoneConnectionGrantsIn(store, id, at);
   return true;
 }
 
 /** #592: a revoked connection's live grant records tombstone at its revoke time. Idempotent. */
-export function tombstoneConnectionGrantsIn(sql: SqlStorage, id: string, at: string): void {
-  sql.exec(`UPDATE _substrat_connection_grants SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`, at, id);
+export function tombstoneConnectionGrantsIn(store: ConnectionStore, id: string, at: string): void {
+  const rows = store.sql
+    .exec(`UPDATE _substrat_connection_grants SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL RETURNING permission, scope_id`, at, id)
+    .toArray() as { permission: string; scope_id: string | null }[];
+  for (const r of rows) store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(id, r.permission, r.scope_id));
+}
+
+/**
+ * Record a connection grant (#592), upserting in place on re-grant (the unique (connection, permission,
+ * target) index, which is also the row's key). This row is what provision/reconcile gather FROM; the
+ * tuple stays the only thing the permission checker reads.
+ */
+export function recordConnectionGrantIn(store: ConnectionStore, row: ConnectionGrantRecord): void {
+  store.sql.exec(
+    `INSERT OR REPLACE INTO _substrat_connection_grants
+       (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
+        granted_by, granted_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    row.connectionId,
+    row.tenantId,
+    row.vertical,
+    row.permission,
+    row.scopeId,
+    row.expiresAt,
+    row.grantedBy,
+    row.grantedAt,
+  );
+  store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId));
+}
+
+/**
+ * #2526: a scope-level grant's record tombstoned, after the scope's tuple was delivered gone. Answers
+ * whether the record moved.
+ */
+export function revokeConnectionGrantIn(
+  store: ConnectionStore,
+  row: { connectionId: string; tenantId: string; permission: string; scopeId: string; revokedAt: string },
+): boolean {
+  const changed =
+    store.sql.exec(
+      `UPDATE _substrat_connection_grants SET revoked_at = ?
+       WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+      row.revokedAt,
+      row.connectionId,
+      row.tenantId,
+      row.permission,
+      row.scopeId,
+    ).rowsWritten > 0;
+  if (changed) store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId));
+  return changed;
+}
+
+/** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. */
+export function listConnectionGrantsIn(sql: SqlStorage, tenantId: string): ConnectionGrantDoRow[] {
+  return sql
+    .exec(
+      `SELECT * FROM _substrat_connection_grants
+       WHERE tenant_id = ? AND revoked_at IS NULL
+       ORDER BY connection_id, permission`,
+      tenantId,
+    )
+    .toArray() as unknown as ConnectionGrantDoRow[];
+}
+
+/**
+ * The connection a grant names, judged: live, and in the grant's tenant. Answers why not, or the
+ * connection. The same words wherever it is judged, so a refusal reads alike in either store.
+ */
+export function judgeGrantConnection(row: { connectionId: string; tenantId: string }, conn: ConnectionDoRow | undefined): { refused: string } | { conn: ConnectionDoRow } {
+  if (!conn) return { refused: `connection not found: ${row.connectionId}` };
+  if (conn.revoked_at) return { refused: `connection ${row.connectionId} is revoked — grant nothing to it` };
+  if (conn.tenant_id !== row.tenantId) {
+    return { refused: `connection ${row.connectionId} belongs to tenant ${conn.tenant_id} and cannot be granted anything in ${row.tenantId}` };
+  }
+  return { conn };
+}
+
+/** A scope node's grant: the scope runs the connection's vertical, or why not. */
+export function scopeVerticalRefusal(connectionId: string, conn: ConnectionDoRow, scopeId: string, scopeVertical: string | null): string | null {
+  if (scopeVertical === conn.vertical) return null;
+  return `connection ${connectionId} is for app '${conn.vertical}' and scope ${scopeId} runs '${scopeVertical ?? 'none'}'`;
 }
 
 /**
@@ -395,7 +493,27 @@ export type ConnectionOp =
   | { kind: 'recordConnectionUse'; id: string; error: string | null; at: string }
   | { kind: 'putConnectorState'; id: string; key: string; value: string; at: string }
   | { kind: 'swapConnectorState'; id: string; key: string; expected: string | null; value: string; at: string }
-  | { kind: 'putConnectorStateFenced'; id: string; fenceKey: string; expected: string | null; writes: { key: string; value: string }[]; at: string };
+  | { kind: 'putConnectorStateFenced'; id: string; fenceKey: string; expected: string | null; writes: { key: string; value: string }[]; at: string }
+  // The eighth family: a connection's grants, for a tenant whose flip froze them in. A revocation
+  // tombstones them with it, in one unit; a kind of its own, so an object that predates the family
+  // writes nothing (it answers no `connection`) rather than leave the grants live.
+  | { kind: 'revokeConnectionWithGrants'; id: string; at: string; audit: ConnectionAdminEntry | null }
+  /**
+   * `grantToConnection`'s record, judged against the connection held here. A scope node carries the
+   * vertical of the scope as the directory read it (`scopeVertical`, null when it runs none): scopes are
+   * still the directory's. A tenant node writes its tenant tuple here too.
+   */
+  | {
+      kind: 'grantConnection';
+      row: Omit<ConnectionGrantRecord, 'vertical'>;
+      scopeVertical: string | null;
+      audit: ConnectionAdminEntry;
+    }
+  | {
+      kind: 'revokeConnectionGrant';
+      row: { connectionId: string; tenantId: string; permission: string; scopeId: string; revokedAt: string; tupleChanged: boolean };
+      audit: ConnectionAdminEntry;
+    };
 
 
 /**
@@ -412,7 +530,8 @@ export type ConnectionOpResult = {
     | { changed: boolean }
     | { key: { key_id: string; public_key: string } | null }
     | { identity: ConnectionIdentity | null }
-    | { swapped: boolean };
+    | { swapped: boolean }
+    | { granted: { vertical: string } };
 };
 
 /** A connection this object holds names its tenant: one of another tenant's is not this object's to run. */
@@ -421,8 +540,24 @@ function sameTenant(sql: SqlStorage, tenantId: string, id: string): void {
   if (held && held.tenant_id !== tenantId) throw new Error(`connection ${id} of ${held.tenant_id} is not ${tenantId}'s`);
 }
 
-/** Run one unit in the caller's transaction, its admin row handed to `admin` when it changed something. */
-export function runConnectionOp(store: ConnectionStore, admin: (entry: ConnectionAdminEntry) => void, tenantId: string, op: ConnectionOp): ConnectionOpResult {
+/** An admin row completed with the connection's vertical and provider, as the directory writes a grant's. */
+const grantAudit = (audit: ConnectionAdminEntry, conn: ConnectionDoRow): ConnectionAdminEntry => ({
+  ...audit,
+  vertical: conn.vertical,
+  after: { ...((audit['after'] ?? {}) as Record<string, unknown>), provider: conn.provider },
+});
+
+/**
+ * Run one unit in the caller's transaction, its admin row handed to `admin` when it changed something.
+ * `tenantTuple` writes a tenant-level tuple, which a tenant node's grant writes beside its record.
+ */
+export function runConnectionOp(
+  store: ConnectionStore,
+  admin: (entry: ConnectionAdminEntry) => void,
+  tenantId: string,
+  op: ConnectionOp,
+  tenantTuple?: (subject: string, relation: string, object: string, expiresAt: string | null) => void,
+): ConnectionOpResult {
   switch (op.kind) {
     case 'insertConnection': {
       if (op.row.tenantId !== tenantId) throw new Error(`a connection of ${op.row.tenantId} is not ${tenantId}'s`);
@@ -445,6 +580,38 @@ export function runConnectionOp(store: ConnectionStore, admin: (entry: Connectio
       if (!readConnectionIn(store.sql, op.id)) return { connection: { missing: `connection not found: ${op.id}` } };
       const changed = revokeConnectionIn(store, op.id, op.at, false);
       if (changed && op.audit) admin(op.audit);
+      return { connection: { changed } };
+    }
+    case 'revokeConnectionWithGrants': {
+      sameTenant(store.sql, tenantId, op.id);
+      if (!readConnectionIn(store.sql, op.id)) return { connection: { missing: `connection not found: ${op.id}` } };
+      const changed = revokeConnectionIn(store, op.id, op.at, true);
+      if (changed && op.audit) admin(op.audit);
+      return { connection: { changed } };
+    }
+    case 'grantConnection': {
+      if (op.row.tenantId !== tenantId) throw new Error(`a grant of ${op.row.tenantId} is not ${tenantId}'s`);
+      const judged = judgeGrantConnection(op.row, readConnectionIn(store.sql, op.row.connectionId));
+      if ('refused' in judged) return { connection: { refused: judged.refused } };
+      const { conn } = judged;
+      if (op.row.scopeId) {
+        const refused = scopeVerticalRefusal(op.row.connectionId, conn, op.row.scopeId, op.scopeVertical);
+        if (refused) return { connection: { refused } };
+      } else if (!tenantTuple) {
+        throw new Error('a tenant-level connection grant writes a tenant tuple, which this store was not handed');
+      }
+      recordConnectionGrantIn(store, { ...op.row, vertical: conn.vertical });
+      if (!op.row.scopeId) tenantTuple!(`connection:${op.row.connectionId}`, `granted:${op.row.permission}`, `tenant:${tenantId}`, op.row.expiresAt);
+      admin(grantAudit(op.audit, conn));
+      return { connection: { granted: { vertical: conn.vertical } } };
+    }
+    case 'revokeConnectionGrant': {
+      if (op.row.tenantId !== tenantId) throw new Error(`a grant of ${op.row.tenantId} is not ${tenantId}'s`);
+      sameTenant(store.sql, tenantId, op.row.connectionId);
+      const conn = readConnectionIn(store.sql, op.row.connectionId);
+      if (!conn) return { connection: { missing: `connection not found: ${op.row.connectionId}` } };
+      const changed = revokeConnectionGrantIn(store, op.row);
+      if (changed || op.row.tupleChanged) admin(grantAudit(op.audit, conn));
       return { connection: { changed } };
     }
     case 'insertConnectionKey':
@@ -473,14 +640,15 @@ export type ConnectionRead =
   | { kind: 'connections'; filter: ConnectionFilter }
   | { kind: 'liveConnection'; vertical: string; provider: string; externalAccountRef?: string; ownerScopeId?: string }
   | { kind: 'connectorState'; id: string; key: string }
-  | { kind: 'connectorStates'; id: string; prefix?: string };
+  | { kind: 'connectorStates'; id: string; prefix?: string }
+  | { kind: 'connectionGrants' };
 
 
 export function runConnectionRead(
   sql: SqlStorage,
   tenantId: string,
   q: ConnectionRead,
-): ConnectionDoRow | ConnectionDoRow[] | ConnectionKeyRow[] | LiveConnectionRow | string | { key: string; value: string }[] | null {
+): ConnectionDoRow | ConnectionDoRow[] | ConnectionKeyRow[] | LiveConnectionRow | ConnectionGrantDoRow[] | string | { key: string; value: string }[] | null {
   switch (q.kind) {
     case 'connection': {
       const row = readConnectionIn(sql, q.id);
@@ -500,5 +668,7 @@ export function runConnectionRead(
     case 'connectorStates':
       sameTenant(sql, tenantId, q.id);
       return listConnectorStateIn(sql, q.id, q.prefix);
+    case 'connectionGrants':
+      return listConnectionGrantsIn(sql, tenantId);
   }
 }

@@ -170,7 +170,12 @@ every unsafe method, so an app never hand-parses either header. It maps the kern
 vocabulary to a status (`PermissionDenied → 403`, a `ZodError` → `400`, a runtime fault →
 `502`) and re-throws everything else unchanged, so an app's domain errors reach
 `app.onError` exactly as before — this decides the status, `problemResponse` decides the
-shape. A throw that declared no code but whose sentence says "not found", "permission
+shape. A runtime fault is the runtime's own `retryable` or `overloaded` flag, or one of the
+message shapes it is known to emit (`internal error; reference = …`, a Durable Object reset, a
+"transient issue"). Those shapes count only for a throw that declared **no** code: a
+`substratError('conflict', '… transient issue …')` answers `409`, not `502`, because a declared code
+is the request's answer whatever its sentence says. To escalate to a platform fault, declare no
+code. A throw that declared no code but whose sentence says "not found", "permission
 denied" or "invalid transition" still gets 404, 403 or 409 for now; that reading is
 deprecated and announced in the log
 ([API design](/concepts/api-design#_5-failures-are-data)), so declare the code instead.
@@ -495,6 +500,72 @@ books), held to the same conditions as before: the provider's connector opens a 
 connection, and the scope's running version declares an `on-request` landing for it. The request
 needs no other proof of the caller, since the platform read it out of the scope's own journal.
 
+## `connectCredentialUrl(controlPlaneUrl, ids)`
+
+How an app takes a pasted credential (an API key, a client id and secret) for a provider with no
+consent round, **without ever holding it**. The app asks by writing, and the person types the key into
+a form the platform owns.
+
+::: info Off until the platform turns it on
+The platform's form is behind a setting that is off by default. Until it is on, the form stores
+nothing, and each request is refused with a `connection.credential-refused` event carrying status
+`503`.
+:::
+
+```ts
+import { assertAllowed, requestConnectCredential } from '@substrat-run/kernel';
+import { connectCredentialUrl } from '@substrat-run/vertical-host';
+
+// module.ts — the authorizing act, and the only place a permission is checked
+const connectFiles: OperationHandler<Record<string, never>, { requestId: string }> = async (ctx) => {
+  assertAllowed(await ctx.check(PERM.manageIntegrations));
+  const requestId = requestConnectCredential(ctx, {
+    provider: 'acme-files',
+    fields: [{ key: 'apiKey', label: 'API key', secret: true }],
+    returnUrl: `https://${host}/settings/integrations`,
+  });
+  return { requestId };
+};
+
+// worker.ts — the redirect, and nothing else
+const { requestId } = await scope.invoke('crm/connect-files', {});
+return Response.redirect(connectCredentialUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId }), 303);
+```
+
+The form reads the request out of the scope that wrote it and asks for the fields it names. For a
+provider your app defines itself (`crm.acme`), leave `fields` out: the form asks for what the
+connector's declaration names, and its grants are the declaration's too. When the person sends the
+form, the platform asks the provider about the key first, as every door does. A key the provider
+refuses is not stored. A provider that cannot be reached is a different answer: for a provider whose
+connection is keyed on the account the check names, nothing is stored, and for any other the key is
+stored unverified, as on every door, and the connection's own health shows it. The key is never in
+your scope, its journal, its events, or a log line. For a provider your app defines, your own
+connector's candidate check (`probeCandidate`) is handed the key to check it, as on every door: that
+is the one place your code sees it.
+
+Your app hears what happened as an event on the request:
+
+- `connection.credential-stored`, with `connectionId` and `created` (false when it rotated a live
+  connection's key);
+- `connection.credential-refused`, with `code` and `status`: `422` when the provider refused the key,
+  `410` when the request expired, `503` while the form is off.
+
+What the platform decides, not the app:
+
+- **Who may send it.** A person acting as themselves, in the browser that opened the form. A request
+  written by a schedule, a consumer or an impersonated session gets no form, and a submission from
+  another page or another browser stores nothing.
+- **How long the request lasts.** `ttlSeconds` (at most 1800; 900 by default) counts from the
+  operation that wrote it. The form can be reloaded until it is sent; a field left empty shows it
+  again without spending the request.
+- **Once.** A stored key or a refusal spends the request. Press Connect again for a new one.
+- **Where the browser returns.** `returnUrl` must be an https surface bound to this scope, as for a
+  consent round. The form does not send the browser back by itself: it shows the outcome, with a
+  **Back to the app** link to `returnUrl`, carrying `subjectRef` for a stored key and `?error=` and the
+  reason for a refusal (`connect_credential_refused` when the provider refused the key).
+
+`owner: 'scope'` stores the scope's own connection, held to the same conditions as a consent round's.
+
 ## `requestConnectUrl(request)`
 
 ::: warning Deprecated
@@ -558,17 +629,38 @@ injected into every dispatch script.
 
 ::: warning Deprecated
 These calls go up to the control plane with the platform credential, which the platform is
-retiring. They are replaced by a consent round the platform mints and owns: your app writes a request,
-and the person is sent to a page the platform owns, which returns them to your app. That round is
-not built yet. These exports are removed in the next major of `@substrat-run/vertical-host`.
+retiring. They are replaced by a link the platform mints and mails itself: your operation writes a
+request with `requestConnectLink` from `@substrat-run/kernel`, and your app never holds the link's URL.
+These exports are removed in the next major of `@substrat-run/vertical-host`.
 
 Until then, `listConnectLinks` needs no `platformSecret` when you call it from your worker, on the
 request it is serving: the platform accepts the caller the dispatch proves instead. Minting and
 revoking still present it.
 Revoking a link is asked for by writing now: call `requestConnectLinkRevoke(ctx, { linkId })` from
 `@substrat-run/kernel` in your operation, after its own check, and the platform tells your app with a
-`connect-link.revoked` event (or `connect-link.revoke-refused`). Minting still calls up, because the
-link's URL is a credential that must not be kept in your app's records.
+`connect-link.revoked` event (or `connect-link.revoke-refused`).
+
+Minting is asked for by writing too, on a platform that has it switched on. The link's URL is a
+credential that must not be kept in your app's records, so the platform mails it for you:
+
+```ts
+import { requestConnectLink } from '@substrat-run/kernel';
+
+assertAllowed(await ctx.check(PERM.manageIntegrations));
+const requestId = requestConnectLink(ctx, {
+  provider: 'fortnox',
+  to: client.fortnoxAdminEmail,             // who approves at the provider
+  subject: `Connect ${client.name} to Fortnox`,
+  message: `Your bookkeeper asks you to connect ${client.name}'s Fortnox account.`,
+  subjectRef: client.id,                    // stored on the link, shown when you list it
+  ttlSeconds: 14 * 24 * 60 * 60,            // optional: default 7 days, at most 30
+});
+```
+
+The message is plain text; the platform appends the link and when it stops working, and sends from
+its own address (`fromName` sets the display name). Your app needs the email-sender capability. The
+platform answers with a `connect-link.sent` event carrying `linkId` and `expiresAt` (keep the id, as
+below), or `connect-link.send-refused`. The person whose check passed is the link's `createdBy`.
 :::
 
 The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
@@ -640,6 +732,11 @@ retiring. Nothing replaces them, and they are removed in the next major of
 Until then, the reads (`listBindings` and `syncConnections`, and `requestCheckout`) need no
 `platformSecret`: you call them from your worker, on the request it is serving, and the platform
 accepts the caller the dispatch proves instead. Storing a credential still presents it.
+
+Storing a pasted credential is asked for by writing too, on a platform that has turned it on: call
+`requestConnectCredential` from `@substrat-run/kernel` and send the browser to the platform's own form
+([`connectCredentialUrl`](#connectcredentialurl-controlplaneurl-ids)). The person types the key there,
+so your app never holds it.
 
 Binding and unbinding are asked for by writing now: call `requestConnectionBind(ctx, { connectionId,
 options })` or `requestConnectionUnbind(ctx, { connectionId })` from `@substrat-run/kernel` in your

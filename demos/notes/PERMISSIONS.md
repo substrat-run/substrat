@@ -17,7 +17,7 @@
 | `note:write` | Write a note | `@substrat-run/demo-notes` | — |
 | `todo-peer:admit` | Todo's seat here as a peer, which its peer switch takes away; no operation checks it | `@substrat-run/demo-notes` | yes |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -35,18 +35,18 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `note:write` | `writer` |
 | `todo-peer:admit` | — no role — |
 
-## 4. Other verticals — what each may do here
+## 4. Other apps — what each may do here
 
-Each is another vertical of the SAME tenant, calling through the platform as
+Each is another app of the SAME tenant, calling through the platform as
 `vertical:<slug>`. It holds the permissions
-shown on every instance of this vertical from provisioning on, and no others: a key
+shown on every instance of this app from provisioning on, and no others: a key
 removed here stops being held on every instance at the first call after the promote
 (#2263). It may invoke only the operations shown (none: it may only receive). A tenant
 switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
-token this vertical verifies itself, runs as that person within the Delegations section
-below, and is admitted only while this vertical is admitted here and switched on (#3161).
+token this app verifies itself, runs as that person within the Delegations section
+below, and is admitted only while this app is admitted here and switched on (#3161).
 
-| Vertical | Declared by | May invoke | Holds |
+| App | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `todo` | `@substrat-run/demo-notes` | — none (receive only) — | `todo-peer:admit` |
 
@@ -55,18 +55,18 @@ below, and is admitted only while this vertical is admitted here and switched on
 Each is another app of the SAME tenant, calling as a person signed in to it, with a token
 the team's auth-server exchanged for that person. The call runs as the person: the keys
 shown are a ceiling over what the person already holds here, never a grant, so a key the
-person lacks stays refused. `mcp` is the two-step exchange this vertical's MCP endpoint
+person lacks stays refused. `mcp` is the two-step exchange this app's MCP endpoint
 takes; `peer` lets the app act for anyone signed in to it, on a peer call, with no step here.
 
 | Actor | Declared by | May act with | Channels |
 | --- | --- | --- | --- |
-| `todo` | `@substrat-run/demo-notes` | `note:read`, `note:write` | `peer` |
+| `todo` | `@substrat-run/demo-notes` | `item-note:read`, `note:read`, `note:write` | `peer` |
 
 ## 6. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 

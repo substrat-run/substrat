@@ -60,6 +60,7 @@ import {
   LIVE_CLOSE,
   LIVE_SOCKETS_PER_PRINCIPAL,
   LIVE_SUBSCRIBE_PATH,
+  LIVE_TENANT_HEADER,
   type LiveSubscription,
 } from './live-reads.js';
 import { defineScopeFacet, switchSqlOver } from './scope-do.js';
@@ -70,7 +71,10 @@ import {
   ScopeFacetFenced,
   LIVE_RESUME_HEADER,
   SCOPE_BROKER_METHODS,
+  SCOPE_CALL_TENANT_ARG,
+  SCOPE_DIRECTORY_METHODS,
   type ScopeBrokerMethod,
+  type ScopeDirectoryMethod,
   type ScopePlatformCall,
   type ScopePlatformHandle,
   type ScopePlatformSwitches,
@@ -83,6 +87,9 @@ import {
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
+import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
+import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+import { FACET_EGRESS_ENTRYPOINT, FACET_EGRESS_GATE, type FacetEgressProps } from './facet-egress.js';
 import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
 import { isSystemDoorMoved } from './system-door.js';
 
@@ -123,9 +130,33 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
+  SUBSTRAT_PROCESS_RESUME?: string;
+  SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
+  /**
+   * The directory a permission check reads while the scope's permission source is still the control
+   * plane (`ScopeDoEnv.CONTROL_PLANE`). The facet reads it through the supervisor, pinned to this
+   * scope's tenant (owner decision 2026-12-08, #3466); never handed on.
+   */
+  CONTROL_PLANE?: DurableObjectNamespace;
+  /**
+   * #3316: the dataset each invocation's rows are counted into (`ScopeDoEnv.SUBSTRAT_SCOPE_WORK`),
+   * and the deployment kind each point names. The facet counts and the supervisor writes, stamping
+   * who ran it itself (owner decision 2026-12-08, #3466); never handed on.
+   */
+  SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
+  SUBSTRAT_SCRIPT_KIND?: string;
+  /**
+   * #3476, owner decision 2026-12-08: `gate` loads the facet with its `globalOutbound` pointed at this
+   * script's `SubstratFacetEgress` entrypoint (`facet-egress.ts`), which names the pinned tenant as a
+   * claim and hands every call to the platform's gate (`SUBSTRAT_EGRESS_GATE`, bound at upload with the
+   * app, version and declared hosts as its props). Anything else, or no gate bound, and the facet has
+   * no network, as before. Off in every environment.
+   */
+  SUBSTRAT_FACET_EGRESS?: string;
+  SUBSTRAT_EGRESS_GATE?: Fetcher;
   /**
    * #3466: the mark of a local run of `substrat serve` with a supervised broker (contracts'
    * `LOCAL_SERVE_MARKER_VAR`), read only by `localServeStandalone`. No upload sets it.
@@ -148,6 +179,11 @@ export interface ScopeSupervisorEnv {
 }
 
 export interface ScopeSupervisorOptions {
+  /**
+   * #3476: the export naming this script's facet exit (`FacetEgressEntrypoint`), read off `ctx.exports`
+   * when `SUBSTRAT_FACET_EGRESS` is `gate`. Default `SubstratFacetEgress`.
+   */
+  readonly egressEntrypoint?: string;
   /** The facet's code, or how to read it from the env (a Text module, a var). */
   readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
   /** The app's slug when the env names none. */
@@ -280,6 +316,28 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
 const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
 
 /**
+ * The tenant the platform's own call in flight names, for a directory read made before the tenant is
+ * pinned: the tenant a listed method takes for its call (`SCOPE_CALL_TENANT_ARG`, an invocation's
+ * among them), or the tenant a live admission's request carries (`LIVE_TENANT_HEADER`, set by the
+ * host). Only a directory read takes it: a
+ * directory-sourced scope's first invocation must read the directory to run at all, and so to pin.
+ */
+function callTenantOf(method: string, args: unknown[]): string | null {
+  // Every listed method that takes the call's tenant, at its position (`SCOPE_CALL_TENANT_ARG`).
+  // Pinning still reads only `PLATFORM_TENANT_ARG`.
+  if (Object.hasOwn(SCOPE_CALL_TENANT_ARG, method)) {
+    const named = args[SCOPE_CALL_TENANT_ARG[method as keyof typeof SCOPE_CALL_TENANT_ARG]];
+    return typeof named === 'string' ? named : null;
+  }
+  if (method === 'liveAdmit') {
+    const headers = (args[0] as Partial<LiveAdmitRequest> | undefined)?.headers;
+    const found = Array.isArray(headers) ? headers.find((h) => Array.isArray(h) && String(h[0]).toLowerCase() === LIVE_TENANT_HEADER) : undefined;
+    return typeof found?.[1] === 'string' ? found[1] : null;
+  }
+  return null;
+}
+
+/**
  * Where a forwarded `invoke` names what a peer call's check reads (`ScopeDO.invoke`'s positions):
  * the operation and input the facet runs, the tenant and scope, the call's options (its idempotency
  * key), the calling app (`verticalCaller`), and the door's proof (`signedPeer`), which the facet is
@@ -290,6 +348,13 @@ async function proofDigest(envelope: string, signature: string): Promise<string>
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${envelope}\n${signature}`)));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/**
+ * The tenant a socket's admission named (`callTenantOf`), which the supervisor writes into the
+ * socket's attachment itself, after the facet's subscription, so no facet can set it. A catch-up pass
+ * names it for its directory reads while nothing is pinned.
+ */
+const ADMITTED_TENANT = 'admittedTenant';
 
 const INVOKE_ARG = { operation: 0, input: 1, tenantId: 3, scopeId: 4, invokeOptions: 9, verticalCaller: 12, signedPeer: 16 } as const;
 const KEY_WANT_AT = 'want_at';
@@ -318,7 +383,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
   supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
-  liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle): Promise<LiveCatchUp>;
+  liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
   fetch(request: Request): Promise<Response>;
 }
 
@@ -353,8 +418,15 @@ class LiveSockets extends RpcTarget implements LiveSocketsHandle {
 interface PlatformPins {
   /** The tenant pinned from the platform's own call (`#pinTenant`), or null until it is. */
   tenant(): string | null;
+  /**
+   * The tenant the platform's own call in flight names (`callTenantOf`), or null. Read by a directory
+   * read alone, and only while nothing is pinned: a pin always wins.
+   */
+  readonly callTenant: string | null;
   /** The scope the object is named for (`idFromName(scopeId)`), or null for an unnamed object. */
   readonly scopeId: string | null;
+  /** The supervisor's own object id: the one Cloudflare bills this scope's rows under. */
+  readonly objectId: string;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
   /**
@@ -476,6 +548,56 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     };
     return schedules === true ? stub.runScopeDue(tenant, scopeId) : stub.runScopePurges(tenant, scopeId);
   }
+
+  /**
+   * The scope's own read of the directory, as the object makes it over RPC (`controlPlaneReader`):
+   * only a read a permission check makes, and only of this scope's pinned tenant. The binding stays
+   * here; the facet gets the directory's answer.
+   */
+  async directory(method: ScopeDirectoryMethod, args: unknown[]): Promise<unknown> {
+    if (!(SCOPE_DIRECTORY_METHODS as readonly string[]).includes(method)) {
+      throw new Error(`scope supervisor: a directory read refused: '${String(method)}' is not a scope's`);
+    }
+    const ns = this.#pins.env.CONTROL_PLANE;
+    if (!ns) throw new Error('scope supervisor: a directory read refused: no directory is bound');
+    const list = Array.isArray(args) ? args : [];
+    // The pinned tenant, or, until one is, the tenant the platform's own call in flight names: what
+    // the object's check would read for that call. A facet can name no other.
+    const tenant = this.#pins.tenant() ?? this.#pins.callTenant;
+    if (tenant === null) throw new Error('scope supervisor: a directory read refused: no tenant is pinned for this scope yet');
+    if (list[0] !== tenant) throw new Error('scope supervisor: a directory read refused: it names another tenant than this scope\'s');
+    const stub = ns.get(ns.idFromName('control-plane')) as unknown as Record<
+      ScopeDirectoryMethod,
+      (...a: unknown[]) => Promise<unknown>
+    >;
+    return stub[method](tenant, ...list.slice(1));
+  }
+
+  /**
+   * #3316: write one of the facet's counts as the object would have written it, with who ran it
+   * stamped here: the tenant pinned (absent until one is), this app, the scope and object this
+   * supervisor is, the release and deployment kind its env names. The facet's word is taken for the
+   * counts alone, as an object's own meter is.
+   */
+  async scopeWork(count: ScopeWorkCount): Promise<void> {
+    const dataset = this.#pins.env.SUBSTRAT_SCOPE_WORK;
+    if (!dataset) throw new Error('scope supervisor: a scope-work count refused: no dataset is bound');
+    const checked = scopeWorkCountOf(count);
+    if (!checked) throw new Error('scope supervisor: a scope-work count refused: it is not a count the meter writes');
+    const env = this.#pins.env;
+    dataset.writeDataPoint(
+      scopeWorkDataPoint(
+        scopeWorkRecordOf(checked, {
+          tenant: this.#pins.tenant(),
+          vertical: this.#pins.app,
+          scopeId: this.#pins.scopeId,
+          objectId: this.#pins.objectId,
+          versionId: env.SUBSTRAT_VERSION_ID ?? null,
+          kind: env.SUBSTRAT_SCRIPT_KIND ?? null,
+        }),
+      ),
+    );
+  }
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
@@ -504,8 +626,12 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
+    ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
+    ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+    ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
+    ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
   };
 }
 
@@ -611,6 +737,19 @@ export function defineScopeSupervisorDO(
 
     // -- the supervisor's own table ---------------------------------------------------------
 
+    /**
+     * The pinned tenant, once read: the pin is written once and never cleared, so after the first
+     * non-null read every later one (the isolate id, each handle, each scope-work point) is served
+     * here instead of costing a billed row read. Null is not cached, so a scope not pinned yet reads
+     * the marker until `#pinTenant` writes it.
+     */
+    #pinned: string | null = null;
+
+    #tenant(): string | null {
+      if (this.#pinned === null) this.#pinned = this.#read(KEY_TENANT);
+      return this.#pinned;
+    }
+
     #read(key: string): string | null {
       const row = this.ctx.storage.sql
         .exec(`SELECT value FROM _substrat_supervisor WHERE key = ?`, key)
@@ -650,7 +789,7 @@ export function defineScopeSupervisorDO(
 
     /** `(release, tenant, app)`, or this object alone until the facet has reported its tenant. */
     #isolateId(): string {
-      const tenant = this.#read(KEY_TENANT);
+      const tenant = this.#tenant();
       return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
     }
 
@@ -658,14 +797,18 @@ export function defineScopeSupervisorDO(
      * #3466: what one call carries besides its arguments: the switches, and a handle pinned to this
      * scope when any of them reaches out. Made per call (broker RFC §6.2).
      */
-    #platformCall(): ScopePlatformCall {
+    #platformCall(callTenant: string | null = null): ScopePlatformCall {
       const switches = platformSwitchesOf(this.env);
-      if (!switches.broker && !switches.sweeper && !switches.wake) return { switches };
+      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
+        return { switches };
+      }
       return {
         switches,
         handle: new ScopePlatform({
-          tenant: () => this.#read(KEY_TENANT),
+          tenant: () => this.#tenant(),
+          callTenant,
           scopeId: this.ctx.id.name ?? null,
+          objectId: this.ctx.id.toString(),
           app: this.#app(),
           env: this.env,
           brokerEnvironment: () => {
@@ -681,7 +824,7 @@ export function defineScopeSupervisorDO(
             const standalone =
               env.SUBSTRAT_DELIVERY_HANDOFF === 'always' &&
               !env.CONTROL_PLANE_URL &&
-              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#read(KEY_TENANT), this.ctx.id.name));
+              (!env.PLATFORM_SECRET || localServeStandalone(env, this.#tenant(), this.ctx.id.name));
             return standalone ? { environment: undefined, standalone: true } : null;
           },
           brokerGuarded: () => this.#read(KEY_BROKER_GUARD) !== null,
@@ -736,9 +879,27 @@ export function defineScopeSupervisorDO(
           [FACET_ENTRY_MODULE]: facetEntrySource(code.mainModule, code.className ?? 'ScopeFacet', constants),
         },
         env: {},
-        globalOutbound: null,
+        globalOutbound: this.#facetOutbound(),
         ...(options.limits ? { limits: { ...options.limits } } : {}),
       };
+    }
+
+    /**
+     * The facet's network: none, unless the switch says `gate` and the platform's gate is bound, when
+     * it is this script's own exit to the gate with the pinned tenant in its props. Read at the
+     * facet's load; the isolate id names the tenant once it is pinned, so a pin reloads the facet and
+     * its exit names it. An exit the script does not export leaves the facet with no network.
+     */
+    #facetOutbound(): Fetcher | null {
+      if (this.env.SUBSTRAT_FACET_EGRESS !== FACET_EGRESS_GATE || !this.env.SUBSTRAT_EGRESS_GATE) return null;
+      const exits = (this.ctx as unknown as { exports?: Record<string, ((options: { props: FacetEgressProps }) => Fetcher) | undefined> })
+        .exports;
+      const exit = exits?.[options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT];
+      if (typeof exit !== 'function') {
+        console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
+        return null;
+      }
+      return exit({ props: { tenant: this.#tenant() } });
     }
 
     // -- the alarm --------------------------------------------------------------------------
@@ -792,7 +953,7 @@ export function defineScopeSupervisorDO(
      * per object (`unbound-<id>`), which shares with no other scope at all.
      */
     #pinTenant(reported: string | null, platformTenant: string | undefined): void {
-      const pinned = this.#read(KEY_TENANT);
+      const pinned = this.#tenant();
       if (pinned !== null) {
         if (reported !== null && reported !== pinned) {
           console.error(`substrat: scope facet reported tenant '${reported}', pinned '${pinned}'; kept`);
@@ -805,6 +966,7 @@ export function defineScopeSupervisorDO(
         return;
       }
       this.#write(KEY_TENANT, platformTenant);
+      this.#pinned = platformTenant;
     }
 
     /** One call into the facet, under the pre-arm. */
@@ -825,7 +987,8 @@ export function defineScopeSupervisorDO(
       let reply: SupervisedReply | undefined;
       try {
         await this.#preArm();
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args, this.#platformCall()));
+        const platform = this.#platformCall(callTenantOf(method, args));
+        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform));
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         return reply.value;
       } finally {
@@ -902,7 +1065,7 @@ export function defineScopeSupervisorDO(
       const failure = (code: 'forbidden' | 'unavailable', message: string) => ({
         refused: { result: null, platformRequests: 0, failure: toWireFailure(substratError(code, message)) },
       });
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         return failure('unavailable', 'scope supervisor: a peer call refused for now: no tenant is pinned for this scope yet');
@@ -987,7 +1150,7 @@ export function defineScopeSupervisorDO(
       if (!supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_RELAY)) {
         throw new Error('scope supervisor: a signed relay refused: this deployment does not take relays at the supervisor');
       }
-      const tenantId = this.#read(KEY_TENANT);
+      const tenantId = this.#tenant();
       const scopeId = this.ctx.id.name;
       if (tenantId === null || !scopeId) {
         throw new Error('scope supervisor: a signed relay refused for now: no tenant is pinned for this scope yet');
@@ -1094,10 +1257,16 @@ export function defineScopeSupervisorDO(
       for (let pass = 0; pass < LIVE_CATCHUP_PASSES; pass++) {
         const held = this.#closeEnded();
         if (held.length === 0) return;
+        // The tenant the sockets' admissions named, when they all name the same one.
+        const admitted = new Set(held.map((h) => h.attachment[ADMITTED_TENANT]));
+        const [only] = admitted;
+        const callTenant = admitted.size === 1 && typeof only === 'string' ? only : null;
         const answer = await this.#inside((facet) =>
           facet.liveCatchUp(
             held.map((h) => ({ sid: h.sid, attachment: h.attachment, cursor: h.cursor })),
             this.#sockets,
+            // The pass decides each socket by the same checks a call makes, so it reads what a call reads.
+            this.#platformCall(callTenant),
           ),
         );
         for (const h of held) {
@@ -1137,7 +1306,8 @@ export function defineScopeSupervisorDO(
       const cursor = resume !== null && EVENT_ID.test(resume) && resume < admission.cursor ? resume : admission.cursor;
       const sid = crypto.randomUUID();
       this.ctx.acceptWebSocket(server, [sid]);
-      server.serializeAttachment({ ...admission.subscription, sid, cursor });
+      // Written after the facet's subscription, so a key of the same name there is overwritten.
+      server.serializeAttachment({ ...admission.subscription, sid, cursor, [ADMITTED_TENANT]: callTenantOf('liveAdmit', [asked]) });
       if (typeof admission.subscription.expiresAt === 'string') await this.#settleAlarm();
       if (cursor < admission.cursor) void this.#catchUp();
       return new Response(null, { status: 101, webSocket: client });

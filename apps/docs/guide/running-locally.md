@@ -102,7 +102,7 @@ web app in the Browser pane, and — with `autoVerify` on — screenshots and ch
 after each edit it makes.
 
 This is worth more here than in most projects. A demo's scenario test composes the host
-directly and **never boots the HTTP layer** (`substrat serve`'s entry, or a `src/server.ts`), so
+directly and **never boots the HTTP layer** (the worker entry `substrat serve` runs), so
 a green suite says nothing at all about it. The Browser pane is the reliable way to drive the part the tests skip.
 
 Each process gets its **own** entry rather than the single `concurrently` line a demo's
@@ -237,12 +237,13 @@ way to change the local world:
 
 ## Adding another application
 
-A "new application" is a new **app**. Seven of the eight demo apps
-(`demos/{handlebar,manyfold,meridian,shop,ticket0,todo,tock}`) ship no node dev server: their
-`dev` script runs their generated worker entry in workerd with
-[`substrat serve`](/reference/cli#serve), the same entry they deploy, holding one scope and the
-sample world `src/world.ts` names. `demos/notes` has no worker entry: it is a plugin of Todo,
-asks Todo about every caller, and so runs as one node process serving both (`src/server.ts`).
+A "new application" is a new **app**. None of the eight demo apps
+(`demos/{handlebar,manyfold,meridian,notes,shop,ticket0,todo,tock}`) ships a node dev server: each
+`dev` script runs its generated worker entry in workerd with
+[`substrat serve`](/reference/cli#serve), the same entry it deploys, holding one scope and the
+sample world `src/world.ts` names. `demos/notes` is a plugin of Todo that asks Todo about every
+caller, so its `serve` also serves a copy of Todo beside it (`substrat serve --peer ../todo`), and
+each signs in as its own OIDC client at the dev issuer.
 (A ninth directory, `demos/auth-server`, is a shared OIDC provider, not a business app.)
 Run one with `pnpm --filter @substrat-run/demo-<name> dev`. To scaffold one, follow
 [Getting started](/guide/getting-started) with the published modules you need, and
@@ -256,10 +257,17 @@ view is the seeded one rather than the demos you have running.
 
 ::: info Target architecture
 This page describes what runs today. A local run is to speak the same contract as the hosted
-platform, with a connector's network part answered from recorded calls. Today there is no router,
-no outbound policy and no dispatch on a laptop.
+platform, with a connector's network part answered from recorded calls.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#11-tracing-and-the-local-run).
 :::
+
+Part of the hosted path already runs on a laptop. [`substrat serve`](/reference/cli#serve) runs
+the entry you deploy and plays the platform's part for one scope over its `/internal/*` contract,
+carrying mail and peer calls between the apps it serves; and [`substrat dev
+--connectors`](/connectors/your-own#running-it-locally) drives a connector of your own through the
+control plane's own code, with its `fetch` held to the hosts you declared and its calls recorded or
+replayed. What a laptop still lacks is a router in front (no tenant is asserted), the platform's
+entry in front of your bundle, and an outbound policy on your worker's own requests.
 
 A demo holding its own directory is a local convenience, not the topology. In production the
 control plane is its **own deployment** and

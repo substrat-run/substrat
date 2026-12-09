@@ -69,8 +69,8 @@ pnpm add @substrat-run/adapter-cloudflare
 - **`defineKickCoalescerDO`** — the bound on the router's cross-app kick: one object per
   producer scope, so a burst of kicks costs the pass that started it plus one trailing pass at
   the window's end (`CROSS_VERTICAL_KICK_WINDOW_MS`, 5 s), fleet-wide rather than per isolate.
-- **`analyticsEngineConnectorCallRecorder`** — the hosted recorder that writes one Analytics
-  Published module point per connector call, in its own dataset. The kernel keeps the record and a no-op
+- **`analyticsEngineConnectorCallRecorder`** — the hosted recorder that writes one Analytics Engine
+  point per connector call, in its own dataset. The kernel keeps the record and a no-op
   default for self-host.
 - **Per-tenant stores** — `createD1TenantStores` and `createR2BlobStores`, the platform's
   reach into a minted D1 database or R2 bucket. Worth understanding for what they are *not*:
@@ -99,7 +99,8 @@ pnpm add @substrat-run/adapter-cloudflare
   `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The first cut-over (a verified
   tenant reads and first-writes its role definitions in its own object) is behind
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
-  decision uses.
+  decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
+  set to `registry`, the registry object, whose recorded want the directory then adopts.
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope

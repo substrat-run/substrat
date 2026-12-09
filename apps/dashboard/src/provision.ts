@@ -12,6 +12,7 @@ import {
   type BindAcknowledgement,
   type ExportBreak,
   type Page,
+  type PeopleMasterBinding,
   type PermissionKey,
   type PlatformActorId,
   type PrincipalId,
@@ -291,6 +292,12 @@ export async function createApp(
      */
     ownerEmail?: string;
     /**
+     * The install form's choice of master (K-63): the install of the app this one takes its people
+     * from, when the team has several. The `people` step binds it, and the control plane refuses
+     * one that is not a live install of the master. Absent ⇒ bound only when there is exactly one.
+     */
+    peopleMaster?: ScopeId;
+    /**
      * The install form's Identity choice (§2.4): which issuer this app authenticates
      * against. Applied AFTER the hostname binds — the OIDC callback URL needs the app's
      * URL, and a team Auth Server registers the client against it — then delivered as
@@ -414,6 +421,9 @@ export async function createApp(
     }
   }
 
+  // 3.5. Bind a dependent to its master (K-63), once its version is bound and served.
+  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+
   // 4. Flip the account's record to active, recording the hostname if one bound and the
   //    vertical's non-secret provision result (#426) — the facts a first run needs (a
   //    minted client id, migrations applied) that previously died with the 201 body.
@@ -428,8 +438,10 @@ export async function createApp(
  * The install sequence (#424), in order. Step rows are keyed by these names and
  * rendered in this order (`seq` = index). 'provision' and 'identity' only exist in
  * connected mode (they are vertical round-trips); a step that never ran has no row.
+ * 'people' (K-63) is appended rather than placed, so no stored row's `seq` moves; it has a
+ * row only for an app that takes its people from another.
  */
-export const INSTALL_STEPS = ['directory', 'provision', 'activate', 'hostname', 'identity'] as const;
+export const INSTALL_STEPS = ['directory', 'provision', 'activate', 'hostname', 'identity', 'people'] as const;
 export type InstallStepName = (typeof INSTALL_STEPS)[number];
 
 /** Run `fn` as one recorded install step: running → done, or failed with the error verbatim. */
@@ -474,6 +486,60 @@ function installStepRecorder(
       throw e;
     }
   };
+}
+
+/**
+ * Why an install of a dependent bound no master (K-63), worded for the app's install record: what
+ * the tenant does next. Null when there is nothing to say.
+ */
+export function peopleBindingProblem(binding: PeopleMasterBinding): string | null {
+  switch (binding.outcome) {
+    case 'not-installed':
+      return `this app takes its people from '${binding.master}', which this team has not installed; ` +
+        `nobody can sign in to it until '${binding.master}' is installed and chosen under this app's peers`;
+    case 'ambiguous':
+      return `this app takes its people from '${binding.master}', which this team has ${binding.candidates.length} installs of; ` +
+        `choose the one it takes its people from under this app's peers`;
+    case 'bound-unavailable':
+      return `this app takes its people from an install of '${binding.master}' that is no longer active; ` +
+        `choose another under this app's peers`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The install's `people` step (K-63): bind a dependent to its master, through the control plane,
+ * which reads the version and the tenant's installs. An app that takes no one's people records
+ * no step. A dependent that bound nothing records a FAILED step naming what to do, and the install
+ * still completes, as an exhausted hostname ladder does: the app is installed, the tenant's choice
+ * is what is missing, and the peers panel is where it is made. A control plane that could not be
+ * reached is recorded the same way: until a binding is made the person question resolves by slug,
+ * as every install did before this step. One that has no such route records nothing. `chosen` is
+ * the master install the person picked, for a team with several.
+ */
+async function bindPeopleMasterStep(
+  cp: TenantNarrowedControlPlane,
+  appScopeId: ScopeId,
+  step: RunInstallStep,
+  chosen?: ScopeId,
+): Promise<void> {
+  let binding: PeopleMasterBinding;
+  try {
+    // A refused choice (409: not a live install of the master) is a failed step like any other.
+    binding = await cp.bindPeopleMaster(appScopeId, chosen);
+  } catch (e) {
+    // A control plane that predates the route answers 404 (the scope itself exists by now), and
+    // one with no directory 501: it binds nothing, which says nothing about this app, so no row.
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
+    await step('people', () => Promise.reject(e)).catch(() => {});
+    return;
+  }
+  if (binding.outcome === 'no-master' || binding.outcome === 'no-version') return;
+  const problem = peopleBindingProblem(binding);
+  await step('people', async () => {
+    if (problem) throw new Error(problem);
+  }).catch(() => {});
 }
 
 /** What the platform effect reports back: the bound hostname + the vertical's provision result. */
@@ -767,6 +833,12 @@ export async function resumeApp(
      * keeps what it was given: a reservation for another address is not made over it.
      */
     ownerEmail?: string;
+    /**
+     * The master install the person resuming chose (K-63), as `createApp` takes it. The install's own
+     * choice is not recorded, so a resume that needs one asks for it again; a binding the first
+     * attempt made is kept whatever is chosen here.
+     */
+    peopleMaster?: ScopeId;
   },
 ): Promise<DashboardAppRow> {
   // Authorize + record + guard (only a `provisioning` row resumes), in the caller's own
@@ -789,6 +861,9 @@ export async function resumeApp(
     await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
     throw e;
   }
+  // Unlike identity, the people binding is re-derived from what the control plane holds, so a
+  // resume runs it, and a binding the first attempt made is kept.
+  if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
 
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,

@@ -776,7 +776,7 @@ describe('PERMISSIONS.md', () => {
     const row = (module: string, invoke: string, holds = '`list:read`') => `| \`notes\` | \`${module}\` | ${invoke} | ${holds} |\n`;
     const peers = (...rows: string[]) =>
       `\n## 6. Other verticals — what each may do here\n\n| Vertical | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n${rows.join('')}`;
-    const path = 'peer vertical notes (declared by @acme/vertical)';
+    const path = 'peer app notes (declared by @acme/vertical)';
     const added = classifyPermissions(PERMS, PERMS + peers(row('@acme/vertical', '`todo/get`')));
     expect(added).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
     const widened = classifyPermissions(PERMS + peers(row('@acme/vertical', '`todo/get`')), PERMS + peers(row('@acme/vertical', '`todo/get`, `todo/list`')));
@@ -788,6 +788,17 @@ describe('PERMISSIONS.md', () => {
       PERMS + peers(row('@acme/vertical', '`todo/get`', '`list:manage`, `list:read`'), second),
     );
     expect(first).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
+  });
+
+  it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
+    const peers = (who: string, head: string) =>
+      `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;
+    const exported = (who: string) =>
+      `\n## 7. Exported events — what leaves this ${who}\n\nAnother ${who} of the SAME tenant receives an event of these types only while its\n\n| Event type | Version | Key the receiver must hold | Declared by |\n| --- | --- | --- | --- |\n| \`todo.done\` | 1 | \`list:read\` | \`@acme/vertical\` |\n`;
+    const earlier = PERMS + peers('verticals', 'Vertical') + exported('vertical');
+    const today = PERMS + peers('apps', 'App') + exported('app');
+    expect(Object.keys(parsePermissions(earlier).peers)).toEqual(['notes (declared by @acme/vertical)']);
+    expect(classifyPermissions(earlier, today)).toMatchObject({ bump: 'patch', changes: [{ path: 'PERMISSIONS.md', level: 'patch' }] });
   });
 
   it('a delegation gaining an actor, a key or a channel is a flagged minor; losing one is major; never an unread section (#3161)', () => {
@@ -808,6 +819,33 @@ describe('PERMISSIONS.md', () => {
     });
     expect(classifyPermissions(wide, narrow)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }, { path, level: 'major', flagged: true }] });
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
+  });
+
+  it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {
+    const row = (keys: string, channels = '`mcp`') => `| \`todo\` | \`@acme/vertical\` | ${keys} | ${channels} |\n`;
+    const delegations = (r: string) =>
+      `\n## 6. Delegations — which apps may act for a person here\n\n| Actor | Declared by | May act with | Channels |\n| --- | --- | --- | --- |\n${r}`;
+    const path = 'delegation todo (declared by @acme/vertical)';
+    const listed = PERMS + delegations(row('`list:read`'));
+    const own = PERMS + delegations(row("the person's own keys (`own`)"));
+    expect(classifyPermissions(listed, own)).toMatchObject({
+      bump: 'minor',
+      changes: [{ path, level: 'minor', flagged: true, detail: expect.stringMatching(/own keys, in place of list:read — widening/) }],
+    });
+    expect(classifyPermissions(own, listed)).toMatchObject({
+      bump: 'major',
+      changes: [{ path, level: 'major', flagged: true, detail: expect.stringMatching(/no longer act with the person's own keys, only with list:read/) }],
+    });
+    // With `peer` on both sides the channels do not move, but the own keys reach no peer call: the
+    // acting app's peer calls end, which is major, and moving back starts them again.
+    const both = '`mcp`, `peer`';
+    const listedPeer = PERMS + delegations(row('`list:read`', both));
+    const ownPeer = PERMS + delegations(row("the person's own keys (`own`)", both));
+    expect(classifyPermissions(listedPeer, ownPeer)).toMatchObject({
+      bump: 'major',
+      changes: expect.arrayContaining([expect.objectContaining({ path, level: 'major', flagged: true, detail: expect.stringMatching(/its peer calls are refused/) })]),
+    });
+    expect(classifyPermissions(ownPeer, listedPeer).changes).toContainEqual(expect.objectContaining({ path, level: 'minor', flagged: true, detail: expect.stringMatching(/peer calls are admitted again, with list:read — widening/) }));
   });
 
   /** PERMS with §1 as the emitter writes it once some key is reserved: a fourth cell, `yes` or `—`, on every row. */

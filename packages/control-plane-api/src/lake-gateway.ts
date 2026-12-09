@@ -1,7 +1,10 @@
 import {
+  JOB_PASS_ENDED,
   LAKE_LITERAL,
   LAKE_TEAM_WINDOW_DAYS,
   actor as actorSchema,
+  jobPassEndedPayload,
+  type JobPassEndedPayload,
   lakeEvent,
   type LakeEvent,
   type LakeEventsInput,
@@ -87,7 +90,7 @@ const COLUMNS = [
 /** A row the engine handed back for a tenant other than the one asked about. */
 export class LakeTenantMismatchError extends Error {
   constructor(readonly expected: TenantId) {
-    super(`lake gateway: the engine returned a row outside tenant ${expected}; the read is refused whole`);
+    super(`lake gateway: the query engine returned a row outside tenant ${expected}; the read is refused whole`);
     this.name = 'LakeTenantMismatchError';
   }
 }
@@ -208,6 +211,77 @@ export async function queryLakeEvents(
   // event itself: its id is the cursor either way.
   const nextCursor = more ? (page[page.length - 1]?.id ?? null) : null;
   return { events: page, nextCursor, consistency: 'eventual' };
+}
+
+/**
+ * D-85: one tenant's `job.pass-ended` events in a window, newest first, as SQL: the pass ledger's read.
+ * The same closed shape as `compileLakeEvents` (`tenant_id` the first conjunct, every value a checked
+ * literal, the `occurred_at` window bounding the scan, keyset on `id`), with one difference it states
+ * here: this read returns `payload`.
+ *
+ * Every other read leaves the payload out, because rows shipped before sealing hold a person's data
+ * in the clear. This one asks only for the kernel's own pass record, by its type and its class, and
+ * `job.pass-ended` is frozen at `piiClass: 'none'` with no field that names a person (ids, the job's
+ * declaration, the placement, times and public host names), so there is nothing in it an erasure
+ * would have had to reach. Both predicates are written here, never taken from a caller.
+ */
+export function compileContainerPasses(
+  tenantId: TenantId,
+  window: { since: string; until: string },
+  page: { limit: number; cursor?: string },
+): string {
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `type = ${literal(JOB_PASS_ENDED)}`,
+    `pii_class = 'none'`,
+    `schema_version = 1`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  if (page.cursor !== undefined) where.push(`id < ${literal(page.cursor)}`);
+  return (
+    `SELECT id, tenant_id, scope_id, occurred_at, payload FROM ${LAKE_TABLE} ` +
+    `WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ${page.limit + 1}`
+  );
+}
+
+/** D-85: one pass as the lake holds it: the event's id, the scope that wrote it, and its payload. */
+export interface LakeContainerPass {
+  eventId: string;
+  scopeId: string;
+  pass: JobPassEndedPayload;
+}
+
+/**
+ * D-85: one page of `tenantId`'s container passes from the lake (`compileContainerPasses`). Throws
+ * `LakeTenantMismatchError`, returning nothing, if the engine answers with a row of another tenant,
+ * and throws on a payload that does not parse as the frozen `jobPassEndedPayload`: a pass the ledger
+ * cannot read must not drop out of it silently. Deduplicated by event id (the drain is at least once)
+ * and by pass, which one close announces once.
+ */
+export async function queryContainerPasses(
+  engine: LakeQueryEngine,
+  tenantId: TenantId,
+  window: { since: string; until: string },
+  page: { limit: number; cursor?: string },
+): Promise<{ passes: LakeContainerPass[]; nextCursor: string | null }> {
+  const rows = await engine.query(compileContainerPasses(tenantId, window, page));
+  if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+  const window_ = rows.slice(0, page.limit);
+  const more = rows.length > page.limit;
+  const seen = new Set<string>();
+  const passes: LakeContainerPass[] = [];
+  for (const row of window_) {
+    const raw = typeof row.payload === 'string' ? (JSON.parse(row.payload) as unknown) : row.payload;
+    const parsed = jobPassEndedPayload.safeParse(raw);
+    if (!parsed.success) throw new Error(`lake gateway: job.pass-ended ${String(row.id)} carries a payload that is not a pass record`);
+    if (seen.has(String(row.id)) || seen.has(`pass:${parsed.data.passId}`)) continue;
+    seen.add(String(row.id));
+    seen.add(`pass:${parsed.data.passId}`);
+    passes.push({ eventId: String(row.id), scopeId: String(row.scope_id), pass: parsed.data });
+  }
+  const last = window_[window_.length - 1];
+  return { passes, nextCursor: more && last ? String(last.id) : null };
 }
 
 /** #3628: most invocations one trace read asks the lake about, and most events it reads back. */
@@ -406,7 +480,7 @@ const DELIVERY_STEPS = ['retry', 'dead-letter', 'pause-start', 'pause-end'] as c
 /** A delivery event the engine handed back for a trace or app other than the ones asked about. */
 export class LakeDeliveryOutsideError extends Error {
   constructor() {
-    super('lake gateway: the engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
+    super('lake gateway: the query engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
     this.name = 'LakeDeliveryOutsideError';
   }
 }

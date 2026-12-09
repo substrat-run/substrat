@@ -1,0 +1,155 @@
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AppEnvironmentRow, AppRow } from '../src/lib/api';
+import { MOCK_APP_ENV } from '../src/lib/demo';
+import { AppDetail, EnvironmentSettings } from '../src/views/AppDetail';
+import { button, type } from './wa';
+
+/**
+ * A named environment's own settings (#3530) on its Settings tab: each declared, non-secret setting
+ * with production's value beside it, saved to the environment alone, and a secret one left as
+ * production's. A refusal from the plane is shown in its words.
+ */
+
+const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn() }));
+const teamApiStub = vi.hoisted(() => vi.fn());
+vi.mock('../src/lib/api', async (original) => ({
+  ...(await original<typeof import('../src/lib/api')>()), teamApi: teamApiStub,
+}));
+
+const staging = {
+  name: 'staging', production: false, scopeId: 'staging-scope', versionId: 'v2', hostname: null, url: null,
+  effects: 'none', ownScript: false, settings: { PUBLIC_ORIGIN: 'https://staging.acme.com' }, createdAt: null,
+} satisfies AppEnvironmentRow;
+
+let container: HTMLDivElement, root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  client.getAppEnv.mockResolvedValue(MOCK_APP_ENV);
+  teamApiStub.mockReturnValue(client);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.resetAllMocks();
+});
+
+/** The page's part: it holds the row, and applies each write the tab reports to it. */
+function Harness({ kept }: { kept: (key: string, value: string | null) => void }) {
+  const [env, setEnv] = useState<AppEnvironmentRow>(staging);
+  const onSetting = (key: string, value: string | null) => {
+    kept(key, value);
+    setEnv((e) => {
+      const { [key]: _was, ...rest } = e.settings;
+      return { ...e, settings: value === null ? rest : { ...rest, [key]: value } };
+    });
+  };
+  return <EnvironmentSettings teamId="team" app={{ app_scope_id: 'prod-scope', name: 'HR' } as AppRow} env={env} onProduction={() => undefined} onSetting={onSetting} />;
+}
+
+const row = (key: string) => container.querySelector<HTMLElement>(`[data-environment-setting="${key}"]`)!;
+
+it('saves an environment’s own value, follows production again, and leaves secrets to production', async () => {
+  // Each write is reported to the page key by key, and the tab shows what the page's row holds (review on #4209).
+  const kept = vi.fn();
+  // EMAIL_FROM is declared with a default and has no stored value in production: production runs with the default.
+  client.getAppEnv.mockResolvedValue({ ...MOCK_APP_ENV, spec: MOCK_APP_ENV.spec.map((s) => (s.key === 'EMAIL_FROM' ? { ...s, default: 'mail@hr.acme.com' } : s)) });
+  await act(async () => root.render(<Harness kept={kept} />));
+  expect(client.getAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope' });
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('Production: https://hr.acme.com');
+  expect(row('PUBLIC_ORIGIN').textContent).not.toContain('(default)');
+  expect(row('EMAIL_FROM').textContent).toContain('follows production');
+  expect(row('EMAIL_FROM').textContent).toContain('Production: mail@hr.acme.com (default)');
+  // Each input is named after its setting, for a screen reader (#4209 review).
+  const named = (key: string) => {
+    const input = row(key).querySelector('wa-input') as (HTMLElement & { label?: string }) | null;
+    return input?.label ?? input?.getAttribute('label');
+  };
+  expect(named('EMAIL_FROM')).toBe('Sender address');
+  expect(named('PUBLIC_ORIGIN')).toBe('Public origin');
+  expect(row('SMTP_PASSWORD')).toBeNull();
+  expect(container.textContent).toContain('SMTP_PASSWORD is a secret or model setting');
+
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'EMAIL_FROM', changed: true, delivered: true });
+  await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
+  await act(async () => button('Save', row('EMAIL_FROM'))!.click());
+  expect(client.setAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'EMAIL_FROM', value: 'staging@acme.com' });
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+  expect(kept).toHaveBeenLastCalledWith('EMAIL_FROM', 'staging@acme.com');
+
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true });
+  await act(async () => button('Follow production', row('PUBLIC_ORIGIN'))!.click());
+  expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+  expect(kept).toHaveBeenLastCalledWith('PUBLIC_ORIGIN', null);
+  // Removal stops the delivery; the running app keeps the value until another delivery replaces it,
+  // which a serve does only for a key carried from production (#4209, #4215 review).
+  expect(container.textContent).toContain('The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries PUBLIC_ORIGIN from production.');
+
+  client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
+  await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));
+  await act(async () => button('Save', row('PUBLIC_ORIGIN'))!.click());
+  expect(container.textContent).toContain('is not declared by the version staging serves');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+  expect(kept).toHaveBeenCalledTimes(2);
+});
+
+const pageApp = { app_scope_id: 'prod-scope', name: 'HR', vertical_slug: 'acme/hr', status: 'active', hostname: null } as AppRow;
+const page = (tab: string) => (
+  <AppDetail teamId="team" app={pageApp} tab={tab} environment="staging" onTab={() => undefined} onDeleted={() => undefined} canRestore={false} canManageApp />
+);
+/** Every other read the page makes stays pending: only the environment's own settings are judged here. */
+function pageReads() {
+  const pending = new Proxy(client, { get: (t, k) => (k in t ? t[k as keyof typeof t] : () => new Promise(() => undefined)) });
+  vi.mocked(teamApiStub).mockReturnValue(pending);
+  (client as Record<string, unknown>).listAppEnvironments = vi.fn().mockResolvedValue([
+    { ...staging, name: 'prod', production: true, scopeId: 'prod-scope', settings: {} },
+    staging,
+  ]);
+}
+
+it('the page keeps a saved setting, so the tab opened again after another tab shows it (review on #4209)', async () => {
+  pageReads();
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'EMAIL_FROM', changed: true, delivered: true });
+
+  await act(async () => root.render(page('settings/environment')));
+  await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
+  await act(async () => button('Save', row('EMAIL_FROM'))!.click());
+  await act(async () => root.render(page('overview')));
+  expect(row('EMAIL_FROM')).toBeNull();
+  await act(async () => root.render(page('settings/environment')));
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+  expect(row('EMAIL_FROM').querySelector<HTMLElement & { value: string }>('wa-input')!.value).toBe('staging@acme.com');
+});
+
+it('a save that lands after the tab was opened again is kept, and a later save does not drop it (review on #4209)', async () => {
+  pageReads();
+  let land!: (r: unknown) => void;
+  client.setAppEnvironmentSetting.mockReturnValueOnce(new Promise((r) => (land = r)));
+
+  await act(async () => root.render(page('settings/environment')));
+  await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
+  await act(async () => button('Save', row('EMAIL_FROM'))!.click());
+  await act(async () => root.render(page('overview')));
+  await act(async () => root.render(page('settings/environment')));
+  expect(row('EMAIL_FROM').textContent).toContain('follows production');
+  await act(async () => land({ key: 'EMAIL_FROM', changed: true, delivered: true }));
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+  // The reopened tab's untouched input follows the landed write, so Save offers nothing to write back (#4215 review).
+  expect(row('EMAIL_FROM').querySelector<HTMLElement & { value: string }>('wa-input')!.value).toBe('staging@acme.com');
+  expect(button('Save', row('EMAIL_FROM'))!.hasAttribute('disabled')).toBe(true);
+
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true, delivered: true });
+  await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://next.acme.com'));
+  await act(async () => button('Save', row('PUBLIC_ORIGIN'))!.click());
+  await act(async () => root.render(page('overview')));
+  await act(async () => root.render(page('settings/environment')));
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
+  expect(button('Follow production', row('EMAIL_FROM'))).toBeTruthy();
+});

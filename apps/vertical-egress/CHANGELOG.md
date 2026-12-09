@@ -1,5 +1,101 @@
 # @substrat-run/vertical-egress
 
+## 0.2.112
+
+### Patch Changes
+
+- 2fd5b6f: A container pass's public reads are counted against the daily budget per (tenant, app) the app's worker reads share (D-86, owner decision 2026-12-09): contracts adds the `PassPublicReads` binding's names and schemas, the egress worker exports the entrypoint, the uploader binds it to a pass-box script with the app in its props where the control plane names the egress worker's service, and the pass box admits and settles each hop through it, refusing a read past the budget with a 429.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
+## 0.2.111
+
+### Patch Changes
+
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+
+## 0.2.110
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.2.109
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+
+## 0.2.108
+
+### Patch Changes
+
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+
+## 0.2.107
+
+### Patch Changes
+
+- 64e5134: The platform's internal MCP line (#3360): a master app's forwarded MCP call is delivered to another app of its own tenant as an ordinary request to that app's `/api/mcp`, on the router's public path, so the target's request wrapper, bearer verifier and per-tool ceiling all run. The app POSTs to `MCP_LINE_URL` with the person's token and the target's resource in `substrat-mcp-resource`; egress hands it to the router over the existing peer binding with the dispatch's caller, and the router delivers only when the resource's hostname is an app in the caller's tenant and the token names exactly that resource. A delivery goes on the version 2 wire envelope alone, never the shared router credential, and is refused when the router cannot sign it so. Off by default: the router refuses every call on the line unless `MCP_LINE` is `on` and it signs version 2 (`WIRE_SIGN_VERSION=2`). New in contracts: `MCP_LINE_HOST`, `MCP_LINE_URL`, `isMcpLineHost`, `MCP_LINE_RESOURCE_HEADER`, `MCP_LINE_FORWARDED_HEADERS` and `mcpLineCaller`.
+- feaa989: The directory records the sign-in each app instance was delivered, and the router verifies a person's token on a store call against it (K-67, #3567). Each delivery of `substrat:auth` (the configure route, a managed tenant's provision, a preview's login) records its issuer and the app's own client, never the secret, on the scope's row (`HostAdmin.recordScopeSignIn`, optional and audited, implemented by the Cloudflare host; a reap clears it). The record rides the resolved route (`RouteTarget.signIn`, and `sign_in` on a KV route entry, present only when one is recorded) to the router, which hands it to egress with the dispatch, and egress passes it back as the store call's caller. It replaces the router's own per-app setting, which is removed. Off by default: the control plane records only with `SCOPE_SIGN_IN_RECORD` set to `on` (off, a delivery of `substrat:auth` clears any record instead), nothing is backfilled, and until an instance's next delivery a store call naming a person is refused, as before. With it on, one delivery at a time holds the scope until its record (`HostAdmin.beginScopeSignIn` and `abandonScopeSignIn`, optional, over a new directory table `scope_sign_in_holds`, at most a minute): another delivery is refused with a 409 problem document meanwhile, a delivery that changes the record clears it as it begins, a held delivery is aborted after 45 s (`configureInstance` takes an optional `deadlineMs`), and for ten minutes after a hold left unreleased every delivery records null, so the directory never records an older sign-in over a newer one. New in contracts: `scopeSignIn` and the `recordScopeSignIn` admin action. The pure SQLite directory carries the two new columns and records nothing.
+- Updated dependencies [64e5134]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/contracts@0.243.0
+
+## 0.2.106
+
+### Patch Changes
+
+- 04a3c2d: D-86: a worker's public reads are counted against a daily budget per (tenant, app), reads and bytes (`PUBLIC_READ_DAILY_REQUESTS_DEFAULT`, `PUBLIC_READ_DAILY_BYTES_DEFAULT`), held by a `PublicReadBudget` Durable Object in the egress worker; past it a public read is refused with a 429 and `retry-after`. Only behind `PUBLIC_READ=on`, off in every environment.
+- 4fc8ae0: D-86: a team's public reads per app and host — `GET /tenants/:id/public-reads` on the control plane, read from the egress meter when its dataset is named, and a card on the dashboard's Pulse view that shows only when the plane answers. The egress worker meters a public read refused because no budget could count it as `unbudgeted`, so the card's over-budget count is only reads refused for a spent budget.
+- f676c00: D-86: an app's worker may declare a public read (`substrat.publicRead`: `true` or `{ maxBytes }`). The push carries it on the manifest, the route read lifts it beside the outbound hosts (`RouteTarget.publicRead`), and the router hands it to the egress worker, which admits a `GET` or `HEAD` to an undeclared public host as a public read only behind `PUBLIC_READ=on`, off in every environment.
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+  - @substrat-run/contracts@0.242.0
+
+## 0.2.105
+
+### Patch Changes
+
+- 031cf44: Refusals and log lines from the app host, the router and the egress hop say app instead of vertical, and a namespaced connector instead of a vertical-defined one (D-75).
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [a960fd0]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+
 ## 0.2.104
 
 ### Patch Changes

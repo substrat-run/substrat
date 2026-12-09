@@ -61,6 +61,7 @@ const NOT_IMPLEMENTED: readonly (readonly [string, 'GET' | 'POST', Record<string
   ['/internal/wipe-carried', 'POST', { scopeId: s, expectLoadStamp: null, carriedTo: 'other', at }],
   ['/internal/redrain-count', 'POST', { scopeId: s, drainedBefore: at }],
   ['/internal/database-size', 'GET', {}],
+  ['/internal/store-proof-confirm', 'POST', { scopeId: s, proof: 'sbsp_' + 'A'.repeat(43), binding: 'GRAPH', operation: 'read' }],
   ['/internal/attachment-size', 'GET', {}],
   ['/internal/scope-object-id', 'GET', {}],
   ['/internal/attachment-sweep', 'POST', { ...ids, dryRun: true, copiesSettled: true, expectedVersionId: 'v1' }],
@@ -192,7 +193,7 @@ describe('/internal/people/erase', () => {
     const res = await call('/internal/people/erase', 'POST', { ...ids, principal });
     expect(res.status).toBe(501);
     expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
-    expect(await res.json()).toMatchObject({ detail: 'this vertical takes no people from another app' });
+    expect(await res.json()).toMatchObject({ detail: 'this app takes no people from another app' });
   });
 
   it("answers the door's counts on a dependent, for the scope and person the body names", async () => {

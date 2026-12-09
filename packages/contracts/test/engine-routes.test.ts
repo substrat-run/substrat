@@ -39,7 +39,7 @@ describe('an operation the engine does not have', () => {
         // @ts-expect-error not an operation of this engine — the runtime is what catches it
         'engine/gett': { method: 'GET', path: '/orders' },
       }),
-    ).toThrow(/not an operation of this engine — it declares engine\/close, engine\/get/);
+    ).toThrow(/not an operation of this module — it declares engine\/close, engine\/get/);
   });
 });
 

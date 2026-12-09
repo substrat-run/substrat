@@ -47,12 +47,24 @@
  *    by reference has it resolved, checked against its binding and added here, and nowhere else.
  *    Off by default, and off means the reference header is never read (`credential-injection.ts`).
  *
+ * 4. **Is it a public read?** (D-86) Only with `PUBLIC_READ=on`: a request to a host the version did
+ *    not declare is admitted when the version declares a public read (package.json
+ *    `substrat.publicRead`, carried on `OUTBOUND_POLICY`) and the request is one: `GET` or `HEAD`, no
+ *    body, a public host by name (contracts' `publicReadRefusal`). Its credentials are dropped both
+ *    ways, its body cut off at the version's maximum and its time at the platform's, and it is
+ *    metered as `public-read` with its bytes. Each `(tenant, app)` has a daily budget of reads and
+ *    bytes (`PUBLIC_READ_BUDGET`); past it a public read is refused with a 429 that says when it opens
+ *    again. Off by default, and off means every undeclared host is refused as before, whatever the
+ *    version declares (`publicReadAsked`).
+ *
  * Deliberately transparent on the allowed path: verticals need no SDK, no special
  * client, no code change — a plain `fetch('https://api.example.com/…')` just works once
  * declared.
  *
  * The declared surface bounds where a request LANDS, not only where it starts (#2011): this
- * worker never follows a redirect itself, so every hop comes back through here (`passThrough`).
+ * worker never follows a redirect itself, so every hop comes back through here (`passThrough`). A
+ * public read is the one exception: the platform follows its chain itself, judging every hop, and
+ * stops it after `PUBLIC_READ_MAX_REDIRECTS` (D-86).
  *
  * Honest limits (self-serve-deploy.md §4.2): Cloudflare outbound workers do not
  * intercept subrequests made from inside Durable Objects, so a DO-originated fetch
@@ -71,6 +83,7 @@
 
 import {
   errorCode,
+  isMcpLineHost,
   isPeerCallHost,
   isPlatformStoreCode,
   isStoreCallHost,
@@ -87,6 +100,13 @@ import {
   PROBLEM_CATALOG,
   PROBLEM_CONTENT_TYPE,
   problemForStatus,
+  PUBLIC_READ_DROPPED_REQUEST_HEADERS,
+  PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
+  PUBLIC_READ_MAX_BYTES_CEILING,
+  PUBLIC_READ_MAX_REDIRECTS,
+  PUBLIC_READ_TIMEOUT_MS,
+  publicReadRedirect,
+  publicReadRefusal,
   RELAY_CALLER_HEADER,
   substratError,
   toProblem,
@@ -95,6 +115,10 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
+import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
+
+/** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
+export { PublicReadBudget } from './public-read-budget.js';
 
 /** What the router passes per dispatch (its `OutboundPolicy` — one shape, two ends). */
 export interface OutboundPolicy {
@@ -105,6 +129,12 @@ export interface OutboundPolicy {
   /** The declared outbound surface of the version the script serves. `null` = a
    *  pre-#303 manifest: unenforced (metered only) until the vertical's next push. */
   hosts: string[] | null;
+  /**
+   * D-86: the public read the version declares — the most bytes one read may carry. Absent or null
+   * (a router that predates it, a peer or connector dispatch, a version that declares none): a host
+   * `hosts` does not name is refused, as before.
+   */
+  publicRead?: { maxBytes: number } | null;
   /**
    * #1706: the rest of the caller's identity on a peer call — the scope this dispatch
    * serves, the peer calls its code declared (`substrat.calls`; `null` = a version pushed
@@ -137,6 +167,18 @@ export interface OutboundPolicy {
    * too. Absent (a router that predates it) means only `hostname` counts.
    */
   hostnames?: string[];
+  /**
+   * K-67: the sign-in the directory records for the scope, which the router resolved with the
+   * route. Passed back to the router with a store call, where a person's token is verified against
+   * it. Absent (a router that predates it) or null, a call naming a person is refused.
+   */
+  signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment the router dispatched, set beside `stores`. Passed back with a store call, so
+   * the router can ask that deployment's scope whether the call's proof is live. Absent (a router that
+   * predates it): passed on as null, and a router asking refuses the call.
+   */
+  deploymentRef?: string | null;
 }
 
 export interface Env extends InjectionEnv {
@@ -150,7 +192,15 @@ export interface Env extends InjectionEnv {
   // `unknown` on both arguments deliberately: the router PARSES them (`peerCaller`,
   // `peerCallRequest`), so this worker cannot be the place that decides a caller is valid.
   /** #2192: `context` carries the calling request's id; a router that predates it ignores it. */
-  PEER_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome> };
+  /**
+   * #3360: `mcp` is the internal MCP line on the same entrypoint — the caller as `invoke` takes it,
+   * and the master's request, answered with the target's response. Optional, because a router that
+   * predates it has no such method; the call then fails and is answered `unavailable`.
+   */
+  PEER_CALLS?: {
+    invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome>;
+    mcp?(caller: unknown, request: Request): Promise<Response>;
+  };
   /**
    * The router's scope-store entrypoint (#2207). Same shape as `PEER_CALLS`: the
    * caller is this dispatch's parameters, and the body names only the call.
@@ -200,6 +250,21 @@ export interface Env extends InjectionEnv {
    * the platform's own plumbing and closed only on what a builder actually declared.
    */
   OUTBOUND_POLICY?: OutboundPolicy;
+  /**
+   * D-86: `on` admits a public read for a version that declares one. Anything else, or absent: off,
+   * and a host the version did not declare is refused whatever it declares. Off in every environment
+   * until the daily budget per (tenant, app) lands, which the decision ships the worker's half with.
+   */
+  PUBLIC_READ?: string;
+  /**
+   * D-86: the daily budget of public reads, one object per `(tenant, app)` (`PublicReadBudget`).
+   * Unbound with `PUBLIC_READ=on`: every public read is refused, never sent unbudgeted.
+   */
+  PUBLIC_READ_BUDGET?: DurableObjectNamespace;
+  /** D-86: the reads one `(tenant, app)` may make in a UTC day. Unset: the platform's default. */
+  PUBLIC_READ_DAILY_REQUESTS?: string;
+  /** D-86: the bytes those reads may carry in a UTC day. Unset: the platform's default. */
+  PUBLIC_READ_DAILY_BYTES?: string;
   /**
    * Per-subrequest egress metering (D-30: meter, don't bill): one datapoint per decision,
    * index = vertical slug. This is the observability that makes the unenforced tail
@@ -380,7 +445,7 @@ function outboundRefused(
  *  call refused for carrying no caller identity — already metered as `peer`, so not again). */
 function logRefusal(
   env: Env,
-  verdict: 'refused' | 'inert' | 'peer' | 'credential',
+  verdict: 'refused' | 'inert' | 'peer' | 'mcp-line' | 'credential' | 'capped' | 'budget' | 'unbudgeted',
   hostname: string,
   slug: string | null,
 ): void {
@@ -418,6 +483,204 @@ async function injectAndSend(request: Request, hostname: string, reference: stri
   return passThrough((r) => fetch(r), injected.request, hostname, env);
 }
 
+/** Whether this request is to be judged as a public read (D-86): the switch on, and the version declares one. */
+function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPolicy & { publicRead: { maxBytes: number } } {
+  return env.PUBLIC_READ === 'on' && typeof policy.publicRead?.maxBytes === 'number';
+}
+
+/**
+ * A public read (D-86): a request to a host the version did not declare, admitted only as a read
+ * that cannot act as the tenant. Judged by contracts' `publicReadRefusal` against the platform's own
+ * domains and the relay's host, so a public read never reaches the platform. Sent without the
+ * credentials a header carries. The response loses its cookies, its body is cut off at the version's
+ * maximum (at most the platform's) and the whole read at the platform's time limit. One
+ * `public-read` datapoint per read carries its bytes, written when the body ends, is cut off
+ * (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ *
+ * The platform follows a public read's redirects itself, whatever the vertical asked for (owner
+ * decision 2026-12-08): each hop is sent with `redirect: 'manual'`, and a redirect's next hop is
+ * judged here by the same rule as a read of its own, whether or not the version declares its host,
+ * admitted against the budget and metered (`redirect`, then the hop's `public-read`). At most
+ * `PUBLIC_READ_MAX_REDIRECTS` are followed: a response that would send the read on one more is
+ * refused, with nothing sent for it. A cap the vertical's `fetch` counted would be one it could opt
+ * out of. The vertical sees the answer the chain ended at, under the address it asked for.
+ *
+ * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), reserving
+ * its maximum, and the part it did not carry is given back when the datapoint is written.
+ */
+async function publicRead(
+  request: Request,
+  hostname: string,
+  policy: OutboundPolicy & { publicRead: { maxBytes: number } },
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const own = relayHost(env);
+  const domains = [...baseDomains(env), ...(own ? [own] : [])];
+  const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
+  if (why !== null) {
+    return outboundRefused(
+      env,
+      'refused',
+      hostname,
+      policy.slug,
+      `'${hostname}' is not in this app's declared outbound surface, and this is not a public ` +
+        `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
+    );
+  }
+  const headers = new Headers(request.headers);
+  for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
+  // One time limit for the whole chain: it bounds the read, from its first request to its body's end.
+  const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
+  let url = request.url;
+  let host = hostname;
+  for (let redirects = 0; ; redirects++) {
+    const budget = await admitBudget(host, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
+    if (budget instanceof Response) return budget;
+    const upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+    const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url);
+    if (next === null) return publicReadAnswer(request, upstream, host, policy, budget, env, ctx);
+    // A hop of the chain: its body is never the vertical's, so it carries nothing and is counted as a read of none.
+    await upstream.body?.cancel();
+    meter(env, host, 'redirect', 'url' in next ? new URL(next.url).hostname : '');
+    meter(env, host, 'public-read', undefined, 0);
+    // Settled before the next hop is admitted, so the chain never holds its own reservation against itself.
+    await budget.record(0, ctx);
+    const from = host;
+    const refuse = (detail: string) =>
+      outboundRefused(env, 'refused', from, policy.slug, `'${from}' answered this public read with a redirect, and it is not followed: ${detail} (D-86).`);
+    if ('refusal' in next) return refuse(next.refusal);
+    if (redirects === PUBLIC_READ_MAX_REDIRECTS) {
+      return refuse(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects, and this would be one more`);
+    }
+    const hop = publicReadRefusal({ method: request.method, url: next.url, hasBody: false }, domains);
+    if (hop !== null) return refuse(`its next hop is not a public read: ${hop}`);
+    url = next.url;
+    host = new URL(url).hostname;
+  }
+}
+
+/**
+ * The answer a public read's chain ended at, as the vertical gets it (D-86): its cookies dropped, its
+ * body cut off at the read's maximum, and its bytes metered and settled on the budget once it is done.
+ */
+async function publicReadAnswer(
+  request: Request,
+  upstream: Response,
+  hostname: string,
+  policy: OutboundPolicy,
+  budget: BudgetHold,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const max = budget.reserved;
+  const out = new Headers(upstream.headers);
+  for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
+  out.delete(EGRESS_HEADER);
+  // A HEAD, a 1xx, a 204 or a 304 carries no body whatever its content-length says (a HEAD
+  // repeats the length the GET would carry), so only a response that can have one is capped.
+  const bodiless =
+    request.method.toUpperCase() === 'HEAD' ||
+    upstream.body === null ||
+    upstream.status < 200 ||
+    upstream.status === 204 ||
+    upstream.status === 304;
+  const declared = Number(upstream.headers.get('content-length') ?? NaN);
+  if (!bodiless && Number.isFinite(declared) && declared > max) {
+    await upstream.body?.cancel();
+    meter(env, hostname, 'capped', undefined, 0);
+    budget.record(0, ctx);
+    logRefusal(env, 'capped', hostname, policy.slug);
+    return problemResponse(
+      problemForStatus(413, `'${hostname}' answered with ${declared} bytes, past the ${max} this version's public read may carry (D-86)`),
+      { [EGRESS_HEADER]: 'refused' },
+      { error: 'outbound refused', host: hostname, vertical: policy.slug },
+    );
+  }
+  let bytes = 0;
+  let metered = false;
+  const done = (verdict: 'public-read' | 'capped'): void => {
+    if (metered) return;
+    metered = true;
+    meter(env, hostname, verdict, undefined, bytes);
+    budget.record(bytes, ctx);
+  };
+  if (bodiless || upstream.body === null) {
+    await upstream.body?.cancel();
+    done('public-read');
+    return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers: out });
+  }
+  const capped = upstream.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > max) {
+          done('capped');
+          controller.error(new Error(`the public read passed its ${max}-byte maximum (D-86)`));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        done('public-read');
+      },
+      cancel() {
+        done('public-read');
+      },
+    }),
+  );
+  return new Response(capped, { status: upstream.status, statusText: upstream.statusText, headers: out });
+}
+
+/** An admitted read's hold on its budget: the bytes it reserved, and the settling once it is done. */
+interface BudgetHold {
+  /** The most the read may carry: its maximum, within the day's budget. */
+  readonly reserved: number;
+  /** Settles the read at `bytes`; the promise is for a caller that must see it settled, as a redirect's next hop does. */
+  record(bytes: number, ctx?: ExecutionContext): Promise<void>;
+}
+
+/**
+ * Admit one public read against its `(tenant, app)`'s budget for today (D-86), or answer the refusal.
+ * Fails closed: no budget bound, no app named, or the budget unreachable refuses the read, because a
+ * public read is the one request this worker sends to a host nobody declared.
+ */
+async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: number, env: Env): Promise<BudgetHold | Response> {
+  const unavailable = (detail: string): Response => {
+    meter(env, hostname, 'unbudgeted');
+    logRefusal(env, 'unbudgeted', hostname, policy.slug);
+    return problemResponse(byCode('unavailable', detail), { [EGRESS_HEADER]: 'refused' }, { error: 'outbound refused', host: hostname, vertical: policy.slug });
+  };
+  const ns = env.PUBLIC_READ_BUDGET;
+  if (!ns) return unavailable('public reads are not available in this environment: the egress worker has no PUBLIC_READ_BUDGET binding to count them against (D-86)');
+  if (!policy.slug || !policy.tenant) return unavailable('a public read is counted against its app and tenant, and this dispatch names neither (D-86)');
+  const limits = budgetLimitsOf(env);
+  const tenant = policy.tenant;
+  const app = policy.slug;
+  const admission = await admitOnBudget(ns, tenant, app, maxBytes, limits);
+  if (admission.kind === 'unreachable') {
+    return unavailable('the budget public reads are counted against could not be reached or gave no verdict, so none is sent; try again (D-86)');
+  }
+  if (admission.kind === 'spent') {
+    meter(env, hostname, 'budget');
+    logRefusal(env, 'budget', hostname, policy.slug);
+    return problemResponse(
+      byCode('rate_limited', spentDetail(app, admission, 'A host the version declares in package.json substrat.outbound is not counted against it')),
+      { [EGRESS_HEADER]: 'refused', 'retry-after': String(admission.retryAfter) },
+      { error: 'outbound refused', host: hostname, vertical: policy.slug },
+    );
+  }
+  const { day, reserved, hold } = admission;
+  return {
+    reserved,
+    record(bytes, ctx) {
+      const sent = settleOnBudget(ns, tenant, app, day, hold, bytes);
+      ctx?.waitUntil(sent);
+      return sent;
+    },
+  };
+}
+
 /** What the router's peer entrypoint answers. */
 type PeerCallOutcome = { ok: true; result: unknown } | { ok: false; status: number; code: string; message: string };
 
@@ -432,19 +695,24 @@ type StoreCallOutcome =
 /** Where a subrequest ended up: the verdicts the meter distinguishes. `inert` is a third-party
  *  subrequest refused because the scope is not primary (#2005). `injected` is a declared host's
  *  request sent with a credential the fence added, and `credential` one that asked for a credential
- *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'store' | 'inert' | 'injected' | 'credential';
+ *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. `budget` is a public read
+ *  refused because its (tenant, app) used today's budget (D-86); `unbudgeted` one refused because no
+ *  budget could count it (none bound, no app named, or the budget unreachable or answering no
+ *  verdict), so a failure is never read as a spent budget. */
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
  *  BESIDE the one that let a request out, when the destination answered 3xx (#2011), with a
  *  fourth blob: the host it pointed at. */
-function meter(env: Env, hostname: string, verdict: Verdict | 'redirect', to?: string): void {
+function meter(env: Env, hostname: string, verdict: Verdict | 'redirect', to?: string, bytes?: number): void {
   try {
     const blobs = [hostname, verdict, env.OUTBOUND_POLICY?.tenant ?? ''];
     env.ANALYTICS?.writeDataPoint({
       indexes: [env.OUTBOUND_POLICY?.slug ?? ''],
       blobs: to === undefined ? blobs : [...blobs, to],
+      // D-86: a public read's datapoint carries the bytes its body carried, as its one double.
+      ...(bytes === undefined ? {} : { doubles: [bytes] }),
     });
   } catch {
     // Metering must never fail a request.
@@ -481,15 +749,15 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     logRefusal(env, 'peer', hostname, policy?.slug ?? null);
     return refuse(
       'forbidden',
-      'peer call refused: this call carries no caller identity. A peer call is made from a ' +
-        "vertical's request handler, through the platform — not from inside a Durable Object, " +
+      'peer call refused: this call carries no caller identity. A peer call is made from an ' +
+        "app's request handler, through the platform — not from inside a Durable Object, " +
         'and not from a script the router did not dispatch (#1706).',
       { [EGRESS_HEADER]: 'refused' },
     );
   }
   const parsed = peerCallRequest.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return refuse('validation_failed', 'peer call refused: the body names a target vertical and an operation (#1706)');
+    return refuse('validation_failed', 'peer call refused: the body names the target app in `vertical` and the `operation` to call (#1706)');
   }
   // #2192: the calling request's id, so the target's line can name it as its parent. The
   // caller's claim, never part of WHO is calling: passed beside the caller, and only as one ULID.
@@ -511,6 +779,48 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+/**
+ * Hand one forwarded MCP call to the router's internal line (#3360), over the `PEER_CALLS` binding.
+ *
+ * The caller is the DISPATCH PARAMETERS, as for a peer call, plus whether the dispatch is the real
+ * install. Everything else — whether the target is in the caller's tenant, whether the token is for
+ * it — the router decides (`apps/router/src/mcp-line.ts`). The request goes as it came; the answer
+ * is the target's response, or the router's refusal, handed back as it is.
+ */
+async function mcpLine(request: Request, hostname: string, env: Env): Promise<Response> {
+  const policy = env.OUTBOUND_POLICY;
+  if (!env.PEER_CALLS) {
+    return problemResponse(
+      byCode('unavailable', 'the MCP line is not available in this environment: the egress worker has no PEER_CALLS binding to the router (#3360)'),
+    );
+  }
+  if (!policy?.slug || !policy.tenant || !policy.scope) {
+    logRefusal(env, 'mcp-line', hostname, policy?.slug ?? null);
+    return problemResponse(
+      byCode('forbidden', "the MCP line refused a call that carries no caller identity: it is made from an app's request handler, through the platform (#3360)"),
+      { [EGRESS_HEADER]: 'refused' },
+    );
+  }
+  const caller = {
+    vertical: policy.slug,
+    tenantId: policy.tenant,
+    scopeId: policy.scope,
+    depth: policy.depth ?? 0,
+    // A router that predates `primary` sends none: the line is refused then, never assumed live.
+    primary: policy.primary === true,
+  };
+  try {
+    // Called on the stub itself, never a method taken off it: a binding's stub is a proxy, on which
+    // every method exists, and a router that predates this one rejects the call, which lands below.
+    if (typeof env.PEER_CALLS.mcp !== 'function') throw new Error('no MCP line on this binding');
+    return await env.PEER_CALLS.mcp(caller, request);
+  } catch {
+    // A router without the method, or one that could not be reached. Not logged: the error can
+    // carry the request's own text.
+    return problemResponse(byCode('unavailable', 'the MCP line could not be reached in this environment (#3360)'));
+  }
 }
 
 /**
@@ -565,6 +875,9 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
         tenantId: policy.tenant,
         scopeId: policy.scope,
         stores: policy.stores ?? null,
+        signIn: policy.signIn ?? null,
+        // B5: the deployment the router dispatched, which it asks whether the call's proof is live.
+        deploymentRef: policy.deploymentRef ?? null,
       },
       parsed.data,
       ...(trace.traceparent ? [trace] : []),
@@ -594,7 +907,7 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const hostname = new URL(request.url).hostname;
     // #3476: `null` unless injection is switched on AND the request names a credential, so with the
     // switch off nothing below reads the header and every path is the one it always was.
@@ -602,6 +915,7 @@ export default {
     if (
       reference !== null &&
       (isPeerCallHost(hostname) ||
+        isMcpLineHost(hostname) ||
         isStoreCallHost(hostname) ||
         isPlatformHost(hostname, baseDomains(env)) ||
         hostname.toLowerCase() === relayHost(env))
@@ -619,6 +933,12 @@ export default {
     if (isPeerCallHost(hostname)) {
       meter(env, hostname, 'peer');
       return peerCall(request, hostname, env);
+    }
+    // #3360: the internal MCP line, beside the peer call and for the same reason: an address in no
+    // DNS zone, so a call egress cannot see fails rather than leaving.
+    if (isMcpLineHost(hostname)) {
+      meter(env, hostname, 'mcp-line');
+      return mcpLine(request, hostname, env);
     }
     if (isStoreCallHost(hostname)) {
       meter(env, hostname, 'store');
@@ -693,12 +1013,24 @@ export default {
       meter(env, hostname, 'allowed');
       return passThrough((r) => fetch(r), request, hostname, env);
     }
+    if (publicReadAsked(env, policy)) {
+      // D-86: no credential binding names a public read, so a request asking for one is refused here
+      // rather than sent bare or sent with it.
+      if (reference !== null) {
+        return credentialRefused(
+          env,
+          hostname,
+          byCode('forbidden', `a credential is injected only into a call to a host the version declares, and '${hostname}' is reached only as a public read, which carries none (D-86)`),
+        );
+      }
+      return publicRead(request, hostname, policy, env, ctx);
+    }
     return outboundRefused(
       env,
       'refused',
       hostname,
       policy.slug,
-      `'${hostname}' is not in this vertical's declared outbound surface. ` +
+      `'${hostname}' is not in this app's declared outbound surface. ` +
         `Add it to package.json substrat.outbound (e.g. ["${hostname}"]) and push a new ` +
         'version — the declaration is reviewed at the admit checkpoint ' +
         '(self-serve-deploy.md §4.2, #303).',

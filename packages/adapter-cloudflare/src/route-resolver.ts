@@ -4,7 +4,9 @@ import {
   PEER_CALL_DEPTH_MAX,
   peerRecording,
   previewCallerMessage,
+  publicReadOfJson,
   routeTarget,
+  scopeSignIn,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerRecording,
@@ -89,6 +91,8 @@ export interface RouteRowLike {
   calls_json?: string | null;
   /** `scopeStores` from the same manifest. Absent on a resolver that predates it. */
   scope_stores_json?: string | null;
+  /** `publicRead` from the same manifest (D-86). Absent on a resolver that predates it: none. */
+  public_read_json?: string | null;
   /** Whether the scope is the real install (#2005), decided by the control-plane DO. Absent
    *  from one that predates the field, which resolves `primary: true` — the skew window
    *  `routeTarget` documents. */
@@ -96,6 +100,10 @@ export interface RouteRowLike {
   /** Every active hostname of the same scope (#2005); absent from a pre-field DO, which
    *  resolves `[]` — only the requested hostname is the scope's own. */
   scope_hostnames?: string[];
+  /** K-67: the sign-in recorded for the scope. Absent from a resolver that predates it, and null
+   *  when none is recorded: either resolves `signIn: null`. */
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
 }
 
 /** The one method this needs from the control-plane DO. */
@@ -123,6 +131,16 @@ function scopeStoresOf(json: string | null | undefined): { binding: string; driv
   } catch {
     return [];
   }
+}
+
+/**
+ * K-67: the recorded sign-in, when both halves are there and well formed. A malformed record never
+ * breaks routing: it resolves no sign-in, so a person's token is refused, as with none recorded.
+ */
+function signInOf(row: RouteRowLike): RouteTarget['signIn'] {
+  if (!row.sign_in_issuer || !row.sign_in_client_id) return null;
+  const parsed = scopeSignIn.safeParse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id });
+  return parsed.success ? parsed.data : null;
 }
 
 /** A hostname row → what the router dispatches on. Shared with `CloudflareScopeHost`
@@ -164,12 +182,15 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     surface: row.surface,
     region: row.region,
     outboundHosts,
+    // D-86: malformed or absent reads as none, so an undeclared host stays refused.
+    publicRead: publicReadOfJson(row.public_read_json),
     calls,
     scopeStores: scopeStoresOf(row.scope_stores_json),
     // #2005: absent only from a control-plane DO that predates the field, which the schema
     // defaults to `true` — see RouteRowLike.
     primary: row.primary,
     hostnames: row.scope_hostnames,
+    signIn: signInOf(row),
   });
 }
 
@@ -679,10 +700,14 @@ function peerCallRead(
  */
 export function createRelaySubscribersReader(
   controlPlane: DurableObjectNamespace,
+  opts?: { environments?: boolean },
 ): (tenantId: string, callerScopeId: string, callerVertical: string, type: string) => Promise<RelaySubscribersRow> {
   return async (tenantId, callerScopeId, callerVertical, type) => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as RelaySubscribersReader;
-    return cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
+    // D-83 (#3530): a named environment's caller is answered only for a router switched to relay between environments.
+    return opts?.environments === true
+      ? cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type, { environments: true })
+      : cp.relaySubscribers(tenantId, callerScopeId, callerVertical, type);
   };
 }
 
@@ -728,8 +753,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
       outcome: 'refused',
       code: 'forbidden',
       message:
-        `'${caller.vertical}' may not call other verticals from a ${row.caller.status ?? 'non-active'} ` +
-        'scope — only a live primary instance acts as its vertical',
+        `'${caller.vertical}' may not call other apps from a ${row.caller.status ?? 'non-active'} ` +
+        'scope — only a live primary instance acts as its app',
     };
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
@@ -764,7 +789,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     return {
       outcome: 'refused',
       code: 'not_found',
-      message: `vertical '${target}' is not installed in this tenant`,
+      message: `app '${target}' is not installed in this tenant`,
     };
   }
   // A pinned caller's bare slug resolves to itself (#2252); a peer call names ANOTHER vertical.
@@ -775,7 +800,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     return {
       outcome: 'refused',
       code: 'unavailable',
-      message: `vertical '${target}' has no deployed version in this tenant`,
+      message: `app '${target}' has no deployed version in this tenant`,
     };
   }
   return {

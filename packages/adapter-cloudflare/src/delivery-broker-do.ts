@@ -137,15 +137,17 @@ export interface DeliveryBrokerOptions<Env> {
    * Broker to broker and request-reply (#3469): the router and the scope ends this broker relays
    * through, and the relay subscription's policy. Omitted, it relays nothing, and `acceptRelayed`
    * answers `no-broker`, as a deployment without a broker does. The relay judges deadlines on `now`.
+   * Answering `null` for an env is the same as omitting it: the platform's broker relays only where
+   * its script binds the relay's transport (#3491, `definePlatformDeliveryBrokerDO`).
    */
-  relay?: (env: Env) => Omit<BrokerRelayOptions, 'now' | 'store'> & {
+  relay?: (env: Env) => null | (Omit<BrokerRelayOptions, 'now' | 'store'> & {
     policy?: DeliveryPolicyInput;
     /**
      * K-74's receiver's half: the platform's policy for an import, which a declared policy sits over.
      * Production passes nothing; a test script shortens its waits.
      */
     importPolicy?: DeliveryPolicyInput;
-  };
+  });
   /**
    * A5 (#3471): record every message owed under `SHADOW_RECEIVER` (the recorder, which writes one
    * row of ids and times into this object and does nothing else), and answer `deliveryComparison`.

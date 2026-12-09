@@ -25,6 +25,7 @@ export const INDEX_VALUE_EXPORTS = [
   'APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS',
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
+  'APP_ENVIRONMENT_SETTINGS_COLUMNS',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -66,6 +67,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  // B18: the room a broker-live scope keeps for its own operations' intents, apart from routed deliveries.
+  'BROKER_LIVE_MODULE_RESERVE_BYTES',
+  'BROKER_LIVE_MODULE_RESERVE_ROWS',
   // #3877: how many waiting deliveries a queue read returns when it names no limit.
   'BROKER_QUEUE_DEFAULT_LIMIT',
   'BROKER_TELEMETRY_BINDING',
@@ -208,6 +212,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74's receiver's half: the undeclared-import subscription of a receiving broker's store.
   'IMPORT_SUBSCRIPTION',
   'INERT_SCOPE_REASON',
+  // B18 (K-74): the switch that lets a broker-live scope's pending-intent caps give way.
+  'INTENT_CAPS_BINDING',
+  'INTENT_CAPS_BROKER',
   'ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL',
   'ISSUE_RETENTION_DAYS',
   'IS_COPY_SQL',
@@ -218,6 +225,9 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_LEASE_MIN_MS',
   'JOB_LEASE_MS',
   'JOB_LEASE_TOO_SHORT_NOTE',
+  // §6 row 30: a process end's ledger records — the read, the bound and the commit's drop, which both
+  // adapters' job stores run in the transaction that ends the run.
+  'JOB_LEDGER_READ_SQL',
   // D-85 (#3752): declared jobs and ctx.jobs.start; both adapters build the verb, arm the alarm and fail an unplaced run.
   'JOB_NOT_PLACED_NOTE',
   // D-85: the pass record — the statements both adapters' job stores run, and the read's row mapping.
@@ -233,6 +243,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_RUN_MISS_SQL',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
+  'JOB_STEPS_DROP_SQL',
+  'JOB_STEP_RECORDS_MAX',
   'JOB_STEP_RECORD_SQL',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
@@ -249,6 +261,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MARKUP_INSERT_SQL',
   'MARKUP_SELECT_FOR_TENANT_SQL',
   'MARKUP_SELECT_SQL',
+  // B18: the byte budget and row ceiling a scope whose caps are lifted still refuses at.
+  'MAX_PENDING_BROKER_LIVE_BYTES',
+  'MAX_PENDING_BROKER_LIVE_REQUESTS',
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',
@@ -300,6 +315,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
+  // B18: a scope's pending rows and bytes, the one statement both adapters judge the budget by.
+  'PENDING_INTENT_LOAD_SQL',
   'PLATFORM_REQUEST_COLUMNS',
   'PLATFORM_REQUEST_REDACTION_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
@@ -307,13 +324,20 @@ export const INDEX_VALUE_EXPORTS = [
   'PROCESS_APPROVAL_DENIED_NOTE',
   'PROCESS_APPROVER_REFUSED_NOTE',
   'PROCESS_COMPENSATION_FAILED_NOTE',
+  'PROCESS_DEADLINE_NOTE',
+  'PROCESS_DEADLINE_PASSED',
+  'PROCESS_ENTITY_CHANGED',
+  'PROCESS_ENTITY_CHANGED_NOTE',
   'PROCESS_HOLD_EXPIRED_NOTE',
   'PROCESS_HOLD_MAX_MS',
   'PROCESS_NEEDS_ACTION_NOTE',
   'PROCESS_NOT_COMPENSATED_NOTE',
   'PROCESS_NO_STARTER_NOTE',
+  'PROCESS_RESUME_BINDING',
+  'PROCESS_RESUME_ON',
   'PROCESS_STARTER_REFUSED_NOTE',
   'PROCESS_STEP_ABANDONED_NOTE',
+  'PROCESS_UNDO_NOT_APPLIED_NOTE',
   'PROCESS_UNFINISHED_NOTE',
   'PROCESS_WAIT_RECHECK_MS',
   'PROVISIONED_VERSIONS_SQL',
@@ -488,6 +512,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertBrokerLiveRoom',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -507,6 +533,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
   'assertProcessApproval',
+  'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
   'assertRebindReviewCurrent',
@@ -560,6 +587,10 @@ export const INDEX_VALUE_EXPORTS = [
   'brokerIdsOf',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.
   'brokerLakeRows',
+  // B18: why a broker-live scope has no room for one more row, or null.
+  'brokerLiveRoomRefusal',
+  // B18: the same for a routed connector delivery, which leaves the module reserve free.
+  'brokerLiveRoutedRoomRefusal',
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
@@ -603,6 +634,8 @@ export const INDEX_VALUE_EXPORTS = [
   'clearedEmailPayload',
   'clearedIntentPayload',
   'clearedMailInPayload',
+  // D-85, K-70: a pass record's close, its loss at a takeover and its egress, announced as job.pass-ended; both adapters' job stores call them.
+  'closeJobPass',
   'closeVerticalOwnerRow',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
@@ -615,6 +648,8 @@ export const INDEX_VALUE_EXPORTS = [
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
   'confirmClaimIn',
+  // B5: the router's ask whether a store proof was spent by its scope's door; both adapters run it.
+  'confirmStoreProof',
   // #3530 step 6: which connections a scope's effects may go through, the rule every connection door asks.
   'connectionReachIn',
   'connectionUsableBy',
@@ -822,6 +857,8 @@ export const INDEX_VALUE_EXPORTS = [
   'installReleaseNoticeOf',
   'installsReconciledNote',
   'installsReconciledOf',
+  // B18: the one rule both adapters decide the lift by.
+  'intentCapsLifted',
   'intentPayloadCarriesSubject',
   // #3471 (A5): an intent's state for the live receiver; both adapters' scopes.
   'intentStateOf',
@@ -871,6 +908,8 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunDueAt',
   // D-85: the run-end event a declared run writes with its outcome; both adapters' job stores call it.
   'jobRunEndedOutbox',
+  // §6 row 30: a process run's ledger records, built beside `jobRunEndedOutbox` by both adapters.
+  'jobRunLedgerOutbox',
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
@@ -920,6 +959,9 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
+  // D-85: the open records an erasure (announced) or a copy's load (silently) settled, closed as lost.
+  'loseSettledJobPasses',
+  'loseVanishedJobPasses',
   // K-65 (#3539 part 2): an earlier major's end date, and the refusal of a stated one too soon.
   'majorEndRefusal',
   'majorEndsAt',
@@ -1026,6 +1068,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  'pendingIntentLoadOf',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
@@ -1046,6 +1089,8 @@ export const INDEX_VALUE_EXPORTS = [
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
+  'processDeadlineOf',
+  'processDueBy',
   'processPassHolds',
   'processStepRefusal',
   'projectDirectoryLakeRow',
@@ -1139,6 +1184,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordCostDayRows',
   // K-68 (directory split), step 3a: a crossing's intent, run by both directory objects.
   'recordCrossingIn',
+  'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
@@ -1209,6 +1255,10 @@ export const INDEX_VALUE_EXPORTS = [
   'reportHandoff',
   // #3374 (K-58 step 6): module code asks for a consent round by writing, as it asks for mail.
   'requestConnect',
+  // #3374 (b), #3476: and a pasted credential, which the platform's own form takes.
+  'requestConnectCredential',
+  // #3374 (b): and a mailed connect link, which the platform mints and mails.
+  'requestConnectLink',
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',
@@ -1329,6 +1379,8 @@ export const INDEX_VALUE_EXPORTS = [
   'setEnvironmentPeerRecordingIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
+  // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
+  'setEnvironmentSettingIn',
   'setFindingStatus',
   'settleConnectionUse',
   'settleCopiedWork',
@@ -1404,6 +1456,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tooManyResultColumns',
   'tooManyTableColumns',
   'topUpEntityGrantShapes',
+  'totalChanges',
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',

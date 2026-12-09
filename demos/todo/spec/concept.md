@@ -275,3 +275,9 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-06: The profile answer also gives the address a member joined with (K-63's address). The
   platform keeps it in the same copy as the name, the plugin's code reads it and cannot write it, and
   Todo's erasure of the person removes it with the name. Same operation, same key; no key or role changed.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.
+- 2026-12-08: `todo/get-list` (`GET /lists/{listId}`), one list if the caller reaches it, under
+  `list:contribute` on that list: kernel-composed, so it reads the one row and counts nothing. Todo's
+  routes to the Notes plugin ask it before reading a list's notes as the person, in place of a page
+  of the list's items. No key or role changed.

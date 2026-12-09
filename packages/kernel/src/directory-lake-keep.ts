@@ -91,6 +91,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
   // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
   setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
+  // D-83 (#3530): the declared key and whether a value is held; never the value, which a person typed.
+  setEnvironmentSetting: both(['set'], ['vertical', 'scopeId', 'key', 'set']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -114,6 +116,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   unarchiveScope: STATUS,
   reapScope: both(['status'], ['status', 'backupRef']),
   setScopeExpiresAt: both(['expiresAt'], ['expiresAt']),
+  // K-67: an issuer is a hostname and a client id is the issuer's, so the lake keeps neither.
+  recordScopeSignIn: NONE,
   setScopeServingRef: both(['servingRef'], ['servingRef', 'acknowledged']),
   bindScopeVersion: both(
     ['servingRef', 'version', 'versionId'],

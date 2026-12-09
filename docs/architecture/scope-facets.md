@@ -1,7 +1,7 @@
 ---
 status: building
 layer: kernel
-description: A scope served by a platform supervisor, its code a facet loaded with no network and an empty env; the fences, and the order a move and a rollback would take.
+description: A scope served by a platform supervisor, its code a facet loaded with no network and an empty env; the fences, and the order a move and a rollback take.
 ---
 
 # Scopes as facets: the supervisor
@@ -15,7 +15,7 @@ unchanged.
 
 Both halves are in `@substrat-run/adapter-cloudflare`: `defineScopeSupervisorDO` and
 `defineScopeFacet`. A generated entry exports the supervisor when its declaration opts in with
-`substrat.entry.scopes: "supervised"` (§6), and no deployed vertical declares it, so every scope
+`substrat.entry.scopes: "supervised"` (§6), and no deployed app declares it, so every scope
 runs as it did before (`defineScopeDO`, the scope as one object), and that path is untouched apart
 from one fence in its constructor (below). The uploader does not ship a supervised entry yet (§7).
 The local suites are `packages/adapter-cloudflare/scope-facets/`, run by
@@ -41,17 +41,31 @@ arguments, built for a facet. Three things differ from the object form:
 exports in place of the scope class. `code` is the facet bundle as Worker Loader modules (inert
 text in the upload, never imported by the script). Every method the scope class exposes over RPC
 is forwarded to the facet, so `CloudflareScopeHost` addresses a supervised scope exactly as it
-addresses a scope object, and `forward` adds a fixture's or a vertical's own methods to that list.
+addresses a scope object, and `forward` adds a fixture's or an app's own methods to that list.
 
 ## 2. The isolate, the network and the env
 
 The supervisor loads the facet with `globalOutbound: null` and `env: {}`. A `fetch` from the facet
-is refused by the runtime ("not permitted to access the internet"), and the ambient `env` from
+is refused by the runtime ("not permitted to access the internet"), unless the deployment switches
+the facet's network onto the egress gate (below), and the ambient `env` from
 `cloudflare:workers` is empty inside it. What the scope class reads from its env, the release id
 and the app slug, reaches it as frozen constants in a generated entry module
 (`facetEntrySource`), never as bindings. The Worker Loader caches an isolate's env under its id, so
 a value that differs per scope must never be passed that way. The platform's switches, and the
 facet's only way to reach the platform, come with each call instead (§7).
+
+The facet's network is the platform's egress gate (#3476) when the supervisor's
+`SUBSTRAT_FACET_EGRESS` is `gate` and the script binds the gate (`SUBSTRAT_EGRESS_GATE`, with the
+version's static props: app, version, declared hosts). Off in every environment (owner decision
+2026-12-08). Its `globalOutbound` is then the script's own exit, `SubstratFacetEgress`
+(`FacetEgressEntrypoint`, `src/facet-egress.ts`), whose props carry the pinned tenant, read when the
+facet loads; a pin changes the isolate id, so the facet reloads with it. The exit writes that tenant
+on each call as a claim (`x-substrat-egress-tenant`), replacing any the bundle wrote and writing none
+before a pin, and hands the call to the gate. The gate judges with the static props alone and keys
+only its rate limit and its log line by the claim, marking the line claimed, and removes it before the
+call goes on. The claim is forgeable until the script's isolate runs no app code (broker RFC §6.4):
+app code there can call the gate's binding naming any tenant of its own app. So nothing judged or
+billed reads it. A script with the switch on that exports no exit leaves the facet with no network.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
@@ -126,14 +140,14 @@ writes anything.
 The marker is written in the supervisor's storage only, and the forward fence reads scope tables
 only, so the two never trip each other.
 
-## 6. Moving and rolling back: the order, not yet run
+## 6. Moving and rolling back
 
-Neither has been run in an environment. No environment serves a scope through the supervisor, and no scope's data
-has been moved. This is the order the fences allow, written down so the first run follows it.
-Steps 4 to 6 have since run once, in workerd and in no environment
-([spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)): the copy, the check and the
-rollback work, step 5's read-only old object does not exist, and a rollback lands in the scope's own
-object. The spike proposes a corrected order.
+No environment serves a scope through the supervisor, and no scope's data has been moved in one.
+The first run of the order written here (steps 4 to 6, in workerd only,
+[spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)) found the copy and the check
+sound, the read-only old object nonexistent, and the rollback landing in the scope's own object. The
+move below is built in that corrected order, off by default, and shown in local workerd
+(`scope-facets/move.test.ts`).
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
@@ -149,24 +163,96 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
    neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
    scope is fresh.
-3. Two classes in one app, the supervisor for new scopes beside the object form for existing ones, is
-   not built. It needs a record per scope of which class serves it, read by every caller that
-   addresses `SCOPE`: a route chosen by anything else (a time, a list) that sent an existing scope to
-   the new class would open that class's own empty storage, where neither fence can see the scope's
-   rows, and the scope would look empty. Until that record exists, an app with scopes stays on the
-   object form.
+3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
+   class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
+   time, a list) that sent an existing scope to the new class would open that class's own empty
+   storage, where neither fence can see the scope's rows, and the scope would look empty. The record
+   and the move below are built (`scope-facet-move.ts`), switched off; no generated entry exports the
+   two classes side by side yet, so an app with scopes stays on the object form.
 
-**Moving an existing scope (parked, RFC §6.6, K-69).**
+**Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
+supervisor is exported under a class name of its own beside the object form, so a scope id names
+one object in each and the supervisor's own storage starts empty. One function runs a move both ways
+(`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
+at a time, claimed in the object form's object before the copy and released once the route is
+written, a lease renewed before each attempt. A forward move claims only while the record names the
+object form, a rollback only while it names the supervisor, so a side that serves nothing (a sealed
+source, or the object a rollback has restored and not yet routed to) is never copied over one that
+serves. Each new claim takes the next **fencing token** the object form issues, and a renewal keeps
+its own. The load, the tombstone and the route each carry it, and each is refused, with nothing
+written, under a token lower than the last the object form issued or than the highest a load or
+tombstone has been admitted under in that object (kept in its key-value storage): an attempt paused
+past its lease, whose claim was taken over by a later move or rollback, cannot load over a side that
+later claim wrote, seal one, or move the route:
 
-4. A scope's data moves into a facet by a copy, never in place: the facet's SQLite is a separate
-   database. The copy runs when the scope wakes (K-69's lazy fleet change), into a supervisor object
-   of its own, and is checked per scope (row counts and the newest outbox id) before the route
-   moves.
-5. The route moves only after the check passes, and the old object is kept, read-only, until the
-   move of that wave is accepted. Staged: test tenants, a few customers, then waves.
-6. Rollback of a moved scope is the same copy run the other way, into a fresh scope object, and
-   then the route moves back. The fences stop both shortcuts: reopening the old id with the
-   supervisor (forward fence) and the supervisor's id with the old class (rollback fence).
+4. **Copy** by the platform's paged copy with a capture (#2450), from the source into the other
+   class's object under the same scope id: the pages staged, then the change batches until the final
+   one, then the load. A write that lands while the pages are read is caught by the capture. The load
+   is fenced on the target's load marker read before the attempt began, so a second move of the same
+   scope running at once (the platform's beside the scope's own wake) cannot replace a target the
+   first has loaded, sealed and served since; refused, it starts again and finds the source sealed.
+   A sealed source refuses the move's capture (`refuseSealed`), at the first page and at every later
+   page and change batch, and the capture ends with the refusal, so its tombstone is never staged (a
+   carry's or a fork's capture still reads the tombstone, which is how they answer that the scope
+   was already carried, #1722); the source is read again
+   after the final batch as well. A source sealed since the attempt read it (another move or a carry
+   finished first) is not loaded, and the next attempt finds the seal.
+   The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
+   the empty target from the source's before its load.
+5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
+   and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   batch, and the move copies again; any other mismatch fails the move, the source untouched.
+6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
+   and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
+   a script. A write that landed after the final batch moves the revision, the wipe is refused and
+   the source keeps that write as a kept copy: its marker is released and the move starts again at 4,
+   whose load replaces what the target holds. Nothing routes to the target until a wipe succeeds.
+7. **Move the route**: the per-scope record of the class, written in the object form's own object,
+   in its key-value storage (the runtime's `_cf_KV`, which no load drops and no dump or module
+   statement reaches). The record moves to `supervised` only once the object is a move's sealed
+   tombstone, and back only once it holds rows again. Until the record is written, the tombstone
+   answers for it. From the wipe until the route moves, a request that still reaches the old object
+   is refused ("routed before the move"), never taken. Recording the move closes the live-read sockets
+   the old object holds, whichever path moved it, so their clients reconnect through the route.
+
+A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) reads the record in
+the object form's object before every call to a scope and makes the call where it says, so a route
+never outlives a move or a rollback. It runs a move (`moveScopeIntoFacetLocal`) or a rollback
+(`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
+
+**A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
+platform registers a move on one scope (`requestFacetMoveLocal`), which arms its alarm. The object
+form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
+in place and the supervisor's object as the target. A move that does not finish leaves the scope
+where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
+backoff. The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
+deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
+record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
+and closes the live reads held here. Meanwhile the route reads the seal, and a rollback may claim
+the scope, since a claim judges a rollback by what the route reads (the record or a move's seal),
+not by the record alone. A rollback admitted that way writes the record first, as the wake would:
+its own load into the object replaces the seal there, and the record is what keeps the route on the
+facet until the rollback moves it back itself. An object a facet serves does no alarm work of its own. Inert unless
+`SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
+neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
+
+**Rollback** is the same order the other way: copy from the supervisor into **the scope's own
+object-form object** (the only one its id names: its tombstone, which the load replaces), check,
+tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The record holds
+the route on the facet until the facet is sealed, so the old object's restored rows take no request
+before then. The fences still stop both shortcuts: reopening the scope with the supervisor's class
+over the object form's storage (forward fence) and the object form over a supervisor's (rollback
+fence).
+
+**Not built.** A generated entry and an upload exporting and binding the two classes side by side;
+the record read by the platform's other callers that address a scope (the delivery broker's delivery
+into a scope, the scope object id recorded for cost); a queue that registers moves in stages (test
+tenants, a few customers, then waves) and counts progress; a plan for a scope too large for one
+wake; pending work (intents, retries, job runs) settled across the two copies in the moment between
+the load and the tombstone, where both hold it; the live-read sockets a supervisor holds closed
+after a rollback, as the object form's are after a move; and the cost of the record's read on every call,
+which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 
@@ -194,7 +280,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   (below). The switches are turned on together, by a person, once the rest of this section is built.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
-  the vertical pins, bundled with esbuild from the vertical's own directory, so the adapter, the
+  the app pins, bundled with esbuild from the app's own directory, so the adapter, the
   kernel and the modules are the versions the entry beside it was built against. The result is one
   module that imports only `cloudflare:*` and node's builtins, since the loader resolves nothing
   beyond it; a pinned model-emit or adapter too old to render or export the facet is refused by
@@ -221,7 +307,7 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
     reaches only the broker of the (tenant, app, environment) the supervisor serves, so the commit's
     handoff and a subject's erasure work in a supervised scope;
   - the scope sweeper's run of this scope's due work, which is how purges due by event run. In a
-    facet the due alarm always asks the sweeper, since the vertical's own host registry lives in the
+    facet the due alarm always asks the sweeper, since the app's own host registry lives in the
     script's isolate and not the facet's.
 
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
@@ -276,11 +362,35 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   switch through one seam (`platformSwitches`), so an object reads its env exactly as before, and a
   facet with no call inside reads every switch as off.
 
-  Not carried, and waiting on an owner decision: scope work (its meter) and the scope's own reads
-  of the control plane (the directory a permission check reads over RPC when the control plane is
-  the scope's permission source). In a supervised scope both stay off, the path every environment
-  takes by default today. These are calls out of the scope; the control plane's calls into it are
-  the next item.
+  The scope's own reads of the control plane are carried (owner decision 2026-12-08). Where the
+  supervisor's upload binds the directory (`CONTROL_PLANE`), each call carries a `directory` switch,
+  and a permission check in a scope whose permission source is still the control plane reads the
+  directory through the supervisor (`ScopePlatformHandle.directory`), as the object reads it over
+  RPC. Only the three reads a check makes are answered (`SCOPE_DIRECTORY_METHODS`: tenant tuples, a
+  role, the entitlements), each on the directory's written surface (`CONTROL_PLANE_RPC_METHODS`,
+  #3971, held at compile time), and each must name the scope's pinned tenant. A scope provisioned
+  through the directory holds no receipt until it is projected, so nothing pins it; until something
+  does, a read may name only the tenant the platform's own call in flight names (an invocation's
+  tenant argument, or the tenant a live admission carries, which the supervisor writes into the
+  socket's attachment itself), and a call naming none reads nothing. A live catch-up pass carries the
+  switch and the handle as a call does, so a socket is decided by the read its call was. The runtime
+  disposes the handle when its call returns, so a facet cannot keep it. A pushed app's upload never
+  binds the directory (the sandbox contract, #302), so its scopes read their own projection, as an
+  object's do; the path serves a supervised scope in a script the platform uploads.
+
+  Scope work (its meter, #3316) is carried the same way. A facet's meter counts each invocation's
+  rows by origin exactly as the object's does, and where the supervisor's upload binds the dataset
+  (`SUBSTRAT_SCOPE_WORK`), each call carries a `scopeWork` switch and the facet hands every count to
+  the supervisor (`ScopePlatformHandle.scopeWork`), which writes the point. Who ran it is the
+  supervisor's word, never the facet's: the tenant it pinned (absent until it has), the app, the scope
+  and its own object id (the one Cloudflare bills the rows under), the release and the deployment
+  kind. The facet names only the origin, the entry, the trigger and the three counts, and a count no
+  meter writes (an unknown origin or entry, a count that is not a whole non-negative number) is
+  refused. The counts are the facet's own report, as an object's are its own. Counts made while no
+  call is inside (the facet's constructor, work a call left running) wait, at most 64, for the next
+  call, which hands them on or, without the switch, drops them; a reset loses them, as a refused
+  point is lost. The supervisor's own rows (its marker table) are not counted, as they were not
+  before. These are calls out of the scope; the control plane's calls into it are the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
@@ -300,8 +410,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
   copy unchanged since its export is wiped and takes a later restore, and one written since is kept
   until a discard fenced on its load marker; a person's events are read in the facet and redacted
   there. Not run: a point-in-time rewind and the bookmarks taken before a migration, which are the
-  facet's storage and which local workerd refuses. Scope work is still to be run against a
-  supervised scope.
+  facet's storage and which local workerd refuses. Scope work's counts run against a supervised
+  scope and reach its supervisor's dataset (`scope-facets/scope-work.test.ts`), above.
 - **Resuming from a browser.** `vertical-host` hands the scope the client's raw request, so a
   client that can set a header resumes today. A browser cannot set a header on a WebSocket, so a
   browser client resumes only once the live route maps something it can send (a query parameter)
@@ -415,9 +525,9 @@ the control plane; and both fences.
 
 **The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
 `bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
-adapter-cloudflare and kernel the vertical pins, never the CLI's own, into one ES module exporting
+adapter-cloudflare and kernel the app pins, never the CLI's own, into one ES module exporting
 `BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
-module of the app, so nothing of the vertical is rendered into it. A script hands that text to the
+module of the app, so nothing of the app is rendered into it. A script hands that text to the
 supervisor as the `SUBSTRAT_BROKER_FACET` var, and `brokerFacetCodeFrom` in the adapter reads it as the
 supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
 (`vitest.broker-facet.config.ts`) loads its broker from that module, bundled from Todo's packages: a

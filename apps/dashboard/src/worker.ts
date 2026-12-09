@@ -24,7 +24,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow } from './routes.js';
+import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -98,6 +98,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -431,6 +432,12 @@ interface RepoLink {
    * says nothing, so such a repo gets no "No preview yet" comment (`prReachesWorkflow`).
    */
   path?: string | null;
+  /**
+   * The team owner's consent to have pushes to a branch build the app (D-66), set only through
+   * `dashboard/set-github-push-builds` and carried over when setup writes the link again. Absent
+   * or null: none given. Stored only; nothing starts a build from a push yet (#2955).
+   */
+  pushBuilds?: PushBuildConsent | null;
 }
 
 /**
@@ -459,8 +466,9 @@ interface PrPoll {
 
 /** The RPC surface of GithubRepoLinkDO, for the worker-side stub cast. */
 interface RepoLinkStub {
-  setLink(link: RepoLink): Promise<void>;
+  setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void>;
   getLink(): Promise<RepoLink | null>;
+  setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
 }
 
@@ -478,14 +486,32 @@ const PR_POLL_WINDOW_MS = 30 * 60_000;
  * acknowledged and dropped.
  */
 export class GithubRepoLinkDO extends DurableObject<Env> {
-  /** Record (or refresh) which tenant app this repo deploys — setup-ci calls this. */
-  async setLink(link: RepoLink): Promise<void> {
-    await this.ctx.storage.put('link', link);
+  /**
+   * Record (or refresh) which tenant app this repo deploys — setup-ci calls this. The owner's
+   * consent to building on push (D-66) is never the writer's: the stored one stays for the same
+   * team and app, read here in the same step as the write, so a setup that read the link before
+   * the owner changed it cannot write its stale copy back.
+   */
+  async setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void> {
+    const current = (await this.ctx.storage.get<RepoLink>('link')) ?? null;
+    await this.ctx.storage.put('link', linkKeepingConsent(current, link));
   }
 
   /** The stored link, or null for a repo never set up — what the settings and the Build preview page read. */
   async getLink(): Promise<RepoLink | null> {
     return (await this.ctx.storage.get<RepoLink>('link')) ?? null;
+  }
+
+  /**
+   * Give or withdraw the owner's consent to building on push (D-66) on the stored link, only while
+   * it is `tenantId`'s; null, writing nothing, when there is none or it is another team's.
+   */
+  async setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null> {
+    const link = await this.ctx.storage.get<RepoLink>('link');
+    if (!link || link.tenantId !== tenantId) return null;
+    const next: RepoLink = { ...link, pushBuilds: storedConsent(link.pushBuilds, consent) };
+    await this.ctx.storage.put('link', next);
+    return next;
   }
 
   async onPullRequest(evt: PrEvent): Promise<{ handled: boolean }> {
@@ -1759,15 +1785,17 @@ async function appDeploymentsIn(ctx: TeamContext, appScopeId: string, page: List
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   const cp = teamPlane(ctx);
   const scope = scopeId.parse(appRow.app_scope_id);
-  // The vertical's version registry AND the version THIS scope is actually pinned to
-  // (the router dispatches on the latter). They differ when prod moved after install —
-  // which is exactly the "the tab says 0.0.12 but I run 0.0.9" confusion this answers.
-  // `mine` decides `owned`: whether the app's vertical is one this tenant pushed, which
-  // is what makes prod promotion self-serve (while private) instead of a staff action —
-  // the UI words the tab differently for each.
-  const [deployment, boundVersionId, mine] = await Promise.all([
+  // The vertical's version registry, the version THIS scope is bound to, and the one it runs.
+  // Running and prod differ when prod moved after install, which is the "the tab says 0.0.12 but
+  // I run 0.0.9" confusion this answers. Bound and running differ on a serving script whose prod
+  // moved back: the pointer stays ahead, and offering it as running made the tab offer the older
+  // prod as an update. `mine` decides `owned`: whether the app's vertical is one this tenant
+  // pushed, which is what makes prod promotion self-serve (while private) instead of a staff
+  // action — the UI words the tab differently for each.
+  const [deployment, boundVersionId, runningVersionId, mine] = await Promise.all([
     verticalDeploymentPageFromCp(cp, appRow.vertical_slug, page),
     cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
     cp.listVerticals(),
   ]);
   const ownRecord = mine.find((v) => v.slug === appRow.vertical_slug);
@@ -1776,6 +1804,7 @@ async function appDeploymentsIn(ctx: TeamContext, appScopeId: string, page: List
     owned: !!ownRecord,
     listed: ownRecord ? !!ownRecord.listed : deployment.listed,
     boundVersionId,
+    runningVersionId,
   };
 }
 
@@ -1815,10 +1844,10 @@ async function appPermissionsIn(ctx: TeamContext, appScopeId: string) {
   // Same two reads the Deployments tab makes: the vertical's version registry + the version
   // THIS scope is pinned to. "Running" is the router's truth (the bound version); an update
   // diff compares against the prod channel head, not merely the newest push.
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   // The shared (running, update) frame (#1236) — see versionPair's doc for the
   // effective-version rule this used to restate inline.
-  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, boundVersionId);
+  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, runningVersionId);
 
   const registryOf = (versionId: string | null): Promise<PermissionRegistry | null> => {
     if (!versionId) return Promise.resolve(null);
@@ -1856,8 +1885,8 @@ async function appModelIn(ctx: TeamContext, asked: string) {
   const cp = teamPlane(ctx);
   const { appRow, scope } = await resolveBrowsableScope(await teamScope(ctx), cp, asked);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
-  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, boundVersionId);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
+  const { runningId, runningLabel, updateId, updateLabel } = versionPair(deployment, runningVersionId);
 
   const modelOf = (versionId: string | null): Promise<EmittedModel | null> => {
     if (!versionId) return Promise.resolve(null);
@@ -1901,8 +1930,8 @@ async function processMapIn(
   entityParam: string | undefined,
 ): Promise<{ answer: ProcessMapAnswer; scope: ScopeId }> {
   const { appRow, scope } = await resolveBrowsableScope(dash, cp, requestedScope);
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.boundVersionId(scope)]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.runningVersionId(scope)]);
+  const { runningId } = versionPair(deployment, runningVersionId);
   const answer = (over: Partial<ProcessMapAnswer>): { answer: ProcessMapAnswer; scope: ScopeId } => ({
     scope,
     answer: {
@@ -1961,9 +1990,9 @@ async function runningDeclarations(
   freshness: NonNullable<DeployManifest['freshness']>;
   freshTypes: string[];
 }> {
-  const [deployment, boundVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scope)]);
+  const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   const prod = deployment.channels.find((ch) => ch.channel === 'prod');
-  const runningId = boundVersionId ?? prod?.versionId ?? null;
+  const runningId = runningVersionId ?? prod?.versionId ?? null;
   const runningVersion = runningId ? deployment.versions.find((v) => v.id === runningId) : undefined;
   const declared = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
   const schedules = declared.schedules ?? [];
@@ -2439,12 +2468,12 @@ async function appFlowIn(ctx: TeamContext, appScopeId: string) {
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId, offered] = await Promise.all([
+  const [deployment, runningVersionId, offered] = await Promise.all([
     verticalDeploymentFromCp(cp, slug),
-    cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
     providerSpecsBySlug(host, c.env, node.tenantId, [slug]),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   // A vertical-defined connector is required by being declared (vertical-connectors.md §7.2), so
   // it joins both the known providers and the version's `requires`. Read off the registry record
   // — the latest push — as the Integrations tab reads it, not off the running version.
@@ -2613,11 +2642,11 @@ async function appFieldCoverageIn(ctx: TeamContext, appScopeId: string) {
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const [deployment, boundVersionId] = await Promise.all([
+  const [deployment, runningVersionId] = await Promise.all([
     verticalDeploymentFromCp(cp, slug),
-    cp.boundVersionId(scope),
+    cp.runningVersionId(scope),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   if (runningId === null) {
     return (deriveFieldCoverage({ model: null, outputSurface: null }));
   }
@@ -2633,10 +2662,10 @@ async function appFieldReadsIn(ctx: TeamContext, appScopeId: string) {
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const hours = chartHours(c.req.query('hours'));
-  const [deployment, boundVersionId] = await Promise.all([
-    verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.boundVersionId(scopeId.parse(appRow.app_scope_id)),
+  const [deployment, runningVersionId] = await Promise.all([
+    verticalDeploymentFromCp(cp, appRow.vertical_slug), cp.runningVersionId(scopeId.parse(appRow.app_scope_id)),
   ]);
-  const { runningId } = versionPair(deployment, boundVersionId);
+  const { runningId } = versionPair(deployment, runningVersionId);
   if (!runningId) return fieldReadsView.parse({ available: false, source: 'vertical-asserted', groups: [] });
   try {
     const read = await cpObservability(() => cp.tenantFieldCoverage(appRow.app_scope_id, runningId, hours));
@@ -2704,7 +2733,8 @@ async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, bod
   try {
     moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw e;
   }
   if (!moved.alreadyOnMajor) {
@@ -2738,7 +2768,8 @@ async function bindInstalledAppIn(ctx: TeamContext, appScopeId: string, body: { 
     await cp.bindScopeVersion(target, body.versionId, { snapshot: body.snapshot, acknowledge: body.acknowledge });
     return { bound: true as const };
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw new HTTPException(409, { message: e instanceof Error ? e.message : 'could not bind version' });
   }
 }
@@ -2751,12 +2782,12 @@ async function appReleaseComparisonIn(ctx: TeamContext, appScopeId: string) {
   const slug = appRow.vertical_slug;
   // A vertical owned by another team has no visible metrics. Resolve ownership explicitly:
   // an empty metrics list could also mean zero traffic.
-  const [deployment, boundVersionId, mine] = await Promise.all([
-    verticalDeploymentFromCp(cp, slug), cp.boundVersionId(scopeId.parse(appRow.app_scope_id)), cp.listVerticals(),
+  const [deployment, runningVersionId, mine] = await Promise.all([
+    verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scopeId.parse(appRow.app_scope_id)), cp.listVerticals(),
   ]);
   const owned = mine.some((v) => v.slug === slug);
   const metrics = owned ? await cp.observabilityMetrics(24, slug).catch(() => null) : null;
-  return deriveReleaseComparison(versionPair(deployment, boundVersionId), metrics, { owned });
+  return deriveReleaseComparison(versionPair(deployment, runningVersionId), metrics, { owned });
 }
 
 /** Applied schema history is one app's history, not a fleet traffic marker. */
@@ -4451,7 +4482,29 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     ...(appConfig.length > 0 ? { appConfig } : {}),
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
+    ...(body.peopleMaster ? { peopleMaster: scopeId.parse(body.peopleMaster) } : {}),
   });
+}
+
+/**
+ * K-63: where a new install of `verticalSlug` would take its people from, for the install form and
+ * the resume to offer a choice when the team has several installs of the master. The master is read
+ * from the control plane's install preflight (#3611), from the version an install would bind; the
+ * candidates are the team's live installs of it, the same set the control plane binds from and the
+ * app's peers panel offers. A control plane without the preflight (404, 501), or an app this team may
+ * not read, offers no choice: the install then binds as it would without one.
+ */
+async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof peopleMasterChoices>> {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const none = { master: null, candidates: [] };
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  const master = preflight?.named.find((n) => n.via.includes('people'))?.app;
+  if (!master) return none;
+  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
+  return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
@@ -4520,7 +4573,7 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
  * to `active` — or surfaces the real blocker and marks the row `failed`, which unlocks
  * Retry. Only a `provisioning` app is resumable; it must be the team's own.
  */
-async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string): Promise<DashboardAppRow> {
+async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, peopleMaster?: string): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, appScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
@@ -4542,6 +4595,7 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string): 
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),
+    ...(peopleMaster ? { peopleMaster: scopeId.parse(peopleMaster) } : {}),
   });
 }
 
@@ -4707,6 +4761,23 @@ async function connectorCallsIn({ c, node }: TeamContext, input: RouteInput<'das
     }),
   );
   return { available: buckets !== null, buckets: buckets ?? [] };
+}
+
+/**
+ * MY public reads per app and host (D-86), on Pulse's window. The plane reads them with this team's
+ * tenant as its predicate; a plane with no egress dataset 501s, which answers `available: false`.
+ */
+async function publicReadsIn({ c, node }: TeamContext, input: RouteInput<'dashboard/public-reads'>) {
+  const hours = chartHours(input.hours);
+  const window = chartWindow(input.since, input.until, hours);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const rows = await telemetry(c, node.tenantId, 'public-reads', { hours, ...window }, () =>
+    cp.publicReads({ hours, ...window }).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 501) return null;
+      throw e;
+    }),
+  );
+  return { available: rows !== null, rows: rows ?? [] };
 }
 
 /**
@@ -6016,7 +6087,8 @@ async function createPreviewIn(
       ...(body.refresh ? { refresh: true } : {}),
     });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw e;
   }
 }
@@ -6052,7 +6124,8 @@ async function bindPreviewDomainIn(
       canonical: !!body.canonical,
     });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw new HTTPException(409, { message: e instanceof Error ? e.message : 'could not bind domain' });
   }
 }
@@ -6090,7 +6163,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
   const production: z.infer<typeof appEnvironmentRow> = {
     name: 'prod', production: true, scopeId: row.app_scope_id, versionId: null,
     hostname: row.hostname, url: row.hostname ? `https://${row.hostname}` : null,
-    effects: null, ownScript: false, createdAt: null,
+    effects: null, ownScript: false, settings: {}, createdAt: null,
   };
   const cp = teamPlane(ctx);
   if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) return [production];
@@ -6099,9 +6172,32 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
     production,
     ...named.map((e) => ({
       name: e.name, production: false, scopeId: e.scopeIds[0] ?? null, versionId: e.versionId,
-      hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving, createdAt: e.createdAt,
+      hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving,
+      settings: e.settings ?? {}, createdAt: e.createdAt,
     })),
   ];
+}
+
+/**
+ * A named environment's own value for one declared setting (#3530), or `null` to stop giving it one.
+ * Whoever may manage apps, on a vertical this team owns, as the app's other owner settings are; the
+ * plane judges the key against the version the environment serves and answers in its own words,
+ * which reach the page as they are. Production has no own settings: its values are the app's.
+ */
+async function appEnvironmentSettingIn(ctx: TeamContext, appScopeId: string, name: string, key: string, value: string | null) {
+  await assertMayManageApps(ctx.host, ctx.node);
+  const row = await appByScopeId(await teamScope(ctx), appScopeId);
+  if (!row) throw new HTTPException(404, { message: 'app not found' });
+  if (name === PRODUCTION_ENVIRONMENT) throw new HTTPException(409, { message: "Production's settings are the app's own: set them under Settings → Environment on production." });
+  const cp = teamPlane(ctx);
+  await assertOwnedFromCp(cp, row.vertical_slug);
+  try {
+    return await cp.setEnvironmentSetting(row.vertical_slug, name, key, value);
+  } catch (e) {
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
+    throw e;
+  }
 }
 
 /** Data reads resolve the addressed app or secondary scope in the path team's dashboard scope. */
@@ -6381,7 +6477,7 @@ const routeHandlers = {
     return { removed: true as const };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed }) => thenSyncDelegations(ctx, retryAppIn(ctx, failed)),
-  'dashboard/resume-app': async (ctx, { scopeId: stuck }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck)),
+  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster)),
   'dashboard/update-installed-app': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, updateInstalledAppIn(ctx, app, body)),
   'dashboard/bind-installed-app': async (ctx, { scopeId: app, ...body }) =>
@@ -6457,6 +6553,14 @@ const routeHandlers = {
     controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
+  'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {
+    const r = await appEnvironmentSettingIn(ctx, app, name, key, value);
+    return { key: r.key, changed: r.changed, delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
+  },
+  'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
+    const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
+    return { key: r.key, changed: r.changed };
+  },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),
@@ -6476,6 +6580,7 @@ const routeHandlers = {
   'dashboard/app-observability-metrics': async (ctx, input) => appObservabilityMetricsIn(ctx, input),
   'dashboard/tenant-metrics-series': async (ctx, input) => tenantMetricsSeriesIn(ctx, input),
   'dashboard/connector-calls': async (ctx, input) => connectorCallsIn(ctx, input),
+  'dashboard/public-reads': async (ctx, input) => publicReadsIn(ctx, input),
   'dashboard/business-volumes': async (ctx, input) => businessVolumesIn(ctx, input),
   'dashboard/team-traffic': async (ctx, input) => teamTrafficIn(ctx, input),
   'dashboard/app-metrics': async (ctx, input) => appMetricsIn(ctx, input),
@@ -6487,6 +6592,7 @@ const routeHandlers = {
   'dashboard/app-log-volume': async (ctx, input) => appLogCountsIn(ctx, input, 'volume') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-volume']['output']>>,
   'dashboard/app-log-facets': async (ctx, input) => appLogCountsIn(ctx, input, 'facets') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-facets']['output']>>,
   'dashboard/list-catalog': async (ctx) => teamCatalogIn(ctx),
+  'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
   'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),
@@ -6511,6 +6617,7 @@ const routeHandlers = {
   'dashboard/setup-github-ci': async (ctx, body) => setupGithubCiIn(ctx, body),
   'dashboard/github-workflow-preview': async (ctx, input) => workflowPreviewIn(ctx, input),
   'dashboard/github-repo-link': async (ctx, input) => githubRepoLinkIn(ctx, input),
+  'dashboard/set-github-push-builds': async (ctx, body) => setGithubPushBuildsIn(ctx, body),
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
@@ -6737,6 +6844,7 @@ async function setupGithubCiIn(
   // event back to this tenant's app (preview comment + reap). Idempotent; re-running
   // setup refreshes it. Repos wired before this existed link on their next re-run.
   // The mode is stored only beside a committed workflow, so the two never disagree.
+  // The owner's consent to building on push (D-66) is not written here: the link's store keeps it.
   await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null });
   // #2953: the connected repository becomes the vertical's project repository, with the branch and
   // directory the workflow was set up with, so the first push builds from it rather than creating a
@@ -6873,7 +6981,37 @@ const DEPLOY_WORKFLOW_PATH = '.github/workflows/substrat-deploy.yml';
 async function githubRepoLinkIn(ctx: TeamContext, { repo }: { repo: string }) {
   const link = await teamRepoLink(ctx, repo);
   const previews = resolvePreviewMode({ stored: link?.previews });
-  return link ? { linked: true, slug: link.slug, previews } : { linked: false, slug: null, previews };
+  return link
+    ? { linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null }
+    : { linked: false, slug: null, previews, pushBuilds: null };
+}
+
+/**
+ * Turn building on push on or off for a repo this team linked (D-66): the team owner's consent,
+ * stored with the link. Judged by `changedConsent`; a refusal answers its status and sentence.
+ */
+async function setGithubPushBuildsIn(
+  ctx: TeamContext,
+  body: z.infer<(typeof dashboardRoutes)['dashboard/set-github-push-builds']['input']>,
+) {
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  const link = await teamRepoLink(ctx, body.repo);
+  let consent: PushBuildConsent | null;
+  try {
+    consent = changedConsent(
+      body,
+      { role, link, principal: ctx.node.principal, now: new Date().toISOString() },
+    );
+  } catch (e) {
+    if (e instanceof ConsentRefused) throw new HTTPException(e.status, { message: e.message });
+    throw e;
+  }
+  // A link removed or handed to another team between the read and the write is not written.
+  const stored = await repoLinkStub(ctx.c.env, body.repo).setPushBuilds(ctx.node.tenantId, consent);
+  if (!stored) {
+    throw new HTTPException(404, { message: 'This repository is not linked to this team. Set up deployment first.' });
+  }
+  return { pushBuilds: stored.pushBuilds ?? null };
 }
 
 /** The repo's link, its installation and the PR — or the 4xx a Build preview page reads as a message. */

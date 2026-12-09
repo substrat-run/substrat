@@ -78,8 +78,14 @@ import { DeliveryFailure, type DeliveryPolicyInput } from './delivery-policy.js'
  * dispatch it runs under, never an argument: neither method takes the calling app.
  */
 export interface RelayRouter {
-  /** The apps of the tenant that subscribe to `type` from the calling app, from the installation. */
-  subscribers(input: { tenantId: string; type: string }): Promise<readonly string[]>;
+  /**
+   * The apps of the tenant that subscribe to `type` from the calling app, from the installation.
+   * `scopeId` is the scope whose message is being resolved, which the relay always names: a transport
+   * that cannot name the calling scope from its dispatch (the supervisor's, #3491) sends it, and the
+   * router holds it to its directory. Absent only where no message is in hand (the pure host's
+   * eligibility read); a transport that needs it refuses such a call.
+   */
+  subscribers(input: { tenantId: string; scopeId?: string; type: string }): Promise<readonly string[]>;
   /** Carry one message to one app's broker. A throw is a failure, retried; an answer is final. */
   forward(tenantId: string, handoff: RelayHandoff): Promise<RelayAnswer>;
 }
@@ -442,7 +448,7 @@ export class BrokerRelay {
 
   private async relayEvent(message: BrokerMessage): Promise<void> {
     if (!this.resolved(message.id)) {
-      const apps = await this.opts.router.subscribers({ tenantId: message.tenantId, type: message.type });
+      const apps = await this.opts.router.subscribers({ tenantId: message.tenantId, scopeId: message.scopeId, type: message.type });
       const at = this.now();
       this.sql.transaction(() => {
         this.sql.run(

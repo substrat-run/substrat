@@ -40,7 +40,9 @@ import {
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,
+  CONNECT_LINK_SEND_KIND,
   CONNECT_PROVIDER_KIND,
+  CONNECT_CREDENTIAL_KIND,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MAIL_IN_ADDRESS_KIND,
   MODEL_USAGE_KIND,
@@ -87,7 +89,8 @@ export const READINESS_KIND_ROWS = 50;
  * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
  * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
  * `set-entitlements`), and the relay writes a vertical asks for by writing (`connection-bind`,
- * `connection-unbind`, `connect-link-revoke`, `mail-in-address`). Every connector delivery records
+ * `connection-unbind`, `connect-link-revoke`, `mail-in-address`), and a mailed connect link
+ * (`connect-link-send`, #3374 (b)). Every connector delivery records
  * it too (#3834), matched by prefix.
  */
 export const PATH_RECORDING_KINDS = [
@@ -105,12 +108,14 @@ export const PATH_RECORDING_KINDS = [
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,
   MAIL_IN_ADDRESS_KIND,
+  CONNECT_LINK_SEND_KIND,
 ] as const;
 
 /**
  * Which receipt writer records a kind's `deliveryPath`: the kind's own, every connector's, or none.
  * `consent-page` is a kind no drain delivers (#3374): a `connect-provider` intent is settled `done` by
- * the platform's consent page when a person's browser redeems it, and a drain only leaves a fresh one
+ * the platform's consent page when a person's browser redeems it, and a `connect-credential` one by
+ * the platform's credential form when a person submits it (#3476); a drain only leaves a fresh one
  * alone or settles an expired one `failed`. No delivery path applies to it, so none is recorded or
  * read, and the reason says so rather than reading as a writer that records none.
  */
@@ -121,7 +126,7 @@ export const attributionOfKind = (kind: string): KindAttribution =>
     ? (kind as (typeof PATH_RECORDING_KINDS)[number])
     : kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)
       ? 'connector'
-      : kind === CONNECT_PROVIDER_KIND
+      : kind === CONNECT_PROVIDER_KIND || kind === CONNECT_CREDENTIAL_KIND
         ? 'consent-page'
         : 'none';
 

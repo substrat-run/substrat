@@ -34,6 +34,12 @@ const V400 = '01J2Q8Z3V9K4W7X2M5N6P7V400';
 const app = { app_scope_id: 'S1', name: 'Acme HR', vertical_slug: 'acme/helpdesk', status: 'active' } as AppRow;
 // The app's own team promotes from this tab (#3530): the app page hands it the promote.
 const promote = async () => {};
+// The mock's 0.4.0-beta.7 is a prerelease, which production is never offered; the same push
+// labelled as a release is what a promotion waits on.
+const RELEASED: AppDeployments = {
+  ...MOCK_APP_DEPLOYMENTS,
+  versions: MOCK_APP_DEPLOYMENTS.versions.map((v) => (v.id === V400 ? { ...v, version: '0.4.0' } : v)),
+};
 
 describe('updatePlacement', () => {
   it('puts Update in the card, the Running bar when prod is off the page, or nowhere', () => {
@@ -151,31 +157,52 @@ describe('Deployments tab — the Update action', () => {
   });
 
   it('(d) an admitted push waiting for prod: the promotion is offered, no Update', async () => {
-    // Running = prod = 0.3.0, while 0.4.0-beta.7 is admitted and not in prod.
-    await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300 });
+    // Running = prod = 0.3.0, while 0.4.0 is admitted and not in prod.
+    await render({ ...RELEASED, boundVersionId: V300 });
     expect(updateButtons()).toHaveLength(0);
     const header = comparisonHeader();
-    expect(header.textContent).toContain('0.4.0-beta.7');
+    expect(header.textContent).toContain('0.4.0');
     expect(header.textContent).toContain('not live');
     expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
     // A vertical the team does not promote itself says who does.
     act(() => root.unmount());
     root = createRoot(container);
-    await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300, listed: true });
+    await render({ ...RELEASED, boundVersionId: V300, listed: true });
     expect(comparisonHeader().textContent).toContain('the Substrat team promotes it to prod');
+  });
+
+  it('(d′) an admitted prerelease above prod is never offered: prod moves to releases alone', async () => {
+    await render({ ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300 });
+    expect(container.textContent).toContain('Running the latest version — nothing to update to.');
+    expect(buttons(container).map((b) => b.textContent?.trim())).not.toContain('Promote to prod');
+    // Its own row offers no promote either; older releases keep theirs.
+    expect(buttons(container.querySelector(`#version-${V400}`)!).map((b) => b.textContent?.trim())).not.toContain('→ prod');
+  });
+
+  it('(h) prod moved back under a serving script: the pointer left ahead is not what runs, and no older prod is an Update', async () => {
+    // Prod is 0.3.0 again and the script runs it; the pointer still names 0.4.0.
+    await render({ ...RELEASED, boundVersionId: V400, runningVersionId: V300 });
+    expect(updateButtons()).toHaveLength(0);
+    expect(runningBar().textContent).toContain('0.3.0');
+    expect(runningBar().textContent).toContain('via the prod channel');
+    const header = comparisonHeader();
+    expect(header.textContent).toContain('0.4.0');
+    expect(header.textContent).toContain('not live');
+    expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
+    expect(container.querySelector(`#version-${V300}`)?.textContent).toContain('running');
   });
 
   describe('the newest admitted push is not on the first page', () => {
     const pending = { ...MOCK_APP_DEPLOYMENTS.versions[0]!, id: 'PENDING1', version: '0.5.0-pending', admission: 'pending' as const };
     const page1: AppDeployments = { ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300, versions: [pending], nextCursor: 'c1' };
-    const page2: AppDeployments = { ...MOCK_APP_DEPLOYMENTS, boundVersionId: V300, nextCursor: null };
+    const page2: AppDeployments = { ...RELEASED, boundVersionId: V300, nextCursor: null };
 
     it('walks older pages until an admitted version is found, then offers the promotion', async () => {
       const spy = vi.spyOn(api, 'appDeployments').mockImplementation((_t, _s, o) => Promise.resolve(o?.cursor === 'c1' ? page2 : page1));
       await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp onPromote={promote} />));
       expect(spy).toHaveBeenCalledTimes(2);
       const header = comparisonHeader();
-      expect(header.textContent).toContain('0.4.0-beta.7');
+      expect(header.textContent).toContain('0.4.0');
       expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
     });
 

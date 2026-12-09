@@ -362,6 +362,20 @@ test('a declared delegation gets a row: the actor, the module, the sorted keys, 
   assert.match(md, /\| `helpdesk` \| `@fixture\/notes` \| `notes:read` \| `mcp` \|/);
 });
 
+test("the person's own keys render as the form, with the sentence saying what they are, only where declared (#3360)", () => {
+  const dir = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] },
+  ]);
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  const md = rendered(dir);
+  assert.match(md, /\| `todo` \| `@fixture\/notes` \| the person's own keys \(`own`\) \| `mcp`, `peer` \|/);
+  assert.match(md, /`own` is no ceiling at all: the actor may act with every key the person holds here/);
+  const listed = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [{ actor: 'todo', permissions: ['notes:read'] }]);
+  assert.equal(run(listed).status, 0);
+  assert.doesNotMatch(rendered(listed), /no ceiling at all/);
+});
+
 test('a delegation of a key nothing declares is refused, like a peer\'s (#3161)', () => {
   const dir = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
     { actor: 'todo', permissions: ['notes:delete'], channels: ['peer'] },

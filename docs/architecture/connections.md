@@ -38,10 +38,10 @@ connector interface, and no credential storage anywhere in `packages/*/src`.
 `requestSignatures` → `recordSignature` ([engine-protocol.md §5.1](../engines/protocol.md)), which
 emits a fat `protocol.signatures-requested` that nothing can act on. And it is not the only
 one waiting: `invoicing.underlag-exported` has been emitted at `schemaVersion: 2` since the
-invoicing engine shipped ([engines/invoicing/src/index.ts:55](../../engines/invoicing/src/index.ts)),
+invoicing module shipped ([engines/invoicing/src/index.ts:55](../../engines/invoicing/src/index.ts)),
 shaped deliberately for an accounting connector that was never written.
 
-**Two consumers, on the table today.** That matters more than convenience: D-27 says engines
+**Two consumers, on the table today.** That matters more than convenience: D-27 says published modules
 are extracted at the second consumer, never designed ahead. The same discipline applies to the
 connector interface — designing it against Scrive alone would be guessing. Designing it against
 Scrive *and* Fortnox is extraction.
@@ -62,10 +62,10 @@ So: **the hub is kernel-owned; individual connectors are not.** `connectors/scri
 executor runtime are bucket 1. The KMS that protects credentials at rest is bucket 2 (D-18
 names it explicitly).
 
-This is also what the vertical prohibition rests on ([master-plan.md §4](../master-plan.md),
+This is also what the app prohibition rests on ([master-plan.md §4](../master-plan.md),
 "Why runtime enforcement is the moat"):
 
-> call third-party APIs raw — credentials live in the integrations hub; verticals see only the
+> call third-party APIs raw — credentials live in the integrations hub; apps see only the
 > connector interface
 
 enforced mechanically today by boundary-lint R3
@@ -149,17 +149,17 @@ Split deliberately: **metadata is readable, secret material is not.** Listing co
 a console, checking health, and resolving "does this tenant have Scrive?" must not touch
 ciphertext.
 
-### 3.1.1 Keyed on (tenant, vertical, provider) — not on tenant alone
+### 3.1.1 Keyed on (tenant, app, provider) — not on tenant alone
 
 An earlier draft keyed on `tenant_id` alone, which would have made one connection visible to
-**every vertical deployment serving that tenant**. That is wrong on three counts:
+**every app deployment serving that tenant**. That is wrong on three counts:
 
-- **D-30 makes a vertical a blast-radius boundary.** One deployment per vertical exists so a
+- **D-30 makes an app a blast-radius boundary.** One deployment per app exists so a
   problem in one does not reach another; a shared credential punches straight through it.
-- **D-33 makes vertical builders third parties.** Verticals are built and hosted by different
+- **D-33 makes app builders third parties.** Apps are built and hosted by different
   companies. Tenant-wide credentials would let vendor A's host code act against a provider
   that vendor B connected. Module code still cannot read a credential — but the connector is
-  host code in that vertical's own deployment, so the boundary would be doing no work.
+  host code in that app's own deployment, so the boundary would be doing no work.
 - **It is not how the provider issues credentials anyway.** Scrive is OAuth2 with registered
   clients: two vendors acting for one tenant each register their own client and hold their own
   tokens. A single shared row is a shape we would be inventing, not one that exists.
@@ -168,16 +168,16 @@ An earlier draft keyed on `tenant_id` alone, which would have made one connectio
 `verticalSlug`, and the admin log has a `vertical` target — so a connector resolves it from the
 scope the event came from. No new plumbing.
 
-**Cross-vertical sharing is therefore an explicit grant, if a real case ever appears.**
+**Cross-app sharing is therefore an explicit grant, if a real case ever appears.**
 Additive, auditable, revocable, and fails closed meanwhile. Building the sharing machinery now
 would be designing ahead of the second consumer, which is exactly what D-27 forbids.
 
-The honest cost: a tenant running two Substrat verticals connects Scrive twice. Given they
+The honest cost: a tenant running two Substrat apps connects Scrive twice. Given they
 would hold two OAuth clients regardless, that is the true shape rather than a tax.
 
 #### 3.1.1.1 …and the account is a fourth leg of the key
 
-Live-uniqueness is per **(tenant, vertical, provider, account)**, where the account leg is
+Live-uniqueness is per **(tenant, app, provider, account)**, where the account leg is
 `COALESCE(external_account_ref, '')`. A provider that never sets an account ref keeps the
 original singleton semantics — all its NULLs collide — but a multi-namespace provider holds
 one live connection *per external account*. The motivating case is GitHub for git-import
@@ -198,7 +198,7 @@ Three reasons, in order of force:
 
 - A connection is **tenant-wide**, and a scope database is not. One Scrive account serves every
   scope a tenant has.
-- **Module code must never read it.** K-8 and boundary-lint R3 exist precisely so a vertical
+- **Module code must never read it.** K-8 and boundary-lint R3 exist precisely so an app
   cannot reach credentials; putting them in `ctx.sql`'s reach would undo that with a
   `SELECT`.
 - The executor already holds `HostAdmin`, which is directory-side
@@ -296,7 +296,7 @@ converge as §3.5 always intended.
 #### 3.5.1 The secret wrinkle — why connections use a signed-state callback, not the outbox executor
 
 Membership carries no secret; an OAuth connection does, and **the credential must never traverse
-the outbox** — the same law as §3.4 (the audit log) and the invites engine hashing identifiers so
+the outbox** — the same law as §3.4 (the audit log) and the invites module hashing identifiers so
 "no outbox executor could recover an address." A raw token in an event payload written to the
 append-only spine is precisely what the platform forbids. So the plain rally shape (event carries
 everything → executor effects) does not transfer. Two independent facts steer the effect mechanism:
@@ -324,19 +324,19 @@ attributed*, not by retyping the store. A later `TenantAdminActorId` (option C) 
 without touching the store, the sealing, or the audit shape — the one thing §3.5 always promised
 would stay stable.
 
-#### 3.5.2 The connection relay — pasted credentials from the vertical's own UI
+#### 3.5.2 The connection relay — pasted credentials from the app's own UI
 
 The signed-state callback (§3.5.1) covers OAuth authorization-code providers, where the
 credential is minted host-side. It does not cover the other common case: the tenant admin
 **holds** the credential — a Scrive OAuth1 four-part, a Fortnox API key — and the natural
-place to paste it is the vertical's own Administration screen, not a console staff can see and
-the tenant cannot. For a hosted CP-less vertical (verticals are sandbox-clean; only the
+place to paste it is the app's own Administration screen, not a console staff can see and
+the tenant cannot. For a hosted CP-less app (apps are sandbox-clean; only the
 dashboard is privileged) that screen has no path to the connection store at all.
 
 The mechanism is `POST /internal/connections/upsert` on the control plane, mirroring the email
 relay (#303) — same secret, same trust derivation, same one uniform posture:
 
-- **Authorization is in-scope**, exactly as B demands: the vertical's operation opens with
+- **Authorization is in-scope**, exactly as B demands: the app's operation opens with
   `assertAllowed(await ctx.check(<manage-integrations>))`, emits a textless fat event, and
   returns the credential as a harness-side *effect* (stripped from the response) — the same
   shape `user/set-password` and the support-mail effect established. No scope row, event, or
@@ -344,7 +344,7 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
 - **The effect is host-side, gated on the platform secret.** The harness POSTs
   `{tenantId, scopeId, provider, label?, externalAccountRef?, scopes?, expiresAt?, secret,
   grants?, createdBy}` with the injected `PLATFORM_SECRET`. That shared secret only proves "a
-  platform script is calling" — the relay re-derives WHICH vertical from its own scope record
+  platform script is calling" — the relay re-derives WHICH app from its own scope record
   for `(tenantId, scopeId)`. The `(tenantId, scopeId)` itself is the caller's claim unless the
   call arrives through the control plane's `RelayGateway` entrypoint, which the egress worker
   forwards relay calls into with the caller the router dispatched: a proven caller naming any
@@ -365,28 +365,44 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   operation writes after its own check (`requestConnectionBind`, `requestConnectionUnbind`,
   `requestConnectLinkRevoke`, `requestMailInAddressChange`). The drain runs the same core as the
   route, for the scope it read the row from and the principal the kernel stamped on it, and writes
-  the outcome back as an event (platform-intents.md §3f). This upsert and the connect-link mint
-  stay relays: one carries the credential itself, the other answers a bearer URL, and neither may
-  rest in a scope's journal.
-- **Upsert keyed (tenant, vertical, provider, externalAccountRef).** No live connection →
+  the outcome back as an event (platform-intents.md §3f). This upsert stays a relay: it carries
+  the credential itself, which may not rest in a scope's journal.
+- **A pasted credential is typed into a form the platform owns** (decision (b), the write-only
+  door of broker RFC §8, #3476). An operation writes a `connect-credential` intent
+  (`requestConnectCredential`) naming the provider and, for a provider the platform runs, the
+  fields; its worker sends the browser to `/connect-credential/…` (`connectCredentialUrl`). The
+  page reads the request out of the scope, renders the form, and hands what the person types to
+  this upsert's own core with the scope proven, then writes back `connection.credential-stored` or
+  `connection.credential-refused` (platform-intents.md §3h). The value is never in the scope. The
+  form is paired with the browser that opened it by a per-request cookie and refuses another
+  origin. Off unless the control plane's `CONNECT_CREDENTIAL_FORM` is `on`; the upsert relay stays
+  accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
+  bundle stops counting in the `connection-relay` up-call family.
+- **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
+  bearer capability, so no answer may carry it into the scope. An operation writes a
+  `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
+  drain mints the link with the relay's core, mails it through the platform's sender, and writes
+  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Off unless
+  the control plane's `CONNECT_LINK_SEND` is `on`; the mint relay stays accepted until step 7.
+- **Upsert keyed (tenant, app, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
   relay is how the tenant rotates a credential without a support ticket. Where the account leg
   comes from depends on the provider: a field of the credential that names it (Fortnox's
   DatabaseNumber, the dashboard door's `accountRefField`), or the account the provider's probe
   names for a credential that holds none (Stripe, #3211 — see *The account a probe names* below).
-- **A scope can own its connection** (#2732), for a vertical whose spaces each connect one folder
+- **A scope can own its connection** (#2732), for an app whose spaces each connect one folder
   of a file source.
   - **The store.** The owner is part of the live key (`_substrat_connections.owner_scope_id`, in the
-    directory's unique index), so two scopes of one vertical each hold, and rotate, their own
+    directory's unique index), so two scopes of one app each hold, and rotate, their own
     connection to one account.
   - **How a scope gets one.** The upsert takes `owner: 'scope'` (default `tenant`, and the
     dashboard's door always makes a tenant one). It is accepted only when all three hold:
-    - the call comes from the vertical's worker for the scope it names;
+    - the call comes from the app's worker for the scope it names;
     - the scope's running version declares an `on-request` landing for the provider;
-    - the provider's connector opens a scope's own connection: a vertical-defined provider, or a
+    - the provider's connector opens a scope's own connection: a namespaced provider, or a
       registration marked `scopeOwned`. WooCommerce is the first-party one that is (#3201): a
-      vertical whose scopes are each a store with its own shop connects each shop as that store's,
+      app whose scopes are each a store with its own shop connects each shop as that store's,
       so no store is delivered another store's customers. Fortnox is too (#3410), for stores that
       each keep their own books; its credential comes from a consent round, so a scope gets its own
       through the connect-url relay instead (§3.5.3, *A scope's own round*).
@@ -401,14 +417,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
     has since dropped the landing or changed its key still lets the scope unbind. What the scope
     landed stays, and binding again resumes. A second unbind answers the same.
   - **Rules for both.**
-    - They must come from the vertical's worker, on the request it is serving.
+    - They must come from the app's worker, on the request it is serving.
     - Any connection but the scope's own answers as an unknown one (404).
     - Bind refuses a landing that is not `on-request` (409) and options the connector refuses
       (422); a refused bind leaves no key and no binding behind.
-    - A vertical whose vertical-host predates the revoke cannot be unbound yet (503).
+    - An app whose vertical-host predates the revoke cannot be unbound yet (503).
   - **What else sees it.** A scope-owned connection is never landed by the connector pass and is not
     projected as a sealing key. It is opened only by naming its owner (`openConnection`'s
-    `ownerScopeId`). A vertical connector's routed event is handed its scope's own connection when
+    `ownerScopeId`). An app connector's routed event is handed its scope's own connection when
     that connection is bound on the scope, else the tenant's, never another scope's. A first-party
     connector that is `scopeOwned` records the owner on each binding and names it on every open, and
     refuses a binding of a scope's own connection to any other scope (WooCommerce, #3201; Fortnox,
@@ -426,7 +442,7 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   serving the scope (`/internal/connector-revoke`). Then it tombstones the directory record (K-21),
   so the additive provision/reconcile never delivers it again, and writes the admin row only if
   something changed. A deployment whose vertical-host predates the revoke route cannot take it:
-  the call refuses with `ConnectorRevokeUnsupported` and changes nothing, so such a vertical cannot
+  the call refuses with `ConnectorRevokeUnsupported` and changes nothing, so such an app cannot
   be unbound until it upgrades. `ConnectionInspector.unbindScope` is the binding's half.
 - **Attribution is the tenant principal's** (§3.5.1's law, both sides): `createdBy` lands on
   the connection row at create, and in the audit metadata as `rotatedBy` at rotate
@@ -435,8 +451,8 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   from staff.
 - **Grants ride along**: `grants: PermissionKey[]` is applied via `grantToConnection` on the
   calling scope on every upsert (tuples are idempotent), so a re-connect heals a missing
-  grant. The store's own guards pin every grant inside the connection's (tenant, vertical) —
-  the relay adds no authority a vertical did not already have over its own scopes.
+  grant. The store's own guards pin every grant inside the connection's (tenant, app) —
+  the relay adds no authority an app did not already have over its own scopes.
 
 Why a relay and not a platform-request intent: an intent's payload is a row in the scope's
 `_substrat_platform_requests` spine — a plaintext credential in every export, backup, and PITR
@@ -445,7 +461,7 @@ the length of one harness call, then it exists only sealed.
 
 Deliberately **not** gated on a staff-set capability (unlike the email relay's `emailSender`):
 the email relay spends the *platform's* credential on the caller's behalf; this relay stores
-the *tenant's own* credential for the caller's own vertical, and its blast radius is already
+the *tenant's own* credential for the caller's own app, and its blast radius is already
 pinned by the scope-record derivation and the store's grant guards. If provider/grant
 allowlists ever prove necessary, the `package.json substrat` declaration + staff capability
 shape is the known pattern to add.
@@ -453,7 +469,7 @@ shape is the known pattern to add.
 ### 3.5.2 What a connection may do, and why there is no button for it (#726)
 
 A connection's grants were, for a long time, the one authority in this model that could
-only be *written* from where a vertical sits. The permission surface is diffed at promote,
+only be *written* from where an app sits. The permission surface is diffed at promote,
 role tuples are readable from the scope, entitlements and identity links are projected and
 read back locally — and the grants behind the one actor that is not a person were readable
 only with staff access to the control plane. That blind spot cost a live tenant months of
@@ -512,53 +528,53 @@ one is still a deliberate revoke, and `protocol:read` — no longer needed by an
 the per-dispatch capability — stays on connections that were granted it. Harmless, and
 visible in the read-back, which is the trade this makes on purpose.
 
-#### 3.5.3 The connect-url relay — a consent round started from the vertical
+#### 3.5.3 The connect-url relay — a consent round started from the app
 
-> **Target architecture — the target replaces this.** A vertical's calls up to the control plane give
+> **Target architecture — the target replaces this.** An app's calls up to the control plane give
 > way to its outbox ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)). The round below
 > is asked for by writing, as *Asked for by writing* at the end of this section describes.
 
 §3.5.2 covers the provider whose credential the tenant admin already **holds**. It cannot
 cover the provider that mints one only at the end of a browser consent round, and the gap
 is not academic: the client credentials for that round are the platform's, and the
-`redirect_uri` is a single string registered once with the provider. A vertical cannot run
+`redirect_uri` is a single string registered once with the provider. An app cannot run
 it. §3.5.1's connect link cannot cover it either — minting one takes a dashboard session.
 
 The case that forces it is a **bookkeeping bureau**. It connects a new client company most
 weeks; Fortnox consent is per company with no bulk grant, so that is one round each. The
-people doing the work sit in the vertical, have no dashboard account, and have no reason to
+people doing the work sit in the app, have no dashboard account, and have no reason to
 be given one. Today the only path is a Substrat administrator minting a link by hand and
 passing it along — which works, and does not survive two hundred clients.
 
 The division, and it is the same one §3.5 has drawn twice already — **authority in-scope,
 effect host-side**:
 
-- **The vertical's operation is the authorizing act.** `assertAllowed(await
+- **The app's operation is the authorizing act.** `assertAllowed(await
   ctx.check(<manage-integrations>))`, then it returns which provider and (optionally) which
   of its own rows this is for. No URL is minted in module code, which has no `fetch` and
   should not acquire one.
 - **The harness POSTs `/internal/connections/connect-url`** — same platform-secret gate,
   same trust derivation, same one uniform posture as the email and credential relays. The
-  control plane re-derives the vertical from its own scope record, checks the return URL
+  control plane re-derives the app from its own scope record, checks the return URL
   against the hostname map, signs a state, and answers with a URL.
-- **The vertical redirects its user there and is done.** Consent, exchange, sealing and the
+- **The app redirects its user there and is done.** Consent, exchange, sealing and the
   upsert all happen on the platform origin that owns the registered `redirect_uri`. The
   connection is stamped `createdBy` the principal from the state, so the trail leads back to
   that `ctx.check` rather than to a platform actor.
 
-**What crosses the seam is a link, not an authority.** The vertical never learns the
+**What crosses the seam is a link, not an authority.** The app never learns the
 provider client id, the consent code, or the token, and holds nothing new when the round is
-over. That is the property that makes this safe to expose to third-party vertical builders
+over. That is the property that makes this safe to expose to third-party app builders
 (D-33) where handing over the platform's provider credentials never would be.
 
 **No link row, and that is a difference in kind rather than a shortcut.** §3.5.1's connect
 link is minted, mailed, and opened days later by someone else, so it needs a row: single-use,
-revocable, dead when the minting admin loses access. A vertical-started round is clicked
+revocable, dead when the minting admin loses access. An app-started round is clicked
 in-session by the person who just pressed the button. Its expiry is minutes, and a replay
 re-consents the **same company**, which the account leg of the connection key (§3.1.1.1)
 turns into a rotation in place rather than a duplicate — so the harm the row guarded against
 does not arise. The consent code is single-use at the provider regardless. Both rounds meet
-at one callback, which asks the row about liveness only when there is a row. (A vertical
+at one callback, which asks the row about liveness only when there is a row. (An app
 that needs to MAIL a round to someone else is the other case again, and gets a row — §3.5.4.)
 
 **The two states are separate MAC families.** The link's key is HKDF from the dashboard's
@@ -574,7 +590,7 @@ hostname bound to this scope" and "a hostname this scope answers on" are the sam
 Refusals return the same way, as a stable `?error=` slug: a bureau's staff must not be
 stranded on a platform page whose only advice is to contact an administrator they do not have.
 
-**A scope's own round** (#3410). A vertical whose scopes each keep their own books in their own
+**A scope's own round** (#3410). An app whose scopes each keep their own books in their own
 company asks for the round as the scope's own: `owner: 'scope'` on the connect-url request
 (`requestConnectUrl({ …, owner: 'scope' })`). Without it the round ends in the tenant's connection,
 which an `every-install` landing binds to every scope of the tenant, so every store would land every
@@ -590,7 +606,7 @@ store's books.
   the claim, so the worker holding the callback relays the proof rather than supplying it. The store
   judges the three conditions again against the scope as it stands.
 - **The round binds** the connection to that scope alone through its `on-request` landing, because
-  the vertical never learns the connection's id to call `/internal/connections/bind` itself. The
+  the app never learns the connection's id to call `/internal/connections/bind` itself. The
   store and the bind are two steps: a bind refused after the store leaves the connection stored and
   unbound, and the round returns `?error=bind_failed`. After a passing refusal, the next round for
   the same company from the same scope rotates that connection (the owner is part of the key) and
@@ -599,7 +615,7 @@ store's books.
   consented from another scope becomes that scope's own connection.
 
 **Asked for by writing** (#3374, K-58 step 6, decision (b) of 2026-11-30). The relay above is a call
-up with the shared platform credential, which a vertical stops holding at K-58 step 7. The same round
+up with the shared platform credential, which an app stops holding at K-58 step 7. The same round
 is now asked for without it:
 
 - **The operation writes the request.** After its own `ctx.check`, it calls `requestConnect(ctx, {
@@ -639,7 +655,7 @@ until then; `requestConnectUrl` is deprecated and goes in vertical-host's next m
 intent's result cannot hold it. Revoking one is asked for by writing (`requestConnectLinkRevoke`,
 platform-intents.md §3f).
 
-**What is deliberately still absent.** The vertical cannot list its tenant's connections —
+**What is deliberately still absent.** The app cannot list its tenant's connections —
 it learns a landing from the return, and thereafter from the connector's own delivered
 payload (Fortnox's carries the `connectionId` and the organisation number). A read-back for
 "197 of 200 connected" is a separate question, and the §3.5 posture for it is a metadata-only
@@ -650,7 +666,7 @@ read, never one that touches ciphertext.
 §3.5.3 serves the bureau's own staff. It does not serve the other half of the same job: the
 person who must **approve** at Fortnox is the client company's administrator, not the
 bureau. The bureau mails them a link, and they open it days later, from an inbox, with no
-account on the bureau's vertical or on Substrat. §3.5.3 said a vertical-started round has no
+account on the bureau's app or on Substrat. §3.5.3 said an app-started round has no
 row because it is clicked in-session within minutes. A mailed link is clicked by someone
 else, days later, and that undoes each reason the row was unnecessary:
 
@@ -664,18 +680,22 @@ else, days later, and that undoes each reason the row was unnecessary:
   the first two matter.
 
 So the link is a row, `_substrat_connect_links`, held by the platform in the directory
-beside the connections it leads to — not in the vertical, which never sees the callback and
+beside the connections it leads to — not in the app, which never sees the callback and
 so cannot enforce single-use on it, and not in the dashboard's scope, which belongs to the
-tenant's dashboard rather than to the vertical that minted the link. The DDL is kernel-owned
+tenant's dashboard rather than to the app that minted the link. The DDL is kernel-owned
 (`CONNECT_LINKS_DDL`, `connect-links.ts`), and so are its statements, so the pure and hosted
 adapters build and run the same thing; `connectLinkContractSuite` holds both to it. Each row
 carries the tenant, the scope (half its key: another scope's link reads as absent), the
-vertical as the directory had it at mint, the provider, a status (`outstanding` / `used` /
-`revoked`), the authorizing principal, the vertical's opaque `subjectRef`, the return URL,
+app as the directory had it at mint, the provider, a status (`outstanding` / `used` /
+`revoked`), the authorizing principal, the app's opaque `subjectRef`, the return URL,
 the expiry, and what the consent attached once it is spent.
 
+An app asks for a link by writing a `connect-link-send` intent, and the platform mints it
+and mails it itself, so the URL never reaches the app (#3374 (b), platform-intents.md §3g).
+The relays below are the older door, kept until K-58 step 7 for versions not rebuilt.
+
 The relays are `/internal/connections/connect-links` (mint → URL), `…/list` and `…/revoke`,
-under the same platform-secret gate and the same derivation as `connect-url`: the vertical is
+under the same platform-secret gate and the same derivation as `connect-url`: the app is
 re-derived from the scope record, a preview or fork is refused (#2005), and a `returnUrl`
 must be a hostname bound to the scope. A link lives 7 days unless asked, and at most 30.
 That is a separate request shape, **not** a wider `ttlSeconds` on `connect-url`: the two
@@ -683,12 +703,12 @@ are different authorities, and widening the URL's 15-minute clamp would have han
 week-long rounds with neither single-use nor revocation.
 
 `…/list` and `…/revoke` name links by id; neither browses a scope. The list requires
-`linkIds` (1 to 100, the ids the vertical's own mints answered) and returns those that are
-this tenant's and this scope's, omitting any other rather than refusing it; the vertical keeps
+`linkIds` (1 to 100, the ids the app's own mints answered) and returns those that are
+this tenant's and this scope's, omitting any other rather than refusing it; the app keeps
 each id on its own row beside the `subjectRef` it minted for. The reason is the gate, not the
-key: every pushed vertical holds the same shared platform-call credential, so the relay
-authenticates *a platform script*, not the vertical whose `(tenantId, scopeId)` it names. A
-browse would let any vertical that learned another tenant's two ids read that tenant's links —
+key: every pushed app holds the same shared platform-call credential, so the relay
+authenticates *a platform script*, not the app whose `(tenantId, scopeId)` it names. A
+browse would let any app that learned another tenant's two ids read that tenant's links —
 client company names, subject refs, the principals who minted them. Binding the caller to its
 scope is a platform-wide gap shared with mint, `connect-url` and `upsert`, and is tracked as
 such; until it closes, a read here takes holding the link's id.
@@ -703,7 +723,7 @@ so a platform fault costs a retry rather than a new link mailed to a client. The
 reached through the control plane's tenant routes (`/tenants/:t/connect-links…`) with the
 dashboard's tenant credential, as the callback's `upsertConnection` already is.
 
-Where the round ends is the vertical's call. With a `returnUrl`, success and every refusal
+Where the round ends is the app's call. With a `returnUrl`, success and every refusal
 return there as they do for §3.5.3, with `link=<id>` added and refusals as
 `?error=link_used|link_revoked|link_expired|link_unknown`. Without one, the platform's own
 pages close the round, and their copy sends the reader back to whoever sent the link — the
@@ -761,7 +781,7 @@ no outcome at all — deliberately not healthy, for §3.8's reason — **stale**
 a 30-day refresh credential (the OAuth2 shape §3.6 describes; no shipped connector has one) idles out, and it misreads a connection that only a monthly job uses,
 which is why the response carries the window it applied. Rows are projected through an allow-list
 (`toConnectionHealthEntry`) rather than spread. Connector dead letters are counted per provider from
-the ops-failure record, where a CP-less vertical's terminal `connector:<provider>` intent lands. An
+the ops-failure record, where a CP-less app's terminal `connector:<provider>` intent lands. An
 in-process drain's dead letters journal only in the scope, and that count cannot see them.
 
 The line says what happened last and nothing about a trend, so every settlement of it also
@@ -874,13 +894,13 @@ connector's missing config fails that connector's dispatch and not the whole dra
 #### 3.8.1 Who refused, recorded rather than assumed (#841)
 
 A dispatch crosses two authorities. On the way to the bytes the connector calls back into the
-**vertical** — opening the bound attachment, invoking the return-path operation — and that call is
+**app** — opening the bound attachment, invoking the return-path operation — and that call is
 checked against the connection's grants. Only once those pass does anything reach the provider.
 
 Both ends refuse by throwing, and for a long time both landed in the same `lastError` string with
 nothing recording which was which. The drain asked `isTerminalProviderError`, which reads a bare
 numeric `status` — and every `SubstratError` carries one from the problem catalog. So a
-`permission denied: protocol:read` raised *inside the vertical* answered yes, and the delivery was
+`permission denied: protocol:read` raised *inside the app* answered yes, and the delivery was
 journaled as **"a client error the provider will refuse identically on retry"** for a request the
 provider never received. The integration drawer then captioned it *"what Scrive said, in full"*.
 An operator read that, went to audit their Scrive account, pressed **Test connection** — which
@@ -899,10 +919,10 @@ Three rules now hold, and they are the general form of that bug rather than a pa
    opened is not the provider's refusal either — and a NULL is a *different* fact again: nobody
    classified this row, rather than somebody classifying it as unattributable.
 3. **A `ControlPlaneError` is always ours.** It is constructed in exactly one place — a call *we*
-   made to the vertical's `/internal` surface came back non-2xx — so whatever status it carries is
-   the vertical's answer to the platform, never the provider's to us. That is what lets the fix
+   made to the app's `/internal` surface came back non-2xx — so whatever status it carries is
+   the app's answer to the platform, never the provider's to us. That is what lets the fix
    land in the control plane alone: a 403 raised by a deployment that predates the change is still
-   attributed correctly, with no vertical redeploy in the path.
+   attributed correctly, with no app redeploy in the path.
 
 The drawer joins it to the grants it already renders: when a failed delivery names a permission
 absent from the connection's live grants, it says so where the failure is, instead of leaving both
@@ -985,7 +1005,7 @@ on every door a credential comes in by:
   the connections as a fleet; `pnpm lint:connector-grants` holds the door and the registration equal.
 
 Only a provider whose probe always names an account opts in. Planima's cannot (a token is an
-account of several organizations), so it keeps one connection per (tenant, vertical) that every paste
+account of several organizations), so it keeps one connection per (tenant, app) that every paste
 rotates.
 
 WooCommerce opts in too (#3219). Its account is the store, named by its own `home_url` with the
@@ -1085,18 +1105,18 @@ Coordinator/host code, not the ScopeDO — already the stated intent
 ([scope-do.ts:391](../../packages/adapter-cloudflare/src/scope-do.ts): *"Executors run on the
 COORDINATOR, not here"*). Module code remains unable to `fetch` at all.
 
-> **Landed (#574 phase 3).** For a hosted CP-less vertical "the coordinator" is the
-> PLATFORM's coordinator: the vertical's host cannot build a `ConnectorContext` (no
+> **Landed (#574 phase 3).** For a hosted CP-less app "the coordinator" is the
+> PLATFORM's coordinator: the app's host cannot build a `ConnectorContext` (no
 > directory, no secrets, no sanctioned egress), so it routes each connector delivery as
 > a `connector:<provider>` platform intent — enqueued and journaled atomically in the
 > scope's own DO — and the control plane's drain executes the same handler via
 > `host.dispatchConnector`, writing back over the §"write-back" seam. Self-host keeps
 > the in-process path; the registration is identical in both.
 
-> **A third placement: the vertical's own worker ([D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md), ratified).**
-> A vertical may define its own connector, named `<namespace>.<name>`. The platform keeps the
-> credential, the bindings, the state and the schedule, and calls the vertical's worker through the
-> router's `ConnectorCalls` entrypoint, so the vertical's declared `outbound` bounds it. The code is
+> **A third placement: the app's own worker ([D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md), ratified).**
+> An app may define its own connector, named `<namespace>.<name>`. The platform keeps the
+> credential, the bindings, the state and the schedule, and calls the app's worker through the
+> router's `ConnectorCalls` entrypoint, so the app's declared `outbound` bounds it. The code is
 > handed a `ConnectionContext` narrowed to one connection, never `HostAdmin`. See
 > [vertical-connectors.md](./vertical-connectors.md).
 
@@ -1128,7 +1148,7 @@ critical path.
 `surfaceName` is an open string ([contracts/routing.ts:24](../../packages/contracts/src/routing.ts)),
 so a callback surface needs no contract change. The auth pattern to copy is
 `/internal/provision`'s platform-secret gate
-([packages/vertical-host/src/index.ts](../../packages/vertical-host/src/index.ts), `mountPlatformSurface`, which every deployed vertical's entry mounts) — deliberately *not*
+([packages/vertical-host/src/index.ts](../../packages/vertical-host/src/index.ts), `mountPlatformSurface`, which every deployed app's entry mounts) — deliberately *not*
 under `/api/*`, which is the tenant-facing surface.
 
 > **Landed (#96).** Push exists beside poll, exactly as scheduler.md §2 shaped it. The
@@ -1172,7 +1192,7 @@ Mapping: one `protocol_signature_requests` row per Scrive **party**;
 
 **The dependency this exposes: Scrive signs a PDF, and we have none.** There is no PDF
 capability anywhere in the repo, [master-plan.md §6](../master-plan.md) puts generation on the
-build list against a documents engine that does not exist, and
+build list against a documents published module that does not exist, and
 [engine-protocol.md §7](../engines/protocol.md) lists PDF rendering as an explicit non-goal.
 
 ### 6.1 The PDF question, answered
@@ -1185,8 +1205,8 @@ Investigated. Three findings:
    uploads nothing. But per-document values must be threaded as **signatory fields**, so an
    avtal's salary and start date get modelled as attributes of a person rather than of the
    document — and the template itself then lives in Scrive's UI, outside version control and
-   outside the protocol engine's immutable-template guarantee.
-3. **Generating it ourselves is far smaller than "the documents engine".** PDF is a text
+   outside the protocol module's immutable-template guarantee.
+3. **Generating it ourselves is far smaller than "the documents published module".** PDF is a text
    format; a single page of text needs no library and no font embedding, because Helvetica is
    one of the base-14 fonts every reader ships. A working prototype — valid PDF 1.4, correct
    Swedish text — is **34 lines and 1.1 KB of output**, using only Web-standard APIs, so it
@@ -1197,7 +1217,7 @@ it is consistency: the bytes we send to Scrive are derived from the same rows th
 covers, so the artifact and the attestation cannot drift. With a Scrive-side template they are
 two independent renderings of the same intent, and nothing checks that they agree.
 
-Keep the documents engine (master plan §6) for when a customer wants branded, laid-out output.
+Keep the documents published module (master plan §6) for when a customer wants branded, laid-out output.
 A Scrive-side template remains available per-customer without any code change.
 
 ::: danger The sharp edge, found by rendering rather than parsing
@@ -1257,8 +1277,8 @@ getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeSt
 ```
 
 - **Authority is narrow by construction.** A connection is already keyed
-  (tenant, vertical, provider), so the stub can only reach scopes of that tenant running that
-  vertical. The isolation §3.1.1 argues for is inherited rather than re-implemented.
+  (tenant, app, provider), so the stub can only reach scopes of that tenant running that
+  app. The isolation §3.1.1 argues for is inherited rather than re-implemented.
 - **`ctx.principal` stays a `PrincipalId`.** Widening it would touch every operation and every
   permission check. Instead the *actor* on emitted events becomes
   `{ connection: ConnectionId }` — a third member of the `actor` union that already holds
@@ -1266,7 +1286,7 @@ getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeSt
   person.
 - **What it may invoke is declared, not implicit.** A connection carries a small set of
   operation names it may call. `protocol/record-signature` is on Scrive's; nothing else is. So
-  the blast radius of a compromised provider token is one operation on one vertical's scopes,
+  the blast radius of a compromised provider token is one operation on one app's scopes,
   and it is readable in the permission diff rather than inferred from code.
 
 Requirement (4) then falls out: connector state is a table in the directory keyed by
@@ -1296,7 +1316,7 @@ Every connector above calls an API and reconciles a record. A source that holds 
 is the second shape ([#1578](https://github.com/substrat-run/substrat/issues/1578),
 [rfc/file-bearing-sources.md](../rfc/file-bearing-sources.md)), and its first
 implementation is `connectors/microsoft365`'s channel files (#2353): one Teams channel folder,
-writes dispatched from an event, reads a delta sync landed through the vertical's own
+writes dispatched from an event, reads a delta sync landed through the app's own
 operation. Until a second provider exists, that connector is the reference v1 file shape, and
 a new file source holds the same four invariants:
 
@@ -1306,19 +1326,19 @@ a new file source holds the same four invariants:
   carrying its `itemId` and its prior path and name. Where it went is never said.
 - **The conflict mode is explicit.** A write names `replace`, `rename` or `fail`; the
   connector never lets the provider pick.
-- **Delivery is at least once, keyed by `itemId`.** A vertical's landing operation upserts by
+- **Delivery is at least once, keyed by `itemId`.** An app's landing operation upserts by
   the item's id and may see the same change twice.
 - **A delete lands only on an answer about that item**: its own deleted facet, or its own
   read answering gone or outside the folder (a `moved-out` delete). Never from a deleted parent, the held tree, or a re-read's silence.
 
-**The vocabulary a vertical sees is provider-neutral** ([#2499](https://github.com/substrat-run/substrat/issues/2499)).
-The two shapes that cross to the vertical live in `@substrat-run/contracts` (`file-source.ts`),
-so a vertical codes against these names and a second provider lands on the same words:
+**The vocabulary an app sees is provider-neutral** ([#2499](https://github.com/substrat-run/substrat/issues/2499)).
+The two shapes that cross to the app live in `@substrat-run/contracts` (`file-source.ts`),
+so an app codes against these names and a second provider lands on the same words:
 
 | Neutral name | What it is | Microsoft 365 name (the same schema object) |
 |---|---|---|
-| `fileSourceChange` | the change a sync lands through the vertical's operation — `upsert`, `content` or `delete` with a reason, keyed by `itemId` | `microsoft365ChannelChange` |
-| `fileSourceWriteRequest` | the payload of the event a vertical emits to write files, with its explicit `conflict` | `microsoft365FilesRequested` |
+| `fileSourceChange` | the change a sync lands through the app's operation — `upsert`, `content` or `delete` with a reason, keyed by `itemId` | `microsoft365ChannelChange` |
+| `fileSourceWriteRequest` | the payload of the event an app emits to write files, with its explicit `conflict` | `microsoft365FilesRequested` |
 | `fileSourceConflict` | `replace` \| `rename` \| `fail` | — |
 | `fileSourceUpsertAnswer` | what the landing operation answers to an upsert whose bytes follow: `{ entity }` | — |
 | `FILE_SOURCE_MAX_FILES_PER_WRITE` · `…_MAX_FILE_BYTES` · `…_MAX_WRITE_BYTES` | the caps | `MAX_FILES_PER_EVENT` · `MAX_FILE_BYTES` · `MAX_EVENT_BYTES` |
@@ -1334,7 +1354,7 @@ loop, and no schema holds them: a second provider is held to them by review and 
 tests.
 
 The shared `FileSource` facet and where a walk runs (the RFC's Q1) are decided when a second
-file-bearing provider is committed, when a vertical needs the freshness of its own mirror, or
+file-bearing provider is committed, when an app needs the freshness of its own mirror, or
 when the Microsoft 365 check against a large library shows the current approach cannot finish
 a first sync. The facet is extracted from two implementations rather than from one.
 
@@ -1342,12 +1362,12 @@ a first sync. The facet is extracted from two implementations rather than from o
 
 ## 7. Non-goals (v0)
 
-~~Webhook ingress (poll first, §5)~~ — landed, see §5. ~~A general connector marketplace~~ — a vertical
+~~Webhook ingress (poll first, §5)~~ — landed, see §5. ~~A general connector marketplace~~ — an app
 may now define its own connector ([vertical-connectors.md](./vertical-connectors.md), D-64 ratified);
-listing one for other verticals is that document's §8 and is not built. A per-tenant connector
+listing one for other apps is that document's §8 and is not built. A per-tenant connector
 enablement UI. OAuth **authorization-code** flows in the console — v0 accepts credentials
 administratively, which since §3.5.2 includes the tenant admin pasting them into the
-vertical's own UI (the connection relay). Rate-limit orchestration across tenants. Replacing
+app's own UI (the connection relay). Rate-limit orchestration across tenants. Replacing
 the module consumer path, which is unchanged throughout.
 
 ---
@@ -1374,6 +1394,6 @@ the module consumer path, which is unchanged throughout.
    widen `ExecutorHandler` in place? The latter is fewer concepts and a breaking change to a
    surface with exactly one caller.
 5. **§6** — how much PDF is acceptable in v0: a minimal generated avtal, a Scrive-side template,
-   or is this the trigger for the documents engine master plan §6 describes?
+   or is this the trigger for the documents published module master plan §6 describes?
 6. Sequencing sanity check: **§2 before §3** — the runtime before the store — because a
    connection store whose consumer cannot retry is a store nobody can use safely.

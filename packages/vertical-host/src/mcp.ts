@@ -91,7 +91,8 @@ import {
   errorCodeOf,
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
-import { PermissionDenied, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APPS_TOOL_NAMES, type McpAppRoute, type McpAppsLine } from './mcp-apps.js';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
@@ -125,6 +126,11 @@ interface McpInvocation {
   clientPolicy?: McpClientPolicy;
   /** The endpoint's `instructions` for this request, resolved only when it carries `initialize`. */
   instructions?: string;
+  /**
+   * #3360: the person's other apps, on `/api/mcp` when the mount is given `apps` and the caller is
+   * not itself delegated. Absent: neither `apps_search` nor `apps_call` is listed or answered.
+   */
+  apps?: McpAppsLine;
 }
 
 /**
@@ -532,6 +538,24 @@ export interface MountMcpOptions {
    */
   readonly instructions?: McpInstructions;
   /**
+   * The person's other apps through this endpoint (#3360, decision 3), **off unless given**. With
+   * it, `/api/mcp` lists `apps_search` and `apps_call` beside this app's own tools, and serves them
+   * over the platform's internal MCP line (`mcp-apps.ts`). Only to a caller acting as themselves:
+   * a delegated caller is offered neither.
+   *
+   * `routes` is this app's register, read per request: the apps the caller reaches, each with its
+   * MCP resource. `token` gets a token for one of those resources as the caller, typically
+   * vertical-auth's `personToken` with the request's bearer. The app named in a call must be one of
+   * `routes`, and its resource is the route's, never the caller's. No operation of this app may
+   * take either tool's name.
+   */
+  readonly apps?: {
+    readonly routes: (c: Context) => readonly McpAppRoute[] | Promise<readonly McpAppRoute[]>;
+    readonly token: (c: Context, resource: string) => Promise<string>;
+    /** The runtime's fetch. Defaults to `globalFetch`; in a worker, the platform's egress delivers the line. */
+    readonly fetch?: FetchLike;
+  };
+  /**
    * The code-mode endpoint (#3705, `docs/rfc/mcp-code-mode.md`), **off unless given**. Mounted
    * beside this one, it lists a single tool, `search`, which finds the app's reads the caller may
    * call (see `mcp-search.ts`). The endpoint behind `path` is unchanged by it.
@@ -689,6 +713,14 @@ function audienceRefusal(authorization: string | undefined, resource: string): s
 export interface McpDelegation {
   readonly actor: string;
   readonly scope: readonly string[];
+  /**
+   * The grant named the person's OWN keys (#3360): no ceiling beyond what the person holds, and
+   * `scope` is empty. A tool with no single leading key stays refused under it, as under every
+   * delegation, until a review says such tools are safe for a delegated call to reach.
+   */
+  readonly ownKeys?: true;
+  /** The MCP client the person was using at the actor, when the actor called through the person exchange (#3360). */
+  readonly client?: string;
 }
 
 /** The per-request store key `setMcpDelegation` parks a delegation under. */
@@ -706,6 +738,7 @@ export function setMcpDelegation(c: Context, delegation: McpDelegation | undefin
   (c as unknown as { set(key: string, value: McpDelegation): void }).set(MCP_DELEGATION_KEY, {
     actor: delegation.actor,
     scope: [...delegation.scope],
+    ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
   });
 }
 
@@ -728,7 +761,14 @@ export function mcpScopeOptions(
   const delegation = subject?.delegation;
   if (!delegation) return {};
   setMcpDelegation(c, delegation);
-  return { delegation: { actor: delegation.actor, scope: [...delegation.scope] } };
+  return {
+    delegation: {
+      actor: delegation.actor,
+      scope: [...delegation.scope],
+      ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
+      ...(typeof delegation.client === 'string' ? { client: delegation.client } : {}),
+    },
+  };
 }
 
 /** The per-request store key `setMcpClient` parks a client id under. */
@@ -828,14 +868,16 @@ export function mcpChannelOf(c: Context): McpChannel | null {
 
 /**
  * What a request's tool calls are held to. `undefined`: nothing, a user acting directly.
- * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over.
+ * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over. `'own'`: a
+ * delegation of the person's own keys (#3360), which reaches every tool with a single leading key.
  */
-type McpCeiling = { readonly scope: ReadonlySet<string> } | 'unhanded' | undefined;
+type McpCeiling = { readonly scope: ReadonlySet<string> } | 'own' | 'unhanded' | undefined;
 
 /** Read once per request, after `resolveStub` (which is where the delegation is handed over). */
 function ceilingOf(c: Context): McpCeiling {
   const handed = (c as { get?: (k: string) => unknown }).get?.(MCP_DELEGATION_KEY);
   if (handed !== undefined) {
+    if ((handed as { ownKeys?: unknown } | null)?.ownKeys === true) return 'own';
     // Malformed is an empty scope, which reaches nothing.
     const scope = (handed as { scope?: unknown } | null)?.scope;
     return { scope: new Set(Array.isArray(scope) ? scope.filter((s): s is string => typeof s === 'string') : []) };
@@ -850,6 +892,8 @@ function ceilingRefusal(ceiling: McpCeiling, tool: McpTool): string | null {
   if (tool.permission === undefined) {
     return `this delegation does not reach ${tool.name}: it declares no single permission a delegated scope could name`;
   }
+  // The person's own keys: the kernel's checks are the person's, so the single key is all this gate asks for.
+  if (ceiling === 'own') return null;
   if (!ceiling.scope.has(tool.permission)) {
     return `this delegation does not reach ${tool.name}: it needs ${tool.permission}, which is outside the delegated scope`;
   }
@@ -958,6 +1002,10 @@ export function mountMcp(
     assertMcpPathFree(app, codePath, 'mountMcp');
   }
   const byName = new Map(tools.map((t) => [t.name, t]));
+  if (options.apps) {
+    const taken = MCP_APPS_TOOL_NAMES.filter((n) => byName.has(n));
+    if (taken.length > 0) throw new Error(`mountMcp: an operation's tool is named ${taken.join(', ')}, which \`apps\` lists`);
+  }
   const serverInfo = {
     name: options.serverInfo?.name ?? serverNameOf(tools),
     version: options.serverInfo?.version ?? '0',
@@ -1116,7 +1164,7 @@ export function mountMcp(
    * endpoint brings its own tool list and tool call.
    */
   const handlerFor = (
-    listTools: (stub: ScopeStub, ceiling: McpCeiling) => Promise<readonly object[]>,
+    listTools: (stub: ScopeStub, ceiling: McpCeiling, invocation: McpInvocation) => Promise<readonly object[]>,
     callTool: typeof call,
   ): McpHandler => async (msg, stub, invocation, ceiling) => {
     const id = msg.id ?? null;
@@ -1144,7 +1192,7 @@ export function mountMcp(
       case 'ping':
         return isNotification ? null : rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: await listTools(stub, ceiling) });
+        return rpcResult(id, { tools: await listTools(stub, ceiling, invocation) });
       case 'tools/call':
         return await callTool(id, msg.params, stub, invocation, ceiling);
       default:
@@ -1153,14 +1201,22 @@ export function mountMcp(
   };
 
   const handle = handlerFor(
-    async (stub, ceiling) =>
-      (await visibleTools(tools, stub, ceiling)).map((t) => ({
+    async (stub, ceiling, invocation) => [
+      ...(await visibleTools(tools, stub, ceiling)).map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
         annotations: t.annotations,
       })),
-    call,
+      // #3360: the person's other apps, only where this request was given them.
+      ...(invocation.apps ? [MCP_APPS_SEARCH_TOOL, MCP_APPS_CALL_TOOL] : []),
+    ],
+    async (id, params, stub, invocation, ceiling) => {
+      const name = params?.['name'];
+      if (invocation.apps && name === MCP_APPS_SEARCH_TOOL.name) return rpcResult(id, await appsSearch(invocation.apps, params));
+      if (invocation.apps && name === MCP_APPS_CALL_TOOL.name) return rpcResult(id, await appsCall(invocation.apps, params));
+      return call(id, params, stub, invocation, ceiling);
+    },
   );
 
   /**
@@ -1244,6 +1300,7 @@ export function mountMcp(
     root: boolean,
     instructions: McpInstructions | undefined,
     clientPolicy?: NonNullable<MountMcpOptions['code']>['clientPolicy'],
+    apps?: MountMcpOptions['apps'],
   ): void => {
     const wellKnown = wellKnownOf(path);
     /**
@@ -1402,6 +1459,18 @@ export function mountMcp(
         if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
         // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
         const ceiling = ceilingOf(c);
+        // #3360: only to a caller acting as themselves. A delegated token is never exchanged again,
+        // and the issuer would refuse it, so a delegated caller is not offered the tools at all.
+        if (apps !== undefined && ceiling === undefined) {
+          let routes: Promise<readonly McpAppRoute[]> | undefined;
+          invocation.apps = {
+            // Read once per request, however many calls a batch makes.
+            routes: () => (routes ??= Promise.resolve(apps.routes(c))),
+            token: (resource) => apps.token(c, resource),
+            fetch: apps.fetch ?? globalFetch,
+            protocolVersion: pinned ?? MCP_PROTOCOL_VERSIONS[0],
+          };
+        }
         for (const msg of messages) {
           if (!msg || typeof msg !== 'object') {
             replies.push(rpcError(null, -32600, 'Invalid Request'));
@@ -1466,7 +1535,7 @@ export function mountMcp(
     });
   };
 
-  serve(path, pr.resource, handle, true, options.instructions);
+  serve(path, pr.resource, handle, true, options.instructions, undefined, options.apps);
   if (codePath !== undefined && options.code) {
     serve(codePath, options.code.resource, codeHandler(), false, options.code.instructions, options.code.clientPolicy);
   }

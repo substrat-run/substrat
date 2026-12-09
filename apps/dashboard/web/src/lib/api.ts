@@ -29,6 +29,10 @@ export type ConnectionSweepRow = ConnectionSweepView['rows'][number];
 export type EntityCoverage = FieldCoverageView['entities'][number];
 export type FieldCoverageRow = EntityCoverage['fields'][number];
 export type ConnectorCallsBucket = ConnectorCallsView['buckets'][number];
+/** D-86: this team's public reads per app and host, and whether the plane can read them at all. */
+export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>>;
+/** K-63: where a new install would take its people from, and the team's installs it may be bound to. */
+export type PeopleMasterChoices = Awaited<ReturnType<DashboardClient['peopleMasterChoices']>>;
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
 export type OverlaySpan = AppOverlays['spans'][number];
@@ -161,7 +165,7 @@ export interface PermissionRegistry {
   roles: RoleDefinition[];
   entityGrants: EntityGrantShape[];
   /** #3161: the apps that may act for a person here, with which keys, over which channels. */
-  delegations?: { actor: string; permissions: string[]; channels?: string[]; declaredBy: string[] }[];
+  delegations?: { actor: string; permissions: string[] | 'own'; channels?: string[]; declaredBy: string[] }[];
 }
 /** One version + its declared registry — a running or update target on the Permissions tab. */
 export interface VersionRegistry {
@@ -920,6 +924,8 @@ export const api = {
     teamApi(teamId).teamTraffic(obsWindow(q)),
   connectorCalls: (teamId: string, q: { hours?: number; since?: string; until?: string } = {}) =>
     teamApi(teamId).connectorCalls({ hours: q.hours === undefined ? undefined : String(q.hours), since: q.since, until: q.until }),
+  publicReads: (teamId: string, q: { hours?: number; since?: string; until?: string } = {}) =>
+    teamApi(teamId).publicReads({ hours: q.hours === undefined ? undefined : String(q.hours), since: q.since, until: q.until }),
   businessVolumes: (teamId: string, q: { scopeIds?: string[]; hours?: number; since?: string; until?: string } = {}) =>
     teamApi(teamId).businessVolumes(obsWindow(q)),
   /** `since`/`until` are the chart's time cursor — a window ending in the past, which

@@ -4,16 +4,26 @@
  * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { SubstratPassBox } from '../src/supplied-pass-box.js';
+import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js';
 
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
+const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
+  },
+  recordContainerPassEgress: async (
+    _tenant: string,
+    _scope: string,
+    ticket: { runId: string },
+    egress: { host: string; bytes: number; requests?: number },
+  ) => {
+    counted.push({ runId: ticket.runId, ...egress });
+    return true;
   },
 });
 afterAll(() => {
@@ -22,6 +32,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   failed.length = 0;
+  counted.length = 0;
 });
 
 const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
@@ -129,5 +140,203 @@ describe('the pass box watches its container start (#3995)', () => {
       /^the container could not start \(runtime 'node24-ffmpeg', instance 'standard-1', image '.*substrat-pass-node24-ffmpeg@sha256:1'\): There is no container application/,
     );
     expect([...data.keys()]).toEqual([]);
+  });
+});
+
+describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
+  const exit = (records: string | undefined, maxBytes: number | null) => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket('r6'), maxBytes };
+    Object.defineProperties(egress, {
+      ctx: { value: { props, waitUntil: () => {} } },
+      env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it('counts a read that went out, with its bytes, before its body ends; nothing off, or for a request never sent', async () => {
+    globalThis.fetch = (async () => new Response('hello')) as typeof fetch;
+    const read = await exit('on', 1_000).fetch(new Request('https://example.com/a'));
+    // The request is counted before the container has the answer: a pass may use only the status and commit.
+    // Nothing is read, or counted, from the body until the container asks for it (no speculative pull).
+    await settled();
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
+    expect(await read.text()).toBe('hello');
+    expect(counted.at(-1)).toEqual({ runId: 'r6', host: 'example.com', bytes: 5, requests: 0 });
+
+    counted.length = 0;
+    await (await exit(undefined, 1_000).fetch(new Request('https://example.com/a'))).text();
+    expect((await exit('on', null).fetch(new Request('https://example.com/a'))).status).toBe(403);
+    expect(counted).toEqual([]);
+  });
+
+  it('counts no bytes for a chunk the cap refused, which the container never received', async () => {
+    // A streamed body: no Content-Length, so only the cap on what flows judges it.
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('hello'));
+            c.close();
+          },
+        }),
+      )) as typeof fetch;
+    const read = await exit('on', 4).fetch(new Request('https://example.com/a'));
+    await expect(read.text()).rejects.toThrow(/4-byte maximum/);
+    expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
+  });
+
+  it('counts each chunk before the container has it, so a pass that commits mid-body has its bytes counted', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('header'));
+          },
+        }),
+      )) as typeof fetch;
+    const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
+    expect((await reader.read()).value?.byteLength).toBe(6);
+    // The body is still open: what the pass has read is already on its record.
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
+    ]);
+    await reader.cancel('read enough');
+    expect(counted).toHaveLength(2);
+  });
+});
+
+describe("the pass box follows a public read's redirects itself, at most five (D-86)", () => {
+  const exit = () => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    Object.defineProperties(egress, {
+      ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket('r7'), maxBytes: 1_000 }, waitUntil: () => {} } },
+      env: { value: { SUBSTRAT_PASS_RECORDS: 'on', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run' } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+  const internet = (answer: (url: string) => Response) => {
+    const sent: { url: string; redirect: string; authorization: string | null }[] = [];
+    globalThis.fetch = (async (input: URL, init: RequestInit) => {
+      const url = String(input);
+      sent.push({ url, redirect: String(init.redirect), authorization: new Headers(init.headers).get('authorization') });
+      return answer(url);
+    }) as unknown as typeof fetch;
+    return sent;
+  };
+
+  it('hands the container the answer the chain ended at, each hop sent without credentials and counted under its own host', async () => {
+    const sent = internet((url) =>
+      url === 'https://feeds.example.com/rss'
+        ? new Response('moved', { status: 302, headers: { location: 'https://cdn.example.org/rss' } })
+        : new Response('<rss/>'),
+    );
+    const read = await exit().fetch(new Request('https://feeds.example.com/rss', { headers: { authorization: 'Bearer t' } }));
+    expect(read.status).toBe(200);
+    expect(await read.text()).toBe('<rss/>');
+    expect(sent).toEqual([
+      { url: 'https://feeds.example.com/rss', redirect: 'manual', authorization: null },
+      { url: 'https://cdn.example.org/rss', redirect: 'manual', authorization: null },
+    ]);
+    expect(counted).toEqual([
+      { runId: 'r7', host: 'feeds.example.com', bytes: 0, requests: 1 },
+      { runId: 'r7', host: 'cdn.example.org', bytes: 0, requests: 1 },
+      { runId: 'r7', host: 'cdn.example.org', bytes: 6, requests: 0 },
+    ]);
+  });
+
+  it.each([
+    ['a sixth redirect', 'https://feeds.example.com/loop', 6, /at most 5 redirects/],
+    ['a hop that is not a public read', 'http://169.254.169.254/latest/meta-data/', 1, /next hop is not a public read/],
+  ])('refuses %s, sending nothing for it and counting each request once', async (_what, location, requests, detail) => {
+    const sent = internet(() => new Response(null, { status: 301, headers: { location } }));
+    const refused = await exit().fetch(new Request('https://feeds.example.com/loop'));
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(detail);
+    expect(sent).toHaveLength(requests);
+    expect(counted).toHaveLength(requests);
+  });
+});
+
+describe("the pass box counts a public read against its (tenant, app)'s daily budget (D-86, owner decision 2026-12-09)", () => {
+  type Admission = { ok: true; day: string; reserved: number; hold: string } | { ok: false; status: number; detail: string; retryAfter?: number };
+  /** The egress worker's `PassPublicReads` as the binding presents it: what the box asked, and what it answers. */
+  const budget = (answer: () => Admission | Promise<Admission>) => {
+    const calls: unknown[][] = [];
+    return {
+      calls,
+      binding: {
+        admit: async (claim: unknown, request: unknown) => (calls.push(['admit', claim, request]), answer()),
+        settle: async (claim: unknown, settle: unknown) => (calls.push(['settle', claim, settle]), true),
+      },
+    };
+  };
+  const exit = (binding: unknown) => {
+    const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
+    Object.defineProperties(egress, {
+      ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket('r8'), maxBytes: 1_000 }, waitUntil: () => {} } },
+      env: { value: { SUBSTRAT_PASS_RECORDS: 'on', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run', SUBSTRAT_PUBLIC_READS: binding } },
+    });
+    return egress;
+  };
+  const realFetch = globalThis.fetch;
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+  });
+  let sent: string[] = [];
+  const internet = (answer: (url: string) => Response) => {
+    sent = [];
+    globalThis.fetch = (async (input: URL) => (sent.push(String(input)), answer(String(input)))) as unknown as typeof fetch;
+  };
+
+  it('admits each hop before it is sent and settles it once done, a redirect at none of its bytes and the answer at what it carried', async () => {
+    internet((url) =>
+      url === 'https://feeds.example.com/rss'
+        ? new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/rss' } })
+        : new Response('hello world'),
+    );
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 1_000, hold: 'h1' }));
+    expect(await (await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'))).text()).toBe('hello world');
+    const claim = { tenantId: 't', scopeId: 's' };
+    expect(b.calls).toEqual([
+      ['admit', claim, { maxBytes: 1_000 }],
+      ['settle', claim, { day: '2026-12-09', hold: 'h1', bytes: 0 }],
+      ['admit', claim, { maxBytes: 1_000 }],
+      ['settle', claim, { day: '2026-12-09', hold: 'h1', bytes: 11 }],
+    ]);
+  });
+
+  it('cuts a read off at what the budget reserved for it, when that is less than the job declares, and settles it at no more', async () => {
+    internet(() => new Response('hello world', { headers: { 'content-length': '11' } }));
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 4, hold: 'h1' }));
+    const refused = await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'));
+    expect(refused.status).toBe(413);
+    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', hold: 'h1', bytes: 0 }]);
+    // A streamed body, no Content-Length: cut off as it passes the reservation, and settled at it, never past.
+    internet(() => new Response(new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new TextEncoder().encode('hello world')), c.close()) })));
+    const capped = await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'));
+    await expect(capped.text()).rejects.toThrow(/4-byte maximum/);
+    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', hold: 'h1', bytes: 4 }]);
+  });
+
+  it.each([
+    ['past the budget', () => ({ ok: false as const, status: 429, detail: 'used today', retryAfter: 60 }), 429, '60'],
+    ['with no verdict from it', () => Promise.reject(new Error('unreachable')), 503, null],
+  ])('refuses a read %s, sending nothing and counting nothing', async (_what, answer, status, retryAfter) => {
+    internet(() => new Response('never'));
+    const refused = await exit(budget(answer).binding).fetch(new Request('https://feeds.example.com/rss'));
+    expect(refused.status).toBe(status);
+    expect(refused.headers.get('retry-after')).toBe(retryAfter);
+    expect(sent).toEqual([]);
+    expect(counted).toEqual([]);
   });
 });

@@ -35,6 +35,8 @@ export interface FollowReleaseOptions<T> {
 	now?: () => number;
 	sleep?: (ms: number) => Promise<void>;
 	followMs?: number;
+	/** When the plane accepted the build, on `now`'s clock: the bound counts from it. Absent, from now. */
+	acceptedAt?: number;
 	/** Aborting it stops following before the next read: the build itself goes on, on the platform. */
 	signal?: AbortSignal;
 }
@@ -50,7 +52,7 @@ const transient = (e: unknown): boolean => !(e instanceof ApiError) || e.status 
 export async function followRelease<T = { id: string; admission: string }>(buildId: string, opts: FollowReleaseOptions<T>): Promise<T> {
 	const now = opts.now ?? Date.now;
 	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-	const deadline = now() + (opts.followMs ?? RELEASE_FOLLOW_MS);
+	const deadline = (opts.acceptedAt ?? now()) + (opts.followMs ?? RELEASE_FOLLOW_MS);
 	let seen: ReleaseProgress<T>['state'] = 'building';
 	let failures = 0;
 	let last: ReleaseProgress<T> | null = null;

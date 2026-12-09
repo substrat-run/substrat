@@ -36,6 +36,7 @@ import {
   archiveScopeHandler,
   provisionTenantHandler,
   setEntitlementsHandler,
+  CarriedStateBusy,
   connectorDispatchHandler,
   modelUsageHandler,
   sweepRunsHandler,
@@ -350,12 +351,12 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const req = intent('provision-sibling');
     const { client, settled } = fakeTransport([req]);
     const boom: PlatformRequestHandler = async () => {
-      throw new Error('vertical unreachable');
+      throw new Error('app unreachable');
     };
     const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': boom });
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
-    expect(settled[0]!.lastError).toMatch(/vertical unreachable/);
+    expect(settled[0]!.lastError).toMatch(/app unreachable/);
   });
 
   it('the attempt ceiling (#570): a pending outcome at the ceiling settles failed + records an ops-failure', async () => {
@@ -366,7 +367,7 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const refusing: PlatformRequestHandler = async () => ({
       status: 'pending',
       result: { tenantId: 'T', scopeId: 'S' },
-      error: 'vertical refused provisioning (503): no tenant store attached',
+      error: 'app refused provisioning (503): no tenant store attached',
     });
 
     const report = await drainScopePlatformRequests(
@@ -481,7 +482,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
   describe("the refusal's settle is an ordinary settle", () => {
     const outage = (client: ReturnType<typeof fakeTransport>['client']) => {
       client.settlePlatformRequest = async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       };
     };
 
@@ -491,7 +492,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { seen, handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
       // Still refused: an outage on the way back does not turn into running the handler.
       expect(seen).toEqual([]);
@@ -503,7 +504,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
     });
 
@@ -698,7 +699,7 @@ describe('drainScopePlatformRequests — a row whose identity did not decode (#1
     const down = {
       ...client,
       settlePlatformRequest: async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       },
     } as typeof client;
     await expect(drainScopePlatformRequests(down, ctx, everyKind().handlers)).rejects.toThrow();
@@ -904,6 +905,22 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
     expect(settled[0]!.lastError).toMatch(/no live 'scrive' connection/);
+  });
+
+  // #3377: a carried call that finds its rows' lease held (a reconcile of the same signing instance) sent
+  // nothing, so it spends no attempt, even the last one, which would settle a withdrawal failed.
+  it('defers a delivery whose carried state another call holds, settling nothing and counting no attempt', async () => {
+    const req = intent('connector:scrive', { attempts: MAX_PLATFORM_REQUEST_ATTEMPTS - 1, payload: { executorId: 'scrive', event: routedEvent() } });
+    const { client, settled } = fakeTransport([req]);
+    const { host } = recordingHost();
+    host.dispatchConnector = async () => {
+      throw new CarriedStateBusy("another call holds the state of 'scrive:dispatch:i1'");
+    };
+
+    const report = await drainScopePlatformRequests(client, ctx, { 'connector:scrive': connectorDispatchHandler({ host, connector }) });
+
+    expect(report).toEqual({ drained: 1, done: 0, failed: 0, pending: 1 });
+    expect(settled).toEqual([]);
   });
 
   // #618. The production case: three signature requests failed on a permanent 409 since
@@ -1546,7 +1563,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload: payloadFor(other, ulid()) }));
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     expect(await host.admin.listEntitlements(staff, other)).toEqual([]);
@@ -1620,7 +1637,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
       intent('provision-tenant', { payload: outside }),
     );
     expect(refused.status).toBe('failed');
-    expect(refused.error).toMatch(/does not include the payload's vertical 'some-other-product'/);
+    expect(refused.error).toMatch(/does not include the payload's app 'some-other-product'/);
 
     // A declared target passes the bound end-to-end.
     const inside = payloadFor(ulid(), ulid());
@@ -1679,7 +1696,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const payload = { ...payloadFor(ulid(), ulid()), tenant: { id: ulid(), slug: 'customer-2', name: 'Two' } };
     const outcome = await provisionTenantHandler(unbound)(ctx, intent('provision-tenant', { payload }));
     expect(outcome.status).toBe('failed');
-    expect(outcome.error).toMatch(/no deployment is bound for vertical 'managed-product'/);
+    expect(outcome.error).toMatch(/no deployment is bound for app 'managed-product'/);
   });
 
   it('adopts a still-provisioning scope onto the serving script between passes (#570)', async () => {
@@ -2142,7 +2159,7 @@ describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s tar
     );
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     // The reconcile's revoke side never ran: a 'flows' grant the other tenant held is still held.

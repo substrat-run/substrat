@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
-import { handleConnectorCall, handleConnectorScriptCall, type Env } from '../src/worker.js';
+import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
+import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from '../src/worker.js';
 
 /**
  * The router's connector-call entrypoint (vertical-connectors.md §6.3). What it owes: a
@@ -91,7 +91,7 @@ describe('ConnectorCalls', () => {
 
   it.each([
     ['a connection of another tenant', target({ tenantId: OTHER_TENANT }), sweep(), /another tenant/],
-    ['a connection of another vertical', target({ slug: 'acme-other' }), sweep(), /another vertical/],
+    ['a connection of another app', target({ slug: 'acme-other' }), sweep(), /another app/],
     ['a sweep of another scope', target({ scopeId: OTHER_SCOPE }), sweep(), /sweep call names another scope/],
     ['a bind with no target scope', target({ scopeId: null }), { role: 'bind', provider: 'acme.docbox', connection: CONNECTION, scopeId: SCOPE, options: {} }, /bind call is scoped, and its target names no scope/],
     ['a probe whose target names a scope', target(), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }, /probe call is connection-level/],
@@ -210,5 +210,38 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     const missing = { get: () => ({ fetch: async () => { throw new Error('Worker not found.'); } }) } as unknown as DispatchNamespace;
     const out = await callScript({ DISPATCH: missing }, scriptTarget({ tenantId: null }), candidate);
     expect(out).toEqual({ status: 503, body: { error: expect.stringMatching(/not deployed/) } });
+  });
+});
+
+describe('ConnectorCalls.describeScript (B16)', () => {
+  const describeScript = (env: Partial<Env>, t: unknown) => handleConnectorScriptDescribe({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t);
+  const declared = { provider: 'bolagsverket', credentialBinding: true };
+
+  it('asks the script alone what it declares: a GET with no body, no secret, no tenant and no egress host', async () => {
+    const ns = dispatch(() => Response.json(declared));
+    expect(await describeScript({ DISPATCH: ns }, { script: 'substrat-connector-bolagsverket' })).toEqual({ status: 200, body: declared });
+    const [seen] = ns.seen();
+    expect(seen!.name).toBe('substrat-connector-bolagsverket');
+    expect(seen!.outbound).toEqual({
+      OUTBOUND_POLICY: { slug: 'substrat-connector-bolagsverket', tenant: '', hosts: [], scope: '', calls: [], stores: null, depth: 0, primary: true },
+    });
+    const sent = seen!.request!;
+    expect(sent.method).toBe('GET');
+    expect(new URL(sent.url).pathname).toBe(CONNECTOR_DESCRIBE_PATH);
+    expect(sent.headers.get(PLATFORM_SECRET_HEADER)).toBeNull();
+  });
+
+  it.each([
+    ['a vertical deployment as the script', { script: 'acme-crm--v3' }],
+    ['a target naming hosts', { script: 'substrat-connector-bolagsverket', hosts: ['portal.api.bolagsverket.se'] }],
+  ])('refuses %s without dispatching', async (_, t) => {
+    const ns = dispatch();
+    expect(await describeScript({ DISPATCH: ns }, t)).toEqual({ status: 400, body: { error: expect.stringMatching(/target is malformed/) } });
+    expect(ns.seen()).toHaveLength(0);
+  });
+
+  it('answers 503 when the script is not deployed, after the one retry', async () => {
+    const missing = { get: () => ({ fetch: async () => { throw new Error('Worker not found.'); } }) } as unknown as DispatchNamespace;
+    expect(await describeScript({ DISPATCH: missing }, { script: 'substrat-connector-bolagsverket' })).toEqual({ status: 503, body: { error: expect.stringMatching(/not deployed/) } });
   });
 });

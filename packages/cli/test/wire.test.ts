@@ -2,6 +2,8 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlPlaneUsageError } from '@substrat-run/control-plane-client';
+import { HELD_SOURCE_UNRESOLVED, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
 import { printInstalls } from '../src/installs.js';
@@ -9,7 +11,7 @@ import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
 import { promote } from '../src/promote.js';
 import { createPreview, deletePreview, listPreviews } from '../src/preview.js';
-import { nextVersion, uploadSource } from '../src/push.js';
+import { HELD_INDEX_WORTH_BYTES, followSourceBuild, followTarget, nextVersion, uploadSource } from '../src/push.js';
 import {
   adoptScopeServing,
   adoptVerticalServing,
@@ -578,6 +580,56 @@ describe('the source submission', () => {
     expect(out[0]).toBe(`submitting source → ${CP}/verticals/acme%2Fcrm/deploy`);
   });
 
+  it('writes a snapshot as the last key and says so, so the platform can stream it on unparsed', async () => {
+    const snapshot = { directory: '.', files: [{ path: 'package.json', base64: 'e30=', executable: false }] };
+    plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }), json({ id: 'v2', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }));
+    const { revision: _, ...rest } = source();
+    await uploadSource(target, { snapshot, ...rest });
+    expect(Object.keys(JSON.parse(seen[0]!.body as string)).at(-1)).toBe('snapshot');
+    expect(seen[0]!.headers).toMatchObject({ [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST });
+    await uploadSource(target, source());
+    expect(seen[1]!.headers).not.toHaveProperty(SOURCE_SNAPSHOT_HEADER);
+  });
+
+  describe('files the builder holds (#4196)', () => {
+    // Big enough to be worth an index: a platform package's worth of source, and the app's own file.
+    const platform = Buffer.alloc(HELD_INDEX_WORTH_BYTES, 7);
+    const platformHash = createHash('sha256').update(platform).digest('hex');
+    const snapshot = { directory: '.', files: [
+      { path: 'package.json', base64: 'e30=', executable: false },
+      { path: 'packages/kernel/src/index.ts', base64: platform.toString('base64'), executable: false },
+    ] };
+    const { revision: _, ...scalars } = source();
+    const submitted = () => ({ ...scalars, snapshot });
+    const published = () => json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' });
+    const sentFiles = (i: number) => JSON.parse(seen[i]!.body as string).snapshot.files;
+
+    it('names a held file by its hash and sends the rest', async () => {
+      plane(json({ id: 'i1', files: [platformHash] }), published());
+      await expect(uploadSource(target, submitted())).resolves.toMatchObject({ id: 'v1' });
+      expect(seen.map((r) => [r.method, r.url])).toEqual([['GET', `${CP}/source-builds/held-files`], ['POST', `${CP}/verticals/acme%2Fcrm/deploy`]]);
+      expect(sentFiles(1)).toEqual([snapshot.files[0], { path: 'packages/kernel/src/index.ts', sha256: platformHash, executable: false }]);
+    });
+
+    it('sends every file inline to a platform that lists none, as a CLI before it did', async () => {
+      plane(problem(404, 'not found', 'not_found'), published());
+      await uploadSource(target, submitted());
+      expect(JSON.parse(seen[1]!.body as string)).toEqual(submitted());
+    });
+
+    it('sends the tree again inline when the builder no longer holds a file it named, and only then', async () => {
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      plane(json({ id: 'i1', files: [platformHash] }), problem(422, `command failed: ${HELD_SOURCE_UNRESOLVED} 1 of the 1 files`, 'unprocessable'), published());
+      await expect(uploadSource(target, submitted())).resolves.toMatchObject({ id: 'v1' });
+      expect(sentFiles(1)[1]).toHaveProperty('sha256');
+      expect(JSON.parse(seen[2]!.body as string)).toEqual(submitted());
+      plane(json({ id: 'i1', files: [platformHash] }), problem(422, 'install failed', 'unprocessable'));
+      await expect(uploadSource(target, submitted())).rejects.toThrow(/install failed/);
+      expect(seen).toHaveLength(2);
+      warned.mockRestore();
+    });
+  });
+
   it('prints the problem document of a refusal, and nudges a stale CLI off it', async () => {
     onTty();
     plane(json({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'fork refused', code: 'conflict', errors: [{ path: 'tenant', message: 'unknown' }] }, 409, STALE));
@@ -642,6 +694,7 @@ describe('the source submission', () => {
       expect(out).toEqual([
         `submitting source → ${CP}/verticals/acme%2Fcrm/deploy`,
         'build b1 accepted; following it until it is published',
+        `  if this push stops before then, the build goes on: \`substrat push --follow '${status}'\` picks it up again`,
         'build b1 built; publishing its release',
       ]);
 
@@ -669,8 +722,35 @@ describe('the source submission', () => {
       // A builder that kept no data-loss check is reported as such, never as passed.
       await expect(settled(() => uploadSource(asked, source()))).resolves.toMatchObject({ id: 'v1', dataLoss: { status: 'skipped' } });
       plane(accepted(), problem(502, 'down', 'upstream'));
-      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(/reading build b1 failed \(502/);
+      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
+        /reading build b1 failed \(502[^]*; the build goes on, and `substrat push --follow '\/verticals\/acme%2Fcrm\/deploy\/b1'` picks it up again$/,
+      );
       expect(seen).toHaveLength(11);
+    });
+
+    it('names the whole progress route to resume by, the workspace a staff one names included', async () => {
+      const staff = '/verticals/acme%2Fcrm/deploy/b1?tenantId=T1';
+      plane(json({ buildId: 'b1', slug: 'acme/crm', status: staff }, 202), new TypeError('fetch failed'));
+      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
+        new RegExp(`reading build b1 failed: fetch failed; the build goes on, and \`substrat push --follow '${staff.replace(/[?]/g, '\\?')}'\` picks it up again$`),
+      );
+      expect(out[2]).toBe(`  if this push stops before then, the build goes on: \`substrat push --follow '${staff}'\` picks it up again`);
+    });
+
+    it('--follow picks a build up by its id in the app, or by the route a push printed, and submits nothing', async () => {
+      plane(json({ state: 'publishing', buildId: 'b1' }), json({ state: 'published', buildId: 'b1', release }));
+      const at = { controlPlaneUrl: CP, authHeader: HEADER };
+      await expect(settled(() => followSourceBuild(at, followTarget('b1', 'crm')))).resolves.toEqual(release);
+      expect(seen.map((r) => [r.method, r.url])).toEqual(Array(2).fill(['GET', `${CP}/verticals/crm/deploy/b1`]));
+
+      const staff = '/verticals/acme%2Fcrm/deploy/b%201?tenantId=T1';
+      expect(followTarget(staff, '')).toEqual({ buildId: 'b 1', status: staff });
+      plane(json({ state: 'failed', buildId: 'b 1', detail: 'install failed (build b 1)' }));
+      expect(String(await settled(() => followSourceBuild(at, followTarget(staff, ''))))).toBe('Error: platform build failed: install failed (build b 1)');
+      expect(seen.map((r) => r.url)).toEqual([`${CP}${staff}`]);
+
+      for (const ref of ['/verticals/crm/deploy', '/elsewhere/b1', 'b1?x=1', '  ']) expect(() => followTarget(ref, 'crm')).toThrow(/--follow takes a build id/);
+      expect(() => followTarget('b1', '')).toThrow(/no --slug given/);
     });
   });
 

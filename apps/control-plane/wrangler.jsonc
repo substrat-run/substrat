@@ -121,6 +121,10 @@
 		// connector point in the router's dataset would count as tenant traffic. Stated per
 		// env and defaulted nowhere, like the router's. Unset ⇒ the connector-calls read 501s.
 		"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls",
+		// D-86: the egress worker's dataset (apps/vertical-egress), for a team's public reads per app
+		// and host. Empty here, which is off: the read 501s and the dashboard shows no public reads
+		// until the worker's public reads are switched on. TEST names its own below.
+		"EGRESS_ANALYTICS_DATASET": "",
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -138,7 +142,16 @@
 		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
 		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
 		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
-		"VERTICAL_PURGE_DUE": "event"
+		"VERTICAL_PURGE_DUE": "event",
+		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
+		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
+		// that route answers 501. Checked on TEST first (#4197).
+		"MANAGED_TENANT_USAGE": "on",
+		// D-85, #4107: a preview bound to a version by naming it remakes that script's pass-box
+		// container application if the operator's cleanup reaped it. Needs Account → Containers → Edit
+		// on this environment's Cloudflare token, which every push of a container-placed job already
+		// needs (secrets/README.md). Checked on TEST first (#4197). Roll back: remove it and deploy.
+		"PASS_APPLICATION_RESTORE": "on"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -459,10 +472,21 @@
 				"SCOPE_WORK_DATASET": "substrat_scope_work_test", // differs: test counts stay out of prod's
 				// #1691: TEST's own connector-call dataset — see the prod entry.
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
+				// D-86: see the prod entry. On for TEST, over TEST's own egress dataset.
+				"EGRESS_ANALYTICS_DATASET": "substrat_egress_test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// #3540: see the prod entry.
-				"VERTICAL_PURGE_DUE": "event"
+				"VERTICAL_PURGE_DUE": "event",
+				// K-68, TEST plan step 1 (#3627): the directory's dual-write, the backfill of what it held before,
+				// and the comparison, for every TEST tenant. No tenant reads from its object yet: DIRECTORY_CUTOVER
+				// stays unset. Never take the mirror off while a tenant is on or draining.
+				"DIRECTORY_MIRROR": "all",
+				"DIRECTORY_BACKFILL": "all",
+				"DIRECTORY_VERIFY": "on",
+				// D-80, D-85: see the prod entries.
+				"MANAGED_TENANT_USAGE": "on",
+				"PASS_APPLICATION_RESTORE": "on"
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

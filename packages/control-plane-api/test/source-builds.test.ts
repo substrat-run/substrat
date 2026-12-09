@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { submittedSourceBytes } from '../src/source-builds.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 describe('platform source releases', () => {
@@ -71,12 +72,19 @@ describe('platform source releases', () => {
   it('builds for the authenticated owner and publishes the resulting release through the existing admission path', async () => {
     const response = await push({ version: '1.0.0', revision });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }));
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }), expect.any(String));
     expect(deploy).toHaveBeenCalledOnce();
     const result = await response.json();
     expect(result).toMatchObject({ verticalSlug: 'acme/demo', admission: 'admitted', revision, projectId: 'project-1', dataLoss: { status: 'passed' } });
     const stored = await host.admin.versionManifest(staff, 'acme/demo', result.id);
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
+  });
+
+  it('hands the build the body it received and no parsed snapshot, so a push holds its snapshot once', async () => {
+    const body = '{ "snapshot": { "files": [{ "path": "package.json", "base64": "e30=", "executable": false }] }, "version": "1.0.0" }';
+    const response = await app.request('/verticals/demo/deploy', { method: 'POST', headers: builderHeaders, body });
+    expect(response.status, await response.clone().text()).toBe(201);
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body);
   });
 
   it('rejects old module uploads and malformed source before invoking a build', async () => {
@@ -99,7 +107,7 @@ describe('platform source releases', () => {
       body: JSON.stringify({ version: '1.0.0', revision, tenant }),
     });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything());
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything(), expect.any(String));
     expect((await response.json()).verticalSlug).toBe('acme/demo');
   });
 
@@ -116,6 +124,22 @@ describe('platform source releases', () => {
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     await expect(service.build(tenant, 'acme/demo', input)).rejects.toThrow(/did not build the requested source revision/);
     expect(sent).toEqual([{ url: 'https://builder/internal/build', tenant, body: { slug: 'acme/demo', request: input } }]);
+  });
+
+  it('forwards a received request as it came, inside the envelope, rather than serialising the parsed one again', async () => {
+    const bodies: string[] = [];
+    const service = sourceBuildService({
+      async fetch(request) {
+        bodies.push(await request.text());
+        const form = new FormData();
+        form.set('buildResult', JSON.stringify({ projectId: 'project-1', revision, dataLoss: { status: 'skipped', why: 'test' } }));
+        return new Response(form);
+      },
+    }, 'token');
+    const received = `{ "revision": "${revision}",  "version": "1.0.0" }`;
+    const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    await expect(service.build(tenant, 'acme/demo', input, received)).resolves.toMatchObject({ revision });
+    expect(bodies).toEqual([`{"slug":"acme/demo","request":${received}}`]);
   });
 
   it('answers 502 with a plain sentence when the build service drops the connection, and logs why', async () => {
@@ -426,6 +450,28 @@ describe('platform source releases', () => {
     expect(none.headers.get('x-substrat-platform-features')?.split(',')).not.toContain('source-builder-toolchain');
     const garbled = sourceBuildService({ fetch: async () => Response.json({ cli: 1 }) }, 'token');
     await expect(garbled.toolchain!()).rejects.toThrow(/shape this control plane does not know/);
+  });
+
+  it('relays the files the builder holds, and a builder that lists none as a 404 (#4196)', async () => {
+    const read = (service: SourceBuildService) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret), sourceBuilds: service,
+    }).request('/source-builds/held-files', { headers: builderHeaders });
+    const held = { id: 'i1', files: ['a'.repeat(64)] };
+    const listed = await read(sourceBuildService({ fetch: async (input) => {
+      expect(new URL(input instanceof Request ? input.url : String(input)).pathname).toBe('/internal/held-files');
+      return Response.json(held);
+    } }, 'token'));
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual(held);
+    // Switched off or older: the builder answers 404; a service from before has no method at all.
+    expect((await read(sourceBuildService({ fetch: async () => new Response(null, { status: 404 }) }, 'token'))).status).toBe(404);
+    expect((await read({ build, projects, record, changes })).status).toBe(404);
+    const garbled = sourceBuildService({ fetch: async () => Response.json({ files: ['x'] }) }, 'token');
+    await expect(garbled.heldFiles!()).rejects.toThrow(/shape this control plane does not know/);
+    // A held file is not kept with an accepted build's snapshot, so the accept bound counts none of it.
+    expect(submittedSourceBytes({ version: '1', snapshot: { directory: '.', files: [
+      { path: 'package.json', base64: 'e30=', executable: false }, { path: 'big.ts', sha256: 'a'.repeat(64), executable: false },
+    ] } } as never)).toBe(4);
   });
 
   it('gives builders only their own project catalogue', async () => {

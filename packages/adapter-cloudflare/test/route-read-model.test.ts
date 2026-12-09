@@ -48,8 +48,12 @@ interface World {
 function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; hostStatus?: string } = {}): World {
   const id = ulid().toLowerCase();
   const w: World = { tenant: ulid(), scope: ulid(), host: `app-${id}.example.com`, vertical: `rrm-${id}` };
+  // D-86: only v2 declares a public read, so every step below says which version's policy a route took.
   const manifest = (host: string, store: string) =>
-    JSON.stringify({ outbound: [host], calls: [], scopeStores: [{ binding: store, driver: 'graph' }] });
+    JSON.stringify({
+      outbound: [host], calls: [], scopeStores: [{ binding: store, driver: 'graph' }],
+      ...(store === 'TWO' ? { publicRead: { maxBytes: 4096 } } : {}),
+    });
   sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, `t-${id}`, AT);
   for (const [n, host, store] of [['1', 'one.example', 'ONE'], ['2', 'two.example', 'TWO']] as const) {
     sql.exec(
@@ -93,7 +97,7 @@ describe('#3395: the routing read model', () => {
         {
           name: 'hostname activated',
           change: () => sql.exec(`UPDATE hostnames SET status = 'active' WHERE hostname = ?`, w.host),
-          expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], primary: true }),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], publicRead: null, primary: true }),
         },
         {
           name: 'a second hostname bound to the scope',
@@ -106,9 +110,23 @@ describe('#3395: the routing read model', () => {
           expect: (t) => expect(t?.hostnames).toEqual([sibling, w.host].sort()),
         },
         {
+          // K-67: the sign-in recorded for the scope rides each of its routes, the sibling's too.
+          name: 'a sign-in recorded for the scope',
+          change: () =>
+            sql.exec(`UPDATE scopes SET sign_in_issuer = 'https://auth.example.com', sign_in_client_id = 'app-client' WHERE scope_id = ?`, w.scope),
+          expect: (t) => expect(t?.signIn).toEqual({ issuer: 'https://auth.example.com', clientId: 'app-client' }),
+        },
+        {
+          name: 'the sign-in cleared',
+          change: () => sql.exec(`UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?`, w.scope),
+          expect: (t) => expect(t?.signIn).toBeNull(),
+        },
+        {
           name: 'promote: the serving version moves, and no route is rewritten for it',
           change: () => sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.vertical}-v2`, w.vertical),
-          expect: (t) => expect(t).toMatchObject({ outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }] }),
+          expect: (t) => expect(t).toMatchObject({
+            outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [{ binding: 'TWO', driver: 'graph' }],
+          }),
         },
         {
           // K-65 (#3539 part 2): a new major is served from a script of its own; the scope stays on
@@ -122,18 +140,26 @@ describe('#3395: the routing read model', () => {
               `${w.vertical}_m2`, `${w.vertical}-serving`, `${w.vertical}-v1`, AT, AT, w.vertical,
             ),
           expect: (t) => expect(t).toMatchObject({
-            deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], scopeStores: [{ binding: 'ONE', driver: 'graph' }],
+            deploymentRef: `${w.vertical}-serving`, outboundHosts: ['one.example'], publicRead: null, scopeStores: [{ binding: 'ONE', driver: 'graph' }],
           }),
         },
         {
           name: 'the scope moves to another serving script (no stores off the current one)',
           change: () => sql.exec(`UPDATE scopes SET serving_ref = 'elsewhere' WHERE scope_id = ?`, w.scope),
-          expect: (t) => expect(t).toMatchObject({ deploymentRef: 'elsewhere', outboundHosts: ['two.example'], scopeStores: [] }),
+          expect: (t) => expect(t).toMatchObject({ deploymentRef: 'elsewhere', outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [] }),
         },
         {
           name: 'the scope runs its bound version on that version\'s own script',
           change: () => sql.exec(`UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t).toMatchObject({ deploymentRef: `${w.vertical}-v1`, outboundHosts: ['one.example'] }),
+          // D-86: a version that declares no public read publishes the entry it did before the field,
+          // byte for byte, so nothing republishes for it.
+          kv: expect.objectContaining({
+            dispatch: {
+              kind: 'version', ref: `${w.vertical}-v1`, outbound_json: '["one.example"]', calls_json: '[]',
+              scope_stores_json: '[{"binding":"ONE","driver":"graph"}]',
+            },
+          }),
         },
         {
           name: 'the scope becomes a preview: inert, and still routed',
@@ -153,7 +179,7 @@ describe('#3395: the routing read model', () => {
             sql.exec(`UPDATE scopes SET serving_ref = 'env-script', vertical_version_id = ? WHERE scope_id = ?`, `${w.vertical}-v2`, w.scope);
           },
           expect: (t) => expect(t).toMatchObject({
-            deploymentRef: 'env-script', outboundHosts: ['two.example'], scopeStores: [{ binding: 'TWO', driver: 'graph' }], primary: false,
+            deploymentRef: 'env-script', outboundHosts: ['two.example'], publicRead: { maxBytes: 4096 }, scopeStores: [{ binding: 'TWO', driver: 'graph' }], primary: false,
           }),
         },
         {
@@ -211,6 +237,155 @@ describe('#3395: the routing read model', () => {
       }
       // The sibling's row outlived its scope: an active name that routes nowhere is refused at the edge.
       expect(await env.TEST_ROUTES.get(routeKvKey(sibling), 'json')).toEqual({ v: 1, refused: true });
+    });
+  });
+
+  it("records a scope's sign-in for its own tenant, publishes it only while recorded, and a reap clears it (K-67)", async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: unknown): boolean;
+        transitionScope(tenantId: string, scopeId: string, from: string[], to: string, action: string): unknown;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const signIn = { issuer: 'https://auth.example.com', clientId: 'app-client' };
+      const audit = () => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: { signIn: null }, after: { signIn }, at: AT,
+      });
+      const entry = async () => (await env.TEST_ROUTES.get(routeKvKey(w.host), 'json')) as Record<string, unknown>;
+      const audited = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ?`, w.scope).one()['n'];
+      await dir.settleRouteReadModel();
+      // None recorded: the entry a route has always had, so no published digest moves.
+      expect(await entry()).not.toHaveProperty('sign_in');
+
+      expect(dir.recordScopeSignIn(ulid(), w.scope, signIn, audit()), 'another tenant').toBe(false);
+      expect(audited()).toBe(0);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit())).toBe(true);
+      expect(audited()).toBe(1);
+      await dir.settleRouteReadModel();
+      expect(await entry()).toMatchObject({ sign_in: { issuer: 'https://auth.example.com', client_id: 'app-client' } });
+
+      sql.exec(`UPDATE scopes SET status = 'archived' WHERE scope_id = ?`, w.scope);
+      dir.transitionScope(w.tenant, w.scope, ['archived'], 'reaped', 'reapScope');
+      expect(sql.exec(`SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ?`, w.scope).one()).toEqual({
+        sign_in_issuer: null, sign_in_client_id: null,
+      });
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit()), 'a reaped scope').toBe(false);
+    });
+  });
+
+  it('records one sign-in delivery at a time, clears a changing one as it begins, and records null after a hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const A = { issuer: 'https://a.example.com', clientId: 'a' };
+      const B = { issuer: 'https://b.example.com', clientId: 'b' };
+      const audit = (signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const tryBegin = (signIn: SignIn) => dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null));
+      const begin = (signIn: SignIn) => {
+        const begun = tryBegin(signIn);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold);
+      const deliver = (signIn: SignIn) => record(signIn, begin(signIn));
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const lastAudit = () => {
+        const rows = sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ? ORDER BY rowid`, w.scope).toArray();
+        const last = rows.at(-1)!;
+        return { count: rows.length, before: JSON.parse(String(last['before'])), after: JSON.parse(String(last['after'])) };
+      };
+      // The hold's minute, and the taint window's ten, passed.
+      const lapse = () => sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      const windowEnds = () => sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+
+      expect(dir.beginScopeSignIn(ulid(), w.scope, A, audit(null)), 'another tenant').toEqual({ refused: 'not_found' });
+      // A holds the scope: B is refused until A's record, which releases it.
+      const a = begin(A);
+      expect(tryBegin(B)).toEqual({ refused: 'busy' });
+      expect(record(A, a)).toBe(true);
+      expect(recorded()).toEqual(A);
+      // B changes it: cleared as it begins (audited), recorded once delivered. The same again writes nothing.
+      const b = begin(B);
+      expect(recorded()).toBeNull();
+      expect(lastAudit()).toEqual({ count: 2, before: { signIn: A }, after: { signIn: null } });
+      expect(record(B, b)).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(deliver(B)).toBe(true);
+      expect(lastAudit()).toEqual({ count: 3, before: { signIn: null }, after: { signIn: B } });
+
+      // A changing delivery whose record never comes leaves null, not the sign-in it replaced. Its
+      // hold lapses unreleased, so for the window every delivery records null; then one records.
+      begin(A);
+      expect(recorded()).toBeNull();
+      lapse();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
+
+      // A's hold lapses and B takes it over: either may land at the instance last, so neither is recorded.
+      const a2 = begin(A);
+      lapse();
+      const b2 = begin(B);
+      expect(record(A, a2)).toBe(true);
+      expect(record(B, b2)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+
+      // An abandoned delivery frees the scope at once, and opens the window.
+      dir.abandonScopeSignIn(w.tenant, w.scope, begin(A));
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+
+      // A record after its hold's time, though nobody took the hold over, records null and opens the window.
+      const late = begin(A);
+      lapse();
+      expect(record(A, late)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+
+      // A delivery made with recording off, while a held one is in flight, clears the record and
+      // taints the hold, so the held one records null too; with nothing recorded, the clear writes
+      // nothing and still taints.
+      const unheldClear = () => dir.recordScopeSignIn(w.tenant, w.scope, null, audit(null));
+      const d = begin(A);
+      expect(unheldClear()).toBe(true);
+      expect(record(A, d)).toBe(true);
+      expect(recorded()).toBeNull();
+      const e = begin(A);
+      expect(unheldClear()).toBe(true);
+      expect(record(A, e)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(deliver(A)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
+      await dir.settleRouteReadModel();
+      expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json')).toMatchObject({ sign_in: { issuer: A.issuer, client_id: 'a' } });
     });
   });
 

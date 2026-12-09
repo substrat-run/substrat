@@ -148,6 +148,8 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   // Each object ships its own logs to the lake (K-70): copying the directory's queue would ship twice.
   _substrat_directory_outbox: { notMirrored: 'each object keeps and ships its own lake outbox (K-70)' },
   _substrat_directory_capture: { notMirrored: 'each object switches its own lake capture (K-70)' },
+  // K-67: a hold lasts a minute and is taken in the object the delivery's record is written in.
+  scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written (K-67)' },
 };
 
 /** The route of a mirrored table, or null for one no object takes a copy of. */
@@ -238,17 +240,79 @@ const SOURCE_DDL = [
 export const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dmirror_${verb}_${table}`;
 
-/** A table's key: its declared primary key, in order, or its rowid when it declares none. */
+/**
+ * A key term naming a nullable column, keyed as `COALESCE(column, '')`: a key must hold no NULL, since
+ * no cursor resumes after one (`readOwnerRows`), and `IS` and ordering would treat it apart.
+ */
+const COALESCED = 'coalesce:';
+
+/**
+ * The tables that declare no primary key but a UNIQUE key every store derives from the row itself,
+ * keyed by it rather than by `rowid`, which each store assigns on its own. K-68 step 3e moves such a
+ * table only once it is keyed here: a row first written in a tenant object would otherwise take a rowid
+ * the directory may already have given another tenant's row.
+ *
+ * - `_substrat_connection_grants`: one row per (connection, permission, target), the target `''` for the
+ *   tenant-wide grant, exactly as its unique index `_substrat_connection_grants_key` holds it in the
+ *   directory and in every tenant object (the same DDL). A re-grant upserts the same key.
+ */
+export const MIRROR_DECLARED_KEYS: Readonly<Record<string, readonly string[]>> = {
+  _substrat_connection_grants: ['connection_id', 'permission', `${COALESCED}scope_id`],
+};
+
+/** A table's key: its declared primary key, in order, a declared key (`MIRROR_DECLARED_KEYS`), or its rowid. */
 export function mirrorKeyColumns(sql: SqlStorage, table: string): string[] {
   const cols = sql.exec(`SELECT name, pk FROM pragma_table_info(?)`, table).toArray() as { name: string; pk: number }[];
   if (cols.length === 0) throw new Error(`directory mirror: no table ${table}`);
   const pk = cols.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
-  return pk.length > 0 ? pk : ['rowid'];
+  if (pk.length > 0) return pk;
+  const declared = MIRROR_DECLARED_KEYS[table];
+  return declared ? [...declared] : ['rowid'];
 }
+
+/**
+ * A saved key cursor (a backfill's or a comparison's `after`) as the table is keyed now, or null to read
+ * the table from its start. A cursor saved before the table took a declared key holds its rowid, one value
+ * where the key now has three (`_substrat_connection_grants`): bound as it is, SQLite refuses the row value,
+ * and the owner would fail on it at every retry. A page is versioned and idempotent, and a comparison runs
+ * again anyway, so reading the table again is safe.
+ */
+export function mirrorCursorOf(after: string | null, keys: readonly string[]): MirrorValue[] | null {
+  if (after === null) return null;
+  const cursor = JSON.parse(after) as MirrorValue[];
+  return Array.isArray(cursor) && cursor.length === keys.length ? cursor : null;
+}
+
+/** One key term's SQL over `ref` (a table alias), or over the bare table when `ref` is null. */
+export function mirrorKeyTermSql(term: string, ref: string | null): string {
+  const at = ref === null ? '' : `${ref}.`;
+  if (term === 'rowid') return `${at}rowid`;
+  if (term.startsWith(COALESCED)) return `COALESCE(${at}${quoteIdent(term.slice(COALESCED.length))}, '')`;
+  return `${at}${quoteIdent(term)}`;
+}
+
+/** The `WHERE` that finds a key's row, its values bound in key order. */
+export const mirrorKeyWhereSql = (keys: readonly string[], ref: string | null): string =>
+  keys.map((k) => `${mirrorKeyTermSql(k, ref)} ${k === 'rowid' ? '=' : 'IS'} ?`).join(' AND ');
 
 /** A row's key as the triggers spell it (`row_key`): the change key every side compares. */
 export const mirrorKeySql = (keys: readonly string[], ref: string): string =>
-  `json_array(${keys.map((k) => (k === 'rowid' ? `${ref}.rowid` : `${ref}.${quoteIdent(k)}`)).join(', ')})`;
+  `json_array(${keys.map((k) => mirrorKeyTermSql(k, ref)).join(', ')})`;
+
+/**
+ * A key written before its table was keyed by `MIRROR_DECLARED_KEYS` (its `rowid`, one value), as the
+ * declared key, read off the change's row, which drops its `rowid`. Null for such a delete: the table's
+ * rows are replaced by an upsert, never deleted, and a replacement row was captured under its own key.
+ * Any other change is answered as it is.
+ */
+export function rekeyedMirrorChange(change: MirrorChange): MirrorChange | null {
+  const declared = MIRROR_DECLARED_KEYS[change.table];
+  if (!declared || (JSON.parse(change.key) as unknown[]).length === declared.length) return change;
+  if (change.row === null) return null;
+  const { rowid: _rowid, ...row } = change.row;
+  const key = declared.map((k) => (k.startsWith(COALESCED) ? (row[k.slice(COALESCED.length)] ?? '') : (row[k] ?? null)));
+  return { table: change.table, key: JSON.stringify(key), row };
+}
 
 /**
  * A row as a capture read returns it (`SELECT t.*, [t.rowid AS "__mirror_rowid",] <targets> AS
@@ -601,11 +665,24 @@ export class DirectoryMirror {
     return keys;
   }
 
+  /**
+   * An outbox key as the table is keyed now. One queued before its table was keyed by
+   * `MIRROR_DECLARED_KEYS` names a `rowid`: the row it names, keyed as declared, or null when no row
+   * holds that rowid any more (an upsert replaced it, and the replacement was queued under its own key).
+   */
+  private currentKeyOf(table: string, key: string): string | null {
+    const keys = this.keyColumns(table);
+    if (!MIRROR_DECLARED_KEYS[table] || (JSON.parse(key) as unknown[]).length === keys.length) return key;
+    const [rowid] = JSON.parse(key) as MirrorValue[];
+    const found = this.sql.exec(`SELECT ${mirrorKeySql(keys, 't')} AS k FROM ${quoteIdent(table)} t WHERE t.rowid = ?`, rowid).toArray()[0] as { k: string } | undefined;
+    return found?.k ?? null;
+  }
+
   /** The row a key names as it stands, and the owners it is placed in now. */
   private readCurrent(table: string, key: string): { row: Record<string, MirrorValue> | null; owners: Set<string> } {
     const keys = this.keyColumns(table);
     const values = JSON.parse(key) as MirrorValue[];
-    const where = keys.map((k) => (k === 'rowid' ? 't.rowid = ?' : `t.${quoteIdent(k)} IS ?`)).join(' AND ');
+    const where = mirrorKeyWhereSql(keys, 't');
     const targets = mirrorTargetsSql(table, 't').map((expr, i) => `${expr} AS "__mirror_t${i}"`);
     const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
     const found = this.sql.exec(`SELECT t.*${rowid}, ${targets.join(', ')} FROM ${quoteIdent(table)} t WHERE ${where}`, ...values).toArray()[0] as
@@ -616,8 +693,11 @@ export class DirectoryMirror {
   }
 
   /** One batch, read in one transaction: the version, then each key's current row. */
-  private readBatch(limit: number): ReadBatch | null {
-    const rows = this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} ORDER BY id LIMIT ?`, limit).toArray() as unknown as OutboxRow[];
+  private readBatch(limit: number, only?: string): ReadBatch | null {
+    const rows = (only === undefined
+      ? this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} ORDER BY id LIMIT ?`, limit)
+      : this.sql.exec(`SELECT id, tbl, row_key, target FROM ${OUTBOX} WHERE target = ? ORDER BY id LIMIT ?`, only, limit)
+    ).toArray() as unknown as OutboxRow[];
     if (rows.length === 0) return null;
     const version = takeMirrorVersion(this.sql);
     const byOwner: ReadBatch['byOwner'] = new Map();
@@ -629,18 +709,20 @@ export class DirectoryMirror {
       const slot = byOwner.get(r.target) ?? { changes: [], ids: [], first: this.firstOf?.(r.target) ?? null };
       byOwner.set(r.target, slot);
       slot.ids.push(r.id);
+      const rowKey = this.currentKeyOf(r.tbl, r.row_key);
+      if (rowKey === null) continue;
       // Once per (owner, key) a batch, in the order the keys were first written.
-      const once = `${r.target}\u0000${r.tbl}\u0000${r.row_key}`;
+      const once = `${r.target}\u0000${r.tbl}\u0000${rowKey}`;
       if (seen.has(once)) continue;
       seen.add(once);
-      const keyId = `${r.tbl}\u0000${r.row_key}`;
+      const keyId = `${r.tbl}\u0000${rowKey}`;
       let now = current.get(keyId);
       if (!now) {
-        now = this.readCurrent(r.tbl, r.row_key);
+        now = this.readCurrent(r.tbl, rowKey);
         current.set(keyId, now);
         if (now.row && now.owners.size === 0) unplaced += 1;
       }
-      slot.changes.push({ table: r.tbl, key: r.row_key, row: now.owners.has(r.target) ? now.row : null });
+      slot.changes.push({ table: r.tbl, key: rowKey, row: now.owners.has(r.target) ? now.row : null });
     }
     return { ids: rows.map((r) => r.id), version, byOwner, unplaced };
   }
@@ -653,12 +735,29 @@ export class DirectoryMirror {
   async flush(maxRows = MIRROR_FLUSH_MAX_ROWS): Promise<MirrorFlush> {
     const out = emptyFlush();
     const failed = new Map<string, unknown>();
+    await this.sendBatches(out, failed, maxRows);
+    // The rows are in; the claims they made are host code's (rfc §7.3), never inside a transaction.
+    if (!out.deferred) await this.drainClaims(out, failed);
+    out.failed = [...failed.keys()];
+    this.last = out;
+    if (failed.size > 0) {
+      const [first] = failed.values();
+      throw new Error(`directory mirror: ${failed.size} object(s) refused a batch; retried from the alarm. First: ${String(first)}`);
+    }
+    return out;
+  }
+
+  /**
+   * The outbox's rows, batch by batch, up to `maxRows`: what an object confirmed is acknowledged, the rest
+   * moved to the back. With `only`, that owner's rows alone, and not held to `quiet` (`settleClaimsOf`).
+   */
+  private async sendBatches(out: MirrorFlush, failed: Map<string, unknown>, maxRows: number, only?: string): Promise<void> {
     while (out.read < maxRows) {
-      if (!this.options.quiet()) {
+      if (only === undefined && !this.options.quiet()) {
         out.deferred = true;
         break;
       }
-      const batch = this.options.transaction(() => this.readBatch(Math.min(MIRROR_BATCH, maxRows - out.read)));
+      const batch = this.options.transaction(() => this.readBatch(Math.min(MIRROR_BATCH, maxRows - out.read), only));
       if (!batch) break;
       out.rowsWrittenDirectory += 1; // the version
       out.read += batch.ids.length;
@@ -716,15 +815,6 @@ export class DirectoryMirror {
       // A batch that landed nothing while an object refuses: stop, and let the alarm try again.
       if (ack.length === 0 && failed.size > 0) break;
     }
-    // The rows are in; the claims they made are host code's (rfc §7.3), never inside a transaction.
-    if (!out.deferred) await this.drainClaims(out, failed);
-    out.failed = [...failed.keys()];
-    this.last = out;
-    if (failed.size > 0) {
-      const [first] = failed.values();
-      throw new Error(`directory mirror: ${failed.size} object(s) refused a batch; retried from the alarm. First: ${String(first)}`);
-    }
-    return out;
   }
 
   /**
@@ -739,29 +829,58 @@ export class DirectoryMirror {
     for (const { owner } of due) {
       if (failed.has(owner)) continue;
       try {
-        let empty = false;
-        for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
-          const work = await sender.claimWork(owner);
-          if (work.crossings.length === 0 && work.releases.length === 0) {
-            empty = true;
-            break;
-          }
-          const c = await sender.settleClaims([{ owner, claims: work }]);
-          out.claims.claimed += c.claimed;
-          out.claims.refused += c.refused;
-          out.claims.released += c.released;
-          out.claims.errors += c.errors;
-          if (c.errors > 0 || c.claimed + c.refused + c.released === 0) {
-            throw new Error(`registry claim work of ${owner} made no progress (${c.errors} error(s))`);
-          }
-        }
-        // Drained, or more pages than one flush gives an owner: those stay due for the next flush.
-        if (empty) out.rowsWrittenDirectory += this.sql.exec(`DELETE FROM ${CLAIMS_DUE} WHERE owner = ?`, owner).rowsWritten;
+        await this.claimsOf(owner, out);
       } catch (err) {
         console.error('directory mirror: registry claims failed, retried from the alarm', err);
         failed.set(owner, err);
       }
     }
+  }
+
+  /**
+   * One owner's claim work, page by page (`drainClaims`): answers whether the owner has none left, and
+   * throws when a round makes no progress.
+   */
+  private async claimsOf(owner: string, out: MirrorFlush): Promise<boolean> {
+    const sender = this.options.sender;
+    if (!sender.settleClaims || !sender.claimWork) return true;
+    let empty = false;
+    for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
+      const work = await sender.claimWork(owner);
+      if (work.crossings.length === 0 && work.releases.length === 0) {
+        empty = true;
+        break;
+      }
+      const c = await sender.settleClaims([{ owner, claims: work }]);
+      out.claims.claimed += c.claimed;
+      out.claims.refused += c.refused;
+      out.claims.released += c.released;
+      out.claims.errors += c.errors;
+      if (c.errors > 0 || c.claimed + c.refused + c.released === 0) {
+        throw new Error(`registry claim work of ${owner} made no progress (${c.errors} error(s))`);
+      }
+    }
+    // Drained, or more pages than one flush gives an owner: those stay due for the next flush.
+    if (empty) out.rowsWrittenDirectory += this.sql.exec(`DELETE FROM ${CLAIMS_DUE} WHERE owner = ?`, owner).rowsWritten;
+    return empty;
+  }
+
+  /**
+   * Settle one owner's claim work now, in the flush's turn, ahead of the order `drainClaims` keeps
+   * (`since`). A name the owner released is free in the registry before another owner's claim of it is
+   * settled, which that order cannot promise. The owner's rows still in the outbox are sent first, so a
+   * removal written here (a holder that is not cut over) has reached its object and recorded its release.
+   * Not held to `quiet`: it reads that owner's rows alone, each as it stands, as a flush would. Answers
+   * whether nothing is left for the owner, in the outbox or as claim work.
+   */
+  async settleClaimsOf(owner: string): Promise<boolean> {
+    return this.own(async () => {
+      const out = emptyFlush();
+      const failed = new Map<string, unknown>();
+      await this.sendBatches(out, failed, MIRROR_FLUSH_MAX_ROWS, owner);
+      if (failed.size > 0 || this.sql.exec(`SELECT 1 FROM ${OUTBOX} WHERE target = ? LIMIT 1`, owner).toArray().length > 0) return false;
+      return this.claimsOf(owner, out);
+    });
   }
 
   /**

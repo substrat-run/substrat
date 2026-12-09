@@ -78,8 +78,21 @@ export function bolagsverketEgressHosts(config: BolagsverketConfig): string[] {
 
 const ERROR_MAX = 600;
 
-/** What the script answers: the contract's response, or a refusal of the call itself. */
-export type ScriptAnswer = { status: 200; body: ConnectorCallResponse } | { status: 400 | 404 | 405; body: { error: string } };
+/**
+ * The path a connector script answers what its version declares on: contracts' `CONNECTOR_DESCRIBE_PATH`
+ * (B16), spelled here so this package's contracts floor does not move. `test/remote.test.ts` holds the
+ * two equal.
+ */
+const DESCRIBE_PATH = '/internal/connector-describe';
+
+/** What this version declares (contracts' `connectorScriptDescription`): it enforces a binding a probe carries. */
+const DESCRIPTION = { provider: BOLAGSVERKET_PROVIDER, credentialBinding: true } as const;
+
+/** What the script answers: the contract's response, what it declares, or a refusal of the call itself. */
+export type ScriptAnswer =
+  | { status: 200; body: ConnectorCallResponse }
+  | { status: 200; body: typeof DESCRIPTION }
+  | { status: 400 | 404 | 405; body: { error: string } };
 
 /**
  * The scope a dispatch lands in, opened as the connection: the control plane's
@@ -109,12 +122,15 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * failure, never as the tenant's credential being refused. A call that ran answers 200, whatever it
  * found: a probe's verdict is its result, and a dispatch that failed is `ok: false`.
  */
-export async function runBolagsverketCall(body: unknown, deps: BolagsverketCallDeps): Promise<ScriptAnswer> {
+export async function runBolagsverketCall(body: unknown, deps: BolagsverketCallDeps): Promise<ScriptCallAnswer> {
   return runCall(body, deps, false);
 }
 
-/** {@link runBolagsverketCall}, with the call's fetch observed against its credential binding (`observe`) on the script's door. */
-async function runCall(body: unknown, deps: BolagsverketCallDeps, observe: boolean): Promise<ScriptAnswer> {
+/** A call's answer: never what the script declares, which only its describe door answers. */
+export type ScriptCallAnswer = Exclude<ScriptAnswer, { body: typeof DESCRIPTION }>;
+
+/** {@link runBolagsverketCall}, with the call's fetch held to its credential binding (`held`) on the script's door. */
+async function runCall(body: unknown, deps: BolagsverketCallDeps, held: boolean): Promise<ScriptCallAnswer> {
   const parsed = connectorScriptCallRequest.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -136,7 +152,7 @@ async function runCall(body: unknown, deps: BolagsverketCallDeps, observe: boole
 
   const uses: ConnectionUseOutcomeWire[] = [];
   // Beneath the recording below, so every request the provider is sent is still a use.
-  const outbound = observe ? observedCredentialFetch(deps.fetch, req, config) : deps.fetch;
+  const outbound = held ? scriptCredentialFetch(deps.fetch, req, config) : deps.fetch;
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
     const record = (settled: Parameters<typeof settleConnectionUse>[2]) => {
@@ -207,43 +223,55 @@ const noState: ConnectionContext['state'] = {
 
 /**
  * The script's door: one HTTP call, served with no scope (phase 1 carries no scoped role over the
- * hop). Another path is a 404 and another method a 405.
+ * hop), or a `GET` of what this version declares (B16), which carries no credential and calls
+ * nothing. Another path is a 404 and another method a 405.
  */
 export async function serveBolagsverketCall(path: string, method: string, body: unknown, fetch: FetchLike): Promise<ScriptAnswer> {
+  if (path === DESCRIBE_PATH) return method === 'GET' ? { status: 200, body: DESCRIPTION } : { status: 405, body: { error: 'what a connector script declares is a GET' } };
   if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
   if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
   return runCall(body, { fetch }, true);
 }
 
 /**
- * D-81 on the script's door: the call's fetch, held beside the credential the call carries to where
- * this connector declares its client secret may go ({@link bolagsverketCredentialHosts}, under the
- * call's own configuration), and OBSERVING only. Every request is sent exactly as it would be without
- * it, and each that carries the secret somewhere the binding does not admit is one
- * `credential-binding` warn line in the shape the control plane writes (provider, connection, field,
- * host, method, hop; never the value or the path).
+ * D-81 on the script's door: the call's fetch, held beside the credential the call carries.
  *
- * In process the control plane holds the fetch it hands this connector itself (its `guard`), observing
- * or enforcing per `CREDENTIAL_BINDING_ENFORCE`; a call to the script carries the credential out of
- * that process, and nothing held it here. It cannot enforce: that setting is the control plane's,
- * this script declares no binding or variable to read it from, and the call carries none.
+ * ENFORCING when the call carries a binding (`credentialBinding`, B16, owner decision 2026-12-08): the
+ * control plane sends one only where its environment enforces this provider's binding and this script
+ * has declared that it reads one. A request carrying a bound value somewhere the binding does not admit
+ * is refused before it is sent, a redirect is followed by hand and judged hop by hop, and the refusal is
+ * a failed use in the answer, as the control plane's own guard refuses in process. One `credential-binding`
+ * line per refusal, `outcome: "refused"`.
+ *
+ * OBSERVING otherwise, against where this connector declares its client secret may go
+ * ({@link bolagsverketCredentialHosts}, under the call's own configuration): every request is sent
+ * exactly as it would be without it, and each that carries the secret somewhere the binding does not
+ * admit is one `credential-binding` warn line, `outcome: "observed"`. Both lines have the shape the
+ * control plane writes (provider, connection, field, host, method, hop; never the value or the path).
  */
-function observedCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallRequest, config: BolagsverketConfig): FetchLike {
+function scriptCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallRequest, config: BolagsverketConfig): FetchLike {
   const { secret, connectionId } = req.role === 'probe-candidate' ? { secret: req.secret, connectionId: null } : { secret: req.connection.secret, connectionId: req.connection.id };
+  // Read structurally, so this package's contracts floor does not move; the contract at HEAD has parsed it.
+  const carried = (req as { credentialBinding?: CredentialBoundFetchOptions['bindings'] }).credentialBinding;
+  const enforce = carried !== undefined;
   let bindings: CredentialBoundFetchOptions['bindings'];
-  try {
-    // The connector's own declaration, as the control plane's registration reads it: structural here,
-    // so this package's contracts floor does not move.
-    bindings = bolagsverketCredentialHosts(config) as unknown as CredentialBoundFetchOptions['bindings'];
-  } catch (e) {
-    console.warn(JSON.stringify({ connector: 'credential-binding', provider: BOLAGSVERKET_PROVIDER, connectionId, outcome: 'unreadable-observed', error: message(e) }));
-    return fetch;
+  if (carried) {
+    bindings = carried;
+  } else {
+    try {
+      // The connector's own declaration, as the control plane's registration reads it: structural here,
+      // so this package's contracts floor does not move.
+      bindings = bolagsverketCredentialHosts(config) as unknown as CredentialBoundFetchOptions['bindings'];
+    } catch (e) {
+      console.warn(JSON.stringify({ connector: 'credential-binding', provider: BOLAGSVERKET_PROVIDER, connectionId, outcome: 'unreadable-observed', error: message(e) }));
+      return fetch;
+    }
   }
   return credentialBoundFetch(fetch, {
     provider: BOLAGSVERKET_PROVIDER,
     secret,
     bindings,
-    enforce: false,
+    enforce,
     onViolation: (v) =>
       console.warn(
         JSON.stringify({
@@ -254,7 +282,7 @@ function observedCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallReque
           host: v.host,
           method: v.method,
           hop: v.hop,
-          outcome: 'observed',
+          outcome: enforce ? 'refused' : 'observed',
           admits: v.binding.hosts,
         }),
       ),

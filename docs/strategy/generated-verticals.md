@@ -4,11 +4,11 @@ layer: plan
 description: The prompt-to-app channel. Explicitly not scheduled.
 ---
 
-# Generated verticals — the prompt-to-app channel
+# Generated apps — the prompt-to-app channel
 
 **Status:** proposed, not scheduled. Explores plan §7.4's "latent channel"; depends on
 nothing, blocks nothing.
-**What this is:** how a Lovable-class tool builds a Substrat vertical — the hosted debug
+**What this is:** how a Lovable-class tool builds a Substrat app — the hosted debug
 scope it iterates against, the CI gate that admits generated code to production, and the
 five places this design is load-bearing enough to break.
 
@@ -29,29 +29,29 @@ Three integrations were considered; only one survives the architecture.
 
 | Shape | Verdict |
 |---|---|
-| Lovable calls a Substrat API; engines only, no vertical | **Impossible.** See §1.1. |
-| Lovable generates vertical code that runs untrusted in production | **Rejected.** See §3.2. |
-| **Lovable generates the vertical; it debugs hosted, ships through CI** | This document. |
+| Lovable calls a Substrat API; published modules only, no app | **Impossible.** See §1.1. |
+| Lovable generates app code that runs untrusted in production | **Rejected.** See §3.2. |
+| **Lovable generates the app; it debugs hosted, ships through CI** | This document. |
 
-The tool's output is a vertical's `module.ts` (manifest, migrations, operations) plus a
+The tool's output is an app's `module.ts` (manifest, migrations, operations) plus a
 frontend. It never gains a path into a production isolate that CI has not admitted.
 
-### 1.1 Why engines alone are not an app
+### 1.1 Why published modules alone are not an app
 
 Provisioning is already dynamic and needs nothing built: `createTenant` → `provisionScope`
-→ `grantEntitlement(key)` per engine → `linkIdentity` is four implemented, audited,
-contract-tested calls. Entitlements really do select an engine set per tenant — an
+→ `grantEntitlement(key)` per published module → `linkIdentity` is four implemented, audited,
+contract-tested calls. Entitlements really do select a published module set per tenant — an
 unentitled module's operations do not resolve (D-20).
 
-But an engines-only scope cannot do anything. `workorderModule.operations` exposes `get`,
+But a modules-only scope cannot do anything. `workorderModule.operations` exposes `get`,
 `list`, `assign`, `start`, `report-time`, `report-material`, `complete`, `close` — and **no
 `workorder/create`**. `createWorkOrder` is an in-scope function only; `demos/handlebar` reaches it
 through `bike-shop/create-repair`, which labels the order first.
 
-This is not a gap. It is the three-layer rule in load-bearing form: the engine owns the
-state machine, the vertical owns vocabulary and pricing, and the engine leaves a hole
-exactly where the vertical belongs. `demos/handlebar` draws the seam precisely —
-`assign`/`start` go straight to the engine; `create-repair` and `complete-repair` (which
+This is not a gap. It is the three-layer rule in load-bearing form: the module owns the
+state machine, the app owns vocabulary and pricing, and the module leaves a hole
+exactly where the app belongs. `demos/handlebar` draws the seam precisely —
+`assign`/`start` go straight to the module; `create-repair` and `complete-repair` (which
 needs billable lines priced) must route through `bike-shop/*`.
 
 **Configuration is dynamic; composition is code.** That sentence is the whole design.
@@ -62,7 +62,7 @@ needs billable lines priced) must route through `bike-shop/*`.
    `new-vertical` skill's spec. This is §5.6 and D-21 cashed in: agents are the primary users
    of this SDK, and the integration surface a Lovable-class tool needs is the same manifest +
    specs + MCP loop already built for Claude Code.
-2. **Debug.** A hosted, ephemeral scope loads kernel + engines + the generated module,
+2. **Debug.** A hosted, ephemeral scope loads kernel + published modules + the generated module,
    seeded with a fake world. Dev-header auth (a `devHeaderAdapter`, as the since-removed
    Callout demo carried). Throwaway, no real bindings, no directory reach.
 3. **Iterate.** The tool regenerates against the debug scope until the user is satisfied.
@@ -84,11 +84,11 @@ milliseconds. Cloudflare's requirement is that the Dynamic Worker export a class
 `extends DurableObject`.
 
 `defineScopeDO(modules, bareOps)` already returns exactly that — a scope-DO class built from
-a module list at runtime. The debug worker is roughly five lines: import the engines, import
+a module list at runtime. The debug worker is roughly five lines: import the published modules, import
 the generated module, `defineScopeDO([...engines, generatedModule], {})`, export it.
 
-The mapping: **the facet's own SQLite database is the scope's database.** Engines and the
-generated vertical share it, so composition is untouched; facets use the normal
+The mapping: **the facet's own SQLite database is the scope's database.** Published modules and the
+generated app share it, so composition is untouched; facets use the normal
 `ctx.storage.sql`, which `ScopeDO` already assigns, so `ctx.sql` stays synchronous. And the
 facet cannot read the supervisor's database — the directory becomes unreachable from
 generated code *by the platform*, which is K-8's "never a raw DO namespace binding" upgraded
@@ -97,20 +97,20 @@ from a convention the lint watches to a property of the runtime.
 Debug then runs on the actual production runtime. Parity is by identity, not by D-14's
 two-adapter argument.
 
-### 3.2 Why the vertical is never isolated from the kernel — and why this stays in the build phase
+### 3.2 Why the app is never isolated from the kernel — and why this stays in the build phase
 
-The obvious design — supervisor holds kernel + engines, facet holds the generated vertical —
+The obvious design — supervisor holds kernel + published modules, facet holds the generated app —
 is wrong, and the contract says why. `ScopedSql.query` returns `T[]`, **not** `Promise<T[]>`,
-and every engine in-scope function is sync on top of it (`createWorkOrder(ctx, input):
+and every published module in-scope function is sync on top of it (`createWorkOrder(ctx, input):
 WorkOrder`). Any cross-isolate hop forces `ctx.sql` async, changing the signature of every
-in-scope function in every engine and every vertical composing them. That is a rewrite of the
+in-scope function in every published module and every app composing them. That is a rewrite of the
 kernel contract, not a tweak. Separate databases would also delete the same-transaction
-composition that makes a vertical a vertical.
+composition that makes an app an app.
 
-So the vertical shares an isolate with the kernel, the engines, and `_substrat_outbox`. Which
-means **facet isolation cannot make untrusted verticals safe in production**: the wall lands
+So the app shares an isolate with the kernel, the published modules, and `_substrat_outbox`. Which
+means **facet isolation cannot make untrusted apps safe in production**: the wall lands
 between the facet and the directory, while the things worth protecting — the spine, the
-engines' invariants — sit *inside* the facet next to the untrusted code, where it can
+published modules' invariants — sit *inside* the facet next to the untrusted code, where it can
 monkey-patch the kernel and forge events. R4 is `boundary-lint`, and lint is static analysis.
 
 Debug works because **nothing inside the debug facet is worth protecting**. The property that
@@ -128,11 +128,11 @@ dev, CI, self-host") and every demo's `src/server.ts` already proves the shape.
 ## 4. The API is the manifest
 
 **Do not generate routes.** The Callout demo's `src/routes.ts` was ~160 hand-written lines of
-thin wrappers; a generated vertical needs none of it. `ScopeStub.invoke(operation, input)` is
+thin wrappers; a generated app needs none of it. `ScopeStub.invoke(operation, input)` is
 already a uniform RPC surface, so one endpoint — `POST /api/op/:name` → `stub.invoke(name,
-body)` — exposes every registered operation with no per-vertical route code.
+body)` — exposes every registered operation with no per-app route code.
 
-This is safe by construction rather than by care. A generic endpoint exposes engine
+This is safe by construction rather than by care. A generic endpoint exposes published module
 operations directly, but every operation's first line is `assertAllowed(await
 ctx.check(PERM))` and the entitlement gate sits on the same path. **Exposure is not
 authorization**, so a uniform invoke surface weakens nothing.
@@ -151,7 +151,7 @@ scenario-test pattern. Two additions:
 - **The migration replay check** (§6.2).
 
 **This is where CLAUDE.md's two human checkpoints finally live.** The migration diff and the
-permission diff have had no home. A machine-generated vertical is the strongest possible
+permission diff have had no home. A machine-generated app is the strongest possible
 argument for them, because nobody read the code. Static analysis is the right tool for
 admitting code you are about to compile into a trusted deployment — the thing it cannot do
 (stop malicious runtime behavior) is the thing the human diff behind it exists to catch.
@@ -171,7 +171,7 @@ with extra ceremony. A checkpoint assumes a competent reviewer; it is theater wi
 
 Three ways out, none free, and this must be answered before the channel opens:
 
-1. **Substrat staff review every promotion.** Meaningful, and a support surface the vertical
+1. **Substrat staff review every promotion.** Meaningful, and a support surface the app
    play does not have (§7.4 says exactly this). Does not scale, which may be correct early.
 2. **Constrain the generated surface** so approval is cheap to evaluate — permissions and
    roles drawn from a fixed template vocabulary rather than invented per app. A diff a
@@ -202,23 +202,23 @@ diverges and fails. This makes a generated migration *checkable* rather than *be
 the same move the kernel makes everywhere else.
 
 **Scope v1 to first-ship.** "Generate, debug, ship once; subsequent edits take the normal
-vertical path" is honest and achievable. Promising regeneration forever is a research
+app path" is honest and achievable. Promising regeneration forever is a research
 project.
 
 ### 6.3 The channel succeeding breaks §5.5
 
-§5.5 pins one kernel-runtime deployment per vertical. That is right for a handful of
-verticals owned by companies you know. **A Lovable user is a vertical owner** (§5.1: the
-tenant is the business; the vertical is the product over it) — so N deployments = N generated
+§5.5 pins one kernel-runtime deployment per app. That is right for a handful of
+apps owned by companies you know. **A Lovable user is an app owner** (§5.1: the
+tenant is the business; the app is the product over it) — so N deployments = N generated
 apps. The topology does not survive its own success: open question 9 (orchestrating N
 deployments) stops being "the next hard problem" and becomes a day-one blocker at thousands.
 
 This is where §3.2's deferral comes back. Facets-as-generic — one supervisor, N
-independently-versioned vertical bundles — is the shape that does 10,000, and it dodges all
+independently-versioned app bundles — is the shape that does 10,000, and it dodges all
 three of [control-plane](../architecture/control-plane.md) §1.1's objections to merging deployments
 (migrations stay per-facet; code blast radius stays split across Dynamic Worker versions;
-each bundle pins its own engine versions, making per-vertical upgrade cadence *structural*).
-§1.1 argued against one bundle with every vertical compiled in; it did not consider this.
+each bundle pins its own published module versions, making per-app upgrade cadence *structural*).
+§1.1 argued against one bundle with every app compiled in; it did not consider this.
 
 Not a recommendation — it re-architects §5.5 on a beta, does not buy the trust property that
 would justify it, and leaves the spine's read paths unresolved (the supervisor cannot read
@@ -247,7 +247,7 @@ expensive call.
 - **Auth changes at the boundary.** Dev-header in debug, Better Auth + `linkIdentity` at
   promotion. The generated frontend must not bake in the dev seam — `control-plane` §6's
   rule holds: real auth gates *exposing*, not *building*.
-- **The engines are AGPL.** A generated vertical bundles them; production needs a commercial
+- **The published modules are AGPL.** A generated app bundles them; production needs a commercial
   license. Hosting the debug loop keeps that surface yours (§7 below).
 
 ## 7. Why we host it, and not the tool
@@ -257,7 +257,7 @@ and a filesystem it `mkdirSync`s per scope. Whether a given tool's sandbox can r
 empirical question worth one afternoon — but the answer does not matter, because two other
 reasons decide it:
 
-- **Licensing.** Engines running in a third party's container, served over a network, is the
+- **Licensing.** Published modules running in a third party's container, served over a network, is the
   AGPL surface being exercised where you cannot see it.
 - **Metering.** §9's meters compute off the directory. A debug scope you do not host is a
   scope the control plane never sees — no funnel, no meter, no promotion path. If CI

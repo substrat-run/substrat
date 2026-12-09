@@ -2,16 +2,28 @@ import {
   assetHash,
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
+  PASS_PUBLIC_READS_BINDING,
+  PASS_PUBLIC_READS_ENTRYPOINT,
+  passPublicReadsProps,
   PLATFORM_DOMAINS_VAR,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASSES_BINDING,
   PLATFORM_WORKER_FIRST_PREFIXES,
+  STORE_CALL_PERSON_BINDING,
+  STORE_CALL_PERSON_ON,
+  SUPERVISOR_RELAY_BINDING,
+  SUPERVISOR_RELAY_ENTRYPOINT,
+  supervisorRelayProps,
 } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
+  INTENT_CAPS_BINDING,
+  INTENT_CAPS_BROKER,
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
+  PROCESS_RESUME_BINDING,
+  PROCESS_RESUME_ON,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -145,6 +157,25 @@ export interface WfpUploaderOptions {
   /** An exact app and this environment's control-plane service, selected by the platform. */
   issuerMailBroker?: { app: string; service: string };
   /**
+   * #3491 (owner decision 2026-12-08, broker RFC §4.3): the broker relay's hosted transport. With this
+   * environment's router service named, every script that carries the platform's delivery broker is
+   * given `SUBSTRAT_BROKER_RELAY`, a service binding to the router's `SupervisorRelayCalls` whose
+   * `props` name the app and the version's declared `substrat.calls`, which only an upload can set.
+   * Undefined binds nothing. Not kept by an in-place serve (only secrets are), so each upload follows
+   * the setting. The router answers every call over it `held` until the owner opens it (§6.4).
+   */
+  supervisorRelay?: { service: string };
+  /**
+   * D-86 (owner decision 2026-12-09, option b): the budget a container pass's public reads are
+   * counted against. With this environment's egress worker service named, every script that carries
+   * the pass box is given `SUBSTRAT_PUBLIC_READS`, a service binding to the egress worker's
+   * `PassPublicReads` whose `props` name the app, which only an upload can set; the box admits and
+   * settles each hop of its container's public reads through it against the `(tenant, app)`'s
+   * `PublicReadBudget`. Undefined binds nothing, and a box without it reads unbudgeted as before. Not
+   * kept by an in-place serve (only secrets are), so each upload follows the setting.
+   */
+  passPublicReads?: { service: string };
+  /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
    * them. Undefined binds nothing: the pass runs them on their cadence. Plain text, so it follows the
@@ -157,6 +188,28 @@ export interface WfpUploaderOptions {
    * pass is recorded. Plain text, so it follows the environment's setting at each upload and serve.
    */
   passRecords?: typeof PASS_RECORDS_ON;
+  /**
+   * Process v1: `on` binds `SUBSTRAT_PROCESS_RESUME` on every pushed script, so its scopes check a
+   * process's entity on resume and bound a process that holds nothing by a deadline. Undefined binds
+   * nothing: processes behave as v0. Plain text, so it follows the environment's setting at each
+   * upload and serve.
+   */
+  processResume?: typeof PROCESS_RESUME_ON;
+  /**
+   * K-67 (#3567): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_STORE_CALL_PERSON`
+   * bound `on`, so a generated entry's store call from a route of its own is the signed-in person's
+   * rather than the app's (`storeCallPersonApps`). Undefined, or an app not in it, binds nothing:
+   * every such call is the app's. Plain text, so it follows the setting at each upload and serve.
+   */
+  storeCallPersonApps?: ReadonlySet<string>;
+  /**
+   * B18 (K-74): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_INTENT_CAPS` bound
+   * `broker`, so a scope of theirs that its broker serves live refuses at the broker-live ceiling (256 rows or 4 MiB) instead of the pending-intent
+   * caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
+   * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
+   * each upload and serve.
+   */
+  intentCapsBrokerApps?: ReadonlySet<string>;
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -347,9 +400,29 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const bindBrokerDeliveryLake =
       opts.brokerDeliveryLakeApps === undefined ||
       (app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && opts.brokerDeliveryLakeApps.has(app.text));
+    // K-67: only for an app the setting names, never fleet-wide.
+    const bindStoreCallPerson =
+      app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' && (opts.storeCallPersonApps?.has(app.text) ?? false);
     const issuerMailBroker = opts.issuerMailBroker;
     const bindIssuerMailBroker = issuerMailBroker && bundle.supplyBroker &&
       app?.type === 'plain_text' && 'text' in app && app.text === issuerMailBroker.app;
+    // #3491: the relay's transport for a script whose platform broker the supervisor runs. The app is
+    // the upload's own reserved binding, never anything the bundle declared.
+    const relayApp = app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' ? app.text : undefined;
+    const relayProps = opts.supervisorRelay && bundle.supplyBroker && relayApp !== undefined
+      ? supervisorRelayProps.parse({ app: relayApp, calls: [...(bundle.calls ?? [])] })
+      : undefined;
+    // D-86: the box's public reads, counted against the budget of the app the upload is for. The app is
+    // the upload's own reserved binding, never anything the bundle declared.
+    const passReadsProps = opts.passPublicReads && bundle.supplyPasses && relayApp !== undefined
+      ? passPublicReadsProps.parse({ app: relayApp })
+      : undefined;
+    // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
+    // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
+    // the broker, so they are still the drain's however the scope was told.
+    const bindIntentCaps =
+      app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
+      (opts.intentCapsBrokerApps?.has(app.text) ?? false) && app.text !== issuerMailBroker?.app;
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -388,8 +461,29 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             props: { app: issuerMailBroker.app },
           }]
         : []),
+      ...(relayProps && opts.supervisorRelay
+        ? [{
+            type: 'service',
+            name: SUPERVISOR_RELAY_BINDING,
+            service: opts.supervisorRelay.service,
+            entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
+            props: relayProps,
+          }]
+        : []),
+      ...(passReadsProps && opts.passPublicReads
+        ? [{
+            type: 'service',
+            name: PASS_PUBLIC_READS_BINDING,
+            service: opts.passPublicReads.service,
+            entrypoint: PASS_PUBLIC_READS_ENTRYPOINT,
+            props: passReadsProps,
+          }]
+        : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
+      ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
+      ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
+      ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not
@@ -596,6 +690,33 @@ export function passBoxApplicationName(namespaceId: string): string {
  * accumulate with versions; reaping them is a follow-up (#3752), not this upload's job.
  */
 async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef: string): Promise<void> {
+  await assignPassBoxApplication(opts, deploymentRef, true);
+}
+
+/**
+ * #4107: make sure the pass box of a script already uploaded has its container application, and make
+ * it again if the operator's cleanup reaped it. For a bind that uploads nothing: a preview bound to a
+ * recorded version by naming it routes to that version's own script, whose application a cleanup at
+ * `--reap-pass-applications retired` may have deleted. The same create-or-admit the upload runs, so it
+ * is idempotent and a re-run changes nothing. `none`: the script supplies no pass box, so there is
+ * nothing to restore.
+ *
+ * Run AFTER the bind has written its scope, and the cleanup re-reads the scopes after it deletes and
+ * makes again any application a scope took meanwhile (`tools/pass-applications.mjs`): whichever of the
+ * two acts last, the application is left in place.
+ */
+export async function restorePassBoxApplication(
+  opts: WfpUploaderOptions,
+  deploymentRef: string,
+): Promise<'created' | 'present' | 'none'> {
+  return assignPassBoxApplication(opts, deploymentRef, false);
+}
+
+async function assignPassBoxApplication(
+  opts: WfpUploaderOptions,
+  deploymentRef: string,
+  required: boolean,
+): Promise<'created' | 'present' | 'none'> {
   const account = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}`;
   const auth = { authorization: `Bearer ${opts.apiToken}` };
   const fail = async (what: string, res: Response, containersApi = false): Promise<never> => {
@@ -615,6 +736,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
   const bindings = ((await bound.json()) as { result?: { name?: string; namespace_id?: string }[] }).result ?? [];
   const namespaceId = bindings.find((b) => b.name === PLATFORM_PASSES_BINDING)?.namespace_id;
   if (!namespaceId) {
+    if (!required) return 'none';
     throw new DeployUploadError(502, `container passes: the script '${deploymentRef}' carries no ${PLATFORM_PASSES_BINDING} namespace after its upload`);
   }
   const name = passBoxApplicationName(namespaceId);
@@ -623,7 +745,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
     headers: { ...auth, 'content-type': 'application/json' },
     body: JSON.stringify({ name, scheduling_policy: 'durable_object', durable_objects: { namespace_id: namespaceId } }),
   });
-  if (made.ok) return;
+  if (made.ok) return 'created';
   if (made.status !== 409) await fail('creating the container application', made, true);
   // The name is taken: read the application holding it, paging, and admit it only if it is ours.
   for (let page = 1; page <= PASS_APPLICATION_PAGES; page += 1) {
@@ -632,7 +754,7 @@ async function ensurePassBoxApplication(opts: WfpUploaderOptions, deploymentRef:
     const apps = ((await listed.json()) as { result?: { name?: string; durable_objects?: { namespace_id?: string } }[] }).result ?? [];
     const held = apps.find((a) => a.name === name);
     if (held) {
-      if (held.durable_objects?.namespace_id === namespaceId) return;
+      if (held.durable_objects?.namespace_id === namespaceId) return 'present';
       throw new DeployUploadError(
         409,
         `container passes: the application '${name}' is bound to another namespace (${held.durable_objects?.namespace_id ?? 'none'}), not '${deploymentRef}'s (${namespaceId})`,

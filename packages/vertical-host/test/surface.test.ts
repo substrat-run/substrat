@@ -181,7 +181,7 @@ describe('a restore judges the role set its repair defines before it imports any
       });
       const res = await post(refusing, path, body);
       expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toMatch(/the vertical's roles cannot be defined here: role 'staff'.*Nothing was restored/);
+      expect(((await res.json()) as { error: string }).error).toMatch(/the app's roles cannot be defined here: role 'staff'.*Nothing was restored/);
       expect(refusing.calls).not.toContain(restorer);
       expect(refusing.calls).not.toContain('projectRolesLocal');
       const admitting = fakeHost({
@@ -202,7 +202,7 @@ describe('a restore judges the role set its repair defines before it imports any
     const res = await post(refusing, '/internal/restore', { tenantId: TENANT, scopeId: SCOPE, sourceScopeId: SOURCE, tables: [] });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toBe(
-      `scope ${SCOPE}: the vertical's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
+      `scope ${SCOPE}: the app's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
         `from before holders were recorded (#2480)). The roles and seats it was judged against are those of scope ${SOURCE}, ` +
         `whose data this restore would load into scope ${SCOPE}: a seat it speaks of is held in scope ${SOURCE}, not in scope ` +
         `${SCOPE}. Nothing was restored.`,
@@ -744,6 +744,31 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const refused = await appWith(fakeHost()).request(url, { headers: authed() }, ENV);
     expect(refused.status).toBe(501);
     expect((await refused.json()).error).toMatch(/cannot report its role state/);
+  });
+
+  // B5: the router's ask whether a store call's proof was spent by this scope's door. Behind the gate;
+  // the host's refusal is a 403, and a host that predates the method answers 501.
+  it('confirms a store proof behind the gate, answers a refused one 403, and 501s on a host that cannot ask', async () => {
+    const proof = 'sbsp_' + 'A'.repeat(43);
+    const body = (p: string) => JSON.stringify({ scopeId: SCOPE, proof: p, binding: 'GRAPH', operation: 'increment' });
+    const post = (headers: Record<string, string>, p = proof) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: body(p) });
+    const asked: string[] = [];
+    const host = fakeHost({
+      storeProofConfirmLocal: async (s, input) => {
+        asked.push(`${s}/${input.binding}/${input.operation}`);
+        if (input.proof !== proof) throw substratError('forbidden', 'store call refused', { reason: 'store_proof_refused' });
+      },
+    });
+    const ok = await appWith(host).request('/internal/store-proof-confirm', post(authed()), ENV);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ confirmed: true });
+    expect(asked).toEqual([`${SCOPE}/GRAPH/increment`]);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post(authed(), 'sbsp_' + 'B'.repeat(43)), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post({}), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post(authed(), 'not-a-proof'), ENV)).status).toBe(400);
+    expect(asked).toHaveLength(2);
+    const older = await appWith(fakeHost()).request('/internal/store-proof-confirm', post(authed()), ENV);
+    expect(older.status).toBe(501);
   });
 
   // #1524: the size behind the on-demand storage reading. It sits behind the same

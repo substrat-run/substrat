@@ -44,18 +44,29 @@ beforeAll(async () => {
   platformKey = platform.privateKey;
   callerKid = caller.kid;
   platformKid = platform.kid;
-  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
     script: SCRIPT,
     callerPublicKeys: [caller.publicKey],
     platformPublicKeys: [platform.publicKey],
   });
-  const modules = uploaded.modules.map((path: string) => ({
-    type: 'ESModule' as const,
-    path: basename(path),
-    contents: readFileSync(path),
-  }));
+  const modulesOf = (paths: string[]) =>
+    paths.map((path: string) => ({
+      type: 'ESModule' as const,
+      path: basename(path),
+      contents: readFileSync(path),
+    }));
+  const modules = modulesOf(uploaded.modules);
+  // K-67: the one script the control plane's setting names is uploaded with the envelope minimum.
+  const minimum = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
+    driverMain: 'store-entry/counter.ts',
+    className: 'CounterStore',
+    script: SCRIPT,
+    callerPublicKeys: [caller.publicKey],
+    platformPublicKeys: [platform.publicKey],
+    envelopeMin: 2,
+  });
   mf = new Miniflare({
     workers: [
       {
@@ -103,6 +114,15 @@ beforeAll(async () => {
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {
+        // The same script uploaded with the envelope minimum the control plane's setting names (K-67).
+        name: 'minimum',
+        modules: modulesOf(minimum.modules),
+        compatibilityDate,
+        compatibilityFlags: minimum.compatibilityFlags,
+        bindings: minimum.text,
+        durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
+      },
+      {
         // Addresses the store's object class directly, under an id of its own choosing.
         name: 'probe',
         modules: true,
@@ -136,7 +156,7 @@ interface Call {
   /** The envelope version and the actor it signs (K-67). Unset, the signer's default: version 1. */
   v?: 1 | 2;
   actor?: ScopeStoreActor;
-  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
+  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'minimum';
 }
 
 async function call(c: Call = {}): Promise<{ status: number; text: string }> {
@@ -261,6 +281,16 @@ describe('the counter behind the store entry (#2289)', () => {
       await session('k67-v1', { v: 2, actor: 'app' }),
       await session('k67-v1', { v: 2, actor: person }),
     ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+  });
+
+  it('with the envelope minimum bound, refuses a validly signed version 1 call before the driver runs, and admits version 2 (K-67)', async () => {
+    const read = async () => JSON.parse((await call({ worker: 'minimum', op: 'read', v: 2, actor: 'app' })).text) as { result: number };
+    const before = (await read()).result;
+    expect(await call({ worker: 'minimum' })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect(await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey })).toEqual({ status: 401, text: 'unauthorized: version' });
+    expect((await read()).result).toBe(before);
+    expect(await call({ worker: 'minimum', v: 2, actor: 'app' })).toEqual({ status: 200, text: JSON.stringify({ result: before + 1 }) });
+    expect((await call({ worker: 'minimum', op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
   });
 
   it("erases the sessions bound to the actors a platform erasure names, and those alone (K-67)", async () => {

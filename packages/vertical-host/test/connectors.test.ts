@@ -285,7 +285,7 @@ describe('runConnectorCall', () => {
   ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
     const answer = await run({ ...call, provider: P, connection, state: [] });
-    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [], origin: 'unknown' });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a namespaced connector answers no ${words}`, uses: [], origin: 'unknown' });
     expect(calls).toEqual([]);
   });
 

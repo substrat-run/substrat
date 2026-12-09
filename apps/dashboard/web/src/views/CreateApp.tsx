@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { signInSetupOf } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { type AppAuthChoice, type AppRow, type CatalogEntry, type EnvVarSpec, type ModelCatalogOption } from '../lib/api';
+import { type AppAuthChoice, type AppRow, type CatalogEntry, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
+import { PeopleMasterPicker, peopleChoiceOwed } from '../components/PeopleMasterPicker';
 import { ModelSettingPicker } from './ModelSettingPicker';
 import { ENV_OPTS, verticalMeta } from '../lib/demo';
 import { Ic } from '../lib/icons';
@@ -10,6 +11,15 @@ import { slugify } from '../lib/format';
 import { navigate, teamPath } from '../lib/router';
 import { Page } from '../components/layout';
 import { card, Pill } from '../components/ui';
+
+/** What the form posts: `peopleMaster` (K-63) only when the person chose among several masters. */
+export interface CreateAppInput {
+  verticalSlug: string;
+  name: string;
+  auth?: AppAuthChoice;
+  config?: Record<string, string>;
+  peopleMaster?: string;
+}
 
 interface Source {
   /** Display name of the picked vertical. */
@@ -53,6 +63,7 @@ export function CreateApp({
   onCancel,
   onCreate,
   loadModelCatalog,
+  loadPeopleChoices,
 }: {
   /** A request, not an array (#3244): "Nothing is published" waits for an answer. */
   catalog: RequestState<CatalogEntry[]>;
@@ -62,16 +73,18 @@ export function CreateApp({
   /** The team's ACTIVE Auth Server apps — offered as one-click issuers in the Identity section. */
   authServers: AppRow[];
   onCancel: () => void;
-  onCreate: (input: { verticalSlug: string; name: string; auth?: AppAuthChoice; config?: Record<string, string> }) => Promise<void>;
+  onCreate: (input: CreateAppInput) => Promise<void>;
   /** The models a `kind: 'model'` setting may hold (#1054) — read only when the picked vertical declares one. */
   loadModelCatalog?: () => Promise<ModelCatalogOption[]>;
+  /** K-63: where an install of the picked vertical would take its people from, and the team's installs of that app. */
+  loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>;
 }) {
   const [source, setSource] = useState<Source | null>(null);
 
   if (!source) {
     return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setSource} />;
   }
-  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} disabled={valueOr(catalog, []).length === 0} />;
+  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
@@ -218,7 +231,7 @@ function ChooseVertical({
   );
 }
 
-function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: { verticalSlug: string; name: string; auth?: AppAuthChoice; config?: Record<string, string> }) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; disabled: boolean }) {
+function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, loadPeopleChoices, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: CreateAppInput) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>; disabled: boolean }) {
   const [name, setName] = useState(source.defaultName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -256,6 +269,21 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
       live = false;
     };
   }, [declaresModel, loadModelCatalog, source.envSpec]);
+  // K-63: an app that takes its people from another, in a team with several installs of that one,
+  // asks which. Unread or unreadable, the form offers no choice and the install binds as it would
+  // without one (the one install, or none and a step saying what to do).
+  const [peopleChoices, setPeopleChoices] = useState<PeopleMasterChoices | null>(null);
+  const [peopleMaster, setPeopleMaster] = useState('');
+  useEffect(() => {
+    if (!loadPeopleChoices) return;
+    let live = true;
+    loadPeopleChoices(source.verticalSlug)
+      .then((choices) => live && setPeopleChoices(choices))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [loadPeopleChoices, source.verticalSlug]);
   const requiredMissing = source.envSpec.filter((s) => s.required && !(config[s.key] ?? '').trim());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
@@ -322,6 +350,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
         name: name.trim() || source.defaultName,
         auth: authChoice(),
         ...(Object.keys(filled).length > 0 ? { config: filled } : {}),
+        ...(peopleChoiceOwed(peopleChoices) && peopleMaster ? { peopleMaster } : {}),
       });
     } catch (e) {
       setError((e as Error).message);
@@ -423,6 +452,10 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
               </div>
             )}
           </div>
+        )}
+
+        {peopleChoiceOwed(peopleChoices) && (
+          <PeopleMasterPicker choices={peopleChoices} value={peopleMaster} onChange={setPeopleMaster} />
         )}
 
         {error && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}

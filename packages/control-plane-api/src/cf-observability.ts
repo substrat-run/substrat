@@ -1,8 +1,8 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type RequestCubeRow } from './aggregate-source.js';
+import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
-import { aggregateReads } from './aggregate-reads.js';
+import { aggregateReads, containerPublicReads, mergePublicReads } from './aggregate-reads.js';
 import { serviceFamilyPattern } from './service-family.js';
 import { createObservabilityVolumeReader } from './observability-volume.js';
 import {
@@ -31,6 +31,7 @@ import type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  PublicReadRow,
   ScopeWorkDay,
   TenantMetricsRow,
   RequestFacetKey,
@@ -40,6 +41,7 @@ import type {
 } from './observability.js';
 import {
   TENANT_METRICS_LIMIT,
+  PUBLIC_READ_ROWS_MAX,
   REQUEST_FACET_KEYS,
   INVOCATION_KINDS,
   invocationKindOf,
@@ -226,6 +228,8 @@ interface CalculationPoint {
 
 /** A `calculations` answer for one calculation: whole-window aggregates and a series. */
 interface Calculation {
+  /** The alias the calculation was asked under (D-86 asks two at once and matches them by it). */
+  alias?: string;
   aggregates?: CalculationPoint[];
   series?: Array<{ time?: string; data?: CalculationPoint[] }>;
 }
@@ -775,6 +779,13 @@ export interface CfObservabilityOptions {
    */
   connectorCallsDataset?: string;
   /**
+   * D-86: the Analytics Engine dataset the egress worker meters every subrequest into
+   * (`substrat_egress`, `substrat_egress_test` on TEST — `apps/vertical-egress/wrangler.jsonc`).
+   * Stated by the caller and defaulted nowhere, for `routerDataset`'s reason. Absent ⇒
+   * `publicReads` is not exposed and the route 501s.
+   */
+  egressDataset?: string;
+  /**
    * #3628: the Analytics Engine dataset the delivery broker writes its points into (#3474,
    * `SUBSTRAT_BROKER_TELEMETRY` on an app's script). Stated by the caller and defaulted nowhere,
    * for `routerDataset`'s reason. Absent ⇒ `brokerTrace` is not exposed, and a trace says its
@@ -899,6 +910,31 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           filters: ASYNC_KINDS.map((value) => ({ key: 'kind', operation: 'eq', type: 'string', value })),
         },
       ]);
+    },
+    // D-86: the `egress` lines a container's pass box writes, one per verdict, with the bytes summed.
+    async egress(q) {
+      const { rows, estimated, complete } = await countGrouped(
+        q,
+        'egress',
+        [
+          { type: 'string', value: 'tenant' },
+          { type: 'string', value: 'host' },
+          { type: 'string', value: 'verdict' },
+        ],
+        [],
+        'bytes',
+      );
+      return {
+        estimated,
+        complete,
+        rows: rows.flatMap(({ bucket, groups, count, sum }): EgressCubeRow[] => {
+          const tenantId = str(groups.get('tenant'));
+          const host = str(groups.get('host'));
+          const verdict = str(groups.get('verdict'));
+          if (tenantId === null || host === null || verdict === null) return [];
+          return [{ bucket, tenantId, host, verdict, count, bytes: sum }];
+        }),
+      };
     },
     async patterns(q) {
       const { rows, estimated, complete } = await countGrouped(q, 'log', [
@@ -1111,27 +1147,54 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    * answer with no order to trust. Only a single grain that is still full is paged, and a
    * cube built that way is marked incomplete so the cache never keeps it as final.
    */
+  type GroupedRow = { bucket: number; groups: Map<string, unknown>; count: number; sum: number };
   async function countGrouped(
     q: CubeQuery,
-    kind: 'invocation' | 'log',
+    kind: 'invocation' | 'log' | 'egress',
     groupBys: Array<{ type: string; value: string }>,
     /** #1901: more filters ANDed on — the async cube's `kind`. */
     extra: TelemetryFilter[] = [],
-  ): Promise<{ rows: Array<{ bucket: number; groups: Map<string, unknown>; count: number }>; estimated: boolean; complete: boolean }> {
+    /** D-86: a numeric field summed beside the count, per group (`sum` on each row; 0 without one). */
+    sumOf?: string,
+  ): Promise<{ rows: GroupedRow[]; estimated: boolean; complete: boolean }> {
     const filters: TelemetryFilter[] = [
       ...serviceFilter([q.service]),
       { key: 'substrat', operation: 'eq', type: 'string', value: kind },
       ...extra,
     ];
     const once = async (from: number, to: number, offsetBy?: number) => {
-      const calc = await queryCalculation(filters, { from, to }, {
-        groupBys,
-        granularity: Math.max(1, Math.round((to - from) / q.grainMs)),
-        chartType: 'timeseries',
-        limit: GROUP_PAGE,
-        ...(offsetBy ? { offsetBy } : {}),
-      });
-      const rows: Array<{ bucket: number; groups: Map<string, unknown>; count: number }> = [];
+      const calcs = await queryCalculations(
+        filters,
+        { from, to },
+        {
+          groupBys,
+          granularity: Math.max(1, Math.round((to - from) / q.grainMs)),
+          chartType: 'timeseries',
+          limit: GROUP_PAGE,
+          ...(offsetBy ? { offsetBy } : {}),
+        },
+        [
+          { operator: 'count', alias: 'requests' },
+          ...(sumOf ? [{ operator: 'sum', alias: 'sum', key: sumOf, keyType: 'number' as const }] : []),
+        ],
+      );
+      // Matched by alias; an answer naming none is read by position, the order they were asked in.
+      const calc = calcs.find((c) => c.alias === 'requests') ?? calcs[0] ?? {};
+      const sumCalc = sumOf ? (calcs.find((c) => c.alias === 'sum') ?? calcs[1]) : undefined;
+      const pointKey = (bucket: number, groups: Map<string, unknown>) =>
+        JSON.stringify([bucket, [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+      const sums = new Map<string, number>();
+      for (const point of sumCalc?.series ?? []) {
+        const at = point.time ? Date.parse(point.time) : NaN;
+        if (!Number.isFinite(at)) continue;
+        const bucket = Math.floor(at / q.grainMs) * q.grainMs;
+        for (const d of point.data ?? []) {
+          if (typeof d.value !== 'number' || !Number.isFinite(d.value)) continue;
+          const key = pointKey(bucket, new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value])));
+          sums.set(key, (sums.get(key) ?? 0) + d.value);
+        }
+      }
+      const rows: GroupedRow[] = [];
       const groupsSeen = new Set<string>();
       let estimated = false;
       for (const point of calc.series ?? []) {
@@ -1146,7 +1209,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           estimated ||= sampled(d);
           const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
           groupsSeen.add(JSON.stringify([...groups.entries()]));
-          rows.push({ bucket, groups, count });
+          rows.push({ bucket, groups, count, sum: sums.get(pointKey(bucket, groups)) ?? 0 });
         }
       }
       return { rows, estimated, full: groupsSeen.size >= GROUP_PAGE };
@@ -1155,7 +1218,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       from: number,
       to: number,
       depth: number,
-    ): Promise<{ rows: Array<{ bucket: number; groups: Map<string, unknown>; count: number }>; estimated: boolean; complete: boolean }> => {
+    ): Promise<{ rows: GroupedRow[]; estimated: boolean; complete: boolean }> => {
       const first = await once(from, to);
       if (!first.full) return { rows: first.rows, estimated: first.estimated, complete: true };
       const grains = Math.round((to - from) / q.grainMs);
@@ -1210,6 +1273,50 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         }
       }
       return { since, until, rows: [...byGroup.values()], sampled: estimated, complete: byGroup.size < GROUP_PAGE };
+    },
+    /**
+     * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that
+     * wrote them) and the requests the router dispatched to each (its `request` lines, from the
+     * router's own scripts only, by the `deploymentRef` they name), over the window. Lines a router
+     * wrote before it named the deployment, or for a route with no `deploymentRef`, are not counted.
+     */
+    async wireDeploymentCounts({ since, until, deploymentRefs }) {
+      if (deploymentRefs.length === 0) return { since, until, rows: [], sampled: false, complete: true };
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const anyOf = (key: string, values: readonly string[]): TelemetryFilter => {
+        const leaves = values.map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+        return leaves.length === 1 ? leaves[0]! : { kind: 'group', filterCombination: 'or', filters: leaves };
+      };
+      const grouped = async (filters: TelemetryFilter[], by: string) => {
+        const calc = await queryCalculation(filters, timeframe, { groupBys: [{ type: 'string', value: by }], granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, number>();
+        let estimated = false;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const ref = (d.groups ?? []).find((g) => g.key === by)?.value ?? d.groups?.[0]?.value;
+            if (typeof ref !== 'string' || ref === '') continue;
+            counts.set(ref, (counts.get(ref) ?? 0) + n);
+          }
+        }
+        return { counts, estimated, complete: counts.size < GROUP_PAGE };
+      };
+      const [judged, routed] = await Promise.all([
+        grouped([{ key: 'substrat', operation: 'eq', type: 'string', value: 'wire' }, anyOf('$metadata.service', deploymentRefs)], '$metadata.service'),
+        grouped(
+          [{ key: 'router', operation: 'eq', type: 'string', value: 'request' }, anyOf('$metadata.service', ROUTER_SCRIPT_NAMES), anyOf('deploymentRef', deploymentRefs)],
+          'deploymentRef',
+        ),
+      ]);
+      return {
+        since,
+        until,
+        rows: deploymentRefs.map((deploymentRef) => ({ deploymentRef, routed: routed.counts.get(deploymentRef) ?? 0, judged: judged.counts.get(deploymentRef) ?? 0 })),
+        sampled: judged.estimated || routed.estimated,
+        complete: judged.complete && routed.complete,
+      };
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
@@ -1366,6 +1473,46 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           connectorCallsSeries: (
             input: Parameters<NonNullable<ObservabilityReader['connectorCallsSeries']>>[0],
           ) => queryConnectorCallsSeries(opts.connectorCallsDataset!, input),
+        }
+      : {}),
+
+    // D-86: the same switch for the egress dataset — present only when named.
+    ...(opts.egressDataset
+      ? {
+          // The worker's reads from the egress meter; a container's, when the route names the
+          // tenant's apps, from its pass box's `egress` lines through the cached cube (#1877), never
+          // a view-time aggregate over the raw lines.
+          publicReads: async (input: Parameters<NonNullable<ObservabilityReader['publicReads']>>[0]) => {
+            if (!input.apps?.length) return queryPublicReads(opts.egressDataset!, input);
+            // One window, resolved once, for the meter's read, every backfill and the container's, so
+            // a line near the edge is in all of them or in none.
+            const now = Date.now();
+            const window =
+              input.since === undefined && input.until === undefined
+                ? { from: now - Math.max(1, Math.floor(input.hours)) * 3_600_000, to: now }
+                : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input, now));
+            const worker = await queryPublicReads(opts.egressDataset!, input, undefined, window);
+            const container = await containerPublicReads(logs, { tenantId: input.tenantId, apps: input.apps, ...window }, telemetry);
+            // The worker's answer is its own busiest pairs. When that list is full, a pair below it
+            // may still rank once its container reads are added, so every container pair the list
+            // lacks is read from the meter too, before the combined ranking; otherwise it would
+            // carry its container counts alone.
+            const key = (r: { app: string; host: string }) => JSON.stringify([r.app, r.host]);
+            const had = new Set(worker.map(key));
+            const lacking = worker.length >= PUBLIC_READ_ROWS_MAX ? container.filter((r) => !had.has(key(r))) : [];
+            const filled: PublicReadRow[] = [];
+            const HOSTS_PER_READ = 50;
+            const hosts = [...new Set(lacking.map((r) => r.host))];
+            const wanted = new Set(lacking.map(key));
+            for (let i = 0; i < hosts.length; i += HOSTS_PER_READ) {
+              const part = await queryPublicReads(opts.egressDataset!, input, {
+                apps: [...new Set(lacking.map((r) => r.app))],
+                hosts: hosts.slice(i, i + HOSTS_PER_READ),
+              }, window);
+              filled.push(...part.filter((r) => wanted.has(key(r))));
+            }
+            return mergePublicReads([...worker, ...filled], container);
+          },
         }
       : {}),
 
@@ -1776,6 +1923,66 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         statements: aeNum(r['statements']),
       }];
     });
+  }
+
+  /**
+   * D-86: one tenant's public reads per (app, host), from the egress worker's meter. Its published
+   * shape: index1 = the app as dispatched, blob1 = host, blob2 = verdict, blob3 = tenant, and on a
+   * public read's datapoint double1 = the bytes its body carried. `public-read` and `capped` are reads
+   * that left; `budget` is one refused before it did. Weighted by `_sample_interval`, bytes included.
+   */
+  async function queryPublicReads(
+    dataset: string,
+    input: { tenantId: string; hours: number; since?: string; until?: string },
+    /**
+     * Narrowed to these apps and hosts, and not ranked: every pair among them is answered (some
+     * pairs of the cross product are then dropped by the caller). Absent, the busiest
+     * `PUBLIC_READ_ROWS_MAX` of the tenant.
+     */
+    only?: { apps: readonly string[]; hosts: readonly string[] },
+    /** The window as instants already resolved by the caller, so every query it makes reads the same one. */
+    bounds?: { from: number; to: number },
+  ): Promise<PublicReadRow[]> {
+    const hours = Math.max(1, Math.floor(input.hours));
+    const window =
+      bounds ?? (input.since === undefined && input.until === undefined ? null : (({ since, until }) => ({ from: Date.parse(since), to: Date.parse(until) }))(resolveObservabilityWindow(input)));
+    const where = window
+      ? [
+          `timestamp >= toDateTime(${Math.ceil(window.from / 1000)})`,
+          `timestamp < toDateTime(${Math.ceil(window.to / 1000)})`,
+        ]
+      : [`timestamp > now() - INTERVAL '${hours}' HOUR`];
+    where.push(`blob3 = ${aeLiteral(input.tenantId)}`);
+    // `budget` is a read refused because the day's budget was used; a read refused because no budget
+    // could count it is metered `unbudgeted` by the egress worker and is not a spent budget, so it is
+    // not read here.
+    where.push(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    const anyOf = (column: string, values: readonly string[]) => `(${values.map((v) => `${column} = ${aeLiteral(v)}`).join(' OR ')})`;
+    if (only) where.push(anyOf('index1', only.apps), anyOf('blob1', only.hosts));
+    const left = `(blob2 = 'public-read' OR blob2 = 'capped')`;
+    const sql = `
+      SELECT
+        index1 AS app,
+        blob1 AS host,
+        sum(if(${left}, _sample_interval, 0)) AS reads,
+        sum(if(${left}, double1 * _sample_interval, 0)) AS bytes,
+        sum(if(blob2 = 'capped', _sample_interval, 0)) AS capped,
+        sum(if(blob2 = 'budget', _sample_interval, 0)) AS overBudget
+      FROM ${aeDataset(dataset)}
+      WHERE ${where.join(' AND ')}
+      GROUP BY app, host
+      ${only ? '' : 'ORDER BY reads DESC, overBudget DESC, app ASC, host ASC'}
+      LIMIT ${only ? Math.max(1, only.apps.length * only.hosts.length) : PUBLIC_READ_ROWS_MAX}
+      FORMAT JSON`;
+    const rows = await analyticsEngineSql(sql);
+    return rows.map((r) => ({
+      app: String(r['app'] ?? ''),
+      host: String(r['host'] ?? ''),
+      reads: Math.round(aeNum(r['reads'])),
+      bytes: Math.round(aeNum(r['bytes'])),
+      capped: Math.round(aeNum(r['capped'])),
+      overBudget: Math.round(aeNum(r['overBudget'])),
+    }));
   }
 
   async function queryConnectorCallsSeries(
@@ -2201,6 +2408,22 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       orderBy?: { value: string; order: 'asc' | 'desc' };
     },
   ): Promise<Calculation> {
+    // One calculation was asked for, so the first answer is it. An answer with none is an
+    // empty window, not an error: the backend omits a calculation that matched nothing.
+    return (await queryCalculations(filters, timeframe, shape))[0] ?? {};
+  }
+
+  /**
+   * The same query with several calculations at once (D-86: a count and a sum of `bytes`), every
+   * answer returned. The backend names each by the alias it was asked under; it does not promise
+   * their order, so a caller matches them by alias.
+   */
+  async function queryCalculations(
+    filters: TelemetryFilter[],
+    timeframe: { from: number; to: number },
+    shape: Parameters<typeof queryCalculation>[2],
+    calculations: Array<{ operator: string; alias: string; key?: string; keyType?: 'number' }> = [{ operator: 'count', alias: 'requests' }],
+  ): Promise<Calculation[]> {
     const res = await authed(
       `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/observability/telemetry/query`,
       {
@@ -2213,7 +2436,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         parameters: {
           datasets: ['cloudflare-workers'],
           filters,
-          calculations: [{ operator: 'count', alias: 'requests' }],
+          calculations,
           ...(shape.groupBys ? { groupBys: shape.groupBys } : shape.groupBy ? { groupBys: [shape.groupBy] } : {}),
           ...(shape.limit === undefined ? {} : { limit: shape.limit }),
           ...(shape.orderBy ? { orderBy: shape.orderBy } : {}),
@@ -2228,9 +2451,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       result?: { calculations?: Calculation[] };
     };
     if (json.success === false) throw telemetryFailure(502, text);
-    // One calculation was asked for, so the first answer is it. An answer with none is an
-    // empty window, not an error: the backend omits a calculation that matched nothing.
-    return json.result?.calculations?.[0] ?? {};
+    return json.result?.calculations ?? [];
   }
 
   /** A telemetry `events` query returning the raw events, filters passed through. */

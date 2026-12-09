@@ -24,11 +24,49 @@ export function excludedSourcePath(path: string): boolean {
     /^(?:\.env|\.dev\.vars)(?:\.|$)/i.test(s) || /^(?:\.npmrc|\.netrc|credentials)$/i.test(s) || /\.(?:pem|key|p12|pfx)$/i.test(s));
 }
 
+/** A file's content as its SHA-256, lowercase hex: how a held file is named (#4196). */
+export const sourceSha256 = z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex SHA-256');
+
+/**
+ * One file of a submitted tree. Its content travels inline as `base64`, or, when the platform's
+ * builder already holds a file with that content, as its `sha256` alone (#4196): a held file. The
+ * builder's image keeps every file of the platform checkout it was built from, named by content
+ * (`apps/builder/held-store.mjs`), and writes a held file from there, checking the hash again, so the
+ * tree it builds is byte for byte the tree an inline snapshot would have staged. A client offers a
+ * held file only for a hash the plane listed (`GET /source-builds/held-files`, `heldSourceIndex`):
+ * for an in-repo app that is nearly all the platform's own packages, which are most of its snapshot.
+ */
 export const sourceFile = z.object({
   path: sourcePath.refine((p) => !excludedSourcePath(p), 'credential or generated path is excluded'),
-  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64'),
+  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64').optional(),
+  sha256: sourceSha256.optional(),
   executable: z.boolean().default(false),
-}).strict();
+}).strict().refine((f) => (f.base64 === undefined) !== (f.sha256 === undefined), 'a source file carries exactly one of base64 or sha256');
+export type SourceFile = z.infer<typeof sourceFile>;
+
+/** The bytes a snapshot's files carry inline, as `SOURCE_BYTES_MAX` counts them: a held file carries none. */
+export function inlineSourceBytes(files: readonly { path: string; base64?: string }[]): number {
+  return files.reduce((bytes, file) => bytes + (file.base64?.length ?? 0), 0);
+}
+
+/**
+ * The file contents the platform's builder holds (#4196), as `GET /source-builds/held-files` answers:
+ * each a SHA-256 in lowercase hex. A client may send any of its files whose content hashes to one of
+ * these as `{ path, sha256 }` instead of its base64. `id` names the index (a hash of the sorted
+ * list), so a client and a log can say which one a push was cut against.
+ */
+export const heldSourceIndex = z.object({
+  id: z.string().min(1).max(100),
+  files: z.array(sourceSha256).max(200_000),
+});
+export type HeldSourceIndex = z.infer<typeof heldSourceIndex>;
+
+/**
+ * How every refusal of a held file the builder does not hold begins. A builder rolled over between
+ * a client reading the index and its build staging the tree can meet one; a client that sent held
+ * files and is refused in these words sends the same tree again with every file inline.
+ */
+export const HELD_SOURCE_UNRESOLVED = 'the builder does not hold';
 
 export const sourceSnapshot = z.object({
   files: z.array(sourceFile).min(1).max(SOURCE_FILES_MAX),
@@ -41,7 +79,7 @@ export const sourceSnapshot = z.object({
     const folded = file.path.toLowerCase();
     if (paths.has(folded)) ctx.addIssue({ code: 'custom', message: 'duplicate source path' });
     paths.add(folded);
-    bytes += file.base64.length;
+    bytes += file.base64?.length ?? 0;
     const parent = file.path.split('/');
     while (parent.length > 1) {
       parent.pop();
@@ -100,19 +138,63 @@ export const repositoryAssociationResult = z.object({
 });
 export type RepositoryAssociationResult = z.infer<typeof repositoryAssociationResult>;
 
-export const sourceBuildRequest = z.object({
+const sourceBuildFields = {
   version: z.string().min(1).max(100),
   name: z.string().min(1).max(200).optional(),
   origin: versionOrigin.optional(),
-  snapshot: sourceSnapshot.optional(),
   revision: z.string().regex(/^[0-9a-f]{40}$/).optional(),
   tenant: z.string().min(1).optional(),
   allowFork: z.boolean().default(false),
   allowUnservedUi: z.boolean().default(false),
   allowUnsweptSchedules: z.boolean().default(false),
   requireDataLossCheck: z.boolean().default(false),
-}).strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
+};
+
+export const sourceBuildRequest = z.object({ ...sourceBuildFields, snapshot: sourceSnapshot.optional() })
+  .strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
 export type SourceBuildRequest = z.infer<typeof sourceBuildRequest>;
+
+/**
+ * Every field of a build request but its snapshot: what the control plane decides a push by (who
+ * it acts for, which app, which version) and judges without holding the snapshot when the client
+ * sends the snapshot last (`SOURCE_SNAPSHOT_HEADER`).
+ */
+export const sourceBuildScalars = z.object(sourceBuildFields).strict();
+export type SourceBuildScalars = z.infer<typeof sourceBuildScalars>;
+
+/** A parsed request's scalars, in the shape `sourceBuildScalars` parses to. */
+export function sourceBuildScalarsOf(request: SourceBuildRequest): SourceBuildScalars {
+  const { snapshot: _snapshot, ...scalars } = request;
+  return scalars;
+}
+
+/** Whether two sets of scalars say the same thing, key order aside. */
+export function sameSourceBuildScalars(a: SourceBuildScalars, b: SourceBuildScalars): boolean {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([k, v]) => [k, canonical(v)]));
+    }
+    return value;
+  };
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/**
+ * A client that writes `snapshot` as the request's last key says so with this header set to
+ * `SOURCE_SNAPSHOT_LAST`. The control plane then parses only the scalars before the snapshot and
+ * streams the body on to the builder, checking its shape as it passes, instead of holding the
+ * snapshot, which runs to tens of MB, parsed. A request without the header is read whole, as before.
+ */
+export const SOURCE_SNAPSHOT_HEADER = 'x-substrat-snapshot';
+export const SOURCE_SNAPSHOT_LAST = 'last';
+
+/**
+ * The largest request body streamed on with its snapshot last: the snapshot's own cap
+ * (`SOURCE_BYTES_MAX`, its files' base64) and room for its paths, the JSON around them and the
+ * scalars. The builder still holds the base64 to `SOURCE_BYTES_MAX` when it parses the request.
+ */
+export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
@@ -258,7 +340,20 @@ export interface SourceBuildService {
    * before #3503). Optional for the same reason on the control plane's side.
    */
   toolchain?(): Promise<SourceBuilderToolchain | null>;
-  build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
+  /**
+   * The file contents the builder holds (#4196), which a push may name by SHA-256 instead of
+   * sending; null when the builder lists none (switched off, or from before #4196). Optional: a
+   * service without it lists none, and a client then sends every file inline.
+   */
+  heldFiles?(): Promise<HeldSourceIndex | null>;
+  /**
+   * `received` is the request JSON exactly as the client sent it, `request` being what it parsed to.
+   * Given it, the service forwards those bytes rather than serialising `request` again, and reads
+   * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
+   * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
+   * encoded all at once went over its isolate's memory limit on a push.
+   */
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
@@ -268,6 +363,15 @@ export interface SourceBuildService {
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
    */
   accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  /**
+   * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
+   * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the
+   * stream, so the builder never reads a whole one), and `scalars` what the caller parsed from the
+   * bytes before the snapshot and judged the push by. The builder parses the same bytes and refuses
+   * a request whose scalars differ from these. Optional: a service without it is sent the body read
+   * whole (`build`).
+   */
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder holds no record of that build. */
   record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;

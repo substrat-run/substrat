@@ -8,12 +8,11 @@ first, because every later mechanism is shaped by it.
 A **tenant** is the business that pays you. A **scope** is one isolation domain inside
 that business.
 
-<TenancyTree words="edition" />
+<TenancyTree />
 
-What a scope *means* is your vocabulary, not the kernel's. It is a `kind` string the
-kernel never branches on: a housing association for a property manager, a branch for a
-chain, a client company for an agency, a brand for a publisher. Users belong to the
-tenant, to a scope, or to several scopes with different roles in each.
+What a scope *means* is your vocabulary, not the kernel's: a housing association for a property
+manager, a branch for a chain, a client company for an agency, a brand for a publisher. Users
+belong to the tenant, to a scope, or to several scopes with different roles in each.
 
 This shape is in nearly every vertical B2B product, and it is close to impossible to
 retrofit — which is why it is kernel-owned rather than a convention you follow. Two
@@ -23,8 +22,39 @@ details are worth knowing early:
   reference never needs the tenant to disambiguate. But every kernel API still takes the
   pair `(tenantId, scopeId)` and cross-checks it — so a confused-deputy bug in calling
   code **fails closed** rather than resolving to somebody else's scope.
-- **`parentScopeId` exists and is always `null` today.** The column is there so deeper
-  trees are an additive change later rather than a data migration.
+- **A scope has a type, fixed when it is provisioned.** Most apps' scopes are all alike, and an
+  app that declares nothing gets one implicit type, `home`, holding every module, role and store.
+  An app whose scopes are different things declares its types on the permission surface it
+  already writes:
+
+```ts
+definePermissions({
+  modules: [clinic, record],
+  roles: [staff, administrator, patient, clinician],
+  scopeTypes: [
+    { name: 'home', modules: ['clinic'], roles: ['staff', 'administrator'], children: ['record'] },
+    { name: 'record', modules: ['record'], roles: ['patient', 'clinician'], stores: ['GRAPH'], accepts: ['parent', 'direct'] },
+  ],
+});
+```
+
+Each type names its own modules, roles and stores, the types it may hold as children, and the
+ways in it accepts. A scope applies only its own type's migrations, so it carries no other type's
+tables, and an operation outside its type is refused. The permission diff and the migration diff a
+promote shows are judged per type.
+
+**A scope may have a parent.** A child is provisioned by a `provision-child` platform intent, which
+is the only thing that writes the link, and the link is fixed once written. It is one level deep: a
+child of a child is refused, and so are a parent in another tenant, a type the parent does not list
+as a child, and a parent that is not active. Archiving a parent archives its children, and a parent
+cannot be reaped while a child is not. Host code reaches a child only through its parent, as a
+person whose own grants in the child are checked. A child cannot yet be called *as the app*: every
+declared way in is a person's, and that is left open rather than quietly allowed.
+
+**Every app has a home scope in each tenant**, which holds what concerns the whole tenant within
+that app. Nothing is stored to say which one it is: it is the app's earliest live install in the
+tenant, so an app installed before types existed already has one, with no migration. A typed scope
+that names no parent becomes a child of the home scope.
 
 The full entity definitions are in [Tenants & scopes](/concepts/tenancy).
 
@@ -37,7 +67,7 @@ SQLite-backed Durable Object. There is no shared cluster and no shared table wit
 `tenant_id` column in it. A query issued inside a scope is issued against storage that
 contains that scope's rows and nothing else.
 
-<ScopeTopology words="edition" />
+<ScopeTopology />
 
 Follow the consequences:
 
@@ -73,7 +103,7 @@ One scope, one database is the rule. There is now one deliberate addition beside
 worth meeting here so it does not look like an exception later.
 
 A **store** is an object the platform runs for a scope, for a kind of data the scope's SQLite
-is the wrong shape for. The first is a graph. A vertical declares it in its package manifest
+is the wrong shape for. The first is a graph. An app declares it in its package manifest
 and never constructs it:
 
 ```ts
@@ -81,21 +111,39 @@ and never constructs it:
 scopeStores: [{ binding: 'GRAPH', driver: 'graph' }]
 ```
 
-Its code reaches it with `getScopeStore('GRAPH')`, which is deliberately not a field on the
-scope stub: a store is not part of a scope's data. It is a separate thing the scope is
-connected to, with a lifecycle the platform runs.
+Host code reaches it with `getScopeStore`, which is deliberately not a field on the scope stub: a
+store is not part of a scope's data. It is a separate thing the scope is connected to, with a
+lifecycle the platform runs.
 
-The interesting part is what the vertical does **not** choose, because each one is a way a
+**A store call needs a proof an operation minted.** The app declares the permission key each store
+operation is called under, beside its scope types:
+
+```ts
+definePermissions({ stores: [{ binding: 'GRAPH', operations: { query: 'graph.read' } }] });
+```
+
+An operation calls `ctx.storeProof('GRAPH', 'query')`, which checks that key as the caller and
+records a proof in the scope's spine, in the operation's own transaction, good for one call by
+that caller for a minute. The store door spends the proof on the scope's own queue before it
+calls the store, and refuses a call that carries none. So a store is reached the way a row is:
+through an operation that checked a permission first. The keys appear in the app's
+`PERMISSIONS.md`, so they are part of the permission diff a person reads.
+
+The interesting part is what the app does **not** choose, because each one is a way a
 shared object could be turned against another tenant:
 
 - **The object's name.** The host builds it from facts it asserts itself: the tenant, the
-  vertical, the scope, the binding. A caller that could name its own object could write
+  app, the scope, the binding. A caller that could name its own object could write
   somebody else's.
-- **The script.** There is one store script per driver per vertical, so a driver's code
-  cannot see across verticals at all.
+- **The script.** There is one store script per driver per app, so a driver's code
+  cannot see across apps at all.
 - **Whether a call is genuine.** Every call carries a signed envelope, checked before the
   driver's own code runs, and admitted once. Holding the binding without the key gets you
   nothing.
+- **Who the call is for.** The driver is told the call's actor, and an app cannot name one. Today
+  that is always the app. A call made for the signed-in person, where the router verifies the
+  person's token against the sign-in the platform recorded for the app and hands the driver a
+  stable pseudonymous id instead, is built behind a platform setting that is off.
 - **Which code runs.** A driver is registered in the platform's repository, and a release of
   it runs only once a person on the platform's staff has approved that release's bytes.
 
@@ -105,11 +153,13 @@ stores first, so a deleted store answers `410` to every later call however it wa
 driver cannot be registered until it answers every one of those reserved operations, which is
 how the lifecycle is guaranteed rather than hoped for.
 
-The status is the honest part. The `graph` driver is registered and no release of it is
-approved, so no vertical's store holds a byte yet. A store shared by several verticals of one
-tenant, as named instances a tenant admin connects, is an accepted design and not built.
+The status is the honest part. The `graph` driver is registered, and whether a release of it is
+approved, and so whether a store runs, is a fact about each environment: the hosted platform had
+not configured its release flow at the time of writing, so no hosted app's store holds a byte yet.
+**No store is shared between apps.** An earlier design for a tenant-wide store several apps
+connect to was dropped: a store several apps write to is a database shared by apps that are
+versioned apart, which is the coupling scopes exist to prevent.
 [Scope stores](/concepts/scope-stores) has the contract.
-)
 ## Strict serialization
 
 Inside one scope, **one operation runs at a time, to completion**, before the next one
@@ -148,7 +198,7 @@ both.
 Serialization is **per scope**. Two operations on the same scope queue. Two operations on
 different scopes, whether in the same tenant or not, run at the same moment on different
 databases, and neither can slow the other. Chapter 4 covers what a slow operation holds, and how
-a vertical keeps genuinely slow work out of the queue.
+an app keeps genuinely slow work out of the queue.
 
 The thing to notice is the pattern, because it repeats: where the platform's guarantee is
 *close* to the contract, Substrat implements the contract anyway rather than documenting

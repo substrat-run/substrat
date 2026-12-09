@@ -194,3 +194,89 @@ its bytes uploaded and approved by a person (D-65), canaried and rolled back. A 
 and a third-party connector is admitted through the same gate a third-party store driver is, with the
 isolation of D-70 — its own loaded isolate, no network but the hop — standing between its code and
 every tenant's credential it is handed.
+
+## 5. Landing over the contract, and what it does not cover yet (#3377)
+
+A platform connector's `reconcile` lands an outcome in an app's scope: Stripe's sweep lands a
+checkout's payment, Scrive's lands a signed document. In process, the connector is handed a door into
+that one scope and invokes the binding's operation itself. A hop carries no door, so the call has to
+**answer** what it lands, and the platform lands it.
+
+**Built, behind a switch that is off everywhere** (`CONNECTOR_LANDING_IN_ANSWER`, only with the
+provider in `CONNECTOR_STATE_IN_CALL` too): an ok answer may carry `land` (operation and input, in
+order, at most 16) and `holds` (the carried rows the landings were decided against, each with the
+value it was carried). The platform (`withCarriedState`) judges the whole answer first, then reads
+each held row live, before the scope is opened and again just before each landing, and lands nothing
+more once one moved; it invokes each landing as the connection, in the call's one scope, and stops at
+the first that fails, writing nothing; only then does it apply the answer's writes or swaps. The check
+is not atomic with the landing, as the in-process re-read is not: it narrows the window to the check. A caller handed no landing door refuses an answer that lands, since a
+landing dropped is an outcome lost. Stripe's reconcile is the first to answer this way. It holds its
+checkout row and its scope's binding, which restores the re-read the in-process path makes after
+Stripe is read: an unbind, or a webhook landing the same checkout, while Stripe answers means nothing
+lands and the next pass reads the record again.
+
+Two roles remain that no answered landing covers. Both were written as **proposals below** so a
+person could decide them, and the owner accepted both as written on 2026-12-08. No code in the
+repository builds either yet.
+
+### 5.1 Decided 2026-12-08 (owner decision, as proposed): a signed callback door for Scrive's reconcile
+
+**Why an answered landing is not enough.** Scrive's reconcile does not land one input and stop. It
+branches on what each landing answers (a signature on a request already cancelled on the app's side
+is held for a person, one already recorded counts as done), and only once every party has landed does
+it upload the sealed PDF through the scope's attachment surface, keeping the attachment id it gets back
+in its ledger. An answer is written before anything lands, so it cannot depend on what a landing
+answered.
+
+**Proposal.** A reconcile served over a hop is handed, in the call, a short-lived **callback door**:
+a URL on the router and a token, signed with the router's envelope (K-58), naming the connection,
+the call's one scope, the record and an expiry no longer than the call's own timeout. Through it the
+script may make two kinds of request, and only these: invoke the binding's operation as the
+connection, and upload one attachment to that scope. Each answers what the in-process door answers,
+including the app's refusals, so the connector's branching is unchanged. The platform records every
+use against the call, and the door dies when the call answers.
+
+**Open questions.**
+
+1. *Decided 2026-12-08, with the proposal:* the door is on the router, beside the dispatch and the
+   envelope keys, not on the control plane.
+2. Is one token per call enough, or does each landing need its own nonce, so that a retried request
+   lands once?
+3. Attachments: does the sealed PDF stream through the door, or is it uploaded to a staging object
+   first and moved into the scope when the answer is applied?
+4. Once a door exists, are answered landings (above) kept as the cheaper path for connectors that do
+   not branch, or retired in its favour?
+
+### 5.2 Decided 2026-12-08 (owner decision, as proposed): a nonce for `send` over a hop
+
+**Why.** A `send` is connection-level: it names no scope, so no scope's store holds a nonce for it,
+and the wire signing of a call (K-58) has nowhere to spend one. In process that is harmless, because
+nothing crosses a wire. Over a hop, a replayed send call is a second message sent, which a recipient
+sees.
+
+**Proposal.** Before the hop, the platform claims a nonce by compare and swap in the **connection's
+own state** (the store every connector already has, under a platform-reserved key such as
+`substrat:send-nonce:<id>`, the way a carried call's lease is kept), with an expiry no shorter than
+the signature's window, and carries it in the call. A script cannot read that store, so the replay
+check is the platform's, on the way in: the call is signed over its nonce, and the script's door asks
+the platform to **consume** it, one compare and swap from `claimed` to `spent`, before anything is
+sent; a nonce that is not `claimed` (absent, or already `spent`) is refused. The `spent` record is
+kept until the signature's window has passed, and only then removed, so a replay that reaches any
+isolate inside the window finds it spent. An in-memory set in the script is only a fast path. No new
+table, column or permission key is needed: the record lives in a store that exists, under a reserved
+prefix like the lease's.
+
+**Open questions.**
+
+1. *Decided 2026-12-08, with the proposal:* the nonce lives in the connection's own state, under a
+   platform-reserved key; no nonce store of its own and no new table.
+2. How long is the window, and is it the same for every connection-level role (`send`, `activity`,
+   `sweep-connection`) or only for those that cause an effect outside the platform?
+3. Should a send also carry an idempotency key the provider honours (where it has one), so a replay
+   that gets past the nonce is still deduplicated by the provider?
+4. Consuming the nonce is a call back from the script's door to the platform before every send: is
+   that round trip affordable, and who removes `spent` records once their window has passed (the
+   connection's own alarm, or a sweep of the reserved prefix)?
+
+Until this is built, `send` stays in process, and the call contract's `send` role is served only
+where no wire is crossed.

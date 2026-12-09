@@ -180,6 +180,18 @@ export type BindHostnameInput = z.infer<typeof bindHostnameInput>;
 export const ROUTE_SCOPE_HOSTNAMES_MAX = 50;
 
 /**
+ * K-67: the sign-in an app's instance was last delivered (its `substrat:auth`), as the directory
+ * records it per scope: the issuer and the app's own client there. The router verifies a person's
+ * token on a store call against it, and nothing else. Recorded by the control plane on delivery,
+ * behind a setting; never a secret (the client's secret is not recorded).
+ */
+export const scopeSignIn = z.object({
+  issuer: z.string().min(1).max(2048),
+  clientId: z.string().min(1).max(512),
+});
+export type ScopeSignIn = z.infer<typeof scopeSignIn>;
+
+/**
  * What the router needs to dispatch. Deliberately smaller than the full binding: a
  * per-request hot path should read what it uses and nothing else.
  */
@@ -206,6 +218,13 @@ export const routeTarget = z.object({
    * Defaulted so a resolver that predates this field still parses.
    */
   outboundHosts: z.array(z.string()).nullable().default(null),
+  /**
+   * The public read the same version declares (D-86), from the same manifest in the same read: the
+   * most bytes one read may carry. The router hands it to the egress worker beside `outboundHosts`,
+   * which admits a request to an undeclared host as a public read only with it. Null = none, which
+   * is also what a resolver that predates the field parses to: undeclared hosts stay refused.
+   */
+  publicRead: z.object({ maxBytes: z.number() }).nullable().default(null),
   /**
    * The declared outgoing PEER calls of the code this dispatch will run (#1706) — the
    * `calls` list from the same manifest `outboundHosts` comes from, joined in the same
@@ -238,5 +257,12 @@ export const routeTarget = z.object({
    * which is the conservative answer: only the hostname the request came in on counts as its own.
    */
   hostnames: z.array(z.string()).default([]),
+  /**
+   * K-67: the sign-in the directory records for the resolved scope (`scopeSignIn`), or null for
+   * none. The router hands it to the egress worker with the dispatch, and a store call carrying a
+   * person's token is verified against it; with none, such a call is refused. Defaulted, so a
+   * resolver that predates the field parses, and records nothing.
+   */
+  signIn: scopeSignIn.nullable().default(null),
 });
 export type RouteTarget = z.infer<typeof routeTarget>;

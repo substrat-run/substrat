@@ -24,11 +24,12 @@ src/migrations.ts      the append-only SqlMigration[] journal
 src/model.ts           the emitted model, the artifact of record
 src/module.ts          the handler bodies, bound to the declaration
 src/provision.ts       MODULES, ROLES, grant shapes — what `substrat push` reads
-src/seed.ts            a world to develop against
-src/personas.ts        the local dev cast, read by the dev issuer and the seed
+src/seed.ts            a world to develop against, for the scenario tests
+src/world.ts           the sample world (people and records) a local serve and a seeded preview both seat
+src/personas.ts        the local dev cast, read by the dev issuer and the world
 src/routes.ts          the HTTP API, DERIVED from the operations — it holds no table
-src/server.ts          the Node dev server (SQLite adapter, OIDC against the dev issuer)
-src/worker.ts          the deployable Cloudflare worker
+src/entry-routes.ts    the app's routes of its own, which the generated entry mounts
+src/worker.generated.ts  the worker entry, GENERATED from the declarations by `substrat entry`
 spec/concept.md        the design document you approve before any code; `substrat concept sync` writes its generated sections
 test/scenario.test.ts  the scenario, including the denials
 test/entities.test.ts  the entity registry held to the tables its migrations create
@@ -40,14 +41,14 @@ test/sql-limits.test.ts  proves the setupFiles wiring itself — goes red if set
 
 `src/operations.ts` is where an operation is declared; `src/module.ts` holds only its body.
 `src/routes.ts` derives every *operation* route from the `http` each operation declares, through
-`mountOperations` from [`@substrat-run/vertical-host`](/reference/vertical-host), and both
-`server.ts` and `worker.ts` mount that one derivation — so a new operation route is a declaration
-on its operation, never a handler added to one entrypoint. Two kinds of route stay hand-written
-and are meant to: the generic `POST /api/invoke` transport `routes.ts` registers above the
-derived table, which keeps an operation that declares no `http` of its own reachable on both
-hosts; and each entrypoint's own auth-shaped routes, which answer "who am I on THIS host" and
-cannot be shared — `/api/auth/*` and `/api/me` in `server.ts`, and in `worker.ts` the ones
-`workerDoor` mounts (below). The permission keys `defineOperations`
+`mountOperations` from [`@substrat-run/vertical-host`](/reference/vertical-host), so a new
+operation route is a declaration on its operation, never a handler added to an entrypoint. The
+worker entry, `src/worker.generated.ts`, is not written by hand: [`substrat
+entry`](/reference/cli#entry) renders it from the `substrat.entry` block in `package.json`, and
+`substrat push` and `substrat serve` refuse to run an entry that is missing or behind those
+declarations. One route stays hand-written and is meant to: the generic `POST /api/invoke`
+transport `routes.ts` defines and `src/entry-routes.ts` hands the entry, which keeps an operation
+that declares no `http` of its own reachable. The permission keys `defineOperations`
 takes are the same array `src/provision.ts` hands `definePermissions({ …, keys })`, which throws
 at module load when those keys and `MODULES` disagree. [Agent rules](/guide/agent-rules) is
 the same layout, emitted from the `AGENTS.md` the scaffolder writes.
@@ -82,46 +83,52 @@ pnpm dev
 ```
 
 starts **two processes**: [`@substrat-run/dev-issuer`](/reference/dev-issuer) on `:8879`
-and the Node dev server (`src/server.ts`) on `:8891`. The issuer is a real OpenID Connect
-provider whose only shortcut is that `/authorize` lists the people in `src/personas.ts`
-instead of asking for a password; the dev server is an ordinary relying party against
-whatever `OIDC_ISSUER` names (`http://localhost:8879` by default). Open
-`http://localhost:8891/api/auth/login`, pick a name, and you are signed in through the same
-round-trip a deployment runs — the seed links each persona's `sub` to a principal in the
-identity directory, so the app never learns who you are from anything but a verified
-token. There is no dev header and no dev auth branch: pointing the project at Auth0,
-Keycloak or your own issuer is a change of `OIDC_ISSUER`, not of code. A script that needs
-to act as someone mints a bearer at the issuer instead —
+and [`substrat serve`](/reference/cli#serve) on `:8891`, which runs the generated entry in
+workerd under the project's own wrangler, the same file `substrat push` deploys. It provisions
+one scope, seats the sample world from `src/world.ts`, and writes the mail the app queues to
+`.data/outbox` as `.eml` files. `PORT` moves the app and `ISSUER_PORT` the issuer. The issuer is
+a real OpenID Connect provider whose only shortcut is that `/authorize` lists the people in
+`src/personas.ts` instead of asking for a password. Open `http://localhost:8891/api/auth/login`,
+pick a name, and you are signed in through the same round-trip a deployment runs: the world
+links each persona's `sub` to a principal in the identity directory, so the app never learns who
+you are from anything but a verified token. There is no dev header and no dev auth branch. A
+script that needs to act as someone mints a bearer at the issuer instead:
 `curl -XPOST localhost:8879/dev/token -d '{"sub":"dev|greta"}'`.
 
-The **worker** carries the same sign-in. `src/worker.ts` — what [`substrat push`](/reference/cli)
-deploys — composes `workerDoor` from `@substrat-run/vertical-host/worker-door`, so a hosted
-install answers a signed-in request without any auth code of yours. It supplies what is the
-worker's own: the `AUTH` binding (the tenant's identity directory), how a request routes to a
-`(tenant, scope)`, `hostFor`, and the app's `envSpec`. The worker exports `IdentityDO`, the
-Durable Object behind `AUTH`, because workerd resolves a DO class from the entry module's
-exports; it is declared as a store in `substrat.runtimeNeeds.stores` beside `SCOPE` and
-`SWEEPER`. `door.mount(app)` then adds the login round-trip at `/api/auth/*`, who is signed in
-at `/api/me`, and the owner seat at `/api/claim-owner`, and `door.scope(c)` hands a route the
-caller's scope stub — `401` when nobody is signed in. The issuer is the one the dashboard
-delivers for the install (`substrat:auth`, read through
-[`@substrat-run/vertical-auth`](/reference/vertical-auth)'s `instanceAuthFor`); the worker
-holds no credential store and no dev header. `door.platform` fills the provision, configure and
-delete hooks of `mountPlatformSurface`, including seating the first owner.
+## The worker entry
 
-**Member invites** go through the door too. A person a member invite names is admitted by the
+`src/worker.generated.ts` composes `workerDoor` from `@substrat-run/vertical-host/worker-door`,
+so a hosted install answers a signed-in request without any auth code of yours. The entry
+supplies what is the worker's own: the `AUTH` binding (the tenant's identity directory), how a
+request routes to a `(tenant, scope)`, `hostFor`, and the app's `envSpec`. It exports
+`IdentityDO`, the Durable Object behind `AUTH`, because workerd resolves a DO class from the
+entry module's exports; it is declared as a store in `substrat.runtimeNeeds.stores` beside
+`SCOPE` and `SWEEPER`. `door.mount(app)` adds the login round-trip at `/api/auth/*`, who is
+signed in at `/api/me`, and the owner seat at `/api/claim-owner`, and the routes in
+`src/entry-routes.ts` get the caller's scope stub (`401` when nobody is signed in). The issuer is
+the one the dashboard delivers for the install (`substrat:auth`, read through
+[`@substrat-run/vertical-auth`](/reference/vertical-auth)'s `instanceAuthFor`); the worker holds
+no credential store and no dev header. `door.platform` fills the provision, configure and delete
+hooks of `mountPlatformSurface`, including seating the first owner.
+
+To change what the entry does, change the declaration and run `substrat entry` again, never the
+file: a hand edit is what `substrat entry --check` and the platform build refuse. The optional
+fields of `substrat.entry` (a `join` operation, a `door` module, open sign-up, and the rest) are
+listed under [`substrat entry`](/reference/cli#entry).
+
+**Member invites** are a door option. Name `invites` in a `door` module and the door mounts
+`POST /api/member-invites` (`{ email, roleKey }`) and
+`POST /api/member-invites/:principal/withdraw`. A person a member invite names is admitted by the
 address their issuer verified, with no link: the first time they sign in, the door finds the open
-invite naming that address, binds them to its principal, and they arrive with its role. Name your
-`invites` and the door mounts `POST /api/member-invites` (`{ email, roleKey }`) and
-`POST /api/member-invites/:principal/withdraw`. It sets up the platform's half first, bounded by
-the inviter's own role, then runs your operation as the inviter: who may invite is your rule, and
-the mail it queues says "sign in with this address". If your operation refuses, the invite is
-withdrawn. An address has one open invite at a time (a second is `409`). A withdrawal runs your
-cancel operation first, as the caller, then takes the platform's half, so it must succeed for an
-invite it already withdrew, as a join returns the row it already wrote. `src/server.ts` does the
-same locally: its `devMemberInvites` admits an invited person when they sign in, and
-`members.mount` takes the same `invites` the worker names. To hand out links instead, add `mountInviteRoutes` from `@substrat-run/vertical-auth`
-behind your own admin gate; a link naming an address opens only for a verified holder of it.
+invite naming that address, binds them to its principal, and they arrive with its role. The door
+sets up the platform's half first, bounded by the inviter's own role, then runs your operation as
+the inviter: who may invite is your rule, and the mail it queues says "sign in with this address".
+If your operation refuses, the invite is withdrawn. An address has one open invite at a time (a
+second is `409`). A withdrawal runs your cancel operation first, as the caller, then takes the
+platform's half, so it must succeed for an invite it already withdrew, as a join returns the row
+it already wrote. To hand out links instead, name `inviteLinks`: the door mounts the invite-link
+routes (`/api/invites`, `/api/accept-invite`), gated by your own `admits` check, and a link naming
+an address opens only for a verified holder of it.
 
 The worker's **first** registration is the invocation log, and it must stay first:
 
@@ -132,10 +139,11 @@ app.use('*', invocationLog<Env>({
 }));
 ```
 
-A deployed script is stamped by the platform as well: the upload puts an entry of its own in
-front of the worker, wrapping it in the same stamp, and this middleware then steps aside rather
-than writing a second line. It stays in the template because it is the explicit, visible form
-of the stamp, and it is what places the stamp before your routes wherever the app runs.
+The generated entry always writes it there. A deployed script is stamped by the platform as
+well: the upload puts an entry of its own in front of the worker, wrapping it in the same stamp,
+and this middleware then steps aside rather than writing a second line. It stays because it is
+the explicit, visible form of the stamp, and it is what places the stamp before your routes
+wherever the app runs.
 
 [`invocationLog`](/reference/vertical-host#trusting-the-edges) from `@substrat-run/vertical-host` writes one
 line per *routed* invocation, stamped with the tenant and scope the router asserted. An
@@ -154,7 +162,9 @@ nothing. `allowUnsigned` is the local-only exception to that, and the two knobs 
 same answers here as in `nodeFor`: it accepts the `x-substrat-*` headers unverified so an
 un-routed dev instance still logs, which anywhere a secret is configured would make the tenant a
 caller-controlled claim again. Keep it bound to `ALLOW_DEV_NODE`, and keep `ALLOW_DEV_NODE` out of
-production. `pnpm lint:invocation-log` refuses a missing, late or secretless mount.
+production. Once the project declares a `substrat.slug`, the boundary lint's rule R10
+(`pnpm lint:boundaries`) refuses a missing, late or secretless mount in the entry
+`substrat.runtimeNeeds.entry` declares.
 
 ## Dependency-free by design
 

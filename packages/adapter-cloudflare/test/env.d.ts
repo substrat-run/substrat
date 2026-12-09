@@ -17,6 +17,8 @@ declare namespace Cloudflare {
     MIRROR_CONTROL_PLANE: DurableObjectNamespace<import('../src/control-plane-do.js').ControlPlaneDO>;
     /** K-68 step 3c: the directory with the dual-write and the backfill on, with small pages. */
     BACKFILL_CONTROL_PLANE: DurableObjectNamespace<import('../src/control-plane-do.js').ControlPlaneDO>;
+    /** K-68 step 3e: the same, with the registry deciding each flip (`DIRECTORY_CUTOVER_AUTHORITY=registry`). */
+    REGISTRY_CUTOVER_CONTROL_PLANE: DurableObjectNamespace<import('../src/control-plane-do.js').ControlPlaneDO>;
     /** #1899: the schedule suite's own directory — its sweep counts every active scope in it. */
     SCHED_CONTROL_PLANE: DurableObjectNamespace;
     /** …and its scopes, which read SCHED_CONTROL_PLANE as their directory. */
@@ -132,6 +134,8 @@ declare namespace Cloudflare {
     SHADOW_BROKER_SCOPE: DurableObjectNamespace;
     SHADOW_WAKE_SCOPE: DurableObjectNamespace;
     SHADOW_DELIVERY_BROKER: DurableObjectNamespace;
+    /** #3491: the platform broker with the relay's hosted transport bound to a stand-in. */
+    RELAY_BOUND_BROKER: DurableObjectNamespace;
     SUPPLIED_BROKER_SCOPE: DurableObjectNamespace;
     SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace;
     /** #2498: a real R2 bucket for the streamed upload — attachment-stream.test.ts. */

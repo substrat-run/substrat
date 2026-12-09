@@ -37,7 +37,7 @@ and blast radius.
 | **Dashboard** (this doc) | a customer's admin | *only their own* tenant | customer sign-up | run their org + apps |
 
 Naming is deliberate: "console" reads as an operator/back-office tool; "dashboard" reads as the
-customer's home. The docs already use "portal" for a *vertical's* own end-user surface
+customer's home. The docs already use "portal" for a *app's* own end-user surface
 (boendeportal, customer portal), so the Dashboard does not take that word.
 
 ## 2. Vercel, mapped to Substrat
@@ -47,8 +47,8 @@ The analogy is close to one-to-one, which is the reason to lean into it:
 | Vercel | Substrat |
 |---|---|
 | Team / account | **Tenant** |
-| Project | **Vertical instance** — "Acme HR" is a Meridian instance |
-| Deployment / version | a registered **vertical version** bound to a scope |
+| Project | **App instance** — "Acme HR" is a Meridian instance |
+| Deployment / version | a registered **app version** bound to a scope |
 | Environment (prod/preview) | **Scope** — a tenant holds several |
 | Team members | **principals + role assignments** |
 | Domains | **hostname bindings** (`bindHostname`) |
@@ -57,9 +57,9 @@ The analogy is close to one-to-one, which is the reason to lean into it:
 | Plan / billing | **entitlements** (SKU flags) |
 | "New Project from a template" | **create instance** (catalog → provision) |
 
-## 3. The bet: the Dashboard is a Substrat vertical
+## 3. The bet: the Dashboard is a Substrat app
 
-The Dashboard is built **as a Substrat vertical** — the platform, dogfooded on itself. This is the
+The Dashboard is built **as a Substrat app** — the platform, dogfooded on itself. This is the
 load-bearing decision, and it is what makes the hard part (authorization) fall out of the kernel
 instead of being re-invented.
 
@@ -68,14 +68,14 @@ Concretely:
 - **A customer is a tenant.** Sign-up bootstraps that tenant, one **dashboard scope** (the
   customer's home), and the signer as its **owner** (a tenant-admin role).
 - **A customer's apps are scopes** in that same tenant — a Meridian scope, a ticket0 scope — each
-  running a vertical. Vercel's Team→Projects is Substrat's Tenant→Scopes.
+  running an app. Vercel's Team→Projects is Substrat's Tenant→Scopes.
 - **The dashboard scope holds the account's own data**: the app list (a projection of the tenant's
   scopes), the member roster (a projection of role assignments), connected providers, bound
   domains, the plan. Its **operations** are "provision an app", "invite a member", "bind a domain",
-  "connect Scrive" — each a vertical operation with a permission check.
+  "connect Scrive" — each an app operation with a permission check.
 
-So the Dashboard is not special because it is a new kind of thing; it is a vertical whose *domain
-is the platform*. Everything a vertical gets for free, it gets: tenancy isolation, the
+So the Dashboard is not special because it is a new kind of thing; it is an app whose *domain
+is the platform*. Everything an app gets for free, it gets: tenancy isolation, the
 role/grant permission model, the append-only audit spine, entitlements, and (K-realtime) live
 scope updates for an app-status view.
 
@@ -85,16 +85,16 @@ scope updates for an app-status view.
 |---|---|
 | Tenancy (customer = tenant) | Self-service **sign-up** + tenant bootstrap (today a staff action) |
 | Roles/grants — **invite = grant a role** | A **tenant-scoped platform authority** (§4) — the crux |
-| The provisioning handshake (K-31, `/internal/provision`) | The vertical **catalog** — surface the registry that already exists |
-| Hostname binding, the connection store, entitlements | The Dashboard vertical itself + its screens |
+| The provisioning handshake (K-31, `/internal/provision`) | The app **catalog** — surface the registry that already exists |
+| Hostname binding, the connection store, entitlements | The Dashboard app itself + its screens |
 | The audit spine (every action recorded) | Sign-up guard rails (verification, quotas, abuse) |
 
 ### What the privileged deployment may contain (#978)
 
-The Dashboard is a vertical, but it is the one vertical that holds the control plane's service
+The Dashboard is an app, but it is the one app that holds the control plane's service
 credential — so what its worker *bundles* is a security property, not a packaging detail. It used
-to bundle Callout, Meridian and Manyfold plus five engines and register them in its own ScopeDO,
-the "M0 embedded path": a vertical's operations executed inside the process holding that
+to bundle Callout, Meridian and Manyfold plus five published modules and register them in its own ScopeDO,
+the "M0 embedded path": an app's operations executed inside the process holding that
 credential, and master-plan D-33 says a demo is a template that is **copied**, not imported.
 
 That path is retired. Two things are now true of the deployed worker:
@@ -104,22 +104,22 @@ That path is retired. Two things are now true of the deployed worker:
   optional and its absence selected a second, embedded mode — so every surface carried two arms
   and the quiet one wrote into DOs nothing could route to. A misconfigured deployment now says so
   on the first request that needs the plane, instead of half-working.
-- **Its ScopeDO runs the Dashboard vertical and `engine-invites`, and nothing else.** Every app is
-  a scope on its own vertical deployment, reached through the shared plane.
+- **Its ScopeDO runs the Dashboard app and `engine-invites`, and nothing else.** Every app is
+  a scope on its own app deployment, reached through the shared plane.
 
 What remains of the old dependency list is deliberate, and is of three kinds (paths relative to
 `apps/dashboard`):
 
 | kind | where | why it may stay |
 |---|---|---|
-| **Permission keys** — `PROTOCOL_PERM` | `src/catalog.ts` | Frozen maps of key strings, read to seed a fresh app's owner-grants. The guarantee is narrower than "the compiler keeps them in step", so state it exactly: each key the grant list names is read off the engine's own map, so a key the engine removes or re-spells is a **build error** here, where a literal would compile and seed a grant matching no permission the engine checks. It does **not** notice a key the engine *adds* — `ownerGrants` enumerates an owner's grants by hand and a wider engine surface leaves this file unchanged, which is right (what an owner holds is a product decision) but is not drift detection. |
-| **Harness mounts** — `meridianModule`, `protocolModule`, `absenceModule` | `test/scenario.test.ts` | A single-process scenario has nowhere else to put the app's vertical; `provisionEmbedded` stands in for the separate deployment. `demo-meridian` and `engine-absence` are **devDependencies**, which never reach the worker bundle. |
-| **`engine-invites`** | `src/module.ts`, `src/provision.ts` | Not residue — the Dashboard *composes* it as a vertical composes an engine (layer 3), which is the architecture working. |
+| **Permission keys** — `PROTOCOL_PERM` | `src/catalog.ts` | Frozen maps of key strings, read to seed a fresh app's owner-grants. The guarantee is narrower than "the compiler keeps them in step", so state it exactly: each key the grant list names is read off the module's own map, so a key the module removes or re-spells is a **build error** here, where a literal would compile and seed a grant matching no permission the module checks. It does **not** notice a key the module *adds* — `ownerGrants` enumerates an owner's grants by hand and a wider published module surface leaves this file unchanged, which is right (what an owner holds is a product decision) but is not drift detection. |
+| **Harness mounts** — `meridianModule`, `protocolModule`, `absenceModule` | `test/scenario.test.ts` | A single-process scenario has nowhere else to put the app's own module; `provisionEmbedded` stands in for the separate deployment. `demo-meridian` and `engine-absence` are **devDependencies**, which never reach the worker bundle. |
+| **`engine-invites`** | `src/module.ts`, `src/provision.ts` | Not residue — the Dashboard *composes* it as an app composes a published module (layer 3), which is the architecture working. |
 
 `test/no-embedded-verticals.test.ts` is what holds this rather than the prose: it reads **every**
 file in `src/` — by listing the directory, not by a hand-kept list, because the regression is one
 added import line and it does not care which file receives it — and refuses a `…/module` import,
-refuses a demo subpath other than `/manifest`, refuses an engine import binding anything but a
+refuses a demo subpath other than `/manifest`, refuses a published module import binding anything but a
 SCREAMING_SNAKE constant, and asserts the test-only dependencies stay in `devDependencies`. No
 behavioural test can see an import that merely widens what is bundled, which is why these are
 source assertions.
@@ -131,13 +131,13 @@ request that re-mirrors (`/api/me`, team creation, invite acceptance), never by 
 scheduled: a link whose mirror failed stays missing until that user comes back.
 
 The links are the visible half and not the whole of it. `env.CONTROL_PLANE` is what `hostFor`
-hands `CloudflareScopeHost` as its `controlPlane`, and the dashboard is itself a vertical (#1185)
+hands `CloudflareScopeHost` as its `controlPlane`, and the dashboard is itself an app (#1185)
 running a scope per team, so that DO is **the directory backing the dashboard's own host** — its
-tenants, scopes, roles, grants, entitlements, vertical catalog and audit log. Only the tenant row
+tenants, scopes, roles, grants, entitlements, app catalog and audit log. Only the tenant row
 and the identity links are mirrored; the scope, entitlements, roles and tuples exist locally and
-nowhere else; and the vertical catalogue is split — the builtin entries are `CATALOG`, a constant
+nowhere else; and the app catalogue is split — the builtin entries are `CATALOG`, a constant
 of the deployed code merged in at read and written to no directory (`catalogRows`, #1343 phase 2),
-the pushed verticals are the shared plane's, and a read merges the two.
+the pushed apps are the shared plane's, and a read merges the two.
 
 Retiring it is therefore a **live-data move**, not a refactor: existing state has to arrive in
 the shared directory without a window in which a signed-in user resolves to no principal. The
@@ -154,10 +154,10 @@ Provisioning a scope, binding a hostname, granting a role, storing a connection 
 be able to do these — *but only inside their own tenant, never another's.* That boundary does not
 exist yet, and it is the whole project.
 
-The Dashboard-as-a-vertical gives it the right shape, in two moves the kernel already knows:
+The Dashboard-as-an-app gives it the right shape, in two moves the kernel already knows:
 
 1. **Authorize in-scope, with an ordinary permission.** A Dashboard operation's first line is the
-   same as any vertical's: `assertAllowed(await ctx.check('dashboard:provision-app'))`. The
+   same as any app's: `assertAllowed(await ctx.check('dashboard:provision-app'))`. The
    customer's owner role holds `dashboard:*`; an invited member holds a narrower subset. This is
    the *can they?* question, answered by the kernel's permission checker in the customer's scope —
    nothing bespoke.
@@ -204,10 +204,10 @@ Confinement is the plane's, in one place (`createControlPlaneApi`):
   the staff-only redrain doors. The Dashboard's `credential-reach` test reads its authority seam's
   call sites and holds the list to them;
 - **what a route may do, where the pin alone would allow too much**: an entitlement grant is
-  limited to a key a vertical the tenant can see declares (what an install grants — never
-  `builder`, never plan fields), and a rebind's target vertical must be one the tenant can read;
+  limited to a key an app the tenant can see declares (what an install grants — never
+  `builder`, never plan fields), and a rebind's target app must be one the tenant can read;
 - every listed route declares **how its tenant is named** — the `/tenants/:tenantId/…` path, a
-  forced `?tenantId=`, a body field, or ownership of the vertical/hostname it addresses — and the
+  forced `?tenantId=`, a body field, or ownership of the app/hostname it addresses — and the
   pin must be **present**, because a missing filter is exactly what made these routes answer
   fleet-wide;
 - any tenant named anywhere the middleware can see it — including the `x-substrat-tenant` header —
@@ -236,9 +236,9 @@ which is true. Audit › Activity reads the row as the member, "via Dashboard".
 
 ### The privileged seam, concretely
 
-A normal vertical cannot reach `HostAdmin` (module code gets `OperationContext`, not the
+A normal app cannot reach `HostAdmin` (module code gets `OperationContext`, not the
 directory) and cannot cross tenants — those bans are the point. The Dashboard needs exactly what
-they forbid, so it is a **privileged vertical**: its provisioning operations run as host code with
+they forbid, so it is a **privileged app**: its provisioning operations run as host code with
 a **tenant-scoped `HostAdmin`** injected — a facade over the real `HostAdmin` that pins `tenantId`
 to the dashboard scope's tenant and refuses any argument that names another. Options for where that
 lives (an open question, §6): a dedicated host capability the Dashboard deployment is granted, or a
@@ -252,7 +252,7 @@ ambient not supplied, and the action is audited — and the audit row names the 
 `SERVICE_ACTOR`. Neither is a qualification any more: since #977
 the tenant is carried by the credential and enforced by the plane, and the row names who clicked.
 
-This also settles the recursion cleanly: the Dashboard vertical is *deployed once* (like Meridian),
+This also settles the recursion cleanly: the Dashboard app is *deployed once* (like Meridian),
 and each customer runs a *scope* of it. The bootstrap (creating the customer's tenant + first
 dashboard scope on sign-up) is the one action that cannot be tenant-narrowed — there is no tenant
 yet — so it stays a controlled platform action, triggered by sign-up behind quotas and
@@ -263,19 +263,19 @@ verification, not by an arbitrary principal.
 **Sign up (bootstrap).** OIDC through the platform Auth Server — the Dashboard is a relying party through
 `@substrat-run/oidc-rp` (`apps/dashboard/src/worker.ts`), and runs no credential store of its
 own, so login/sign-up/password/reset all live at the issuer → the platform creates
-a tenant, a dashboard scope running the Dashboard vertical, links the login to a new owner
+a tenant, a dashboard scope running the Dashboard app, links the login to a new owner
 principal, and assigns the tenant-admin role. The customer lands in an empty Dashboard.
 
-**Create an app.** Pick from the **catalog** (the registered, admitted verticals — Meridian,
+**Create an app.** Pick from the **catalog** (the registered, admitted apps — Meridian,
 ticket0, …; entitlements decide which the tenant may instantiate) → name it → the Dashboard's
 `provision-app` operation checks the permission, then provisions a **new scope in the customer's
-tenant** running that vertical (control-plane `provisionInstance`, tenant pinned), activates it,
+tenant** running that app (control-plane `provisionInstance`, tenant pinned), activates it,
 and binds a default hostname. The app appears in **My apps** with its URL.
 
 **My apps.** A projection of the tenant's scopes (excluding the dashboard scope itself): name,
-vertical, version, status, hostname — with live status if realtime is wired.
+app, version, status, hostname — with live status if realtime is wired.
 
-> **Target architecture — the target merges this list with the list of verticals.** A row here is
+> **Target architecture — the target merges this list with the list of apps.** A row here is
 > an install. The target shows it as the production environment of its app, on the same page as the
 > app's versions ([target §9](../target-architecture.md#9-versions-and-releases)).
 
@@ -328,6 +328,6 @@ caller-side qualification §4 records).
    tenant-scoped subset over the same control-plane surface. Shared components (Domains, Members,
    Connections views) parametrised by "all tenants" vs "my tenant" would avoid two implementations
    drifting.
-6. **Does the Dashboard compose engines,** or is it a thin control-surface vertical over the
-   privileged seam? Likely the latter to start; an "org" engine (members, audit-for-the-customer)
+6. **Does the Dashboard compose published modules,** or is it a thin control-surface app over the
+   privileged seam? Likely the latter to start; an "org" published module (members, audit-for-the-customer)
    may factor out later.

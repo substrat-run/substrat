@@ -193,7 +193,7 @@ export {
 } from './email-intent.js';
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
-export { requestConnect } from './connect-intent.js';
+export { requestConnect, requestConnectCredential, requestConnectLink } from './connect-intent.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing.
 export {
   requestConnectLinkRevoke,
@@ -401,7 +401,7 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
-export { STORE_PROOF_DDL, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
+export { STORE_PROOF_DDL, confirmStoreProof, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
   AttachmentVerbs,
@@ -692,10 +692,23 @@ export {
 } from './platform-request-query.js';
 export type { PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertBrokerLiveRoom,
   assertPlatformRequestRoom,
+  brokerLiveRoomRefusal,
+  brokerLiveRoutedRoomRefusal,
+  BROKER_LIVE_MODULE_RESERVE_BYTES,
+  BROKER_LIVE_MODULE_RESERVE_ROWS,
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  INTENT_CAPS_BINDING,
+  INTENT_CAPS_BROKER,
+  intentCapsLifted,
+  MAX_PENDING_BROKER_LIVE_BYTES,
+  MAX_PENDING_BROKER_LIVE_REQUESTS,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  PENDING_INTENT_LOAD_SQL,
+  pendingIntentLoadOf,
 } from './platform-request-cap.js';
+export type { IntentCapsFacts, PendingIntentLoad } from './platform-request-cap.js';
 export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
@@ -1165,6 +1178,7 @@ export {
   APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
   APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_SERVING_COLUMNS,
+  APP_ENVIRONMENT_SETTINGS_COLUMNS,
   APP_ENVIRONMENTS_DDL,
   checkpointSideIn,
   claimEnvironmentServeIn,
@@ -1191,6 +1205,7 @@ export {
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
@@ -1358,12 +1373,27 @@ export type {
   StartJobRunInput,
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
-export { createJobVerbs, declaredJobsOf, jobRunDueAt, jobRunEndedOutbox, jobSystemKeysOf } from './job-start.js';
+export {
+  createJobVerbs,
+  declaredJobsOf,
+  JOB_LEDGER_READ_SQL,
+  JOB_STEP_RECORDS_MAX,
+  JOB_STEPS_DROP_SQL,
+  jobRunDueAt,
+  jobRunEndedOutbox,
+  jobRunLedgerOutbox,
+  jobSystemKeysOf,
+} from './job-start.js';
+// D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
+// settles its run, egress counted — announced as job.pass-ended.
+export { closeJobPass, loseSettledJobPasses, loseVanishedJobPasses, recordJobPassEgress } from './job-pass-ledger.js';
+export type { JobPassEndedStamp, JobPassSql } from './job-pass-ledger.js';
 export type {
   DeclaredJob,
   JobApproveInput,
   JobDeclaration,
   JobDeclarations,
+  JobLedgerRow,
   JobResolveInput,
   JobRunScope,
   JobStartInput,
@@ -1375,26 +1405,38 @@ export {
   PROCESS_APPROVAL_DENIED_NOTE,
   PROCESS_APPROVER_REFUSED_NOTE,
   PROCESS_COMPENSATION_FAILED_NOTE,
+  PROCESS_DEADLINE_NOTE,
+  PROCESS_DEADLINE_PASSED,
+  PROCESS_ENTITY_CHANGED,
+  PROCESS_ENTITY_CHANGED_NOTE,
   PROCESS_HOLD_EXPIRED_NOTE,
   PROCESS_HOLD_MAX_MS,
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_NO_STARTER_NOTE,
+  PROCESS_RESUME_BINDING,
+  PROCESS_RESUME_ON,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
+  PROCESS_UNDO_NOT_APPLIED_NOTE,
   PROCESS_UNFINISHED_NOTE,
   PROCESS_WAIT_RECHECK_MS,
   admittedIn,
   assertProcessApproval,
+  assertProcessUnchanged,
   holdTermsOf,
   holdingRunOf,
+  processDeadlineOf,
+  processDueBy,
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  totalChanges,
   watchHeldTarget,
 } from './process.js';
 export type {
   HeldTargetWatch,
+  HoldChange,
   HoldTerms,
   ProcessAnswerTally,
   ProcessApproval,

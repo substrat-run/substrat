@@ -3,7 +3,7 @@ import { moduleId, permissionKey, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { uploadLinkPolicy } from './attachments.js';
 import { peerSpec } from './peer.js';
-import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
+import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { connectionLandingSpec } from './connection-landing.js';
 import { isKernelNamespace } from './object-ref.js';
 import { entityStateDeclaration } from './entity-state.js';
@@ -27,18 +27,33 @@ export const semverVersion = z
  * The keys are a CEILING over what the person already holds here, never a grant: a delegated
  * call runs as the person, so a key they lack stays refused whatever this lists, and one they
  * hold but this omits is refused to the actor.
+ *
+ * `permissions: 'own'` ({@link OWN_KEYS}, #3360) lists no keys: the actor may act with whatever
+ * the person holds here, as the person would. It reaches the `mcp` channel only (the issuer
+ * refuses a `peer` exchange for it), and a person's call through the master's MCP endpoint needs
+ * the grant to name both `mcp` and `peer`. Every module naming one actor declares the same form:
+ * `own` beside a key list is refused when the registry is built (`delegationRowsOf`).
  */
 export const manifestDelegation = z
   .object({
     actor: verticalSlug,
-    permissions: z
-      .array(permissionKey)
-      .min(1)
-      .max(MAX_DELEGATED_PERMISSIONS)
-      .refine((ks) => new Set(ks).size === ks.length, { message: 'a delegation lists each permission at most once' }),
+    permissions: z.union([
+      z
+        .array(permissionKey)
+        .min(1)
+        .max(MAX_DELEGATED_PERMISSIONS)
+        .refine((ks) => new Set(ks).size === ks.length, { message: 'a delegation lists each permission at most once' }),
+      z.literal(OWN_KEYS),
+    ]),
     channels: delegationChannels.optional(),
   })
-  .strict();
+  .strict()
+  // The issuer refuses a `peer` exchange for the person's own keys, so on `peer` alone they would
+  // read as a delegation that works and admit nothing. Absent channels are `mcp`.
+  .refine((d) => d.permissions !== OWN_KEYS || d.channels === undefined || d.channels.includes('mcp'), {
+    message: "the person's own keys reach the mcp channel only, so a delegation of them names mcp",
+    path: ['channels'],
+  });
 export type ManifestDelegation = z.infer<typeof manifestDelegation>;
 
 export const permissionDeclaration = z.object({
@@ -907,7 +922,7 @@ export const moduleManifest = z.object({
         path: ['events', 'consumes', i, 'delivery'],
         message:
           `module '${m.id}' declares a delivery policy for '${c.type}', which it consumes in its own scope — ` +
-          'only a subscription to another vertical (`from`) is delivered by a broker',
+          'only a subscription to another app (`from`) is delivered by a broker',
       });
     }
   }

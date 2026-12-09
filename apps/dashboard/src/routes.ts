@@ -330,6 +330,8 @@ const processNoteInput = z.object({
 const githubRepo = z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'repo is owner/name');
 /** Which PRs of a repo preview (`PreviewMode` in contracts' ci.ts). */
 const previewMode = z.enum(PREVIEW_MODES);
+/** The team owner's consent to building on push (D-66): the branch, who gave it, and when. */
+const pushBuildConsent = z.object({ branch: z.string(), by: z.string(), at: z.string() });
 
 /** A suppress rule (contracts `findingRuleEntry`). Its `kind` and `code` are the plane's, as on a finding. */
 export const findingRuleRow = findingRuleEntry.extend({ kind: z.string().nullable(), code: z.string().nullable() });
@@ -359,6 +361,21 @@ export const installAppInput = z.object({
    * `resolveScopedEnvSpec` reads) — an undeclared key is dropped, not delivered.
    */
   config: z.record(z.string(), z.string()).optional(),
+  /**
+   * K-63: the install of the app this one takes its people from, when the team has several
+   * (`dashboard/people-master-choices` lists them). Absent ⇒ bound only when there is exactly one.
+   */
+  peopleMaster: z.string().min(1).optional(),
+});
+
+/**
+ * K-63: where a new install of an app would take its people from. `master` is the app the version an
+ * install binds names as its `people.master` (null when it names none, or when that cannot be read),
+ * and `candidates` the team's live installs of it, any one of which the install may be bound to.
+ */
+export const peopleMasterChoices = z.object({
+  master: z.string().nullable(),
+  candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -417,6 +434,11 @@ export const appEnvironmentRow = z.object({
   effects: z.string().nullable(),
   /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
   ownScript: z.boolean(),
+  /**
+   * A named environment's own values for declared, non-secret settings (#3530), by key: delivered over
+   * what production carries onto it. Empty for production, and for an environment that holds none.
+   */
+  settings: z.record(z.string(), z.string()),
   createdAt: z.string().nullable(),
 });
 
@@ -727,6 +749,16 @@ export const connectorCallsView = z.object({
     durationP50: z.number(), durationP95: z.number(),
   })),
 });
+/**
+ * D-86: this team's public reads per app and host. `available: false` when the plane has no egress
+ * dataset to read (the route 501s there), which the screen shows as nothing rather than as "no reads".
+ */
+export const publicReadsView = z.object({
+  available: z.boolean(),
+  rows: z.array(z.object({
+    app: z.string(), host: z.string(), reads: z.number(), bytes: z.number(), capped: z.number(), overBudget: z.number(),
+  })),
+});
 export const businessVolumesView = z.object({
   window: z.object({ since: z.string(), until: z.string() }), bucketMinutes: z.number(),
   rows: z.array(z.object({
@@ -888,7 +920,14 @@ const planeDocument = z.unknown();
 /** The per-app Deployments tab: one page of versions, plus what THIS scope runs and whether the team pushed it. */
 export const appDeploymentsView = deploymentRow.extend({
   owned: z.boolean(),
+  /** The version this scope is bound to: a pointer, which the router dispatches on only for a scope with no serving script. */
   boundVersionId: z.string().nullable(),
+  /**
+   * The version this scope RUNS: what its serving script runs, which the bound version can lag or
+   * lead (a `prod` rolled back), else the bound version. Optional, so a client older than the field
+   * reads `boundVersionId` as it did.
+   */
+  runningVersionId: z.string().nullable().optional(),
   nextCursor: z.string().nullable(),
 });
 
@@ -1419,7 +1458,8 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/resume-app': {
     summary: 'Finish the install of an app stuck provisioning, in place (409 unless it is)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // `peopleMaster`: as the install takes it (K-63), for an app that takes its people from another.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/resume' },
   },
@@ -1836,6 +1876,27 @@ export const dashboardRoutes = defineRoutes({
     output: z.array(appEnvironmentRow),
     http: { method: 'GET', path: '/apps/{scopeId}/environments' },
   },
+  // #3530: a named environment's own value for one declared setting, saved by the vertical's owner
+  // and delivered to the environment at once. Gated like the app's other owner settings (email
+  // sender, trace rates): whoever may manage apps, on a vertical this team owns. The plane judges
+  // the key against the version the environment serves and refuses a secret or a model setting.
+  'dashboard/set-app-environment-setting': {
+    summary: "Give a named environment its own value for one declared setting, delivered over production's at once",
+    input: z.object({
+      scopeId: z.string().min(1),
+      name: z.string().min(1),
+      key: z.string().min(1),
+      value: z.string(),
+    }),
+    output: z.object({ key: z.string(), changed: z.boolean(), delivered: z.boolean(), note: z.string().optional() }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
+  },
+  'dashboard/delete-app-environment-setting': {
+    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
+    input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
+    output: z.object({ key: z.string(), changed: z.boolean() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
+  },
   'dashboard/list-app-hostnames': {
     summary: "An app's hostname bindings, the surfaces its vertical declares, and its untouchable default",
     input: z.object({ scopeId: z.string().min(1) }),
@@ -1985,6 +2046,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectorCallsView,
     http: { method: 'GET', path: '/observability/connector-calls' },
   },
+  'dashboard/public-reads': {
+    summary: "This team's public reads per app and host (D-86)",
+    input: z.object({ hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
+    output: publicReadsView,
+    http: { method: 'GET', path: '/observability/public-reads' },
+  },
   'dashboard/business-volumes': {
     summary: "Lifecycle move volumes for this team's installed apps",
     input: z.object({ scopeId: repeated, hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
@@ -2054,6 +2121,14 @@ export const dashboardRoutes = defineRoutes({
     summary: 'The verticals this team can install: published ones and its own, each saying whether it is installable yet',
     output: z.array(catalogRow),
     http: { method: 'GET', path: '/catalog' },
+  },
+  // K-63: the install form's choice of master, for an app that takes its people from another and a
+  // team with several installs of that app. Resume asks the same question of a stuck install.
+  'dashboard/people-master-choices': {
+    summary: 'Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: peopleMasterChoices,
+    http: { method: 'GET', path: '/install/people-master' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.
@@ -2293,8 +2368,21 @@ export const dashboardRoutes = defineRoutes({
     // `previews` is what setup would commit unless told otherwise: the link's explicit choice,
     // else `on-request`.
     input: z.object({ repo: githubRepo }),
-    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode }),
+    // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
+    // when none was given; a repo not linked to this team reads as none.
+    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode, pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'GET', path: '/github/repo-link' },
+  },
+  'dashboard/set-github-push-builds': {
+    summary: "Turn building on push on or off for a repo this team linked: the team owner's consent, stored with the link",
+    // D-66: only the team owner (403 otherwise), only on a repo this team linked (404 otherwise).
+    // `on` names the branch whose pushes build; turning it on again for that branch keeps the
+    // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
+    // A flat object rather than a union on `on`, so the generated client can type it; turning
+    // it on without a branch is refused with a 400 by the handler.
+    input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
+    output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
+    http: { method: 'POST', path: '/github/push-builds' },
   },
   'dashboard/github-preview-request': {
     summary: "One PR of a linked repo and its preview: what the Build preview page shows",

@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { handlePeerCall, type Env, type PeerCallOutcome } from './worker.js';
+import { handleMcpLine, handlePeerCall, type Env, type PeerCallOutcome } from './worker.js';
 
 /**
  * The peer transport's entrypoint (#1706) — how one vertical's call reaches another's door.
@@ -16,11 +16,20 @@ import { handlePeerCall, type Env, type PeerCallOutcome } from './worker.js';
  * rests on the same two facts: a dispatched script is reachable only through a dispatcher,
  * and the router strips every inbound `x-substrat-*` before asserting its own.
  *
- * Three lines, deliberately: everything it decides is `handlePeerCall`, which the router's
- * node tests can reach without importing the workers runtime.
+ * `mcp` is the internal MCP line (#3360) on the same binding: the same caller identity, the same
+ * one way in from egress, and none of the peer door — it delivers on the public path instead.
+ * Riding the existing binding means egress needs no new one, which it would deploy before the
+ * router had the entrypoint to bind to.
+ *
+ * Thin, deliberately: everything they decide is `handlePeerCall` and `handleMcpLine`, which the
+ * router's node tests can reach without importing the workers runtime.
  */
 export class PeerCalls extends WorkerEntrypoint<Env> {
   invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome> {
-    return handlePeerCall(this.env, caller, request, context, this.ctx);
+    return handlePeerCall(this.env, caller, request, context);
+  }
+
+  mcp(caller: unknown, request: Request): Promise<Response> {
+    return handleMcpLine(this.env, caller, request, this.ctx);
   }
 }

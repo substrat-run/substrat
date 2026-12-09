@@ -2,6 +2,7 @@ import {
   connectionProbe,
   connectorBindResult,
   connectorCallResponse,
+  connectorScriptDescription,
   connectorScriptName,
   connectorSendResult,
   instant,
@@ -12,9 +13,12 @@ import {
   type ConnectionActivitySource,
   type ConnectionProbe,
   type ConnectionUseOutcomeWire,
+  type ConnectorCallOpened,
   type ConnectorCallResponse,
+  type ConnectorCallState,
   type ConnectorCallTransportResult,
   type ConnectorScriptCallRequest,
+  type CredentialBindings,
 } from '@substrat-run/contracts';
 import {
   globalFetch,
@@ -23,10 +27,20 @@ import {
   type ConnectorHandler,
   type FetchLike,
   type MailSendResult,
+  type OpenedAttachmentStream,
   type OutboundMail,
   type ScopeHost,
+  type SealedSecret,
 } from '@substrat-run/kernel';
-import { ConnectorCallFailed, connectionStateOf, openFirstPartyConnection, type CredentialGuard, type DeliveryConnection } from '@substrat-run/control-plane-api';
+import {
+  ConnectorCallFailed,
+  connectionStateOf,
+  openFirstPartyConnection,
+  withCarriedState,
+  type CarriedStateSelection,
+  type CredentialGuard,
+  type DeliveryConnection,
+} from '@substrat-run/control-plane-api';
 import { enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
@@ -46,13 +60,17 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
  * flag places the probes.
  *
  * D-81 (#3640): a provider whose credential binding this environment enforces
- * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process only, through its own guard,
- * whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, and none of its calls reaches the script.
+ * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process, through its own guard, whatever
+ * `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, unless (B16, owner decision 2026-12-08) it is
+ * placed on its script, the deployed script declares that it enforces a binding carried in the call,
+ * and the call carries one ({@link enforcedProbes}). No other call of it reaches a script.
  */
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
 export interface ConnectorScriptCallsBinding {
   callScript?(target: unknown, request: unknown): Promise<ConnectorCallTransportResult>;
+  /** B16: what a deployed script's version declares (`connectorScriptDescription`). A router that predates it has none. */
+  describeScript?(target: unknown): Promise<ConnectorCallTransportResult>;
 }
 
 export interface ConnectorScriptEnv extends CredentialGuardEnv {
@@ -68,6 +86,37 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * calls the provider but records no use. Set it in TEST only, for as long as a measurement takes.
    */
   PROBE_CONNECTOR_HOP?: string;
+  /**
+   * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
+   * answer their writes, which this process applies, instead of being handed the state live,
+   * comma-separated (`scrive`, `stripe`: Stripe's sweep answers its writes as compare-and-swaps). Still in
+   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in every
+   * environment, every call is handed its state live, as before. A provider whose calls name no rows to
+   * carry is ignored.
+   */
+  CONNECTOR_STATE_IN_CALL?: string;
+  /**
+   * #3377 (D-73's delivery half): providers whose dispatch carries what this process opened for it (its
+   * sealed cells, its attachments declared and their bytes beside the call) instead of being handed the
+   * delivery's doors, comma-separated (`scrive`). Only where the provider is in `CONNECTOR_STATE_IN_CALL`
+   * too; otherwise the doors are handed as before. Unset in every environment.
+   */
+  CONNECTOR_DELIVERY_IN_CALL?: string;
+  /**
+   * #3377 (D-73's checkout half): providers whose checkout, opened inside a vertical's request, is one
+   * call of the contract's `checkout` role, carrying the credential, the scope and the vertical's ask,
+   * with the live state and the scope's door beside it, rather than handed the connection's door,
+   * comma-separated (`stripe`). Still in this process either way. Unset in every environment.
+   */
+  CONNECTOR_CHECKOUT_CALL?: string;
+  /**
+   * #3377 (D-73's landing half): providers whose `reconcile` is handed no door into its scope and answers
+   * what it lands (`land`, with the rows it was decided against, `holds`), which this process lands in the
+   * call's one scope, as the connection, once those rows still hold, before applying its writes,
+   * comma-separated (`stripe`). Only where the provider is in `CONNECTOR_STATE_IN_CALL` too; otherwise the
+   * scope's door is handed as before. Unset in every environment.
+   */
+  CONNECTOR_LANDING_IN_ANSWER?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -77,6 +126,33 @@ const listed = (value: string | undefined, provider: string): boolean =>
 /** Whether `provider`'s calls go to its script in this environment. */
 export function runsAsScript(env: ConnectorScriptEnv, provider: string): boolean {
   return listed(env.REMOTE_CONNECTORS, provider);
+}
+
+/** Whether `provider`'s calls carry their connector state in the call in this environment (`CONNECTOR_STATE_IN_CALL`). */
+export function carriesState(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_STATE_IN_CALL, provider);
+}
+
+/**
+ * Whether `provider`'s dispatch carries what the platform opened for it (its sealed cells and attachment
+ * bytes) in the call in this environment (`CONNECTOR_DELIVERY_IN_CALL`), rather than handing the
+ * delivery's doors beside it.
+ */
+export function opensDelivery(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_DELIVERY_IN_CALL, provider);
+}
+
+/** Whether `provider`'s checkout is a call of the contract's `checkout` role in this environment (`CONNECTOR_CHECKOUT_CALL`). */
+export function checksOutByCall(env: ConnectorScriptEnv, provider: string): boolean {
+  return listed(env.CONNECTOR_CHECKOUT_CALL, provider);
+}
+
+/**
+ * Whether `provider`'s `reconcile` answers what it lands in this environment, for the platform to land
+ * (`CONNECTOR_LANDING_IN_ANSWER`): only where its calls carry their state too (`CONNECTOR_STATE_IN_CALL`).
+ */
+export function landsByAnswer(env: ConnectorScriptEnv, provider: string): boolean {
+  return carriesState(env, provider) && listed(env.CONNECTOR_LANDING_IN_ANSWER, provider);
 }
 
 /** The two probes, as a registration hands them over. */
@@ -106,7 +182,8 @@ export interface InProcessCall {
   /**
    * #3377 (Scrive): the call's connection state, read and written as the call runs, for a connector
    * whose ledger a call re-reads after it writes. In process only: a hop carries state as a
-   * snapshot in and writes out, so a connector handed this writes through it and answers none.
+   * snapshot in and writes out, so a connector handed this writes through it and answers none. A
+   * call that carries its state ({@link ConnectorScriptSpec.carriedState}) is handed none.
    */
   state?: ConnectionContext['state'];
   /**
@@ -115,6 +192,12 @@ export interface InProcessCall {
    * stream. In process only: neither the key nor the stream crosses a hop.
    */
   delivery?: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>;
+  /**
+   * #3377 (Scrive): the bytes of each attachment a dispatch's call declares opened (`opened.attachments`),
+   * in the order declared, beside the call and never inside it. A call that carries what was opened is
+   * handed no {@link delivery}.
+   */
+  attachments?: readonly OpenedAttachmentStream['body']['stream'][];
   /**
    * #3377 (Microsoft 365's bind): record each use against the call's connection as it settles. In
    * process only, for a call that may throw (`rethrow`): its answer, and the uses it carries, never
@@ -149,11 +232,35 @@ export interface ConnectorScriptSpec {
    */
   readonly guard?: CredentialGuard;
   /**
+   * B16 (owner decision 2026-12-08): the binding {@link guard} is built from, for an opened credential:
+   * the registration's `credentialHosts` for this deployment. What an enforced probe sent to the
+   * connector's script carries (`credentialBinding`), for the script to enforce. Absent, an enforced
+   * provider's probes stay in this process.
+   */
+  readonly bindings?: (secret: Readonly<Record<string, string>>) => CredentialBindings;
+  /**
    * #3377 (Microsoft 365): the prefix of the connection's state a stored connection's probe reads,
    * carried in the call's `state` as it stands when the probe starts. A probe writes none. Absent,
    * a probe carries no state.
    */
   readonly probeState?: string;
+  /**
+   * #3377 (Scrive): which of the connection's state a call carries, when this environment carries it in
+   * the call (`CONNECTOR_STATE_IN_CALL`) rather than handing it beside the call live. The connector's
+   * own code, run here before the call; control-plane-api's `withCarriedState` reads the rows, holds a
+   * writing call's lease, and applies the writes it answers.
+   */
+  carriedState?(call: { role: string; event?: { payload: unknown }; record?: string }): CarriedStateSelection;
+  /**
+   * #3377 (Scrive): what the platform opens for a dispatch when this environment carries it in the call
+   * (`CONNECTOR_DELIVERY_IN_CALL`): the sealed cells the connector will read and the attachments it will
+   * send, named from the event and the ledger the call is handed. The connector's own code, run here
+   * before the call, so a delivery that sends nothing names nothing and no cell is opened for it (D-5).
+   */
+  deliveryOpens?(
+    event: { type: string; occurredAt: string; payload: unknown },
+    ledger: Pick<ConnectionContext['state'], 'get'>,
+  ): Promise<{ cells: SealedSecret[]; attachments: string[] }>;
 }
 
 /** The longest key the contract carries; a row under a longer one is left out of a probe's state. */
@@ -192,7 +299,7 @@ interface Timed {
 /** The tenant's live connection of this provider — the row the in-process probe opens — and its credential as strings. */
 async function openFor(host: ScopeHost, connection: Connection, provider: string) {
   const open = await host.admin.openConnection(tenantIdSchema.parse(connection.tenantId), connection.vertical, provider);
-  if (!open) return { ok: false, refused: `no live '${provider}' connection for tenant ${connection.tenantId} / vertical '${connection.vertical}'` } as const;
+  if (!open) return { ok: false, refused: `no live '${provider}' connection for tenant ${connection.tenantId} / app '${connection.vertical}'` } as const;
   const secret: Record<string, string> = {};
   for (const [key, value] of Object.entries(open.secret as Record<string, unknown>)) {
     if (typeof value !== 'string') return { ok: false, refused: `the stored credential holds a non-string value under '${key}'` } as const;
@@ -352,24 +459,110 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
 }
 
 /**
- * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES. They are
- * served in this process alone, through the spec's own guard, whatever `REMOTE_CONNECTORS` and
- * `PROBE_CONNECTOR_HOP` say: this process cannot tell whether a deployed script holds the credential
- * to its binding before the credential is sent to it, and a script's answer arrives only after. So no
- * call of these reaches a script. A spec with no guard has no enforcement here either, and is refused
- * before the credential is opened: an enforced binding is never answered by an unguarded `fetch`.
- * Sending an enforced provider's probes to its script again is deferred (an owner's decision).
+ * Whether the script deployed for `spec.provider` declares that it enforces a binding carried in the
+ * call (`connectorScriptDescription`, B16). Asked before every enforced probe, with no credential: a
+ * script is redeployed or rolled back on its own clock, so an answer is never kept. Anything but a
+ * declaration naming this provider is no: no route, a router or a script that predates the question
+ * (a 404 or 405), a script not deployed, an answer that does not parse.
  */
-function enforcedProbes(spec: ConnectorScriptSpec): ConnectorProbes {
-  if (spec.guard) return inProcessProbes(spec);
-  const refusal = () =>
-    new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
+async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Promise<boolean> {
+  const calls = env.CONNECTOR_CALLS;
+  // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+  if (!calls?.describeScript) return false;
+  try {
+    const answer = await calls.describeScript({ script: connectorScriptName(spec.provider) });
+    if (answer.status !== 200) return false;
+    const declared = connectorScriptDescription.safeParse(answer.body);
+    return declared.success && declared.data.provider === spec.provider && declared.data.credentialBinding;
+  } catch {
+    return false;
+  }
+}
+
+/** The credential a probe request carries, as strings. */
+const secretOf = (request: ConnectorScriptCallRequest): Record<string, string> =>
+  request.role === 'probe-candidate' ? request.secret : 'connection' in request ? request.connection.secret : {};
+
+/**
+ * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES.
+ *
+ * In this process, through the spec's own guard, whatever `PROBE_CONNECTOR_HOP` says. A spec with no
+ * guard has no enforcement here either, and is refused before the credential is opened: an enforced
+ * binding is never answered by an unguarded `fetch`.
+ *
+ * B16 (owner decision 2026-12-08): through the connector's script instead, where `REMOTE_CONNECTORS`
+ * places it there, the spec can read its binding ({@link ConnectorScriptSpec.bindings}), and the deployed
+ * script declares, asked first and with no credential, that it enforces a binding carried in the call
+ * ({@link scriptEnforcesCarriedBinding}). The call then carries the binding (`credentialBinding`) and the
+ * script refuses a request off it before it is sent, as the guard here would. A script that does not
+ * declare it, a rebuilt one included while the question cannot be put to it, is never sent the
+ * credential: the probe runs here. One rolled back between the question and the call refuses the call
+ * carrying the binding, unparsed, before it sends anything. A binding that cannot be read for the
+ * credential is no probe at all, as the guard here refuses one.
+ */
+function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
+  if (!spec.guard) {
+    const refusal = () =>
+      new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
+    return {
+      probe: async () => {
+        throw refusal();
+      },
+      probeCandidate: async () => {
+        throw refusal();
+      },
+    };
+  }
+  const local = inProcessProbes(spec);
+  const bindingsOf = spec.bindings;
+  if (!runsAsScript(env, spec.provider) || !bindingsOf) return local;
+  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }), { unopenable: 'throws' });
   return {
-    probe: async () => {
-      throw refusal();
+    probe: async (host, connection) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probe(host, connection),
+    probeCandidate: async (secret) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probeCandidate(secret),
+  };
+}
+
+/**
+ * The probes served by the connector's script. `carry` adds what an enforced call carries beside the
+ * credential (its binding); it may throw, which is a probe that could not run, and nothing is sent.
+ *
+ * `unopenable: 'throws'` (the enforced path): a stored credential that cannot be opened (no live
+ * connection, a value that is not a string) throws before anything is sent, as {@link inProcessProbes}
+ * does for the same credential, so the verify route answers it as the platform's fault rather than as
+ * a probe's verdict. Without it the script placement answers it as a failed probe, as it always has.
+ */
+function scriptProbes(
+  env: ConnectorScriptEnv,
+  spec: ConnectorScriptSpec,
+  carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest = (request) => request,
+  opts: { unopenable?: 'throws' } = {},
+): ConnectorProbes {
+  return {
+    probe: async (host, connection) => {
+      let opened: Awaited<ReturnType<typeof openFor>> | undefined;
+      if (opts.unopenable === 'throws') {
+        opened = await openFor(host, connection, spec.provider);
+        if (!opened.ok) throw new Error(opened.refused);
+      }
+      try {
+        opened ??= await openFor(host, connection, spec.provider);
+        if (!opened.ok) return failure(opened.refused);
+        const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id))));
+        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+        return probe;
+      } catch (e) {
+        return failure(`the probe could not run: ${message(e)}`);
+      }
     },
-    probeCandidate: async () => {
-      throw refusal();
+    probeCandidate: async (secret) => {
+      let request: ConnectorScriptCallRequest;
+      try {
+        request = carry(candidateRequest(spec, secret));
+      } catch (e) {
+        return failure(`the probe could not run: ${message(e)}`);
+      }
+      return (await callScript(env, spec, null, request)).probe;
     },
   };
 }
@@ -377,28 +570,12 @@ function enforcedProbes(spec: ConnectorScriptSpec): ConnectorProbes {
 /**
  * The probes a registration hands over for `spec.provider`: in-process, or through its script,
  * as {@link runsAsScript} says, and both ways at once under the hop probe. A provider whose
- * credential binding is enforced is the exception: in-process only ({@link enforcedProbes}).
+ * credential binding is enforced is the exception: {@link enforcedProbes}.
  */
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
-  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(spec);
+  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(env, spec);
   const remote = runsAsScript(env, spec.provider);
-  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) {
-    if (!remote) return inProcessProbes(spec);
-    return {
-      probe: async (host, connection) => {
-        try {
-          const opened = await openFor(host, connection, spec.provider);
-          if (!opened.ok) return failure(opened.refused);
-          const { probe, uses } = await callScript(env, spec, connection.tenantId, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)));
-          for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
-          return probe;
-        } catch (e) {
-          return failure(`the probe could not run: ${message(e)}`);
-        }
-      },
-      probeCandidate: async (secret) => (await callScript(env, spec, null, candidateRequest(spec, secret))).probe,
-    };
-  }
+  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) return remote ? scriptProbes(env, spec) : inProcessProbes(spec);
 
   /**
    * The hop probe. Both samples do the same work and only that work: one provider round over an
@@ -487,10 +664,32 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  * so the connector answers from the call alone. Per wiring rather than for every spec, because a
  * connector reads a call's own `config` over what its caller hands beside it, and only a connector
  * moved onto it has been checked to read the same values either way.
+ *
+ * #3377 (D-73's state half): `carried`, with a spec that names `carriedState`, carries the rows the
+ * connector names in the call instead of handing the state live, and applies the writes it answers
+ * fenced on the lease the connector names (`withCarriedState`). A call that finds the lease held is
+ * thrown as `CarriedStateBusy` before anything is read or sent, which the routed dispatch
+ * (`connectorDispatchHandler`) defers to a later pass without spending an attempt.
+ *
+ * #3377 (D-73's delivery half): `opened`, with a spec that names `deliveryOpens`, opens the sealed cells
+ * and attachments the connector names here and carries them in the call (`opened`, the bytes beside it)
+ * instead of handing the delivery's doors (`delivery`). Only on a call that also carries its ledger
+ * (`carried`): the names are read off the rows the call carries, inside its lease, so a redelivery opens
+ * nothing and the dispatch reads the same rows that decided what was opened. With the ledger live, the
+ * two reads could part, so `opened` hands the delivery's doors instead, as `delivery` does.
  */
 export function placedDispatch(
   spec: ConnectorScriptSpec,
-  deps: { bindings?: PlatformBindings; scope?: ConnectorScopeDoor; delivery?: true; quietWithout?: readonly string[]; own?: true; config?: true },
+  deps: {
+    bindings?: PlatformBindings;
+    scope?: ConnectorScopeDoor;
+    delivery?: true;
+    opened?: true;
+    quietWithout?: readonly string[];
+    own?: true;
+    config?: true;
+    carried?: true;
+  },
 ): ConnectorHandler {
   return async (ctx, event) => {
     if (spec.events && !spec.events.includes(event.type)) return;
@@ -513,45 +712,105 @@ export function placedDispatch(
       if (typeof value !== 'string') throw new Error(`the stored credential of connection ${conn.id} holds a non-string value under '${key}'`);
       secret[key] = value;
     }
-    const response = await spec.serve(
-      {
-        role: 'dispatch',
+    const request = (state: ConnectorCallState, opened?: ConnectorCallOpened): ConnectorScriptCallRequest => ({
+      role: 'dispatch',
+      provider: spec.provider,
+      connection: {
+        id: conn.id,
+        tenantId: ctx.tenantId,
+        vertical: ctx.vertical,
         provider: spec.provider,
-        connection: {
-          id: conn.id,
-          tenantId: ctx.tenantId,
-          vertical: ctx.vertical,
-          provider: spec.provider,
-          // The drain's opened connection carries no account, and a provider with one connection per
-          // (tenant, vertical) names none: Bolagsverket's probe answers `accountRef: null`.
-          externalAccountRef: null,
-          expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
-          secret,
-        },
-        scopeId: ctx.scopeId,
-        binding: stored ? contractBindingOf(stored) : null,
-        event,
-        state: [],
-        ...(deps.config ? { config: spec.config() } : {}),
+        // The drain's opened connection carries no account, and a provider with one connection per
+        // (tenant, vertical) names none: Bolagsverket's probe answers `accountRef: null`.
+        externalAccountRef: null,
+        expiresAt: conn.expiresAt === null ? null : instant.parse(conn.expiresAt),
+        secret,
       },
-      {
-        // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
-        fetch: spec.guard
-          ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
-          : conn.fetch,
-        ...(deps.scope ? { scope: deps.scope } : {}),
-        ...(deps.delivery
-          ? {
-              state: connectionStateOf(ctx.admin, conn.id),
-              delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) },
-            }
-          : {}),
-        rethrow: true,
-      },
-    );
+      scopeId: ctx.scopeId,
+      binding: stored ? contractBindingOf(stored) : null,
+      event,
+      state,
+      ...(deps.config ? { config: spec.config() } : {}),
+      ...(opened ? { opened } : {}),
+    });
+    // Opened only on a call that carries its ledger: what to open and whether the dispatch sends are then read
+    // off the same rows, inside the lease. Over a live ledger a concurrent write could land between the two
+    // reads, and the dispatch would find a cell nobody opened, so the delivery's doors are handed instead.
+    const opens = Boolean(deps.opened && deps.carried && spec.carriedState && spec.deliveryOpens);
+    const doors = Boolean(deps.delivery || (deps.opened && !opens));
+    const io: InProcessCall = {
+      // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
+      fetch: spec.guard
+        ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
+        : conn.fetch,
+      ...(deps.scope ? { scope: deps.scope } : {}),
+      ...(doors ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
+      rethrow: true,
+    };
+    // Opened: the platform opens what the connector names for this delivery, read off the rows the call
+    // carries, and the call carries it; no door into the connection goes beside it.
+    const serve = async (carried: ConnectorCallState, ledger: Pick<ConnectionContext['state'], 'get'>, live: InProcessCall) => {
+      if (!opens || !spec.deliveryOpens) return spec.serve(request(carried), live);
+      const opening = await openDelivery(conn, await spec.deliveryOpens(event, ledger));
+      try {
+        return await spec.serve(request(carried, opening.opened), { ...live, attachments: opening.streams });
+      } finally {
+        await opening.release();
+      }
+    };
+    const state = connectionStateOf(ctx.admin, conn.id);
+    // Carried: the rows the connector names ride in the call and its writes are applied here, fenced on the
+    // instance's lease. Otherwise a delivery is handed its state live and writes through it.
+    const response =
+      deps.carried && spec.carriedState
+        ? await withCarriedState(state, spec.carriedState({ role: 'dispatch', event }), (carried) => serve(carried, rowsOf(carried), io))
+        : await serve([], state, { ...io, ...(doors ? { state } : {}) });
     if (!response.ok) throw new ConnectorCallFailed(response);
-    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which no first-party call carries yet`);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes to a call handed its state live, which writes through it`);
   };
+}
+
+/** A carried call's rows, read as the ledger they are. */
+const rowsOf = (carried: ConnectorCallState): Pick<ConnectionContext['state'], 'get'> => {
+  const rows = new Map(carried.map((r) => [r.key, r.value]));
+  return { get: async (key) => rows.get(key) };
+};
+
+/**
+ * Open what a dispatch's call carries (#3377): each named cell by the connection's key, its value carried
+ * beside the cell it came from, and each named attachment as a stream, declared in the call and its bytes
+ * handed beside it in the same order. An attachment the scope does not hold is left out, so the connector
+ * reads it as the door would have answered it. `release` cancels a stream the call left unread.
+ */
+async function openDelivery(
+  conn: Pick<DeliveryConnection, 'unseal' | 'openAttachmentStream'>,
+  names: { cells: readonly SealedSecret[]; attachments: readonly string[] },
+): Promise<{ opened: ConnectorCallOpened; streams: OpenedAttachmentStream['body']['stream'][]; release(): Promise<void> }> {
+  const streams: OpenedAttachmentStream['body']['stream'][] = [];
+  const release = async () => {
+    for (const stream of streams) {
+      try {
+        await stream.getReader().cancel();
+      } catch {
+        // Read already, or still locked by its reader: nothing left to release.
+      }
+    }
+  };
+  try {
+    const cells: ConnectorCallOpened['cells'] = [];
+    for (const cell of names.cells) cells.push({ keyId: cell.keyId, ciphertext: cell.ciphertext, value: await conn.unseal(cell) });
+    const attachments: ConnectorCallOpened['attachments'] = [];
+    for (const id of names.attachments) {
+      const opened = await conn.openAttachmentStream(id);
+      if (!opened) continue;
+      streams.push(opened.body.stream);
+      attachments.push({ id, filename: opened.record.filename, contentType: opened.contentType, length: opened.body.length });
+    }
+    return { opened: { cells, attachments }, streams, release };
+  } catch (e) {
+    await release();
+    throw e;
+  }
 }
 
 /**
@@ -709,10 +968,14 @@ export function placedSend(
  * projection); without it, the open's error is the read's. What the connector throws reaches the route
  * as it was thrown. The opened `fetch` records each use as it is made, so the uses the answer reports
  * again are not recorded twice.
+ *
+ * #3377 (D-73's state half): `carried`, with a spec that names `carriedState`, carries the rows the
+ * connector names in the call, as the connector projects them for a read (Scrive's without their
+ * callback tokens), instead of handing the state live.
  */
 export function placedActivity(
   spec: ConnectorScriptSpec,
-  io: { timeoutMs?: number } = {},
+  io: { timeoutMs?: number; carried?: true } = {},
 ): (
   host: ScopeHost,
   row: { id: string; tenantId: string; vertical: string },
@@ -737,26 +1000,28 @@ export function placedActivity(
       if (typeof value !== 'string') throw new Error(`the stored credential of connection ${id} holds a non-string value under '${key}'`);
       secret[key] = value;
     }
-    const response = await spec.serve(
-      {
-        role: 'activity',
+    const request = (state: ConnectorCallState): ConnectorScriptCallRequest => ({
+      role: 'activity',
+      provider: spec.provider,
+      connection: {
+        id,
+        tenantId: tenantIdSchema.parse(row.tenantId),
+        vertical: row.vertical,
         provider: spec.provider,
-        connection: {
-          id,
-          tenantId: tenantIdSchema.parse(row.tenantId),
-          vertical: row.vertical,
-          provider: spec.provider,
-          externalAccountRef: conn.connection.externalAccountRef,
-          expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
-          secret,
-        },
-        state: [],
-        source: opts.source,
-        live: opts.live,
-        config: spec.config(),
+        externalAccountRef: conn.connection.externalAccountRef,
+        expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+        secret,
       },
-      { fetch: conn.fetch, state: conn.state, rethrow: true },
-    );
+      state,
+      source: opts.source,
+      live: opts.live,
+      config: spec.config(),
+    });
+    // Carried: the rows the connector names ride in the call, as a read's (no lease, and a write refused).
+    const response =
+      io.carried && spec.carriedState
+        ? await withCarriedState(conn.state, spec.carriedState({ role: 'activity' }), (carried) => spec.serve(request(carried), { fetch: conn.fetch, rethrow: true }))
+        : await spec.serve(request([]), { fetch: conn.fetch, state: conn.state, rethrow: true });
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which an activity read never does`);
     // Handed on unparsed, as an in-process probe is: the route parses it.

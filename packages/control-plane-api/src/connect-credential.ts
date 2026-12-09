@@ -1,0 +1,459 @@
+import { isPrimaryScope, type ScopeHost } from '@substrat-run/kernel';
+import {
+  CONNECT_CREDENTIAL_DEFAULT_TTL_SECONDS,
+  CONNECT_CREDENTIAL_KIND,
+  CONNECTION_CREDENTIAL_REFUSED,
+  CONNECTION_CREDENTIAL_STORED,
+  PLATFORM_REQUEST_ENTITY_TYPE,
+  codeForRefusalStatus,
+  connectCredentialRequest,
+  isUndecodablePlatformRequest,
+  isVerticalConnectorProvider,
+  platformRequestId,
+  principalId,
+  scopeId as scopeIdSchema,
+  tenantId as tenantIdSchema,
+  type ConnectCredentialField,
+  type ConnectCredentialOutcomeEvent,
+  type ConnectCredentialRefusal,
+  type ConnectCredentialRequest,
+  type ConnectionRelayResult,
+  type PlatformActorId,
+  type PlatformRequest,
+  type PlatformRequestFailure,
+  type PrincipalId,
+  type Scope,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+import type { ConnectRequestClient } from './connect-request.js';
+import { assertReturnUrlBelongsToScope, ConnectUrlRelayError } from './connect-url.js';
+import { ConnectionRelayError, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import type { PlatformRequestHandler } from './platform-drain.js';
+
+/**
+ * The platform's form for a pasted connection credential a vertical asked for by WRITING (K-58 step
+ * 6, #3374 decision (b); broker RFC §8, the write-only door, #3476; connections.md §3.5.2).
+ *
+ * The vertical's operation writes a `connect-credential` intent after its own permission check, and
+ * its harness sends the browser to the platform's page for it. The page reads the intent out of the
+ * scope that wrote it, holds it to the checks below, and renders the form. The person types the key
+ * into the PLATFORM's page; its submission is probed and sealed by the upsert relay's own core, and
+ * the outcome goes back into the scope as an event. The vertical calls nothing, and its operations and
+ * its scope never hold the value. A namespaced provider's candidate probe is the app's own connector
+ * code (`probeCandidate`), which is handed the value to check it, as on the relay; that is the only
+ * place app code meets it.
+ *
+ * ## Trust model
+ *
+ * - **Who can ask.** Only an operation inside the scope: the row is written by the kernel, in the
+ *   operation's transaction, after its own check. Its requester is the kernel's stamp, which the
+ *   connection records as `createdBy`; a requester who is not a person, or a person under
+ *   impersonation (K-42), gets no form.
+ * - **Who can submit.** Whoever holds the page's URL and the browser that opened it: the control
+ *   plane's page pairs the form with a cookie it set (`connect-credential-page.ts`), and refuses a
+ *   submission from another origin. The URL names the tenant, the scope and the request id, and the
+ *   id is found only in the scope that wrote it.
+ * - **For how long.** The request's `ttlSeconds` (at most 30 minutes) counts from the operation.
+ * - **What is stored.** Only the fields the form asked for: a namespaced provider's serving
+ *   declaration's, or the request's for a provider the platform runs, which must be one with no
+ *   consent round. The store is the upsert relay's core: the same preview refusal, scope-own rules,
+ *   account keying and probe-before-store (#605), with the scope proven because the request was read
+ *   out of its own journal.
+ * - **The value.** Never written to the intent row, its result, the outcome event, an error or a
+ *   log line. A refusal names the provider's sentence only on the row, never the value.
+ * - **Off by default.** The control plane wires `enabled` from a setting. Off, the page renders no
+ *   form and spends nothing, and the drain refuses each request with its event.
+ */
+
+/** What the page shows: the form, a refusal (with a validated return, or a page of its own), or a stored credential. */
+export type ConnectCredentialAnswer =
+  | { kind: 'form'; provider: string; label: string; fields: ConnectCredentialField[]; error?: 'missing' }
+  | { kind: 'stored'; location: string | null }
+  | {
+      kind: 'refused';
+      refusal: ConnectCredentialRefusal;
+      status: 400 | 403 | 404 | 409 | 410 | 422 | 503;
+      location: string | null;
+    };
+
+export interface ConnectCredentialDeps {
+  host: ScopeHost;
+  actor: PlatformActorId;
+  /** The control plane's setting. Off, no form is rendered and nothing is stored or spent. */
+  enabled: boolean;
+  /**
+   * Whether a named environment given connections of its own (`reach` `own`) may take a pasted
+   * credential: the control plane's `ENVIRONMENT_OWN_CONNECT_CREDENTIAL`, the switch the drain reads
+   * through `ownConnectionKind`. Unset, every scope but an install is refused, as the drain holds it inert.
+   */
+  ownReach?: boolean;
+  /** The scope's deployment, as the drain reaches it. `undefined`: unreachable. */
+  clientFor: (rec: Scope) => Promise<ConnectRequestClient | undefined>;
+  /**
+   * Whether the platform takes a pasted credential for a provider it runs: a registered connector
+   * with no consent round. A provider with a round is asked for with `connect-provider` instead.
+   */
+  pasteable: (provider: string) => boolean;
+  /** A namespaced provider's serving declaration, as the upsert relay reads it. Absent: none is served. */
+  declarationOf?: VerticalConnectorDeclarationOf;
+  /**
+   * The upsert relay's core (`relayConnectionUpsert`) with the relay route's options and the caller
+   * proven. Probes, then seals; throws `ConnectionRelayError` on a refusal.
+   */
+  upsert: (body: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    provider: string;
+    secret: Record<string, string>;
+    createdBy: PrincipalId;
+    owner: 'tenant' | 'scope';
+    grants: string[];
+    label?: string;
+    externalAccountRef?: string;
+  }) => Promise<ConnectionRelayResult>;
+  now?: () => number;
+}
+
+type Ids = { tenantId: string; scopeId: string; requestId: string };
+
+const refusedBy = (status: number): PlatformRequestFailure => ({
+  origin: 'platform',
+  code: codeForRefusalStatus(status) ?? 'precondition_failed',
+  permission: null,
+});
+
+/** The instant a request stops being usable, or `null` for a row whose time does not parse. */
+export function connectCredentialExpiry(request: Pick<PlatformRequest, 'requestedAt'>, payload: ConnectCredentialRequest): number | null {
+  const at = Date.parse(request.requestedAt);
+  if (Number.isNaN(at)) return null;
+  return at + (payload.ttlSeconds ?? CONNECT_CREDENTIAL_DEFAULT_TTL_SECONDS) * 1000;
+}
+
+function returnWith(returnUrl: string, refusal: ConnectCredentialRefusal | null, subjectRef: string | undefined): string {
+  const url = new URL(returnUrl);
+  if (refusal) url.searchParams.set('error', refusal);
+  if (subjectRef) url.searchParams.set('subjectRef', subjectRef);
+  return url.toString();
+}
+
+function refusalEvent(request: PlatformRequest, provider: string, status: number): ConnectCredentialOutcomeEvent {
+  return {
+    type: CONNECTION_CREDENTIAL_REFUSED,
+    entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
+    payload: {
+      request: request.id,
+      provider,
+      connectionId: null,
+      created: null,
+      code: refusedBy(status).code,
+      status,
+    },
+  };
+}
+
+/** A request found, held to every check, with what the form asks for. */
+interface Located {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  client: ConnectRequestClient;
+  request: PlatformRequest;
+  payload: ConnectCredentialRequest;
+  person: PrincipalId;
+  returnTo: string | null;
+  fields: ConnectCredentialField[];
+  label: string;
+}
+
+async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | ConnectCredentialAnswer> {
+  const now = deps.now ?? Date.now;
+  const unknown: ConnectCredentialAnswer = { kind: 'refused', refusal: 'connect_unknown', status: 404, location: null };
+  const unavailable: ConnectCredentialAnswer = { kind: 'refused', refusal: 'connect_unavailable', status: 503, location: null };
+  // Off: nothing is read and nothing is spent. The drain refuses the request with its event.
+  if (!deps.enabled) return unavailable;
+
+  const t = tenantIdSchema.safeParse(ids.tenantId);
+  const s = scopeIdSchema.safeParse(ids.scopeId);
+  const r = platformRequestId.safeParse(ids.requestId);
+  if (!t.success || !s.success || !r.success) return unknown;
+  const tenantId: TenantId = t.data;
+  const scopeId: ScopeId = s.data;
+
+  const rec = await deps.host.admin.getScopeRecord(deps.actor, tenantId, scopeId);
+  if (!rec || rec.tenantId !== tenantId || !rec.vertical) return unknown;
+  // #2005: a scope that is not an install takes a credential only where the drain would let it ask
+  // (a named environment with connections of its own, behind its switch), whatever the drain has
+  // reached yet. Spends nothing: settling it inert is the drain's, so the two cannot disagree.
+  if (!isPrimaryScope(rec)) {
+    const reach = deps.ownReach ? await deps.host.admin.connectionReach(deps.actor, tenantId, scopeId).catch(() => 'none' as const) : 'none';
+    if (reach !== 'own') return { kind: 'refused', refusal: 'connect_refused', status: 403, location: null };
+  }
+  const client = await deps.clientFor(rec);
+  if (!client) return unavailable;
+
+  let pending;
+  try {
+    pending = await client.listPlatformRequests(tenantId, scopeId);
+  } catch {
+    return unavailable;
+  }
+  const request = pending.find(
+    (e): e is PlatformRequest =>
+      !isUndecodablePlatformRequest(e) && e.id === r.data && e.kind === CONNECT_CREDENTIAL_KIND && e.decodeError === undefined,
+  );
+  if (!request) return unknown;
+
+  // Every refusal past this point spends the request, with its event: what it asked for will not change.
+  const refuse = async (
+    refusal: ConnectCredentialRefusal,
+    status: 400 | 403 | 404 | 409 | 410,
+    error: string,
+    provider: string,
+    returnTo: string | null,
+    subjectRef?: string,
+  ): Promise<ConnectCredentialAnswer> => {
+    try {
+      await client.settlePlatformRequest(tenantId, scopeId, request.id, {
+        status: 'failed',
+        lastError: error,
+        failure: refusedBy(status),
+        event: refusalEvent(request, provider, status),
+      });
+    } catch {
+      return unavailable;
+    }
+    return { kind: 'refused', refusal, status, location: returnTo ? returnWith(returnTo, refusal, subjectRef) : null };
+  };
+
+  const parsed = connectCredentialRequest.safeParse(request.payload);
+  if (!parsed.success) {
+    // No provider an event could name: the row is settled without one.
+    try {
+      await client.settlePlatformRequest(tenantId, scopeId, request.id, {
+        status: 'failed',
+        lastError: 'the connect-credential request does not parse',
+        failure: refusedBy(400),
+      });
+    } catch {
+      return unavailable;
+    }
+    return { kind: 'refused', refusal: 'connect_refused', status: 400, location: null };
+  }
+  const payload = parsed.data;
+  const { provider, subjectRef } = payload;
+
+  let returnTo: string | null = null;
+  if (payload.returnUrl) {
+    try {
+      await assertReturnUrlBelongsToScope(deps.host, deps.actor, { tenantId, scopeId, returnUrl: payload.returnUrl });
+      returnTo = payload.returnUrl;
+    } catch (e) {
+      if (!(e instanceof ConnectUrlRelayError)) throw e;
+      return refuse('connect_refused', 400, e.message, provider, null);
+    }
+  }
+
+  const person = principalId.safeParse(request.requestedBy);
+  if (!person.success || request.impersonation !== null) {
+    return refuse('connect_refused', 403, 'a credential is pasted by a person acting as themselves', provider, returnTo, subjectRef);
+  }
+
+  const expiresAtMs = connectCredentialExpiry(request, payload);
+  if (expiresAtMs === null || expiresAtMs <= now()) {
+    return refuse('connect_expired', 410, 'the credential request expired before the form was sent', provider, returnTo, subjectRef);
+  }
+
+  let fields: ConnectCredentialField[];
+  const label = payload.label ?? provider;
+  if (isVerticalConnectorProvider(provider)) {
+    if (!deps.declarationOf) {
+      return refuse('connect_refused', 409, `'${provider}' is a namespaced provider, and this deployment does not run one`, provider, returnTo, subjectRef);
+    }
+    const found = await deps.declarationOf(provider, { tenantId, vertical: rec.vertical });
+    if ('refused' in found) return refuse('connect_refused', 409, found.refused, provider, returnTo, subjectRef);
+    // Only the form's half of a declared field: where it may be sent is the declaration's business.
+    fields = found.declaration.fields.map((f) => ({
+      key: f.key,
+      label: f.label,
+      secret: f.secret,
+      ...(f.placeholder ? { placeholder: f.placeholder } : {}),
+      ...(f.optional ? { optional: true as const } : {}),
+    }));
+    if (fields.length === 0) {
+      return refuse('connect_refused', 409, `'${provider}' declares no field to paste`, provider, returnTo, subjectRef);
+    }
+  } else {
+    if (!deps.pasteable(provider)) {
+      return refuse(
+        'connect_refused',
+        409,
+        `'${provider}' is not a provider the platform takes a pasted credential for (one with a consent round is asked for with connect-provider)`,
+        provider,
+        returnTo,
+        subjectRef,
+      );
+    }
+    // The schema requires them for a provider the platform runs.
+    fields = payload.fields ?? [];
+  }
+
+  return { tenantId, scopeId, client, request, payload, person: person.data, returnTo, fields, label };
+}
+
+const isAnswer = (v: Located | ConnectCredentialAnswer): v is ConnectCredentialAnswer => 'kind' in v;
+
+/**
+ * The page's GET: the form for a pending request, or why there is none. A form spends nothing, so a
+ * reload renders it again until it is sent or the request expires.
+ */
+export async function openConnectCredentialForm(deps: ConnectCredentialDeps, ids: Ids): Promise<ConnectCredentialAnswer> {
+  const found = await locate(deps, ids);
+  if (isAnswer(found)) return found;
+  return { kind: 'form', provider: found.payload.provider, label: found.label, fields: found.fields };
+}
+
+/**
+ * The page's POST: the values typed into the form, probed and sealed, and the request settled with
+ * its event. `values` is the submitted form; only the fields the form asked for are read from it.
+ *
+ * A double submission stores twice, the second a rotation of the first with the same value; one
+ * settle lands, because the settle is a compare-and-set on `pending`.
+ */
+export async function submitConnectCredentialForm(
+  deps: ConnectCredentialDeps,
+  ids: Ids,
+  values: ReadonlyMap<string, string>,
+): Promise<ConnectCredentialAnswer> {
+  const found = await locate(deps, ids);
+  if (isAnswer(found)) return found;
+  const { tenantId, scopeId, client, request, payload, person, returnTo, fields } = found;
+
+  const secret: Record<string, string> = {};
+  for (const field of fields) {
+    const value = (values.get(field.key) ?? '').trim();
+    if (value === '') {
+      // Nothing is spent: the form is shown again, empty, with a line saying what is missing.
+      if (!field.optional) return { kind: 'form', provider: payload.provider, label: found.label, fields, error: 'missing' };
+      continue;
+    }
+    secret[field.key] = value;
+  }
+
+  let stored: ConnectionRelayResult;
+  try {
+    stored = await deps.upsert({
+      tenantId,
+      scopeId,
+      provider: payload.provider,
+      secret,
+      createdBy: person,
+      owner: payload.owner ?? 'tenant',
+      grants: payload.grants ?? [],
+      ...(payload.label ? { label: payload.label } : {}),
+      ...(payload.externalAccountRef ? { externalAccountRef: payload.externalAccountRef } : {}),
+    });
+  } catch (e) {
+    if (!(e instanceof ConnectionRelayError)) throw e;
+    // The deployment cannot store now, or the provider could not be asked: nothing is spent.
+    if (e.status === 503 || e.status === 429) {
+      return {
+        kind: 'refused',
+        refusal: 'connect_unavailable',
+        status: 503,
+        location: returnTo ? returnWith(returnTo, 'connect_unavailable', payload.subjectRef) : null,
+      };
+    }
+    const refusal: ConnectCredentialRefusal = e.status === 422 ? 'connect_credential_refused' : 'connect_refused';
+    try {
+      await client.settlePlatformRequest(tenantId, scopeId, request.id, {
+        status: 'failed',
+        // The platform's own sentence, never the relay's: a probe's answer can quote what it was sent,
+        // and the row is in the scope's journal, its history and every export. The status and the
+        // code on `failure` and the event are what diagnose it.
+        lastError: storeRefusalSentence(e.status),
+        failure: refusedBy(e.status),
+        event: refusalEvent(request, payload.provider, e.status),
+      });
+    } catch {
+      // The store refused, so nothing changed; the request expires on its own if this settle was lost.
+    }
+    const status = e.status === 422 ? 422 : e.status === 501 ? 409 : (e.status as 400 | 403 | 404 | 409);
+    return { kind: 'refused', refusal, status, location: returnTo ? returnWith(returnTo, refusal, payload.subjectRef) : null };
+  }
+
+  const event: ConnectCredentialOutcomeEvent = {
+    type: CONNECTION_CREDENTIAL_STORED,
+    entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
+    payload: { request: request.id, provider: payload.provider, connectionId: stored.connectionId, created: stored.created, code: null, status: null },
+  };
+  const result = { connectionId: stored.connectionId, created: stored.created, storedAt: new Date((deps.now ?? Date.now)()).toISOString() };
+  // The event-bearing settle, retried while it fails transiently: the kernel writes the event only on
+  // the settle that moves the row out of `pending`, so a retry never writes it twice. Only a `400`, an
+  // app whose platform surface predates the event and refuses to parse it, settles the row without it,
+  // so the outcome is still on the intent. A settle that never lands leaves the request pending, and the
+  // connection, which is stored either way, is what the app's connection list shows.
+  for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
+    try {
+      await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result, event });
+      break;
+    } catch (e) {
+      if ((e as { status?: unknown } | null)?.status === 400) {
+        await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).catch(() => undefined);
+        break;
+      }
+    }
+  }
+  return { kind: 'stored', location: returnTo ? returnWith(returnTo, null, payload.subjectRef) : null };
+}
+
+/** How many times the form tries the settle that carries a stored credential's event. */
+const SETTLE_ATTEMPTS = 3;
+
+/**
+ * What a refused store leaves on the intent row: a fixed sentence per status, so nothing a provider
+ * answered (which may quote the value) reaches the scope.
+ */
+export function storeRefusalSentence(status: number): string {
+  return status === 422
+    ? 'not stored: the provider refused the credential typed into the form'
+    : `not stored: the platform refused to store the credential typed into the form (${status})`;
+}
+
+/**
+ * The drain's handler for `connect-credential`. A request is used by the platform's form, never by
+ * the drain, so with the setting on a fresh one is left alone (`deferred`) and one past its expiry is
+ * settled `failed` as `expected`, with its event. Off, each request is refused with its event.
+ */
+export function connectCredentialDrainHandler(opts: { enabled: boolean; now?: () => number }): PlatformRequestHandler {
+  const now = opts.now ?? Date.now;
+  return async (_ctx, request) => {
+    const parsed = connectCredentialRequest.safeParse(request.payload);
+    if (!parsed.success) {
+      return { status: 'failed', error: 'the connect-credential request does not parse', failure: refusedBy(400) };
+    }
+    const { provider } = parsed.data;
+    if (!opts.enabled) {
+      return {
+        status: 'failed',
+        error: CONNECT_CREDENTIAL_OFF,
+        failure: refusedBy(503),
+        event: refusalEvent(request, provider, 503),
+      };
+    }
+    const expiresAtMs = connectCredentialExpiry(request, parsed.data);
+    if (expiresAtMs === null || expiresAtMs <= now()) {
+      return {
+        status: 'failed',
+        error: 'the credential request expired before the form was sent',
+        failure: refusedBy(410),
+        event: refusalEvent(request, provider, 410),
+        expected: true,
+      };
+    }
+    return { status: 'deferred' };
+  };
+}
+
+/** Why a request was refused while the control plane does not run this kind. */
+export const CONNECT_CREDENTIAL_OFF =
+  "not stored: this platform does not take a pasted credential on its own form yet (CONNECT_CREDENTIAL_FORM is off)";

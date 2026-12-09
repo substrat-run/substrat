@@ -48,10 +48,12 @@
  * ```
  *
  * Which of them an envelope carries is version 2's closed table ({@link wireCallerShape}), with
- * one row the parser cannot judge alone: the router's call carries a caller (and acts as `app`
+ * rows the parser cannot judge alone: the router's call carries a caller (and acts as `app`
  * or a person) on a peer invocation, and none (acting as `platform`) on a call it makes for the
- * platform. The two are told apart by the target endpoint, so the verifier checks that row against
- * the target it was given, as `caller`. A verifier accepts both versions; a signer sends version 1
+ * platform; the router's route carries none, except at the fleet MCP endpoint, where a delivery on
+ * the internal MCP line names its calling app, scope and person (K-66 as amended by #4149). They
+ * are told apart by the target endpoint, so the verifier checks the row against the target it was
+ * given ({@link wireCallerShapesOf}), as `caller`. A verifier accepts both versions; a signer sends version 1
  * unless told otherwise, until the signers switch (#3373). A receiver reads the caller and the actor
  * only from a version 2 envelope it verified ({@link wireVerifiedCallerOf}), never from a header or
  * a body.
@@ -191,7 +193,8 @@ export type WireCallerShape = 'none' | 'platform' | 'peer';
  * the target endpoint ({@link wireCallerShapeOf}), which the verifier checks against the target.
  */
 export function wireCallerShape(iss: string, kind: string): readonly WireCallerShape[] {
-  if (iss === 'router' && kind === 'route') return ['none'];
+  // `peer` on a route only at the MCP endpoint ({@link wireCallerShapesOf}): K-66 amended (#4149).
+  if (iss === 'router' && kind === 'route') return ['none', 'peer'];
   if (iss === 'router' && kind === 'call') return ['peer', 'platform'];
   if (iss === 'platform' && kind === 'call') return ['platform'];
   return [];
@@ -220,13 +223,36 @@ const CALLER_NAMING_PATHS: readonly string[] = Object.freeze([PEER_INVOCATION_PA
 
 /**
  * The row the router's call to `target` (a pathname, with or without its search) must carry: `peer`
- * at a caller-naming target, `platform` at every other endpoint the router calls.
+ * at a caller-naming target, `platform` at every other endpoint the router calls. For a route it is
+ * `none`, the row of every request off the internet; {@link wireCallerShapesOf} adds the one target
+ * a route may also name its caller at.
  */
 export function wireCallerShapeOf(iss: WireIssuer, kind: WireKind, target: string): WireCallerShape {
   if (kind === 'route') return 'none';
   if (iss === 'platform') return 'platform';
   const pathname = target.split('?', 1)[0] ?? '';
   return CALLER_NAMING_PATHS.includes(pathname) ? 'peer' : 'platform';
+}
+
+/**
+ * The routes at which the router's route may name its caller (K-66 amended, #4149): the fleet MCP
+ * endpoint, where the internal MCP line (#3360) delivers a master app's call as an ordinary request.
+ * The router names the calling app and scope as the dispatch proved them, and the person whose
+ * bearer it carries (`person:` and that bearer's digest); it signs that only for a line delivery,
+ * never for a request off the internet, which keeps `none`.
+ */
+// `MCP_ENDPOINT_PATH` in `mcp.ts`, spelled here because this subpath imports no other module but a
+// sibling subpath (#1998); contracts' wire-signing test holds the two equal.
+const CALLER_NAMING_ROUTES: readonly string[] = Object.freeze(['/api/mcp']);
+
+/**
+ * Every row an envelope to `target` may carry, which the signer and the verifier hold it to: the one
+ * {@link wireCallerShapeOf} names, and on the router's route to a caller-naming route, `peer` too.
+ */
+export function wireCallerShapesOf(iss: WireIssuer, kind: WireKind, target: string): readonly WireCallerShape[] {
+  const pathname = target.split('?', 1)[0] ?? '';
+  if (iss === 'router' && kind === 'route' && CALLER_NAMING_ROUTES.includes(pathname)) return ['none', 'peer'];
+  return [wireCallerShapeOf(iss, kind, target)];
 }
 
 /**
@@ -365,6 +391,9 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   if (v === 2) {
     const row = callerRowOf(callerApp!, callerScope!, actor!);
     if (row === undefined || !wireCallerShape(iss, kind).includes(row)) return undefined;
+    // A route names its caller only for a line delivery, which carries the person whose bearer it
+    // is (K-66 amended, #4149): `app` is a peer invocation's actor, never a route's.
+    if (kind === 'route' && row === 'peer' && !actor!.startsWith('person:')) return undefined;
   }
   if (!isCanonicalBase64Url(kid, 8) || !isCanonicalBase64Url(nonce, 16)) return undefined;
   if (!isWireAudience(aud)) return undefined;
@@ -638,10 +667,12 @@ export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeI
     nonce: input.nonce ?? bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16))),
   };
   const canonical = canonicalWireEnvelope(claims);
-  // The one row the parser cannot judge alone: the router's call names its caller exactly at the peer
-  // invocation. A signer that would send the other row is refused here, as the verifier would refuse it.
-  if (v === 2 && callerRowOfClaims(claims) !== wireCallerShapeOf(claims.iss, claims.kind, input.target)) {
-    throw new WireClaimsError(`a version 2 ${claims.kind} to this target carries the ${wireCallerShapeOf(claims.iss, claims.kind, input.target)} caller row`);
+  // The rows the parser cannot judge alone: the router names its caller exactly at the targets that
+  // take one. A signer that would send another row is refused here, as the verifier would refuse it.
+  const row = callerRowOfClaims(claims);
+  const rows = wireCallerShapesOf(claims.iss, claims.kind, input.target);
+  if (v === 2 && (row === undefined || !rows.includes(row))) {
+    throw new WireClaimsError(`a version 2 ${claims.kind} to this target carries the ${rows.join(' or ')} caller row`);
   }
   const bytes = new TextEncoder().encode(canonical);
   const signature = await crypto.subtle.sign('Ed25519', key.key, bytes);
@@ -904,9 +935,12 @@ export async function verifyWireEnvelope(input: {
   if (!(nowSeconds <= claims.exp + WIRE_CLOCK_SKEW_SECONDS)) return refuse('expired');
   if (claims.method !== expected.method) return refuse('method');
   if (claims.targetDigest !== (await wireDigest(expected.target))) return refuse('target');
-  // Over signed bytes, and the target is the one just matched: the router's call names its caller at
-  // the peer invocation and nowhere else. Version 1 carries no caller lines to judge.
-  if (claims.v === 2 && callerRowOfClaims(claims) !== wireCallerShapeOf(claims.iss, claims.kind, expected.target)) return refuse('caller');
+  // Over signed bytes, and the target is the one just matched: the router names its caller at the
+  // targets that take one and nowhere else. Version 1 carries no caller lines to judge.
+  if (claims.v === 2) {
+    const row = callerRowOfClaims(claims);
+    if (row === undefined || !wireCallerShapesOf(claims.iss, claims.kind, expected.target).includes(row)) return refuse('caller');
+  }
   if (stream != null) {
     // A streamed call: its body is never read. The marker's length is the request's `content-length`,
     // which the runtime holds the bytes to, and the header that describes them is the one signed.
@@ -948,6 +982,8 @@ export async function verifyWireEnvelope(input: {
 /**
  * What a verified version 2 call says about who made it and for whom (K-66): the calling app and
  * scope on a peer invocation (null otherwise), and the actor, which every version 2 call carries.
+ * Also what a route delivered on the internal MCP line says (K-66 amended, #4149): the calling app
+ * and scope, and the person whose bearer the request carries. A route off the internet names none.
  */
 export interface WireVerifiedCaller {
   readonly iss: WireIssuer;
@@ -977,12 +1013,14 @@ function verifiedCallers(): WeakMap<object, WireVerifiedCaller> {
 }
 
 /**
- * The entry's half: record what a version 2 call's verified envelope says, on the request it hands
- * the vertical. Only the platform entry calls it, with claims {@link verifyWireEnvelope} accepted. A
- * route and a version 1 envelope carry no caller, so nothing is recorded for them.
+ * The entry's half: record what a version 2 envelope's verified caller lines say, on the request it
+ * hands the vertical. Only the platform entry calls it, with claims {@link verifyWireEnvelope}
+ * accepted. A version 1 envelope and a route off the internet carry no caller, so nothing is recorded
+ * for them; a route the internal MCP line delivered does (#4149).
  */
 export function recordWireVerifiedCaller(request: Request, claims: WireClaims): void {
-  if (claims.v !== 2 || claims.kind !== 'call' || claims.actor === null) return;
+  // A route verified only as the `none` or the `peer` row, so a null actor is the whole test.
+  if (claims.v !== 2 || claims.actor === null) return;
   verifiedCallers().set(
     request,
     Object.freeze({ iss: claims.iss, callerApp: claims.callerApp, callerScope: claims.callerScope, actor: claims.actor }),
@@ -992,7 +1030,7 @@ export function recordWireVerifiedCaller(request: Request, claims: WireClaims): 
 /**
  * The receiver's half: what the platform entry verified about the caller of `request`, or null when
  * it verified no version 2 envelope on it (a version 1 envelope, the shared credential alone, a
- * deployment with no entry, a route). A check that needs the caller or the actor refuses on null; it
+ * deployment with no entry, a route off the internet). A check that needs the caller or the actor refuses on null; it
  * never falls back to a header or a body field (K-66).
  */
 export function wireVerifiedCallerOf(request: Request): WireVerifiedCaller | null {
@@ -1118,17 +1156,19 @@ const PEER_INVOKE_ENDPOINT: WireEndpoint = Object.freeze({ kind: 'call', issuers
 
 /**
  * The internal calls the router makes itself, so the router may sign them as well as the platform:
- * the peer invocation, the connector call and probe (vertical-connectors.md §6.3), and a message one
- * app's broker relays to another's (K-74, #3469). Spelled out rather than imported from
+ * the peer invocation, the connector call and probe (vertical-connectors.md §6.3), a message one
+ * app's broker relays to another's (K-74, #3469), and the ask whether a store call's proof was spent
+ * by its scope's door (B5, `STORE_PROOF_CONFIRM_PATH`). Spelled out rather than imported from
  * `vertical-connector.ts` and `broker-relay.ts`, which would pull their schemas into every bundle of
  * this module; `wire-signing.test.ts` pins them to `CONNECTOR_CALL_PATH`/`CONNECTOR_PROBE_PATH`/
- * `BROKER_RELAY_PATH`.
+ * `BROKER_RELAY_PATH`/`STORE_PROOF_CONFIRM_PATH`.
  */
 const ROUTER_CALLS: readonly string[] = Object.freeze([
   '/internal/vertical-invoke',
   '/internal/connector-call',
   '/internal/connector-probe',
   '/internal/broker-relay',
+  '/internal/store-proof-confirm',
 ]);
 
 /** Decode `path` with `decoder`, skipping any run of escapes it cannot decode: Hono's `tryDecode`. */

@@ -20,7 +20,7 @@
 | `people:resolve` | Ask who a login is here, when they sign in to a plugin | `@substrat-run/demo-todo` | yes |
 | `people:vouch` | Ask whether a person may see a list or an item, for a plugin | `@substrat-run/demo-todo` | yes |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -66,26 +66,26 @@ A purge horizon's grant is scope-wide, and narrower than it reads: a key the sys
 principal holds only for a purge is refused to it everywhere except the purge sweep's own
 call of that operation, one entity at a time, on an entity still in the bin past its horizon.
 
-## 6. Other verticals — what each may do here
+## 6. Other apps — what each may do here
 
-Each is another vertical of the SAME tenant, calling through the platform as
+Each is another app of the SAME tenant, calling through the platform as
 `vertical:<slug>`. It holds the permissions
-shown on every instance of this vertical from provisioning on, and no others: a key
+shown on every instance of this app from provisioning on, and no others: a key
 removed here stops being held on every instance at the first call after the promote
 (#2263). It may invoke only the operations shown (none: it may only receive). A tenant
 switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
-token this vertical verifies itself, runs as that person within the Delegations section
-below, and is admitted only while this vertical is admitted here and switched on (#3161).
+token this app verifies itself, runs as that person within the Delegations section
+below, and is admitted only while this app is admitted here and switched on (#3161).
 
-| Vertical | Declared by | May invoke | Holds |
+| App | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
 
 ## 7. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 
@@ -97,6 +97,7 @@ shapes.
 | `todo/create-list` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/delete-item` | `list:manage` | one `list`, resolved in the handler: the list the item is on | `@substrat-run/demo-todo` |
 | `todo/delete-list` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
+| `todo/get-list` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/grant-plugin-access` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/invite` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/join` | `list:create` | the scope | `@substrat-run/demo-todo` |

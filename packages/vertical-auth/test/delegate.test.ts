@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { SignJWT, generateKeyPair } from 'jose';
 import { TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { DelegatedTokenError, delegatedToken, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
+import { DelegatedTokenError, delegatedToken, personToken, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshStore } from '../src/session-refresh.js';
 import type { RegistrySql } from '../src/site-registry.js';
 
@@ -315,5 +315,46 @@ describe('sessionToken (K-67)', () => {
     await w.store.put(sid, { sub: 'ada', refreshToken: 'rt-9' });
     w.state.refresh = { status: 200, body: { id_token: await new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(ISSUER).setSubject('ada').sign(key) } };
     expect(await failure(sessionToken(w.deps, { sid }))).toEqual({ kind: 'unavailable', step: 'refresh', code: null });
+  });
+
+  it('is reauth for a session that keeps no refresh token, before the issuer is asked anything', async () => {
+    // An issuer that cannot be discovered: still sign in again, not unavailable.
+    const down = { ...w.deps, issuer: 'https://down-issuer.test' };
+    expect(await failure(sessionToken(down, { sid: 'sid-never-kept' }))).toEqual({ kind: 'reauth', step: 'refresh', code: null });
+    expect(w.state.seen).toEqual([]);
+  });
+});
+
+describe("personToken: the person's bearer at this app's MCP endpoint, for another app's (#3360)", () => {
+  const TARGET = 'https://crm.acme.example/api/mcp';
+
+  it('exchanges the bearer for the one resource as this client, keeps nothing, and caps the lifetime', async () => {
+    w.state.exchange = { status: 200, body: { access_token: 'person-at', issued_token_type: TOKEN_TYPE.accessToken, token_type: 'Bearer', expires_in: 900 } };
+    const got = await personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET });
+    expect(got).toEqual({ token: 'person-at', scope: [], expiresAt: new Date(NOW + 300_000).toISOString() });
+    expect(w.state.seen).toEqual([
+      {
+        form: {
+          grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: 'hub-bearer',
+          subject_token_type: TOKEN_TYPE.accessToken,
+          requested_token_type: TOKEN_TYPE.accessToken,
+          resource: TARGET,
+          client_id: 'todo-client',
+          client_secret: 'todo-secret',
+        },
+        authorization: null,
+      },
+    ]);
+    // Nothing kept: a second call is a second exchange.
+    await personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET });
+    expect(grants()).toEqual([TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_EXCHANGE_GRANT_TYPE]);
+  });
+
+  it('fails as refused with the issuer’s code, and as unavailable on an answer that is not a bearer', async () => {
+    w.state.exchange = { status: 400, body: { error: 'invalid_target' } };
+    expect(await failure(personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET }))).toEqual({ kind: 'refused', step: 'exchange', code: 'invalid_target' });
+    w.state.exchange = { status: 200, body: { access_token: 'x', issued_token_type: TOKEN_TYPE.idToken, token_type: 'Bearer' } };
+    expect(await failure(personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET }))).toEqual({ kind: 'unavailable', step: 'exchange', code: null });
   });
 });

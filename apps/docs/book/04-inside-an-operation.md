@@ -50,14 +50,17 @@ That is representative, not simplified. `ctx` is the entire capability surface:
 | `ctx.platformRequests(filter)` | read back what the platform did with those |
 | `ctx.sealToConnection(provider, value)` | encrypt a value so only that connector can open it |
 | `ctx.attachments` | files on entities: upload, open as a stream, mint an upload or download link |
+| `ctx.storeProof(binding, op)` | check a store operation's key, and mint the one-call proof the store door spends (chapter 2) |
+| `ctx.jobs.start(job, args)` | start, or join, a run of a job the module declares |
+| `ctx.personProfile(principal)` | the platform's copy of a person's name, where the app takes its people from another (chapter 8) |
 
 **An ordinary read still needs the operation's permission check.** `page`, `search` and
 `versionOf` do not supply it. Some narrower helpers now enforce checks of their own:
 sharing re-checks delegation, archive/trash moves check their declared keys, and bin reads
 check authority per row. Those checks supplement the operation's declared authorization.
 
-A connector's handler gets a *different* context with a scoped `connection(provider)` handle.
-That handle is host code's, not an operation's, and it appears later in this chapter.
+A connector is handed something else again: one connection per call, from the platform, and
+never a context like this one. That is host code's, not an operation's, and chapter 5 follows it.
 
 There is no `env`. No `fetch`. No database handle. No `process`. No import of anything
 that could provide one. Capabilities come from `ctx` and from nowhere else, and that is
@@ -73,7 +76,7 @@ behind it.
 capability link or a peer call cannot, by construction, and a delegated call from another app
 answers `null` because a delegated token is not a person claiming an address.
 
-It exists because the alternative was an `email` field in the input. A vertical that shares
+It exists because the alternative was an `email` field in the input. An app that shares
 by address, or joins a person by the address they were invited at, needs to know who is
 asking, and an operation used to see only what the caller typed. So the platform now refuses
 the tempting shape outright: **an operation named `join` or `sign-up` that takes an `email`
@@ -107,8 +110,8 @@ namespace, which reaches *another scope's data*, precisely where `ctx.sql` canno
 single import that dissolves the isolation the whole architecture is built on, and it
 looks completely innocuous in a diff.
 
-The linter refuses it (`node tools/boundary-lint.mjs`, rule R2), and harness code —
-`seed.ts`, `server.ts`, tests — is exempt because it is not module code.
+The linter refuses it (`node tools/boundary-lint.mjs`, rule R2), and harness code — the seed,
+a route module, tests — is exempt because it is not module code.
 
 One rule inside `ctx.sql` is enforced by the **runtime**, not only the linter: a write
 whose target is a `_substrat_*` table is refused, on both adapters.
@@ -174,7 +177,7 @@ it is deep:
 
 **The gap, stated.** Nothing mechanical stops a handler from writing
 `` `… WHERE name = '${input.name}'` ``. No lint rule inspects SQL strings for interpolation.
-Engines interpolate constant column lists on purpose, which is why a crude rule would drown in
+Published modules interpolate constant column lists on purpose, which is why a crude rule would drown in
 false positives. So "values go in the array" is a review convention, not a mechanism. And on the
 local SQLite adapter, statements that reach past the scope's own file, such as `ATTACH`, are not
 refused by the kernel. The spine check deliberately leaves them to the runtime, and on Durable
@@ -320,11 +323,11 @@ Two rules about payloads matter enough to state here, and chapter 5 explains the
 - **PII classification is mandatory.** Not defaulted — declared. It is what makes erasure
   a query rather than an audit.
 
-## `ctx.atomic` — the only way to catch an engine error
+## `ctx.atomic` — the only way to catch a published module error
 
 This one is a real trap, and it has a mechanism behind it.
 
-An engine call composed inside your transaction has **no boundary of its own**. So a bare
+A published module call composed inside your transaction has **no boundary of its own**. So a bare
 `catch` around it leaves you holding its partial writes — the rows its invariants were
 protecting — and then commits them:
 
@@ -337,7 +340,7 @@ try {
 }
 ```
 
-The correct shape gives the engine call a boundary:
+The correct shape gives the published module call a boundary:
 
 ```ts
 try {
@@ -352,9 +355,9 @@ A succeeded `atomic` is still **provisional** — if the operation later throws,
 go with everything else. Sub-transactions nest but must not interleave; starting two
 concurrently throws.
 
-Outside `ctx.atomic`, catching an engine error is forbidden and **R7 rejects it with no
+Outside `ctx.atomic`, catching a published module error is forbidden and **R7 rejects it with no
 escape hatch** — unlike R5, R6 and R8, which all have reviewable `boundary-lint-allow`
-blocks. There is no legitimate reason to swallow an engine error unprotected.
+blocks. There is no legitimate reason to swallow a published module error unprotected.
 `try`/`finally` with no `catch` is fine, and so is a catch that always rethrows: the
 operation still fails and the whole transaction still rolls back.
 
@@ -372,10 +375,11 @@ the transaction acts on it afterwards.**
   shape for effects that are not scope-local, such as writing tenant-wide directory state,
   because a module cannot write to another database inside its own transaction without leaving
   an orphan on rollback.
-- **A connector** is an executor that is also handed a per-tenant credential and permission to
-  call one provider over the network, and nothing more. Signing, accounting and planning
-  integrations are connectors. A connector is host code, never module code.
-- **A platform intent** (`ctx.requestPlatform`) is how a sandbox-clean vertical asks for a
+- **A connector** is the network part of a module: an executor handed one connection per call,
+  with its credential and the permission to call one provider, and nothing more. Signing,
+  accounting and planning integrations are connectors. A connector's network part is host code,
+  never module code.
+- **A platform intent** (`ctx.requestPlatform`) is how a sandbox-clean app asks for a
   privileged action it has no authority to perform itself. The intent is a durable row written
   atomically with your operation. The platform pulls and executes it later, and
   `ctx.platformRequests()` reads back what happened, including a failure, so a screen can say
@@ -398,7 +402,7 @@ Everything else runs on:
 
 - **Other scopes** are other Durable Objects, or other actors on the local adapter, each with
   its own queue. A slow scope costs nobody else anything.
-- **The vertical's worker is not serialized.** Requests to it run concurrently. Only the hop
+- **The app's worker is not serialized.** Requests to it run concurrently. Only the hop
   into a scope waits its turn.
 - **Executors and connectors on Durable Objects run on the coordinator**, after the scope's turn
   has ended. A slow provider delays that HTTP response and holds no scope's queue. (On the local
@@ -419,22 +423,70 @@ provider. The pattern is to **keep the slow part out of the operation and bracke
 operations**:
 
 ```ts
-// in the vertical's worker (harness code, not module code)
+// in the app's worker (harness code, not module code)
 const context = await stub.invoke('desk/prepare-answer', { conversationId });  // fast: read + record intent
 const answer  = await models.answer(context);                                  // slow: no scope turn held
 await stub.invoke('desk/record-answer', { conversationId, answer });           // fast: write + meter + emit
 ```
 
 The model call holds no transaction and no queue turn. Each operation around it is short,
-checks its own permission, and commits on its own. The reference support-desk vertical answers
+checks its own permission, and commits on its own. The reference support-desk app answers
 questions exactly this way, with the whole sequence handed to `waitUntil` so the user's
 request returns first. If the work must survive the isolate going away, make the first
 operation record that it is pending, so a sweep or the next request can find unfinished work.
 
 The other option is to make the slow part an effect: emit an event, and let a connector do it
-with retries (chapter 5). Pick by one question: does the vertical need the result *inside*
+with retries (chapter 5). Pick by one question: does the app need the result *inside*
 its own logic (bracket it), or is the result a side effect in someone else's system (emit
 it)?
+
+### Work too heavy for a worker: a job, and a container
+
+Some work does not fit in a worker at all: an hour of `ffmpeg`, or reading a feed at whatever
+address someone pasted and downloading audio from wherever it is hosted. That is a **job**. A
+module declares its jobs on its registration, each with a definition version, the permission key
+that starts it and a payload schema, and an operation starts a run inside its own transaction:
+
+```ts
+await ctx.jobs.start('encode-episode', { instance: episodeId, payload: { episodeId } });
+```
+
+That call is checked as the caller against the declared key, so it counts as one of the
+operation's checks, and the payload is parsed by the declared schema. A run then proceeds in
+**passes**, outside any request, under a lease, with a step ledger and a bounded number of
+attempts (chapter 11 says what drives them). The write that ends a run also writes a
+kernel-authored `job.run-ended` event, in the same transaction, exactly once.
+
+A job can say where its passes run. One placed in a container is declared in the package:
+
+```json
+"substrat": { "jobs": { "encode-episode": {
+  "placement": "container", "runtime": "node24-ffmpeg", "instance": "standard-1",
+  "passDeadline": "PT1H", "entry": "jobs/encode-episode.ts", "publicRead": true
+} } }
+```
+
+The entry's default export is `containerPass(handler)` from `@substrat-run/kernel/container-pass`.
+`substrat push` bundles each pass into the release, and the platform runs it in a container it
+supplies inside the app's own deployment, on a pinned runtime, with no network of its own. The
+pass reaches its run, its steps and its files through one door into the app's own scope, and a
+pass past its deadline fails. So an app that needs heavy work deploys no companion service and
+copies no address or shared secret anywhere. The alternative it replaces failed quietly in
+practice: a service deployed once and then not, an app whose every job stayed `requested`, and
+nothing in any gate able to see that the service it depended on did not exist.
+
+`publicRead` is the one way out of that container: a `GET` or `HEAD`, without a body or any
+credential, to a public host by name, each hop of a redirect judged on its own, capped in size and
+time, and recorded per host. Two parts around it are built and switched off: a record of each
+pass with its time and egress, which is what a price would be computed from, and the same public
+read for an app's own worker. No price is charged for a pass yet.
+
+A declared job can also be a **process**, a write that waits: one declared with `process` records
+who started it, runs each step as that person with the start key checked again before every step,
+and can hold the entity it addresses so conflicting writes are refused while it waits. The first
+one is the assistant's approved tool call (chapter 7). The next steps, such as a deadline for a
+process that holds nothing and a check of the entity when a process resumes, are behind a switch
+that is off.
 
 ## More behavior comes from the declaration
 
@@ -550,11 +602,12 @@ Each rule in this chapter closes a specific failure that is otherwise silent:
 | no network in handlers | a slow provider holding a scope's queue |
 | check first, always | the guard that was never written |
 | kernel-stamped envelopes | an event that lies about who did it |
-| `ctx.atomic` to catch | committing an engine's half-finished state |
+| `ctx.atomic` to catch | committing a published module's half-finished state |
 | host-side input parse | a declared schema nobody applied |
 | `ctx.verifiedEmail`, no `email` on a join | a person claiming an address they typed |
 | `inList`, `csvTable` | a list that outgrows a statement; a cell that runs as a formula |
 | a counted `ctx.check` | an operation that declares a key and never asks |
+| `ctx.storeProof` before a store call | a store reached with no permission asked |
 
 None of these is enforced by asking nicely. Most are linted, several are runtime
 mechanisms, and the ones that are only conventions are named as such in

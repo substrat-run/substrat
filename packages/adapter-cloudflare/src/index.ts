@@ -51,6 +51,22 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+// Track B: an existing scope moved into a facet and back, behind switches set in no environment.
+export {
+  copyAndSeal,
+  checksAgree,
+  classMoveTarget,
+  FacetMoveError,
+  SCOPE_FACET_MOVE_SWITCH,
+  SCOPE_SUPERVISED_BINDING,
+  type CopyAndSealAnswer,
+  type CopyAndSealInput,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+  type ScopeClassRecord,
+} from './scope-facet-move.js';
 // Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
 // them from a deployed script, and the uploader supplies the broker as an object.
 export {
@@ -102,6 +118,15 @@ export { ControlPlaneDO } from './control-plane-do.js';
 // #3466: the directory behind its written RPC surface. Opt-in: a script serves it under the name
 // `ControlPlaneDO` only if it chooses to.
 export { ListedControlPlaneDO } from './control-plane-object.js';
+// #3476, owner decision 2026-12-08: a supervised scope's exit to the platform's egress gate, which a
+// script exports when its supervisor's `SUBSTRAT_FACET_EGRESS` is `gate`. Off in every environment.
+export {
+  FacetEgressEntrypoint,
+  FACET_EGRESS_ENTRYPOINT,
+  FACET_EGRESS_GATE,
+  type FacetEgressEnv,
+  type FacetEgressProps,
+} from './facet-egress.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
@@ -226,10 +251,14 @@ export {
   lakeShipAnswerOf,
   definePlatformDeliveryBrokerDO,
   registerPlatformDeliveryBroker,
+  platformBrokerRelay,
+  type PlatformBrokerRelayHost,
   type PlatformBrokerEnv,
   type PlatformBrokerFactory,
   type ScopeDeliveryRpc,
 } from './delivery-broker-platform.js';
+// #3491: the sending broker's end of the relay's hosted transport.
+export { supervisorRelayRouter, type SupervisorRelayBinding } from './supervisor-relay-router.js';
 export type {
   ScopeSweeperDo,
   ScopeSweeperDoConfig,

@@ -38,7 +38,7 @@ export async function sweepScopeAttachments(
   if (!scope) return { refused: `scope ${scopeId} is not on record in tenant ${tenantId}` };
   if (scope.status !== 'active') return { refused: `scope ${scopeId} is ${scope.status}` };
   if (!isPrimaryScope(scope)) return { refused: `scope ${scopeId} is a copy` };
-  if (!scope.vertical) return { refused: `scope ${scopeId} is bound to no vertical` };
+  if (!scope.vertical) return { refused: `scope ${scopeId} is bound to no app` };
   const tenant = await reach.admin.getTenant(reach.actor, tenantId);
   if (!tenant || tenant.status !== 'active') return { refused: `tenant ${tenantId} is ${tenant?.status ?? 'not on record'}` };
   const unsettled = unsettledCopyRefusal(scopeId, await listAllScopeScriptCopies(reach.admin, reach.actor, tenantId, scopeId));

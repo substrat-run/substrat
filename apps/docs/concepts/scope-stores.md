@@ -30,6 +30,23 @@ An app author cannot yet:
 scopeStores: [{ binding: 'GRAPH', driver: 'graph' }]
 ```
 
+Each store operation the app calls is called under a permission key, declared on the permission
+surface beside the binding:
+
+```ts
+definePermissions({
+  modules: MODULES,
+  roles: ROLES,
+  stores: [{ binding: 'GRAPH', operations: { query: 'graph:read', increment: 'graph:write' } }],
+});
+```
+
+Each key must be one a module declares, so it is in `PERMISSIONS.md` (a **Store operations**
+section, rendered only when some store is declared) and in the permission checkpoint like any other
+key. `definePermissions` refuses a key no module declares, a binding named twice, a binding with no
+operation and an operation name that is not one an app may call. A store operation with no key cannot
+be called, and `substrat push` refuses a declared store with no keys.
+
 A hosted app's upload carries no store binding. The app is given neither the store's namespace nor anything that opens it. A binding already used by another store is refused, and so is the name `ATTACHMENTS`. The app's own Durable Object bindings count as stores for that check. A name in the `SUBSTRAT_` namespace is the platform's and is refused. The push and the control plane apply the same checks, so a manifest that did not come through `substrat push` is refused the same way.
 
 A driver is registered before a push that names it can succeed. There is one store script per
@@ -62,18 +79,36 @@ assuming every script moved together.
 
 ## Calling it
 
-::: info Target architecture
-This page describes what runs today. The door is to start requiring a proof that an operation
-checked the permission first, so the check is no longer left to the caller.
-[What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#2-inside-an-app-scope-worker-store).
-:::
-
-`getScopeStore` is the door. It does not check a permission. The operation that calls does that first.
+A store is not called inside an operation's transaction. An operation checks the key and mints a
+**proof**; host code makes the call with it after that operation commits; a second operation records
+the result if the app keeps one.
 
 ```ts
+// in the operation: checks 'graph:write' as the caller, and records a proof in the scope
+const proof = await ctx.storeProof('GRAPH', 'increment');
+return { proof }; // hand it back to the host code that invoked the operation
+
+// in host code (a route of the app's own), after the operation answered
 const store = await host.getScopeStore(principal, tenantId, scopeId, 'GRAPH');
-const count = await store.invoke('increment', { by: 1 });
+const count = await store.invoke('increment', { by: 1 }, proof);
 ```
+
+`ctx.storeProof` checks the declared key as the caller, scope-wide: a denial throws
+`PermissionDenied`. The proof is a row in the scope, written in the operation's transaction, so an
+operation that rolls back leaves no proof. It is good for one call of that operation on that binding,
+in that scope, through a stub opened for the same principal, within 60 seconds, and the call spends
+it whatever the store answers. Only an operation a principal invoked can mint one: a consumer, a
+capability session, a peer, a system actor and a read-only impersonation are refused.
+
+`getScopeStore` is the door, and it redeems the proof before the store is reached. A call with no
+live proof is refused `forbidden` with reason `store_proof_refused`.
+
+A route of an app on the [generated entry](/reference/cli#entry) does all of that in one call:
+`door.storeCall(c, { mint, mintInput?, binding, operation, input? })` runs your minting operation as
+the signed-in caller, makes the store call on the routed scope with the proof it returned, and writes
+the store-call line on the request. Name `mint`, `binding` and `operation` in route code, never from
+the request: which store operation a route makes is the app's decision. What the app records about
+the answer is a second operation of its own.
 
 On the platform path the call leaves the app as a fetch of `store.substrat.internal`. The egress worker hands it to the router, together with who the caller is. The app cannot change that part: it comes from the dispatch, not from the request. The router refuses a `substrat.*` operation, a scope other than the one the request was routed to, and a binding the running version does not declare. Then it signs the call and addresses the store script. The signature is Ed25519, over the audience, the key, the store script, the object, the operation, the exact body and the time, and the store script holds only the public keys. A Cloudflare host takes this path unless it was given a runner or `scopeStores: { transport: 'binding' }`. A control plane does not change that. On this path the host does not hold the store objects. The control plane sizes, exports, erases and wipes them through the store script itself, alongside the host's part for the scope (an erasure reaches the stores before the key is destroyed), so the host's admin answers for no store. A local size, export or erase asked of the host directly, with no control plane in front, refuses (`unavailable`) rather than answer that there are none.
 
@@ -89,7 +124,7 @@ The platform's codes on the platform path (`PLATFORM_STORE_CODE`):
 | `substrat.undeclared_binding` | 404 | `not_found` | The running version does not declare the binding. | Nothing at run time: declare the store and push. |
 | `substrat.reserved_operation` | 403 | `forbidden` | The operation starts with `substrat.`. The app's own host refuses this before the call leaves, so it arrives only from a caller that skips it. | Nothing at run time. |
 | `substrat.too_large` | 413 | `unavailable` | The call body is over `STORE_CALL_MAX_BYTES`. Nothing was sent. | Send less in one call. Not retryable: the same body is refused again, so branch on `storeCode` here, not on the platform code. |
-| `substrat.person_refused` | 401 or 403 | from the status | The call carried a person's token (`onBehalf`) and the router could not make it as that person: the token did not verify, the platform records no sign-in issuer for the app, or the store does not take a person yet. The call is not made as the app instead. | Make the call without the token to make it as the app, or have the person sign in again. |
+| `substrat.person_refused` | 401 or 403 | from the status | The call carried a person's token (`onBehalf`) and the router could not make it as that person: the token did not verify, the platform records no sign-in for the app's instance, or the store does not take a person yet. The call is not made as the app instead. | Make the call without the token to make it as the app, or have the person sign in again. |
 | `substrat.refused` | 4xx | from the status | Any other platform refusal. | Treat it as a refusal. |
 | `substrat.unavailable` | 503 | `unavailable` | A store the platform cannot reach, or a platform not set up for stores. | Retry later. |
 | `substrat.bad_envelope` | 502 | `unavailable` | The store answered outside the envelope, or with a `substrat.` code. | Treat it as a store fault. |
@@ -100,7 +135,7 @@ A direct binding exists for local development and for tests, and only when the h
 
 On the platform path the store script's main module is the platform's store entry, not the driver. It checks every call before the driver's class is constructed: the signature, the key, the audience against the operation, the time, the store script, and that the object being asked is the one the signed name addresses. It hands the driver the exact body it checked, and its own bindings only. A call signed with the envelope's second version also names who it acts for: the app itself, the platform, or a person the router verified, as a stable pseudonymous id. The entry hands that to the driver as the `x-substrat-store-actor` header, and no header the caller sent reaches the driver. The platform sends that version only to a store script an operator setting selects, none by default, so today a driver usually receives no actor.
 
-To make a call for the signed-in person rather than as the app, host code passes the access token the issuer gave the app for the person's session: `getScopeStore(principal, tenantId, scopeId, binding, { onBehalf: { token } })`, or `onBehalf` on `door.storeCall`. A route can leave the token to the door with `onBehalf: 'session'`: the door then uses the session's kept refresh token to get the person's current sign-in token from the app's issuer, so route code never handles a token. It needs `refreshTokens: true` on the door, and a session that cannot get a fresh token is refused before anything else runs (401 sign in again, 403 if the issuer refuses, 503 if it cannot be reached). The router verifies the token against the issuer the platform records for the app, signs a stable pseudonymous id for the person (`person:<key id>:<digest>`, the same for every call and every store of that app), and removes the token, so a store never sees it. A token it cannot verify is refused as `substrat.person_refused`, never made as the app. The platform records no issuer for any app yet, so today a call with a token is refused and a call without one is the app's. A direct binding and an in-process runner have no router in front of them: they refuse a token, and a direct binding hands the driver the actor `app`.
+To make a call for the signed-in person rather than as the app, host code passes the access token the issuer gave the app for the person's session: `getScopeStore(principal, tenantId, scopeId, binding, { onBehalf: { token } })`, or `onBehalf` on `door.storeCall`. A route can leave the token to the door with `onBehalf: 'session'`: the door then uses the session's kept refresh token to get the person's current sign-in token from the app's issuer, so route code never handles a token. It needs `refreshTokens: true` on the door, and a session that cannot get a fresh token is refused before anything else runs (401 sign in again, 403 if the issuer refuses, 503 if it cannot be reached). In an app whose entry is generated and which declares a scope store and routes of its own, a `door.storeCall` that names no `onBehalf` follows a platform setting that names apps one by one: for an app it does not name, the call is the app's; for one it names, it is made as `onBehalf: 'session'` would make it, and sessions keep their refresh token. A request with no session that keeps one (an API or MCP caller presenting a bearer token, or a person signed in before the app was named, until they sign in again) still makes the app's call, as before. An app is named only once every store its routes reach takes a person. The setting names no app by default, and none on the hosted platform today. A route that means the app even then says `onBehalf: 'app'`, and an instance that signs nobody in at an issuer makes the app's call either way. The router verifies the token against the sign-in the platform records for the app's instance (the issuer and client its delivered `substrat:auth` names, recorded when that configuration is delivered), signs a stable pseudonymous id for the person (`person:<key id>:<digest>`, the same for every call and every store of that app), and removes the token, so a store never sees it. A token it cannot verify is refused as `substrat.person_refused`, never made as the app. Recording sign-ins is a platform setting, off by default and off on the hosted platform today, so today a call with a token is refused and a call without one is the app's. Once it is on, an instance is recorded at its next delivery of `substrat:auth`, since nothing is backfilled; while it is off, such a delivery clears any record. One sign-in delivery to an instance runs at a time: another is refused with 409 until the first is recorded, so the record never falls behind what the instance applied, and a delivery that fails leaves no sign-in recorded until the next one. A direct binding and an in-process runner have no router in front of them: they refuse a token, and a direct binding hands the driver the actor `app`.
 
 A driver that keeps sessions ties each to the actor on first use and refuses another actor on it, and refuses a call that names no actor on a session one is bound to. The rule is `storeSessionActorVerdict` in `@substrat-run/contracts/store-actor`: `bind`, `admit` or `refuse`. A refusal is the driver's own answer, conventionally `session.other_actor` at 403. A call body is at most 4 MiB (`STORE_CALL_MAX_BYTES`): the router and the control plane refuse a larger one before they sign it, and the entry refuses it too, with a plain 413, without reading a body whose `Content-Length` already says it is over. A page of a store's dump is at most 3 MiB (`STORE_DUMP_PAGE_MAX_BYTES`), so a page and the call around it stay under the limit. The entry's `SUBSTRAT_STORE*` bindings are not in the environment the driver is constructed with, not in an `env` it imports from `cloudflare:workers`, and not reachable through `ctx.exports` (the upload sets `disallow_importable_env` and `disable_ctx_exports`). The driver does keep its object's `ctx`, storage included. The entry is not a boundary against the driver itself: the driver's code runs in the same isolate, so a driver that set out to interfere with the checks could. What stands between a driver and every tenant it serves is the review of each release the platform pins.
 

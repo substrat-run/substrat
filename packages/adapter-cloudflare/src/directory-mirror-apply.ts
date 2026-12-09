@@ -21,7 +21,7 @@
  * cut short by an eviction is resent whole and skips what it had already applied.
  */
 import type { MirrorApplyResult, MirrorBatch, MirrorChange, MirrorValue } from './directory-mirror.js';
-import { mirrorKeyColumns } from './directory-mirror.js';
+import { mirrorKeyColumns, mirrorKeyWhereSql, rekeyedMirrorChange } from './directory-mirror.js';
 import type { SwitchSql } from '@substrat-run/kernel';
 import { CLAIMING_TABLES, mirrorClaimWork, recordMirrorClaims } from './directory-mirror-claims.js';
 
@@ -101,7 +101,7 @@ function keyWhere(sql: SqlStorage, change: MirrorChange): { where: string; keyVa
   const keys = keysOf(sql, change.table);
   const keyValues = JSON.parse(change.key) as MirrorValue[];
   if (keyValues.length !== keys.length) throw new Error(`a key of ${keys.length} column(s) expected, got ${change.key}`);
-  return { keys, keyValues, where: keys.map((k) => (k === 'rowid' ? 'rowid = ?' : `${quoteIdent(k)} IS ?`)).join(' AND ') };
+  return { keys, keyValues, where: mirrorKeyWhereSql(keys, null) };
 }
 
 /** The object's row for a change's key, before the change. */
@@ -135,8 +135,15 @@ function heldVersion(sql: SqlStorage, change: MirrorChange): number | null {
 }
 
 /** One change, at `version`, in its own transaction; refused writes are parked in another. */
-function applyOne(target: MirrorTarget, change: MirrorChange, version: number): Outcome {
+function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Outcome {
   const { sql } = target;
+  // A change keyed before its table took a declared key (a directory on the previous build, or one parked
+  // then): keyed as the table is now, or, for a delete, nothing left to apply.
+  const change = rekeyedMirrorChange(sent);
+  // Parked under the key it was sent with, at this version or an older one, it is settled here, whatever
+  // the re-keyed change does. A newer one parked under that key stays, to be tried again after this.
+  const unparked = change === sent ? 0 : target.transaction(() => sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version <= ?', sent.table, sent.key, version).rowsWritten);
+  if (change === null) return { kind: 'stale', rowsWritten: unparked };
   try {
     return target.transaction((): Outcome => {
       const held = heldVersion(sql, change);

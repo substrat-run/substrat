@@ -163,6 +163,16 @@ describe('renderEntry', () => {
     expect(out).not.toContain('people:');
   });
 
+  it("lets the platform's switch say who a route's store call is for, only for an app with a store and routes (K-67)", () => {
+    expect(renderEntry({ ...BASE, routes: './routes.js' })).not.toMatch(/storeCalls|SUBSTRAT_STORE_CALL_PERSON/);
+    const out = renderEntry({ ...BASE, routes: './routes.js', door: './door.js', storeCalls: true });
+    expect(out).toContain("  storeCalls: (env) => (env.SUBSTRAT_STORE_CALL_PERSON === 'on' ? 'person' : 'app'),\n});");
+    expect(out).toContain('  SUBSTRAT_STORE_CALL_PERSON?: string;\n}');
+    // The entry's to write: a door module setting it is a compile error.
+    expect(out).toContain("| 'refreshTokens' | 'signUp' | 'storeCalls'>;");
+    expect(() => renderEntry({ ...BASE, storeCalls: true })).toThrow(/declares no routes/);
+  });
+
   it('opens sign-up only where declared, with the role and the record operation it names (#3378)', () => {
     expect(renderEntry(BASE)).not.toContain('signUp:');
     expect(renderEntry({ ...BASE, signUp: { role: 'member', record: 'todo/sign-up' } })).toContain(
@@ -199,7 +209,7 @@ describe('renderEntry', () => {
     ['a sign-up setting that is not a setting key', { envSpec: true, signUp: { role: 'member', setting: 'sign-up' } }, /"sign-up" is not a setting key/],
     ['a sign-up setting with no envSpec', { signUp: { role: 'member', setting: 'SIGN_UP' } }, /exports none/],
     ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
-    ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
+    ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not an app slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
     ['a ttl above the K-63 ceiling', { people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 301 } }, /ttlSeconds 301 .* 0 to 300/],
     ['an operations bag named rolesFromMaster', { operations: [{ from: './a.js', names: ['rolesFromMaster'] }] }, /"rolesFromMaster" is a name/],
@@ -216,7 +226,7 @@ describe('renderEntry', () => {
     ['no owner role', { ownerRole: '' }, /ownerRole: name the role/],
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
-    ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not a vertical slug/],
+    ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not an app slug/],
     [
       'a profile question in a supervised scope',
       { supervisor: { app: 'notes' }, people: { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
@@ -238,7 +248,7 @@ describe('renderScopeFacet', () => {
         "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';",
         "import { MODULES, permissions } from '../src/provision.js';",
         '',
-        "/** The scope class over this vertical's modules, built for a facet: what the supervisor loads. */",
+        "/** The scope class over this app's modules, built for a facet: what the supervisor loads. */",
         'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
         '',
       ].join('\n'),

@@ -1,23 +1,27 @@
 /**
- * The Notes plugin, inside this app: notes on each item, and a workspace notepad on its own page.
+ * The Notes plugin, inside this app: notes on each item, and a page of every note on the items of
+ * lists you can see.
  *
  * Notes is another app of the workspace, with its own data, and no screens of its own: what a
- * person sees of it is drawn here. Its data never lands in Todo. This app asks the plugin's API
- * for it, from the same origin through the dev proxy (`vite.config.ts`), so the person's session
- * goes with every request and the plugin decides who they are by asking Todo. Pushed, nothing
- * serves that path: `/plugins/*` is the worker's (`runWorkerFirst` in package.json), which answers
- * 404 rather than the app's index.html, so the probe below reads the plugin as off.
+ * person sees of it is drawn here. Its data never lands in Todo. This app reads it through its own
+ * API (`src/notes-plugin-routes.ts`), which calls Notes as the person signed in here (#3161): the
+ * browser talks to this app only, with this app's session, and Notes lets the person in by asking
+ * Todo who they are. A note on an item is read only on a list the person can read here.
  *
  * It appears for exactly the people the plugin lets in. An admin switches a member on under
  * Plugins, and the next time the plugin asks Todo about them (within five minutes, thirty seconds
  * on the dev server) its features turn up here. Someone not switched on, or a workspace where the
  * plugin does not run, sees Todo as it is without it: no notes, and no word about them.
+ *
+ * Reading only. Notes lets this app read item notes for a person, not write them (its
+ * `delegations`), because a write would name a list nobody asked Todo about. A note on an item is
+ * written at Notes' own door.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAutoRefresh } from '@substrat-run/ui';
 import { api, walk } from './api.js';
 
-const BASE = '/plugins/notes/api';
+const BASE = '/api/plugins/notes';
 
 export interface Note {
   id: string;
@@ -50,66 +54,10 @@ export function useNotesPlugin(): boolean {
   return on;
 }
 
-/** Why the plugin refused a write, in its own words, else the status. */
+/** Why the plugin refused, in its own words, else the status. */
 async function refusal(res: Response): Promise<string> {
   const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null;
   return body?.detail ?? body?.error ?? `it answered ${res.status}`;
-}
-
-async function send(path: string, text: string): Promise<string | null> {
-  const res = await fetch(`${BASE}${path}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-  return res.ok ? null : refusal(res);
-}
-
-/** A box that adds a note and starts empty again: a fresh input each time (React 18 and `wa-input`). */
-function AddNote({ placeholder, add }: { placeholder: string; add: (text: string) => Promise<string | null> }) {
-  const [text, setText] = useState('');
-  const [draft, setDraft] = useState(0);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const typed = useRef('');
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busy || !text.trim()) return;
-    const sent = text;
-    setBusy(true);
-    try {
-      const failed = await add(sent);
-      setProblem(failed);
-      // Cleared only if nothing was typed meanwhile: a second draft is not thrown away.
-      if (!failed && typed.current === sent) {
-        setText('');
-        typed.current = '';
-        setDraft((n) => n + 1);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <form className="inline" onSubmit={submit}>
-        <wa-input
-          key={draft}
-          size="s"
-          placeholder={placeholder}
-          onInput={(e) => {
-            typed.current = (e.target as HTMLInputElement).value;
-            setText(typed.current);
-          }}
-        />
-        <wa-button size="s" type="submit" disabled={busy || undefined}>
-          Add
-        </wa-button>
-      </form>
-      {problem ? <p className="sub">Not added: {problem}</p> : null}
-    </>
-  );
 }
 
 /** One list's item notes, grouped by item. `null` until read, and when the plugin will not say. */
@@ -130,16 +78,10 @@ export function useItemNotes(listId: string, on: boolean) {
   }, [listId, on]);
   useEffect(() => void load(), [load]);
   useAutoRefresh(load);
-
-  const add = async (itemId: string, text: string) => {
-    const failed = await send(`/items/${encodeURIComponent(itemId)}/notes`, text);
-    if (!failed) await load();
-    return failed;
-  };
-  return { byItem, add };
+  return { byItem };
 }
 
-/** An item's notes: a count that opens them, the notes, and a box to add one. */
+/** An item's notes: a count that opens them, and the notes. Nothing for an item with none. */
 export function ItemNotesPanel({
   itemId,
   notes,
@@ -150,10 +92,11 @@ export function ItemNotesPanel({
   const [open, setOpen] = useState(false);
   if (notes.byItem === null) return null;
   const mine = notes.byItem.get(itemId) ?? [];
+  if (mine.length === 0) return null;
   return (
     <>
       <wa-button size="s" appearance="plain" onClick={() => setOpen(!open)}>
-        {mine.length === 0 ? 'Add note' : `Notes (${mine.length})`}
+        {`Notes (${mine.length})`}
       </wa-button>
       {open ? (
         <div className="item-notes">
@@ -163,7 +106,6 @@ export function ItemNotesPanel({
               <span className="muted">{new Date(n.created_at).toLocaleString()}</span>
             </div>
           ))}
-          <AddNote placeholder="A note on this item" add={(text) => notes.add(itemId, text)} />
           <p className="sub plugin-credit">From the Notes plugin. Seen by whoever this list is shared with and may use plugins.</p>
         </div>
       ) : null}
@@ -237,7 +179,7 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
       {capped ? <p className="sub">Showing the newest notes; there are more than this page reads.</p> : null}
       {groups && groups.length === 0 ? (
         <div className="card">
-          <p className="empty">No notes yet. Open a list and use Add note on an item.</p>
+          <p className="empty">No notes yet on the items of lists you can see.</p>
         </div>
       ) : null}
       {(groups ?? []).map((g) => (

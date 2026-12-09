@@ -50,6 +50,9 @@ writeFileSync(
     operations: [{ from: '../spec/model.js', names: ['fixtureOperations'] }],
     ownerRole: 'owner',
     routes: '../routes.js',
+    // It declares a scope store and routes, so a route's store call follows the platform's switch
+    // (K-67), which this suite leaves unset: every call here is the app's.
+    storeCalls: true,
   }),
 );
 

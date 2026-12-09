@@ -97,6 +97,7 @@ export const adminAction = z.enum([
   'setVerticalServing',
   'setScopeServingRef',
   'setScopeExpiresAt', // preview-and-snapshots.md §9 — push a fork's GC deadline forward on reuse, or pin it (null)
+  'recordScopeSignIn', // K-67 — the sign-in issuer and client an instance was delivered, which the router verifies a person against
   'resolveKeptCopy', // #1722 — a staff resolution of a copy a carry kept for a write it never copied: discarded or restored forward
   // #1722 — a copy made before the copy ledger existed, recorded `retained` by the staff backfill. Its id is
   // the backfill's clock: a subject erased in that scope before it never reached the recorded copy.
@@ -337,6 +338,9 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',
+  // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
+  // Names the app, the preview's scope and the key; never the value, which a person typed.
+  'setEnvironmentSetting',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,

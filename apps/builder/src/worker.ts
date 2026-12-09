@@ -41,6 +41,7 @@ import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
 import { pruneLegacySnapshots } from './build-snapshots.js';
 import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
+import { heldFilesAnswer } from './held-files.js';
 import { interruptedResponse, refuse, unhandledResponse } from './problem.js';
 import {
 	FramedSignInCache,
@@ -97,6 +98,12 @@ export interface Env extends OidcEnv, StaffEnv {
 	 * D-66) instead of holding its request open for the whole build. Off by default.
 	 */
 	STUDIO_ASYNC_BUILD?: string;
+	/**
+	 * `on` lists the files this deploy's image holds (`GET /internal/held-files`, #4196), so a push
+	 * names them by content instead of sending them. Off by default; turned on once the image with
+	 * the store has rolled out.
+	 */
+	SOURCE_HELD_FILES?: string;
 }
 
 /**
@@ -209,6 +216,8 @@ app.all('/internal/*', async (c) => {
 	}
 	// What this deploy builds with (#3503), so a deploy can wait for the builder its release ships.
 	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);
+	// What this deploy's image holds by content (#4196), so a push sends only the rest.
+	if (c.req.method === 'GET' && path === '/internal/held-files') return heldFilesAnswer(c.env);
 	const tenant = c.req.header('x-substrat-tenant');
 	if (!tenant) return refuse(400, 'tenant context is required');
 	const buildRead = c.req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(path) : null;

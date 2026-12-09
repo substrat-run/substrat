@@ -32,9 +32,11 @@ import {
   runScriveCall,
   scriveCallbackPath,
   scriveCallConfig,
+  scriveCallState,
   scriveConnectionActivity,
   scriveCredentialSummary,
   scriveCredentialHosts,
+  scriveDeliveryOpens,
   scriveReturnCalls,
   sweepScriveReconciliations,
   type ScriveConnectorOptions,
@@ -45,6 +47,7 @@ import {
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
+  firstPartyCheckout,
   firstPartyPassReturnDoor,
   firstPartyReturnDoor,
   mintedConnectionDoor,
@@ -173,6 +176,7 @@ import {
   stripeConnectionActivity,
   stripeCredentialSummary,
   stripeCredentialHosts,
+  stripeCheckoutCalls,
   stripeReturnCalls,
   stripeSweepPass,
   sweepStripe,
@@ -184,7 +188,19 @@ import {
   sweepMailIn,
 } from '@substrat-run/connector-mail-in';
 import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
-import { placedActivity, placedBind, placedDispatch, placedProbes, placedSend, type ConnectorScriptEnv, type ConnectorScriptSpec } from './connector-scripts.js';
+import {
+  carriesState,
+  checksOutByCall,
+  landsByAnswer,
+  opensDelivery,
+  placedActivity,
+  placedBind,
+  placedDispatch,
+  placedProbes,
+  placedSend,
+  type ConnectorScriptEnv,
+  type ConnectorScriptSpec,
+} from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
@@ -484,11 +500,16 @@ function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; me
  * credential. Observing unless `CREDENTIAL_BINDING_ENFORCE` names the provider (`credential-guard.ts`).
  */
 function guardFor(env: ConnectorEnv, provider: string): CredentialGuard {
-  return credentialGuard(env, provider, (secret) => {
+  return credentialGuard(env, provider, bindingsFor(env, provider));
+}
+
+/** `provider`'s binding for an opened credential: its registration's `credentialHosts` for this deployment. */
+function bindingsFor(env: ConnectorEnv, provider: string): (secret: Readonly<Record<string, string>>) => CredentialBindings {
+  return (secret) => {
     const registration = CONNECTORS.find((c) => c.provider === provider);
     if (!registration) throw new Error(`no connector is registered for ${provider}`);
     return registration.credentialHosts(env, secret);
-  });
+  };
 }
 
 /** A `fetch` for a credential no connection holds yet (a candidate being prepared), held to its binding. */
@@ -521,9 +542,13 @@ function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
 /**
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
  * plane makes into `runScriveCall`, in this process, and its code is handed one connection per call
- * and never the platform. A dispatch is handed two things no hop carries, so it runs here whatever
- * `REMOTE_CONNECTORS` says: the connection's ledger, live, and the delivery's doors (a party's sealed
- * address, the bound document's bytes). Scrive has no script.
+ * and never the platform. A dispatch is handed the delivery's doors (a party's sealed address, the
+ * bound document's bytes), or, with `scrive` in `CONNECTOR_DELIVERY_IN_CALL` (unset everywhere) and in
+ * `CONNECTOR_STATE_IN_CALL`, carries what the platform opened for it as `scriveDeliveryOpens` names it,
+ * the bytes beside the call. It runs
+ * here whatever `REMOTE_CONNECTORS` says. Its ledger is handed live, or, with `scrive` in
+ * `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried in the call as `scriveCallState` names it, with
+ * the writes answered and applied here: the state a hop would carry. Scrive has no script.
  */
 function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -537,6 +562,8 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
+    carriedState: scriveCallState,
+    deliveryOpens: scriveDeliveryOpens,
   };
 }
 
@@ -545,7 +572,14 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * its scope owns. A missing provider base refuses it before anything is opened, as it always did.
  */
 function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandler {
-  const placed = placedDispatch(scriveSpec(env), { delivery: true, quietWithout: SCRIVE_WITHDRAWAL_EVENTS, ...(opts?.own ? { own: true as const } : {}) });
+  const placed = placedDispatch(scriveSpec(env), {
+    // Opened: the platform opens the sealed contacts and the bound document and the call carries them, when
+    // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
+    ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
+    quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    ...(opts?.own ? { own: true as const } : {}),
+    ...(carriesState(env, 'scrive') ? { carried: true as const } : {}),
+  });
   return async (ctx, event) => {
     required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
     await placed(ctx, event);
@@ -561,13 +595,14 @@ const SCRIVE_RETURN_ACTOR = platformActorId.parse('01JZ00000000000000000000SE');
  * before, or (#3530 step 6) the connection of the scope the row names, while that scope may still make
  * effects; a connection that cannot be opened there is refused before Scrive is asked. The call carries
  * the credential, the row, its scope and the provider base, and is handed the ledger live and doors into
- * that one scope beside it. The connector is handed no opener and no host.
+ * that one scope beside it; with `scrive` in `CONNECTOR_STATE_IN_CALL`, the call carries its row instead
+ * and the writes it answers are applied here. The connector is handed no opener and no host.
  */
 function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike): ScriveReturnDoor {
   return firstPartyReturnDoor<ScriveReconcileResult>(
     environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
     'scrive',
-    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),
   );
 }
 
@@ -589,7 +624,12 @@ const SCRIVE: ConnectorRegistration = {
       const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
       const ledger = () => scriveConnectionActivity({ state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state }, { baseUrl });
       if (opts.source !== 'provider' && !opts.live) return ledger();
-      return placedActivity(scriveSpec(env), { timeoutMs: 15_000 })(h, row, opts, opts.source === 'provider' ? undefined : ledger);
+      return placedActivity(scriveSpec(env), { timeoutMs: 15_000, ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) })(
+        h,
+        row,
+        opts,
+        opts.source === 'provider' ? undefined : ledger,
+      );
     },
     credential: async (h, row) =>
       scriveCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'scrive', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'scrive') })).secret),
@@ -1059,10 +1099,13 @@ const ICS: ConnectorRegistration = {
  * keyed on. A bind is refused before anything is opened while the connection does not hold the key in
  * the scope; the connector answers that a Stripe binding carries no options, and the platform keeps
  * the binding at the connector's key, in its shape (`keyedBindings`, as WooCommerce's and Shopify's).
- * The checkout, the webhook and the sweep are no role of the contract (the call says why) and are
- * handed one connection's door, built here from the host and bound to the connection id, with a
- * `fetch` bounded and recorded against it, so the connector is never handed the host. Every row stays
- * at its key, in its shape.
+ * The sweep is one `reconcile` call per checkout row, made over the connection the pass opened. With
+ * `stripe` in `CONNECTOR_CHECKOUT_CALL` (unset everywhere), the checkout is one call of the contract's
+ * `checkout` role (`firstPartyCheckout`), after the binding is read here, so an unbound scope is still
+ * refused before the credential is opened; otherwise it is handed the connection's door, as before.
+ * The webhook is no role of the contract (the call says why) and is handed one connection's door,
+ * built here from the host and bound to the connection id, with a `fetch` bounded and recorded against
+ * it, so the connector is never handed the host. Every row stays at its key, in its shape.
  */
 function stripeOptions(env: ConnectorEnv): StripeConnectorOptions {
   return {
@@ -1115,19 +1158,39 @@ const STRIPE: ConnectorRegistration = {
     };
   },
   // Each checkout row the pass reads is one `reconcile` call of the contract (#3377), made over the
-  // connection the pass opened; one pass's options, so its calls share what the pass remembers.
+  // connection the pass opened; one pass's options, so its calls share what the pass remembers. With
+  // `stripe` in CONNECTOR_STATE_IN_CALL (unset everywhere), each call carries its checkout row and its
+  // scope's binding, and its write of the row comes back as a compare-and-swap applied here. With `stripe`
+  // in CONNECTOR_LANDING_IN_ANSWER too (unset everywhere), it is handed no door into its scope: it answers
+  // what it lands and the rows it holds, and this process lands it once they still hold.
   sweep: (env) => async (h, id, o) => {
     const pass = stripeSweepPass(stripeOptions(env));
     const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
-    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', stripeReturnCalls(pass)), pass);
+    // Carried, each landing re-reads its scope's binding from the live ledger just before it lands;
+    // answered, the platform checks the rows the call holds instead.
+    const calls = stripeReturnCalls(
+      pass,
+      landsByAnswer(env, 'stripe') ? { carried: true, answered: true } : carriesState(env, 'stripe') ? { carried: true, live: door.state } : {},
+    );
+    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
       const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      if (checksOutByCall(env, 'stripe')) {
+        // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
+        if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId))) {
+          throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
+        }
+        const { reference, currency, lines, successUrl, cancelUrl, customerEmail, expiresInMinutes } = request;
+        const checkout = { reference, currency, lines, successUrl, cancelUrl, ...(customerEmail !== undefined ? { customerEmail } : {}), ...(expiresInMinutes !== undefined ? { expiresInMinutes } : {}) };
+        return await firstPartyCheckout({ connectionId: door.connectionId, open: () => door.open(at) }, 'stripe', { scopeId, checkout }, stripeCheckoutCalls(stripeOptions(env)));
+      }
       return await createStripeCheckout({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) }, scopeId, request, stripeOptions(env));
     } catch (err) {
+      if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
       // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
       console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
@@ -1207,6 +1270,8 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
     config: () => bolagsverketCallConfig(config),
     hosts: () => bolagsverketEgressHosts(config),
     guard: guardFor(env, BOLAGSVERKET_PROVIDER),
+    // B16: what an enforced probe carries to the script, which enforces it there.
+    bindings: bindingsFor(env, BOLAGSVERKET_PROVIDER),
   };
 }
 
@@ -1243,7 +1308,7 @@ const BOLAGSVERKET: ConnectorRegistration = {
     ...placedProbes(env, bolagsverketSpec(env)),
     credential: async (h, row) => {
       const open = await h.admin.openConnection(tenantId.parse(row.tenantId), row.vertical, BOLAGSVERKET_PROVIDER);
-      if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / vertical '${row.vertical}'`);
+      if (!open) throw new Error(`no live 'bolagsverket' connection for tenant ${row.tenantId} / app '${row.vertical}'`);
       return bolagsverketCredentialSummary(open.secret);
     },
     bindScope: async (h, row, target) => {

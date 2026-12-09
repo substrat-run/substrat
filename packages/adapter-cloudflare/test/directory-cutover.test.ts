@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
+import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { recordOwedIn } from '../src/directory-cutover.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 
 /**
@@ -306,7 +307,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state', '_substrat_connection_grants', 'scopes', 'hostnames'] });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -432,6 +433,10 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
     const on = await flip(directory, t, 'on');
+    // A tenant flipped before its connection grants moved (the eighth family): a grant's record rides the tuple here.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = replace(tables, '|_substrat_connection_grants|', '|') WHERE tenant_id = ?`, t),
+    );
     // Switched off on a scope: nothing is written, in the object or the directory.
     await runInDurableObject(directory, (_i, state) =>
       insertOf(state.storage.sql, '_substrat_system_switches', { tenant_id: t, scope_id: world.scope, module_id: 'mod-x', position: 'off' }),
@@ -990,10 +995,10 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     expect(await directory.listConnectorState(C.fresh)).toEqual([{ key: 'cursor', value: '"b"' }, { key: 'page', value: '2' }]);
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_connections SET label = 'Fortnox' WHERE id = ?`, C.fresh));
 
-    // A scope's grant: the connection judged in the object, the record (this directory's) written here.
+    // A scope's grant: the connection judged and the record written first in the object (the eighth family).
     expect(await directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
 
-    // Revoked first in the object, its credential and state with it; its grant record tombstones with the fallback.
+    // Revoked first in the object, its credential, state and grant records with it; the directory gets them with the fallback.
     const revokedAt = '2026-11-30T00:00:00.000Z';
     const revoked = entry(t, 'revokeConnection');
     const again = entry(t, 'revokeConnection');
@@ -1058,5 +1063,688 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     // The dual-write copies all of it to the object, unflagged: its rows were never the object's to drop.
     await directory.settleDirectoryMirror();
     expect(await connectionRowsIn(tenantObject(t), t)).toEqual(await connectionRowsIn(directory, t));
+  });
+});
+
+// -- the eighth family: a connection's grants --------------------------------------------------------
+
+const GRANTS = '_substrat_connection_grants';
+const THEIRS = `conn-${ulid()}`;
+const grantsIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec(
+        `SELECT connection_id, permission, scope_id, vertical, expires_at, granted_by, granted_at, revoked_at FROM ${GRANTS}
+          WHERE tenant_id = ? ORDER BY connection_id, permission, COALESCE(scope_id, '')`,
+        tenantId,
+      )
+      .toArray(),
+  );
+const tenantGrant = (w: World, connectionId: string, permission: string) => ({
+  connectionId, tenantId: w.t, permission, scopeId: null, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW,
+});
+const grantRow = (w: World, permission: string, scopeId: string | null) => ({
+  connection_id: w.connection, tenant_id: w.t, vertical: 'meridian', permission, scope_id: scopeId, expires_at: null,
+  granted_by: 'staff:seed', granted_at: NOW, revoked_at: null,
+});
+/**
+ * The tenant's connection and scope run one vertical, another tenant holds a connection, and two grant
+ * records come from before the flip: a tenant-wide one (its target keyed `''`) and a scope's.
+ */
+const withGrants = (sql: SqlStorage, w: World): void => {
+  withMeridianScope(sql, w);
+  sql.exec(`UPDATE _substrat_connections SET vertical = 'meridian', revoked_at = NULL WHERE id = ?`, w.connection);
+  insertOf(sql, '_substrat_connections', { id: THEIRS, tenant_id: w.other, vertical: 'meridian', revoked_at: null });
+  insertOf(sql, GRANTS, grantRow(w, 'audit:read', null));
+  insertOf(sql, GRANTS, grantRow(w, 'audit:read', w.scope));
+};
+
+describe('directory cut-over, connection grants (K-68 step 3e)', () => {
+  it('a verified tenant grants and revokes on its connections first in its own object, reads the grants there, and flipping it off returns them to the directory with no difference', async () => {
+    const { directory, world } = await verified(withGrants);
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain(GRANTS);
+
+    // Tenant-wide: judged, recorded and its tuple written first in the object; the directory gets them with the admin row.
+    const granted = entry(t, 'grantToConnection');
+    expect(await directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), granted as never)).toEqual({ vertical: 'meridian' });
+    // A re-grant upserts the same key, in either store.
+    expect(await directory.grantConnectionInDirectory({ ...tenantGrant(world, world.connection, 'tickets:read'), expiresAt: FAR }, entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
+    // A scope's, its scope read here and handed in.
+    const scoped = entry(t, 'grantToConnection');
+    expect(await directory.grantConnectionInDirectory(scopeGrant(world, world.connection), scoped as never)).toEqual({ vertical: 'meridian' });
+    expect(await adminIds(directory, [granted.id, scoped.id])).toEqual([granted.id, scoped.id].sort());
+
+    // Refused as the directory refuses, writing nothing: a scope running another vertical, another tenant's connection, an unknown scope.
+    const before = await grantsIn(tenantObject(t), t);
+    // The scope's vertical is read here, from the directory's copy (the scopes are the ninth family's: planted past its trigger).
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'other' WHERE scope_id = ?`, world.scope));
+    await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), permission: 'tickets:write' }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/runs 'other'/);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, world.scope));
+    await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, THEIRS, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/belongs to tenant/);
+    await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), scopeId: ulid() }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/unknown scope/);
+    expect(await grantsIn(tenantObject(t), t)).toEqual(before);
+
+    expect(await grantsIn(directory, t)).toEqual(before);
+    expect(before.filter((g) => g['permission'] === 'tickets:read')).toMatchObject([
+      { scope_id: null, expires_at: FAR, revoked_at: null },
+      { scope_id: world.scope, revoked_at: null },
+    ]);
+    expect((await tuplesIn(tenantObject(t), t)).filter((r) => r['subject'] === `connection:${world.connection}`)).toMatchObject([
+      { relation: 'granted:tickets:read', object: `tenant:${t}`, expires_at: FAR },
+    ]);
+    // A directory write of a cut-over tenant's grant records is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE ${GRANTS} SET granted_by = 'x' WHERE tenant_id = ?`, t))).rejects.toThrow(/directory cut-over/);
+    // The gather read is the object's: a record planted in the directory's copy is not what it answers.
+    await asFallback(directory, (sql) => insertOf(sql, GRANTS, grantRow(world, 'drift:read', null)));
+    expect((await directory.listConnectionGrants(t)).map((g) => g.permission)).not.toContain('drift:read');
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM ${GRANTS} WHERE permission = 'drift:read'`));
+
+    // The scope's grant revoked first in the object, with its admin row; a second revoke moves nothing and writes none.
+    const revoked = entry(t, 'revokeFromConnection');
+    const again = entry(t, 'revokeFromConnection');
+    const scopeRevoke = { connectionId: world.connection, tenantId: t, permission: 'tickets:read', scopeId: world.scope, revokedAt: NOW };
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, revoked as never)).toEqual({ changed: true });
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: false }, again as never)).toEqual({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id])).toEqual([revoked.id]);
+    // A tuple the coordinator removed while a racing revocation had already tombstoned the record moves no
+    // row here, and is still audited, as the directory audits it.
+    const raced = entry(t, 'revokeFromConnection');
+    expect(await directory.revokeConnectionGrantInDirectory({ ...scopeRevoke, tupleChanged: true }, raced as never)).toEqual({ changed: false });
+    expect(await adminIds(directory, [revoked.id, again.id, raced.id])).toEqual([revoked.id, raced.id].sort());
+
+    // Revoking the connection tombstones every live record of it first in the object, and the directory's with the fallback.
+    const revokedAt = '2026-11-30T00:00:00.000Z';
+    expect(await directory.revokeConnection(world.connection, revokedAt)).toBe(true);
+    expect(await directory.listConnectionGrants(t)).toEqual([]);
+    const settled = await grantsIn(tenantObject(t), t);
+    expect(settled.filter((g) => g['revoked_at'] === null)).toEqual([]);
+    expect(settled.filter((g) => g['revoked_at'] === revokedAt)).toHaveLength(3);
+    expect(await grantsIn(directory, t)).toEqual(settled);
+    await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/is revoked/);
+
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off', recorded: true });
+    expect(await grantsIn(directory, t)).toEqual(settled);
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, missing: 0, extra: 0, differs: 0 });
+  });
+
+  it('a record queued or parked under its rowid, from before the table took its declared key, lands under the declared key', async () => {
+    const { directory, world } = await verified(withGrants);
+    const t = world.t;
+    const owner = `tenant:${t}`;
+    // The directory's half: a row queued under its rowid (a build from before the key), as the flush finds it
+    // after the deploy, and one naming a rowid an upsert has since replaced, which sends nothing.
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      insertOf(sql, GRANTS, grantRow(world, 'legacy:read', null));
+      sql.exec(`DELETE FROM directory_mirror_outbox`);
+      sql.exec(`INSERT INTO directory_mirror_outbox (tbl, row_key, target) SELECT ?, json_array(rowid), ? FROM ${GRANTS} WHERE permission = 'legacy:read'`, GRANTS, owner);
+      sql.exec(`INSERT INTO directory_mirror_outbox (tbl, row_key, target) VALUES (?, json_array(999999), ?)`, GRANTS, owner);
+    });
+    await directory.settleDirectoryMirror();
+    const keysIn = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        (state.storage.sql.exec(`SELECT row_key FROM directory_mirror_rows WHERE tbl = ? AND json_extract(row_key, '$[1]') GLOB '*:read' ORDER BY row_key`, GRANTS).toArray() as { row_key: string }[]).map((r) => r.row_key),
+      );
+    expect(await keysIn()).toContain(JSON.stringify([world.connection, 'legacy:read', '']));
+    expect((await grantsIn(tenantObject(t), t)).map((g) => g['permission'])).toContain('legacy:read');
+
+    // The object's half: a change parked under a rowid, and a batch from a directory on the previous build.
+    const legacy = (rowid: number, permission: string, scopeId: string | null) => ({
+      table: GRANTS, key: JSON.stringify([rowid]), row: { rowid, ...grantRow(world, permission, scopeId) },
+    });
+    await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 1, ?, 'refused', ?)`,
+        GRANTS, JSON.stringify([777]), JSON.stringify(legacy(777, 'parked:read', world.scope)), NOW,
+      ),
+    );
+    const applied = await tenantObject(t).applyMirror(owner, 'global', {
+      version: 1_000_000,
+      changes: [legacy(888, 'batch:read', null), { table: GRANTS, key: JSON.stringify([889]), row: null }],
+    });
+    expect(applied).toMatchObject({ applied: 1, stale: 1, parked: 0, healed: 1 });
+    expect((await grantsIn(tenantObject(t), t)).map((g) => g['permission'])).toEqual(expect.arrayContaining(['batch:read', 'parked:read']));
+    expect(await keysIn()).toEqual(expect.arrayContaining([
+      JSON.stringify([world.connection, 'batch:read', '']),
+      JSON.stringify([world.connection, 'parked:read', world.scope]),
+    ]));
+    expect(await keysIn()).not.toContain(JSON.stringify([888]));
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
+
+    // An older change sent under a rowid settles only what was parked under it at its version or before: a
+    // newer one parked there stays, and heals over it.
+    const newer = legacy(555, 'race:read', null);
+    await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 2000000, ?, 'refused', ?)`,
+        GRANTS, JSON.stringify([555]), JSON.stringify({ ...newer, row: { ...newer.row, expires_at: FAR } }), NOW,
+      ),
+    );
+    expect(await tenantObject(t).applyMirror(owner, 'global', { version: 1_500_000, changes: [legacy(555, 'race:read', null)] })).toMatchObject({ applied: 1, healed: 1 });
+    expect((await grantsIn(tenantObject(t), t)).filter((g) => g['permission'] === 'race:read')).toMatchObject([{ expires_at: FAR }]);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0 });
+  });
+});
+
+// -- the ninth family: the tenant's scopes ---------------------------------------------------------
+
+const SCOPE_COLUMNS = `scope_id, tenant_id, parent_scope_id, slug, kind, name, status, vertical, schema_version, migration_attempts,
+  migration_failed_version, expires_at, serving_ref, archived_at, archived_from_status, stores_fenced_at, reap_claimed_at, provisioned_version_id`;
+const scopesIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT ${SCOPE_COLUMNS} FROM scopes WHERE tenant_id = ? ORDER BY scope_id`, tenantId).toArray(),
+  );
+const scopeRecord = (slug: string) => ({
+  slug, kind: 'scope', name: slug, vertical: 'meridian', storageShape: 'sqlite', jurisdiction: null,
+  forkedFrom: null, forkedAt: null, expiresAt: null,
+});
+const scopeRoutes = (directory: Directory) =>
+  runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT scope_id FROM directory_mirror_cutover_scopes`).toArray());
+
+describe('directory cut-over, scopes (K-68 step 3e)', () => {
+  it('a verified tenant provisions, moves, fences, claims and removes its scopes first in its own object, reads them there, and flipping it off returns them to the directory with no difference', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('scopes');
+    const [a, b, gone] = [ulid(), ulid(), ulid()];
+
+    // Provisioned first in the object, the directory's copy after; idempotent on the id.
+    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW)).toBe(true);
+    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW)).toBe(false);
+    // Refused in the object, with its code, writing nothing and leaving no route.
+    expect(await directory.reply('provisionScope', [t, b, scopeRecord('alpha'), NOW])).toMatchObject({
+      failure: { code: 'conflict', message: expect.stringMatching(/slug 'alpha' already taken/) },
+    });
+    expect(await scopeRoutes(directory)).toEqual([]);
+    // An id another tenant holds is that tenant's: nothing is written, and its row stays its own.
+    const theirs = ulid();
+    await runInDurableObject(directory, (_i, state) => insertOf(state.storage.sql, 'scopes', { scope_id: theirs, tenant_id: world.other, status: 'active' }));
+    expect(await directory.provisionScope(t, theirs, scopeRecord('theirs'), NOW)).toBe(false);
+    const theirRow = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM scopes WHERE scope_id = ?`, theirs).toArray());
+    expect(theirRow).toEqual([{ tenant_id: world.other }]);
+    expect((await scopesIn(tenantObject(t), t)).map((s) => s['scope_id'])).not.toContain(theirs);
+
+    // Its migration state, a transition judged in the object (refused as data), its deadline with its admin row, its receipt.
+    await directory.setMigrationState(a, 'v0', { version: 'v1', error: 'boom' });
+    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toEqual({ ok: true, status: 'provisioning', vertical: 'meridian' });
+    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toMatchObject({ ok: false, code: 'conflict' });
+    const deadline = entry(t, 'setScopeExpiry');
+    expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);
+    expect(await adminIds(directory, [deadline.id])).toEqual([deadline.id]);
+    await directory.markScopeProvisioned(a, 'ver-1');
+
+    // Archived, then fenced and claimed: the directory's lifecycle revision rides the object's write.
+    expect(await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive')).toMatchObject({ ok: true, children: [] });
+    const revision = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM lifecycle_revisions WHERE subject = ?`, `scope:${a}`).toArray());
+    expect(revision).toHaveLength(1);
+    await directory.markScopeStoresFenced(t, a, false);
+    expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
+
+    // A provisioning fork removed, with what the directory holds of it. Its receipt and its failed object-id
+    // read reach the tenant's object first (routed there through the scope's row), so their removal must too
+    // (#4128): applied after the scope's row went, it found no tenant and never left the directory.
+    expect(await directory.provisionScope(t, gone, scopeRecord('gone'), NOW)).toBe(true);
+    await runInDurableObject(directory, (_i, state) => {
+      insertOf(state.storage.sql, 'scope_lifecycle_receipts', { scope_id: gone });
+      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
+      // A scope that ever moved through a state counts its transitions (#1713), routed to its tenant through its row too.
+      insertOf(state.storage.sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
+    });
+    await directory.settleDirectoryMirror();
+    const heldOf = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_i, state) =>
+        state.storage.sql
+          .exec(
+            `SELECT 'receipt' AS row FROM scope_lifecycle_receipts WHERE scope_id = ? UNION ALL SELECT 'read' FROM _substrat_scope_object_reads WHERE scope_id = ?
+             UNION ALL SELECT 'revision' FROM lifecycle_revisions WHERE subject = ?`,
+            gone, gone, `scope:${gone}`,
+          )
+          .toArray(),
+      );
+    expect(await heldOf(tenantObject(t))).toEqual([{ row: 'receipt' }, { row: 'read' }, { row: 'revision' }]);
+    expect(await directory.deleteScopeDirectory(gone, 'provisioning')).toBe(true);
+    await directory.settleDirectoryMirror();
+    expect(await heldOf(directory)).toEqual([]);
+    expect(await heldOf(tenantObject(t))).toEqual([]);
+
+    const inObject = await scopesIn(tenantObject(t), t);
+    expect(inObject.find((s) => s['scope_id'] === a)).toMatchObject({
+      status: 'archived', archived_from_status: 'active', migration_attempts: 1, migration_failed_version: 'v1', expires_at: FAR,
+      provisioned_version_id: 'ver-1', stores_fenced_at: expect.any(String), reap_claimed_at: expect.any(String),
+    });
+    expect(inObject.map((s) => s['scope_id'])).not.toContain(gone);
+    expect(await scopesIn(directory, t)).toEqual(inObject);
+
+    // The reads are the object's: a drift planted in the directory's copy is not what they answer.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET name = 'drift' WHERE scope_id = ?`, a));
+    expect((await directory.getScopeRecord(t, a))?.name).toBe('alpha');
+    expect((await directory.listScopes({ tenantId: t })).map((s) => s.name)).not.toContain('drift');
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET name = 'alpha' WHERE scope_id = ?`, a));
+    // A directory write of a cut-over tenant's scope is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE scopes SET name = 'x' WHERE scope_id = ?`, a))).rejects.toThrow(/directory cut-over/);
+
+    // Off: the directory serves them again, and the comparison finds them equal.
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    expect(await scopesIn(directory, t)).toEqual(inObject);
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a scope write the object made whose fallback never landed holds the copy ledger back until it is drained', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // The directory marked the tenant behind and asked the object, which claimed the reap; the directory never heard back.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'scope', op: { kind: 'claimReap', scopeId: world.scope, expiredBy: null, copiesPending: false } },
+    });
+    // Decided on the stale copy, a backfill would ledger a store the reap is about to remove: refused, to be tried again.
+    await expect(() => directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).rejects.toThrow(/not yet applied here/);
+    // An async fence brings the copy level first, and is refused by the claim it now holds.
+    expect(await directory.recordScopeScriptCopy(t, world.scope, 'script-new', 'move-1')).toBe('reaping');
+    const behind = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM directory_mirror_cutover_behind`).toArray());
+    expect(behind).toEqual([]);
+    expect(await directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).toBe('reaping');
+  });
+
+  it('a route an earlier failed provision left is released when the retry is refused, so another tenant can provision that id (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    expect(await directory.provisionScope(t, ulid(), scopeRecord('alpha'), NOW)).toBe(true);
+    // A first provision of `b` routed the id and marked the tenant behind, and its call failed before the object committed.
+    const b = ulid();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_scopes (scope_id, tenant_id, at) VALUES (?, ?, ?)`, b, t, NOW);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW);
+    });
+    // The retry is refused definitively in the object: the route it found names nothing, and goes.
+    expect(await directory.reply('provisionScope', [t, b, scopeRecord('alpha'), NOW])).toMatchObject({
+      failure: { code: 'conflict', message: expect.stringMatching(/slug 'alpha' already taken/) },
+    });
+    expect(await scopeRoutes(directory)).toEqual([]);
+    expect(await directory.provisionScope(world.other, b, scopeRecord('beta'), NOW)).toBe(true);
+    const row = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM scopes WHERE scope_id = ?`, b).toArray());
+    expect(row).toEqual([{ tenant_id: world.other }]);
+  });
+
+  it('the alarm pass drains a tenant marked behind before a full batch of older tenants (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // A scope write the object made whose fallback never landed, as above.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'scope', op: { kind: 'claimReap', scopeId: world.scope, expiredBy: null, copiesPending: false } },
+    });
+    // A full batch of tenants on, every one changed before it.
+    await runInDurableObject(directory, (_i, state) => {
+      for (let i = 0; i < 50; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          ulid(), '2000-01-01T00:00:00.000Z',
+        );
+      }
+    });
+    await directory.settleDirectoryCutover();
+    const behind = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM directory_mirror_cutover_behind`).toArray());
+    expect(behind).toEqual([]);
+    const claimed = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT reap_claimed_at FROM scopes WHERE scope_id = ?`, world.scope).toArray());
+    expect(claimed).toEqual([{ reap_claimed_at: expect.any(String) }]);
+  });
+
+  it('a full queue of tenants marked behind leaves the alarm pass room to finish a flip off (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // Draining back with no marker, behind a full batch of tenants marked behind before it.
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`UPDATE directory_mirror_cutover SET state = 'draining' WHERE tenant_id = ?`, t);
+      for (let i = 0; i < 50; i++) {
+        const other = ulid();
+        sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          other, '2000-01-01T00:00:00.000Z',
+        );
+        sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, other, '2000-01-01T00:00:00.000Z');
+      }
+    });
+    await directory.settleDirectoryCutover();
+    expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
+  });
+
+  it('the alarm pass rotates over the other tenants, so a newer one owing a fallback write is reached behind a full pass of older healthy ones (#4122)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    // On and recorded, it owes a write whose fallback failed; no scope marker sets it apart.
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'scope', op: { kind: 'claimReap', scopeId: world.scope, expiredBy: null, copiesPending: false } },
+    });
+    // A full pass of older tenants, on, recorded and healthy: a visit moves none of their `changed_at`.
+    await runInDurableObject(directory, async (_i, state) => {
+      const sql = state.storage.sql;
+      for (let i = 0; i < 50; i++) {
+        sql.exec(
+          `INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by, recorded_version, tables) VALUES (?, 'on', 1, ?, 'staff:test', 1, '[]')`,
+          ulid(), '2000-01-01T00:00:00.000Z',
+        );
+      }
+      // Only the passes below run: an alarm firing between them would be a pass of its own.
+      await state.storage.deleteAlarm();
+    });
+    const claimed = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT reap_claimed_at FROM scopes WHERE scope_id = ?`, world.scope).one()['reap_claimed_at']);
+    await directory.settleDirectoryCutover();
+    expect(await claimed()).toBeNull();
+    // The next pass starts after the last tenant visited, which reaches it: ceil(51 / 50) passes.
+    await directory.settleDirectoryCutover();
+    expect(await claimed()).toEqual(expect.any(String));
+  });
+
+  it('records a scope’s sign-in in a cut-over tenant’s object first, its hold judged here, and records null after a write the object never made (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const scope = world.scope;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const b = { ...a, clientId: 'client-b' };
+    const none = [{ issuer: null, clientId: null }];
+    const recorded = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_i, state) =>
+        state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, scope).toArray(),
+      );
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, scope).toArray());
+    const deliver = async (signIn: typeof a) => {
+      const begun = await directory.beginScopeSignIn(t, scope, signIn, entry(t, 'recordScopeSignIn') as never);
+      if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+      return begun.hold;
+    };
+
+    // Written in the object, the directory's copy after it, with the admin row; the hold released here.
+    const first = entry(t, 'recordScopeSignIn');
+    expect(await directory.recordScopeSignIn(t, scope, a, first as never, await deliver(a))).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual([a]);
+    expect(await recorded(directory)).toEqual([a]);
+    expect(await adminIds(directory, [first.id])).toEqual([first.id]);
+    expect(await holds()).toEqual([]);
+
+    // A delivery that changes it clears the record in the object first; its record then never reaches the object.
+    const lost = await deliver(b);
+    expect(await recorded(tenantObject(t))).toEqual(none);
+    await runInDurableObject(directory, async (instance) => {
+      const own = instance as unknown as { scopeFirst: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const scopeFirst = own.scopeFirst;
+      own.scopeFirst = () => Promise.reject(new Error('the object did not answer'));
+      try {
+        await expect(() => own.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn'), lost)).rejects.toThrow(/did not answer/);
+      } finally {
+        own.scopeFirst = scopeFirst;
+      }
+    });
+    // Its hold lapsed rather than held the scope, and the next delivery, which that one may follow to the instance, records null.
+    const next = await deliver(b);
+    expect(await holds()).toEqual([{ tainted: 1 }]);
+    expect(await directory.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn') as never, next)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual(none);
+    expect(await recorded(directory)).toEqual(none);
+  });
+
+  it('taints a held delivery in flight before anything that can fail, for a cut-over tenant’s record made without a hold (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toMatchObject({ hold: expect.any(String) });
+    expect(await holds()).toEqual([{ tainted: 0 }]);
+    // The unheld delivery already replaced the held one's at the instance; its read of the object then fails.
+    await runInDurableObject(directory, async (instance) => {
+      const own = instance as unknown as { scopeRead: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const scopeRead = own.scopeRead;
+      own.scopeRead = () => Promise.reject(new Error('the object did not answer'));
+      try {
+        await expect(() => own.recordScopeSignIn(t, world.scope, { ...a, clientId: 'client-b' }, entry(t, 'recordScopeSignIn'))).rejects.toThrow(/did not answer/);
+      } finally {
+        own.scopeRead = scopeRead;
+      }
+    });
+    expect(await holds()).toEqual([{ tainted: 1 }]);
+  });
+});
+
+// -- the tenth family: the tenant's hostname bindings -----------------------------------------------
+
+const HOSTNAME_COLUMNS = 'hostname, tenant_id, scope_id, vertical_slug, surface, region, status, status_note, canonical, custom_hostname_id, validation_records';
+const hostnamesIn = (stub: DurableObjectStub, tenantId: string) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT ${HOSTNAME_COLUMNS} FROM hostnames WHERE tenant_id = ? ORDER BY hostname`, tenantId).toArray(),
+  );
+const hostnameRoutes = (directory: Directory) =>
+  runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT hostname FROM directory_mirror_cutover_hostnames`).toArray());
+const holderOf = (directory: Directory, hostname: string) =>
+  runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM hostnames WHERE hostname = ?`, hostname).toArray());
+const bindOf = (tenantId: string, scopeId: string, hostname: string, canonical = false) =>
+  ({ hostname, tenantId, scopeId, surface: 'app', region: null, canonical, createdAt: NOW });
+const freshName = () => `${ulid().toLowerCase()}.cutover.test`;
+
+describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
+  it('a verified tenant binds, issues and unbinds its hostnames first in its own object, claims and releases each name in the registry, and flipping it off returns them with no difference', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('hostnames');
+    const [first, second, forkName] = [freshName(), freshName(), freshName()];
+
+    // Bound first in the object, the directory's copy after: the second canonical of a surface demotes the first.
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, first, true), entry(t, 'bindHostname') as never);
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, second, true), entry(t, 'bindHostname') as never);
+    const canonical = await runInDurableObject(tenantObject(t), (_i, state) =>
+      state.storage.sql.exec(`SELECT hostname, canonical FROM hostnames WHERE hostname IN (?, ?) ORDER BY canonical`, first, second).toArray(),
+    );
+    expect(canonical).toEqual([{ hostname: first, canonical: 0 }, { hostname: second, canonical: 1 }]);
+    // Refused, with its code, writing nothing and leaving no route: an unknown scope (in the object), a name
+    // another live scope holds (in the directory's step).
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, ulid(), freshName()), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'not_found' },
+    });
+    const live = ulid();
+    expect(await directory.provisionScope(t, live, scopeRecord('live'), NOW)).toBe(true);
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, live, world.hostname), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    expect(await hostnameRoutes(directory)).toEqual([]);
+
+    // Its status with its admin row (a repeat writes and records nothing), an issuance step, an unbind.
+    const status = entry(t, 'setHostnameStatus');
+    expect(await directory.setHostnameStatus(first, 'failed', 'dns', status as never)).toBe(true);
+    expect(await directory.setHostnameStatus(first, 'failed', 'dns', entry(t, 'setHostnameStatus') as never)).toBe(false);
+    expect(await adminIds(directory, [status.id])).toEqual([status.id]);
+    expect(await directory.setHostnameIssuance(second, { status: 'verifying', note: null, customHostnameId: 'cf-1', validationRecords: '[]' })).toBe(true);
+    const unbind = entry(t, 'unbindHostname');
+    expect(await directory.deleteHostname(first, { tenantId: t, scopeId: world.scope }, unbind as never)).toEqual({ tenant_id: t, scope_id: world.scope, status: 'failed' });
+    expect(await adminIds(directory, [unbind.id])).toEqual([unbind.id]);
+
+    // A removed provisioning fork takes its bindings with it, in the object.
+    const fork = ulid();
+    expect(await directory.provisionScope(t, fork, scopeRecord('fork'), NOW)).toBe(true);
+    await directory.bindHostnameInDirectory(bindOf(t, fork, forkName), entry(t, 'bindHostname') as never);
+    expect(await directory.deleteScopeDirectory(fork, 'provisioning')).toBe(true);
+
+    const inObject = await hostnamesIn(tenantObject(t), t);
+    expect(inObject.map((h) => h['hostname'])).not.toContain(first);
+    expect(inObject.map((h) => h['hostname'])).not.toContain(forkName);
+    expect(inObject.find((h) => h['hostname'] === second)).toMatchObject({ canonical: 1, status: 'verifying', custom_hostname_id: 'cf-1', scope_id: world.scope });
+    expect(await hostnamesIn(directory, t)).toEqual(inObject);
+
+    // The object recorded each claim and release with its row; the drain marked them due, and the flush settles them.
+    await directory.settleDirectoryMirror();
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', second)).toMatchObject({ holder: t });
+    expect(await registry.readClaim('hostname', first)).toBeNull();
+    expect(await registry.readClaim('hostname', forkName)).toBeNull();
+
+    // The tenant's list is the object's: a drift planted in the directory's copy is not what it answers.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE hostnames SET status_note = 'drift' WHERE hostname = ?`, second));
+    expect((await directory.listHostnames({ tenantId: t })).map((h) => h.status_note)).not.toContain('drift');
+    await asFallback(directory, (sql) => sql.exec(`UPDATE hostnames SET status_note = NULL WHERE hostname = ?`, second));
+    // A directory write of a cut-over tenant's binding is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE hostnames SET status_note = 'x' WHERE hostname = ?`, second))).rejects.toThrow(/directory cut-over/);
+
+    // Off: the directory serves them again, and the comparison finds them equal.
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    expect(await hostnamesIn(directory, t)).toEqual(inObject);
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a name is judged free with every tenant that may hold it brought level: one reclaimed from a released scope leaves that tenant first, and a bind still owed holds it', async () => {
+    const [archived, live, released, owed] = [ulid(), ulid(), freshName(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      insertOf(sql, 'scopes', { scope_id: live, tenant_id: w.other, status: 'active' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const on = await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+
+    // Reclaimed from the other tenant's archived scope: removed in its object first, then bound in this one's.
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    expect((await hostnamesIn(tenantObject(other), other)).map((h) => h['hostname'])).not.toContain(released);
+    expect((await hostnamesIn(tenantObject(t), t)).map((h) => h['hostname'])).toContain(released);
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
+
+    // The object bound a fresh name and the directory never heard back: only the route it recorded names it.
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_hostnames (hostname, tenant_id, at) VALUES (?, ?, ?)`, owed, t, NOW);
+    });
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'hostname', op: { kind: 'bind', bind: bindOf(t, world.scope, owed), audit: null } },
+    });
+    expect(await holderOf(directory, owed)).toEqual([]);
+    // Another tenant's bind of it brings the holder level first, and is refused: the name is taken.
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(other, live, owed), entry(other, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    expect(await holderOf(directory, owed)).toEqual([{ tenant_id: t }]);
+    expect(await hostnameRoutes(directory)).toEqual([]);
+
+    // A tenant that is not cut over is judged the same way: a name still owed to a cut-over tenant is taken.
+    expect(await flip(directory, other, 'off')).toMatchObject({ state: 'off' });
+    const owedAgain = freshName();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_hostnames (hostname, tenant_id, at) VALUES (?, ?, ?)`, owedAgain, t, NOW);
+    });
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 2, tenantId: t, op: { kind: 'hostname', op: { kind: 'bind', bind: bindOf(t, world.scope, owedAgain), audit: null } },
+    });
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(other, live, owedAgain), entry(other, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    expect(await holderOf(directory, owedAgain)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a name reclaimed from a released scope is bound only once that tenant\'s removal of it has landed here', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    // A write the other tenant's object owes that no drain can apply: its fallback of the removal fails.
+    const stuck = await runInDurableObject(tenantObject(other), (_i, state) =>
+      recordOwedIn(state.storage.sql, [{ table: 'not_a_cutover_table', key: '[]', row: null }], [], NOW));
+
+    // Removed in its object, but not yet here: the bind is refused, to be tried again, and nothing moved.
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, released), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'unavailable' },
+    });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: other }]);
+    expect((await hostnamesIn(tenantObject(t), t)).map((h) => h['hostname'])).not.toContain(released);
+    expect(await hostnameRoutes(directory)).toEqual([]);
+
+    // Once the removal can land, the bind takes the name, and the other tenant's drain leaves it with t.
+    await runInDurableObject(tenantObject(other), (_i, state) => state.storage.sql.exec(`DELETE FROM directory_mirror_owed WHERE seq = ?`, stuck));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await runInDurableObject(directory, async (instance) => {
+      await (instance as unknown as { directoryCutover: { drain(id: string): Promise<boolean> } }).directoryCutover.drain(other);
+    });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a name reclaimed from a released scope leaves the registry before the new holder claims it, whatever order their claim work is due in', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    // The new holder has claim work due from long before: a flush takes it first, and a refused claim is final.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
+  });
+
+  it('a cut-over bind reclaiming from a holder that is not cut over sends that holder its removal and settles the release before claiming', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    // The other tenant stays on the directory: its removal is written here and reaches its object only
+    // through the outbox. The new holder has claim work due from long before, which a flush takes first.
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
+    expect(await holderOf(directory, released)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a bind retried after the old holder\'s release missed the registry settles that release first, though this copy no longer names the old holder', async () => {
+    const [archived, released] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    const registry = registryStub(env.DIRECTORY_REGISTRY);
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: other });
+    await flip(directory, t, 'on');
+    const otherOn = await flip(directory, other, 'on');
+    // Where a refused first attempt leaves it: the old holder removed the name in its object and in this copy,
+    // and its release is still waiting in its object; the new holder has older claim work due.
+    await tenantObject(other).tupleFirst(`tenant:${other}`, 'global', {
+      version: otherOn.sinceVersion + 1, tenantId: other,
+      op: { kind: 'hostname', op: { kind: 'delete', hostname: released, owner: { tenantId: other, scopeId: archived }, audit: null } },
+    });
+    await asFallback(directory, (sql) => sql.exec(`DELETE FROM hostnames WHERE hostname = ?`, released));
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`INSERT OR REPLACE INTO directory_mirror_claims_due (owner, since) VALUES (?, ?)`, tenantOwnerOf(t), '2000-01-01T00:00:00.000Z'));
+
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, released), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await registry.readClaim('hostname', released)).toMatchObject({ holder: t });
   });
 });

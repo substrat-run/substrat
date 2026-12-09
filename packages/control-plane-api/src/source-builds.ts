@@ -1,4 +1,4 @@
-import { hostedChanges, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -13,9 +13,78 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
  */
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
-/** What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's base64, 0 for a pinned revision. */
+/**
+ * The largest deploy request, as sent, that the deploy route reads whole to judge whether its build
+ * can be accepted, when its client sends the snapshot last and asks for `Prefer: respond-async`. The
+ * accepted bound counts a snapshot's base64 alone, while a request carries its paths, JSON framing
+ * and scalars too, so one sized by the snapshot alone would stream a tree of many long paths whose
+ * base64 is within the bound, and build it while its caller waits. Twice the bound plus 1 MiB covers
+ * that overhead. A request this size read whole held well under the control plane's memory limit
+ * when measured (#4186). A larger one streams to the builder unread and builds while its caller waits.
+ */
+export const ACCEPTED_SOURCE_REQUEST_BYTES_MAX = 2 * ACCEPTED_SOURCE_BYTES_MAX + 1024 * 1024;
+
+/**
+ * The largest deploy request the control plane reads whole: one whose client does not send its
+ * snapshot last (`SOURCE_SNAPSHOT_HEADER`), a CLI older than 0.85.2 or any other client. Read whole,
+ * the body is held as text and then parsed, and a push of about 35 MB took that past the 128 MB
+ * isolate (Cloudflare 1102). A larger request is refused with 413 before it is read, telling its
+ * caller to upgrade the CLI, which streams the snapshot through instead (`SOURCE_REQUEST_BYTES_MAX`).
+ */
+export const BUFFERED_SOURCE_REQUEST_BYTES_MAX = 24 * 1024 * 1024;
+
+/**
+ * The refusal of a deploy request too large to read whole, as its caller reads it. A client that did
+ * not send its snapshot last is told to upgrade the CLI, which does. One that did was read whole
+ * because this control plane cannot stream a build (its build service has no `buildStream`), and
+ * an upgrade changes nothing for it, so it is told that instead.
+ */
+export function bufferedSourceRequestRefusal(limit: number, sentLast: boolean): ControlPlaneError {
+  return new ControlPlaneError(413, sentLast
+    ? `the source request is over ${limit} bytes, the most this control plane reads whole, and it cannot stream a build's snapshot; push a smaller source, or push to a control plane whose build service streams`
+    : `the source request is over ${limit} bytes, the most the platform reads whole; upgrade @substrat-run/cli to 0.85.2 or later, which sends the snapshot last so the platform streams it to the builder instead of holding it`);
+}
+
+/**
+ * A request body read whole as text, and refused with {@link bufferedSourceRequestRefusal} the
+ * moment more than `limit` bytes have arrived, so a body with no declared length (chunked) is never
+ * held past the bound either. A declared length over it is the caller's to refuse before calling this.
+ */
+export async function boundedRequestText(body: ReadableStream<Uint8Array> | null, limit: number, sentLast: boolean): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let read = 0;
+  let text = '';
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    read += r.value.byteLength;
+    if (read > limit) {
+      await reader.cancel().catch(() => {});
+      throw bufferedSourceRequestRefusal(limit, sentLast);
+    }
+    text += decoder.decode(r.value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+/**
+ * What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's inline base64, 0 for a
+ * pinned revision. A held file (#4196) is not kept with the snapshot, so it counts nothing.
+ */
 export function submittedSourceBytes(request: SourceBuildRequest): number {
-  return request.snapshot?.files.reduce((bytes, file) => bytes + file.base64.length, 0) ?? 0;
+  return request.snapshot ? inlineSourceBytes(request.snapshot.files) : 0;
+}
+
+/**
+ * A submitted request body judged by the contract, without keeping what it parsed to: the request
+ * with its snapshot left out, and the snapshot's size as {@link submittedSourceBytes} counts it.
+ * The body itself still holds the snapshot, and is what a build forwards (`SourceBuildService.build`'s
+ * `received`), so the deploy route holds a snapshot of tens of MB once rather than twice. Not async,
+ * so the parsed copy is garbage the moment it returns.
+ */
+export function judgedSourceBuildRequest(received: string): { request: SourceBuildRequest; submittedBytes: number } {
+  const parsed = sourceBuildRequest.parse(JSON.parse(received));
+  return { request: { ...parsed, snapshot: undefined }, submittedBytes: submittedSourceBytes(parsed) };
 }
 
 /**
@@ -74,13 +143,39 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
   };
   return {
     // Not async: an async frame keeps its locals alive across every await, so `input` and its
-    // serialisation would be held for the whole build. Here the request, snapshot and all, is
-    // serialised once into the outgoing body, and only the response and the revision wait.
-    build(tenantId, slug, input): Promise<BuiltSource> {
-      const sent = request(tenantId, 'build', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      });
+    // serialisation would be held for the whole build. Here the request, snapshot and all, goes into
+    // the outgoing body once, and only the response and the revision wait. Given the request as it was
+    // received, those bytes go on as they came, inside the envelope, in one Blob, and `input` is read
+    // for its revision alone: serialising a parsed snapshot again held it three times over at once,
+    // which a push of about 34 MB took past the control plane's memory limit. The builder parses the
+    // body with the same schema, so it builds what serialising `input` would have sent.
+    build(tenantId, slug, input, received): Promise<BuiltSource> {
+      const body = received === undefined
+        ? JSON.stringify({ slug, request: input })
+        : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       return release(tenantId, sent, input.revision);
+    },
+    // The request streams through inside the envelope, the scalars this control plane judged the
+    // push by beside it, which the builder compares with its own parse of the same bytes. The
+    // envelope's closing brace is written only once `body` ends whole, so a body its caller refused
+    // midway (`streamedSourceBody`) never reads as complete JSON to the builder.
+    buildStream(tenantId, slug, scalars, body): Promise<BuiltSource> {
+      const encoder = new TextEncoder();
+      const enveloped = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`{"slug":${JSON.stringify(slug)},"scalars":${JSON.stringify(scalars)},"request":`));
+        },
+        flush(controller) {
+          controller.enqueue(encoder.encode('}'));
+        },
+      }));
+      const sent = request(tenantId, 'build', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: enveloped,
+        // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
+        duplex: 'half',
+      } as RequestInit);
+      return release(tenantId, sent, undefined);
     },
     async accept(tenantId, slug, input) {
       const response = await reached(tenantId, request(tenantId, 'builds', {
@@ -123,6 +218,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const toolchain = sourceBuilderToolchain.safeParse(await response.json().catch(() => null));
       if (!toolchain.success) throw new ControlPlaneError(502, 'the build service answered its versions in a shape this control plane does not know');
       return toolchain.data;
+    },
+    async heldFiles() {
+      // Platform-wide, like the toolchain: the tenant header is only the transport's.
+      const response = await request('platform', 'held-files');
+      // Switched off, or a builder from before #4196: it lists none, and a push sends every file.
+      if (response.status === 404) return null;
+      if (!response.ok) throw new ControlPlaneError(502, 'the build service refused the read');
+      const index = heldSourceIndex.safeParse(await response.json().catch(() => null));
+      if (!index.success) throw new ControlPlaneError(502, 'the build service answered its held files in a shape this control plane does not know');
+      return index.data;
     },
     async repository(tenantId, slug, association) {
       // #2953: a read names the slug in the query; an association is a PUT carrying the repository.

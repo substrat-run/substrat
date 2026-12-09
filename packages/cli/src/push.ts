@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
@@ -18,6 +18,7 @@ import {
   unkeyedScopeStoreOffences,
   declaredOwnerGrants,
   delegationOffences,
+  OWN_KEYS,
   reservedDelegationMessage,
   ownerGrantSets,
   reservedKeyMessage,
@@ -66,10 +67,19 @@ import {
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
+  foldDependencies,
+  type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
+  SOURCE_SNAPSHOT_HEADER,
+  HELD_SOURCE_UNRESOLVED,
+  heldSourceIndex,
+  inlineSourceBytes,
+  type SourceSnapshot,
+  SOURCE_SNAPSHOT_LAST,
   sourceDeployAccepted,
   sourceDeployProgress,
+  publicReadDeclarationOf,
 } from '@substrat-run/contracts';
 import {
   lint,
@@ -658,7 +668,8 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
       // #3161: the delegations, so the control plane can hold registry.delegations to them and tell
       // "delegates to nobody" from an older CLI. Sent on every module, empty when it delegates nothing.
       delegations: (manifest.delegations ?? []).map(({ actor, permissions, channels }) => ({
-        actor, permissions: [...permissions], ...(channels ? { channels: [...channels] } : {}),
+        // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
+        actor, permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
       })),
     })),
     envSpec: spec,
@@ -1742,6 +1753,10 @@ export interface PushOptions {
    *  Undefined is still SENT as `[]` — a new-CLI push always declares its outbound
    *  surface, and "no third-party egress" is the least-privilege default. */
   outbound?: readonly unknown[];
+  /** A declared public read (D-86), from package.json `substrat.publicRead`: `true` or
+   *  `{ maxBytes }`. Sent normalised as `{ maxBytes }`; undefined or `false` sends no field, and
+   *  a host `outbound` does not name stays refused. */
+  publicRead?: unknown;
   /** Declared outgoing PEER calls (#1706), from package.json `substrat.calls`: the other
    *  verticals of the same tenant whose operations this one invokes. Sent on the same terms
    *  as `outbound` — `[]` when undeclared, because absence means "pushed before the
@@ -1751,6 +1766,10 @@ export interface PushOptions {
    *  asks and how long it keeps an answer, at most 300 seconds. Refused before upload when it asks
    *  for longer or names a master `calls` does not. Left out of the manifest when undeclared. */
   people?: unknown;
+  /** The one dependency declaration (target §3, first slice), from package.json
+   *  `substrat.dependencies`: folded into `calls` and `people` before anything else
+   *  reads them ({@link checkedDependencies}), and carried as written. */
+  dependencies?: unknown;
   /** The issuer scopes the app's machine client should hold (#3134), from package.json
    *  `substrat.issuerScopes`: scopes of the team auth-server's own machine APIs, such as
    *  `read:users`. A request the issuer's operator bounds, so declaring one grants nothing by
@@ -2103,6 +2122,33 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
   return declared.data;
 }
 
+/**
+ * The app's `substrat.dependencies` (target §3, first slice) folded into the declarations that run
+ * today, `calls` and `people`, by contracts' `foldDependencies`, and the people
+ * declaration that results judged as {@link checkedPeopleDeclaration} judges it. Refused before
+ * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
+ * that writes none pushes what it did. Both push paths run it.
+ */
+export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>): {
+  dependencies: AppDependencies | undefined;
+  calls: readonly unknown[] | undefined;
+  people: PeopleDeclaration | undefined;
+} {
+  const folded = foldDependencies(opts);
+  if (folded.problems.length > 0) {
+    throw new Error(
+      `package.json \`substrat.dependencies\` is not a declaration a push can carry:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`,
+    );
+  }
+  // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
+  const calls = folded.calls as readonly unknown[] | undefined;
+  return {
+    dependencies: folded.dependencies,
+    calls,
+    people: checkedPeopleDeclaration(folded.people, calls),
+  };
+}
+
 export async function push(opts: PushOptions): Promise<PushedRelease> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
@@ -2112,8 +2158,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
     const drivers = opts.storeDrivers ?? (await storeDriversOfPlane(opts.controlPlaneUrl, opts.authHeader, opts.slug, opts.tenant));
     assertDeclaredScopeStores({ scopeStores, vertical: opts.slug, ...(drivers ? { drivers } : {}) });
   }
-  // K-63: the platform builds the release, so the people declaration is judged here, before upload.
-  checkedPeopleDeclaration(opts.people, opts.calls);
+  // K-63 and target §3: the platform builds the release, so the dependencies and the people
+  // declaration they fold into are judged here, before upload.
+  checkedDependencies(opts);
   // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
   // says it uploads the facet with its loader.
   assertNoSupervisedBroker(opts.dir);
@@ -2298,7 +2345,8 @@ export async function buildRelease(
         `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
     );
   }
-  const declaredPeople = checkedPeopleDeclaration(opts.people, opts.calls);
+  const declared = checkedDependencies(opts);
+  const declaredPeople = declared.people;
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2398,10 +2446,13 @@ export async function buildRelease(
     // only) and a new-CLI push must not read as that. Unlike the metadata above it is
     // enforcement input, versioned with the code it ships beside.
     outbound: opts.outbound ?? [],
+    // D-86: a public read, absent when none is declared, so an app without one pushes the manifest
+    // it did before. A malformed declaration stops the push here, naming the field.
+    ...publicReadField(opts.publicRead),
     // The declared outgoing peer calls (#1706), on exactly `outbound`'s terms: always sent,
     // `[]` when undeclared, because absence means "pre-#1706 push" (unenforced) and a
     // new-CLI push must not read as that. Enforcement input, versioned with the code.
-    calls: opts.calls ?? [],
+    calls: declared.calls ?? [],
     // The vertical's connector declarations (vertical-connectors.md §5.1), absent when none, so a
     // vertical without connectors pushes the manifest it did before. Their standing grants are
     // also in `registry.connectors`, which the permission digest covers.
@@ -2412,6 +2463,9 @@ export async function buildRelease(
     // Where the app's people come from (K-63), absent when undeclared, so a vertical that owns its
     // people pushes the manifest it did before.
     ...(declaredPeople ? { people: declaredPeople } : {}),
+    // The one dependency (target §3, first slice) as written, absent when undeclared, so an app
+    // without it pushes the manifest it did before. What runs is the fields above it folded into.
+    ...(declared.dependencies ? { dependencies: declared.dependencies } : {}),
     // The declared permission surface travels with the bundle (D-39/D-41): keys+descriptions,
     // role templates, entity-grant shapes. Required — its content hash is digests.permission.
     registry,
@@ -2462,8 +2516,11 @@ export const BUILDER_BUSY_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 120_000
 const builderBusy = (status: number, body: string): boolean =>
   status === 409 && /\boperation already in progress\b/.test(body);
 
-/** What a push answers with: the version a deploy published, as the deploy route answers it. */
-export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck };
+/**
+ * What a push answers with: the version a deploy published, as the deploy route answers it. A
+ * followed build's release also carries the version's label, which a resumed follow never chose.
+ */
+export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
 
 /** Whether a push asked for an accepted build: --async-build, or SUBSTRAT_ASYNC_BUILD=1/true/yes. */
 export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
@@ -2471,19 +2528,92 @@ export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv 
 }
 
 /** Submit persisted source input; the platform returns the release after building it. */
+/**
+ * The inline snapshot from which a push asks the platform which files its builder holds (#4196).
+ * The index runs to a few hundred KB, so a smaller snapshot, which is any project that is not a
+ * member of the platform's own workspace, is sent whole without asking.
+ */
+export const HELD_INDEX_WORTH_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The file contents the platform's builder holds (#4196), or null when it lists none: a plane or
+ * builder from before it, the builder's switch off, or a read that failed. Asking is an
+ * optimisation, so no answer here ever fails a push; the snapshot is then sent inline.
+ */
+async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<ReadonlySet<string> | null> {
+  try {
+    const res = await plane.request('/source-builds/held-files');
+    if (!res.ok) return null;
+    const index = heldSourceIndex.safeParse(await res.json().catch(() => null));
+    return index.success ? new Set(index.data.files) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A snapshot with every file whose content the builder holds named by its SHA-256 instead of
+ * carried (#4196): the builder writes those from its own copy, checking the hash, so it stages the
+ * same tree. Answers the bytes left inline beside the bytes before.
+ */
+export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string>): { snapshot: SourceSnapshot; inline: number; before: number } {
+  const files = snapshot.files.map((file) => {
+    if (file.base64 === undefined) return file;
+    const sha256 = createHash('sha256').update(Buffer.from(file.base64, 'base64')).digest('hex');
+    return held.has(sha256) ? { path: file.path, sha256, executable: file.executable } : file;
+  });
+  return { snapshot: { ...snapshot, files }, inline: inlineSourceBytes(files), before: inlineSourceBytes(snapshot.files) };
+}
+
+/**
+ * Submits a build of a snapshot or a pinned revision. A snapshot of at least
+ * `HELD_INDEX_WORTH_BYTES` names the files the platform's builder already holds by content and
+ * sends the rest (#4196); for an app inside the platform's workspace that is most of the platform's
+ * own packages. A builder rolled over between the index and the build may not hold one, and refuses
+ * the tree in `HELD_SOURCE_UNRESOLVED`'s words: the same tree is then sent again with every file
+ * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
+ */
 export async function uploadSource(
   opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  const whole = input.snapshot && inlineSourceBytes(input.snapshot.files) >= HELD_INDEX_WORTH_BYTES ? input.snapshot : undefined;
+  const held = whole ? await heldSourceOfPlane(plane) : null;
+  const named = whole && held ? nameHeldFiles(whole, held) : undefined;
+  if (!named || named.inline === named.before) return sendSource(plane, opts, input);
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  try {
+    return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
+  } catch (e) {
+    if (!(e instanceof Error) || !e.message.includes(HELD_SOURCE_UNRESOLVED)) throw e;
+    console.warn('the platform builder no longer holds every file this push named by content (it was redeployed meanwhile); sending the source again with every file inline');
+    return sendSource(plane, opts, input);
+  }
+}
+
+async function sendSource(
+  plane: ReturnType<typeof planeFor>,
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  input: SourceBuildRequest,
+): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
   console.log(`submitting source → ${url}`);
-  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes.
-  const sent = JSON.stringify(input);
+  // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
+  // is written last and the header says so, so the control plane can decide the push by the fields
+  // before it and stream the snapshot on to the builder rather than hold it; one that reads the
+  // body whole reads it in any order, and ignores the header.
+  const { snapshot, ...scalars } = input;
+  const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
   // #2951: asked for, the platform accepts the build and answers 202 at once; a platform that cannot
   // ignores the preference and answers once it has built, so the rest of this reads either answer.
-  const headers = { 'content-type': 'application/json', ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}) };
+  const headers = {
+    'content-type': 'application/json',
+    ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
+    ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}),
+  };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
   for (let attempt = 1; ; attempt++) {
     const res = await plane.request(path, { method: 'POST', headers, body: sent });
@@ -2495,9 +2625,62 @@ export async function uploadSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (opts.asyncBuild && res.status === 202) return followAcceptedBuild(plane, parseJsonBody(body, url), url);
+    if (opts.asyncBuild && res.status === 202) {
+      const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
+      if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
+      const { buildId, status } = accepted.data;
+      console.log(`build ${buildId} accepted; following it until it is published`);
+      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status);
+    }
     return parseJsonBody(body, url);
   }
+}
+
+/** The progress route of build `buildId` of app `slug`, as the deploy route names it to a builder. */
+const progressPath = (slug: string, buildId: string): string =>
+  `/verticals/${encodeURIComponent(slug)}/deploy/${encodeURIComponent(buildId)}`;
+
+/** A progress route the platform answered: one app's, one build's, and, for staff, one workspace's. */
+const PROGRESS_PATH = /^\/verticals\/[^/?#]+\/deploy\/([^/?#]+)(\?tenantId=[^&#]+)?$/;
+
+/**
+ * What `--follow` is told to pick a build up again by: the progress route the platform answered,
+ * whole. It names the slug the build was accepted for (a push's `--slug` included) and, for staff,
+ * the workspace, and a builder addressing its own full id is not prefixed twice, so it reads the
+ * same record whoever follows it and from wherever.
+ */
+const resumeReference = (status: string): string => `'${status}'`;
+
+/**
+ * The build `substrat push --follow <ref>` names: a build id of the app in `slug`, or a progress route
+ * the platform answered when it accepted one (`resumeReference`), which is read as it is.
+ */
+export function followTarget(ref: string, slug: string): { buildId: string; status: string } {
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('/')) {
+    const route = PROGRESS_PATH.exec(trimmed);
+    if (!route) throw new Error(`--follow takes a build id, or the progress route a push printed (/verticals/<slug>/deploy/<buildId>); got ${trimmed}`);
+    return { buildId: decodeURIComponent(route[1]!), status: trimmed };
+  }
+  if (!trimmed || /[/?#\s]/.test(trimmed)) throw new Error(`--follow takes a build id, or the progress route a push printed; got '${ref}'`);
+  if (!slug) throw new Error('no --slug given and none in package.json — run `substrat push --follow` in the app\'s directory, or pass --slug');
+  return { buildId: trimmed, status: progressPath(slug, trimmed) };
+}
+
+/**
+ * Follow a build the platform already accepted (`substrat push --follow`), as a push that asked for
+ * an accepted build follows it: what the build's record says, to the version it published or the
+ * sentence it was refused with. A push that stopped following, its terminal closed or its network
+ * gone, loses nothing the platform keeps.
+ */
+export async function followSourceBuild(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  target: { buildId: string; status: string },
+): Promise<PushedRelease> {
+  const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status);
 }
 
 /**
@@ -2521,11 +2704,9 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unknown, url: string): Promise<PushedRelease> {
-  const accepted = sourceDeployAccepted.safeParse(raw);
-  if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
-  const { buildId, status } = accepted.data;
-  console.log(`build ${buildId} accepted; following it until it is published`);
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+  // Said whenever the push stops following with the build's outcome still to come: the build goes on.
+  const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
   let seen: string = 'building';
   let failures = 0;
@@ -2533,20 +2714,21 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unkn
     await new Promise((resolve) => setTimeout(resolve, ACCEPTED_BUILD_POLL_MS[Math.min(read, ACCEPTED_BUILD_POLL_MS.length - 1)]));
     if (Date.now() - started > ACCEPTED_BUILD_FOLLOW_MS) {
       throw new Error(
-        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of being accepted; ` +
-          'the platform may still finish it — `substrat versions` lists what it published',
+        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of this push following it` + resume,
       );
     }
     let res: Response;
     try {
       res = await plane.request(status);
     } catch (e) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw e;
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) {
+        throw new Error(`reading build ${buildId} failed: ${e instanceof Error ? e.message : String(e)}${resume}`, { cause: e });
+      }
       continue;
     }
     const body = await res.text();
     if (res.status >= 500 || res.status === 429) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body) + resume);
       continue;
     }
     if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
@@ -2608,11 +2790,16 @@ export interface VerticalMeta {
    *  = the key is absent, which the push STILL sends as `[]` — a new-CLI push always
    *  declares its outbound surface, and no third-party egress is the default. */
   outbound: readonly unknown[] | undefined;
+  /** A declared public read (D-86), from package.json `substrat.publicRead`. */
+  publicRead: unknown;
   /** Declared outgoing peer calls (#1706), from package.json `substrat.calls`. Undefined
    *  travels as `[]`, for `outbound`'s reason. */
   calls: readonly unknown[] | undefined;
   /** Where the app's people come from (K-63), from package.json `substrat.people`. */
   people: unknown;
+  /** The one dependency declaration (target §3), from package.json `substrat.dependencies`. Read
+   *  as written; a push folds and judges it (`checkedDependencies`). */
+  dependencies: unknown;
   /** Declared issuer scopes (#3134), from package.json `substrat.issuerScopes`. Undefined
    *  travels as no field at all: the app asks for no machine client. */
   issuerScopes: readonly unknown[] | undefined;
@@ -2629,7 +2816,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; calls?: unknown[]; people?: unknown; issuerScopes?: unknown[] };
+    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2657,8 +2844,10 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     usesModels: s?.usesModels,
     surfaces: s?.surfaces,
     outbound: s?.outbound,
+    publicRead: s?.publicRead,
     calls: s?.calls,
     people: s?.people,
+    dependencies: s?.dependencies,
     issuerScopes: s?.issuerScopes,
   };
 }
@@ -2874,4 +3063,10 @@ export async function previewVersion(
     }
   }
   return `${prefix}${maxN + 1}`;
+}
+
+/** The manifest's `publicRead` (D-86), normalised from package.json `substrat.publicRead`; `{}` when none. */
+export function publicReadField(raw: unknown): { publicRead?: { maxBytes: number } } {
+  const declared = publicReadDeclarationOf(raw, 'package.json substrat');
+  return declared ? { publicRead: { maxBytes: declared.maxBytes } } : {};
 }

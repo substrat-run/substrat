@@ -21,6 +21,7 @@ export const API = apiCatalogFrom(served, {
   'todo/join': { tag: 'Account' },
   'todo/my-lists': { tag: 'Lists', description: 'A proof walk: lists you own or were shared, never a filter.' },
   'todo/create-list': { tag: 'Lists' },
+  'todo/get-list': { tag: 'Lists' },
   'todo/rename-list': { tag: 'Lists' },
   'todo/delete-list': { tag: 'Lists' },
   'todo/list-items': { tag: 'Items' },

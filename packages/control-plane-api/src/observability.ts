@@ -270,6 +270,28 @@ export const TENANT_METRICS_LIMIT = 200;
  * error, or a non-4xx/5xx status). `errors` is `calls − ok`, so the three segments sum to
  * `calls`. An empty bucket is omitted, never zero-filled; the caller fills.
  */
+/**
+ * D-86: one tenant's public reads from one app to one host over a window, as the egress worker
+ * metered them (`substrat_egress`: index = the app as dispatched, blobs = [host, verdict, tenant],
+ * double = bytes). Every count is sampling-weighted, so each is an estimate.
+ */
+export interface PublicReadRow {
+  /** The app as the router dispatched it: its slug, or `<owner>/<slug>` for an app listed by another team. */
+  app: string;
+  host: string;
+  /** Reads that left: answered in full or cut off at the version's maximum. */
+  reads: number;
+  /** The bytes those reads carried. */
+  bytes: number;
+  /** Of `reads`, those cut off at the version's declared maximum. */
+  capped: number;
+  /** Reads refused because the (tenant, app)'s daily budget was spent; none of them left. */
+  overBudget: number;
+}
+
+/** The most rows one `publicReads` read answers, busiest first. */
+export const PUBLIC_READ_ROWS_MAX = 200;
+
 export interface ConnectorCallsBucket {
   provider: string;
   /** The bucket's opening instant, ISO, UTC. */
@@ -695,6 +717,17 @@ export interface ObservabilityReader {
    * counts cannot be read, never reading their absence as zero.
    */
   wireCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-down-channel.js').WireCounts>;
+  /**
+   * K-58, #3373: for the scripts named, over a window, the requests the router dispatched to each
+   * (its `request` lines naming the `deploymentRef`) and the `wire` lines each one's entry wrote, so
+   * the readiness report can name a version whose entry wrote nothing where the router routed
+   * traffic. Optional: without it the report holds `signed-only`, saying the counts cannot be read.
+   */
+  wireDeploymentCounts?(input: {
+    readonly since: string;
+    readonly until: string;
+    readonly deploymentRefs: readonly string[];
+  }): Promise<import('./wire-readiness.js').WireDeploymentCounts>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;
@@ -770,6 +803,25 @@ export interface ObservabilityReader {
    * a chart draws as "no calls". `provider` narrows; absent means every provider.
    */
   connectorCallsSeries?(input: { hours: number; provider?: string; tenantId?: string; since?: string; until?: string }): Promise<ConnectorCallsBucket[]>;
+
+  /**
+   * D-86: ONE tenant's public reads, per app and host, busiest first (at most
+   * `PUBLIC_READ_ROWS_MAX`). `tenantId` is the narrowing, never widenable, as `tenantMetrics`'s is.
+   *
+   * Optional for `connectorCallsSeries`'s reason: the backend must be told which dataset the egress
+   * worker writes, and absent must 501, never answer "no reads".
+   */
+  publicReads?(input: {
+    tenantId: string;
+    hours: number;
+    since?: string;
+    until?: string;
+    /**
+     * The tenant's apps and their script families. Named, a container's reads (its pass box's
+     * `egress` lines) are added to the worker's, summed per (app, host); absent, the worker's alone.
+     */
+    apps?: ReadonlyArray<{ app: string; service: string }>;
+  }): Promise<PublicReadRow[]>;
 
   /**
    * K-69 (#3540): the rows scope objects executed per UTC day in `[since, until]` (inclusive days),

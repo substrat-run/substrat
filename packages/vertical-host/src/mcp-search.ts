@@ -20,6 +20,15 @@
  */
 import type { McpTool } from './mcp.js';
 
+/**
+ * What ranking and a match read of a tool: its name, the operation it is named for, its summary,
+ * its arguments and whether it reads. An app's own derived tools are this, and so is a tool another
+ * app listed (`mcp-apps.ts`), whose operation is its name.
+ */
+export type McpSearchable = Pick<McpTool, 'name' | 'operation' | 'description' | 'inputSchema'> & {
+  readonly annotations: Pick<McpTool['annotations'], 'readOnlyHint'>;
+};
+
 /** How many matches `search` answers when the caller names no `limit`. */
 export const MCP_SEARCH_LIMIT_DEFAULT = 10;
 /** The most matches one `search` answers. Above it is refused, not capped, as a paged read's limit is. */
@@ -75,12 +84,12 @@ export interface McpSearchMatch {
  * Ranks tools against a query. Built once, when the endpoint is mounted, over every tool the app
  * derives; asked per request with the names that caller may see.
  */
-export interface McpToolIndex {
+export interface McpToolIndex<T extends McpSearchable = McpTool> {
   /**
    * The tools among `visible` that match `query`, best first. A query with no searchable words
    * matches every visible tool, in name order. Never answers a tool outside `visible`.
    */
-  rank(query: string, visible: ReadonlySet<string>): readonly McpTool[];
+  rank(query: string, visible: ReadonlySet<string>): readonly T[];
 }
 
 /** Words too common to tell two operations apart. */
@@ -99,8 +108,8 @@ function wordsOf(text: string): string[] {
 }
 
 /** A tool's words, by how much a match on them says: its name most, its summary next, its argument names least. */
-interface Indexed {
-  readonly tool: McpTool;
+interface Indexed<T extends McpSearchable> {
+  readonly tool: T;
   readonly fields: readonly { readonly words: ReadonlySet<string>; readonly weight: number }[];
 }
 
@@ -109,7 +118,7 @@ const SUMMARY_WEIGHT = 2;
 const ARGUMENT_WEIGHT = 1;
 
 /** The best weight `term` earns in `entry`: whole word at full weight, a prefix either way at half. */
-function scoreOf(entry: Indexed, term: string): number {
+function scoreOf(entry: Indexed<McpSearchable>, term: string): number {
   let best = 0;
   for (const field of entry.fields) {
     if (field.weight <= best) continue;
@@ -132,8 +141,8 @@ function scoreOf(entry: Indexed, term: string): number {
  * Keyword ranking over each tool's operation name, description and argument names. Deterministic:
  * equal scores are ordered by tool name, so the same query over the same app answers the same list.
  */
-export function keywordToolIndex(tools: readonly McpTool[]): McpToolIndex {
-  const entries: Indexed[] = tools.map((tool) => {
+export function keywordToolIndex<T extends McpSearchable>(tools: readonly T[]): McpToolIndex<T> {
+  const entries: Indexed<T>[] = tools.map((tool) => {
     const properties = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
     const argumentNames = Object.keys(properties).filter((k) => !MOUNT_ARGUMENTS.has(k));
     return {
@@ -145,7 +154,7 @@ export function keywordToolIndex(tools: readonly McpTool[]): McpToolIndex {
       ],
     };
   });
-  const byName = (a: McpTool, b: McpTool) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const byName = (a: T, b: T) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
   return {
     rank(query, visible) {
@@ -247,7 +256,7 @@ export function tsSignatureOf(schema: unknown, budget: number = MCP_SIGNATURE_BU
 }
 
 /** What `search` answers for one tool. `output` is the JSON Schema of its answer, when it declares one. */
-export function searchMatchOf(tool: McpTool, output: Schema | undefined): McpSearchMatch {
+export function searchMatchOf(tool: McpSearchable, output: Schema | undefined): McpSearchMatch {
   return {
     id: tool.name,
     kind: tool.annotations.readOnlyHint ? 'read' : 'write',

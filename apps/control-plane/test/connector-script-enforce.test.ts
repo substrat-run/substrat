@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { credentialBinding, connectionId, tenantId, type Connection, type ConnectorCallTransportResult } from '@substrat-run/contracts';
+import { credentialBinding, connectionId, tenantId, type Connection, type ConnectorCallTransportResult, type CredentialBindings } from '@substrat-run/contracts';
 import { settleConnectionUse, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { CredentialGuard } from '@substrat-run/control-plane-api';
 import { placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from '../src/connector-scripts.js';
@@ -8,12 +8,15 @@ import { credentialGuard } from '../src/credential-guard.js';
 /**
  * D-81 (#3640) for a connector that may run as its own script: where this environment ENFORCES a
  * provider's credential binding, its probes are served in this process through the spec's own guard
- * and none reaches the script, whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say. Observed or
- * unset, the placement is as before. A synthetic connector and credential: nothing here is a provider's.
+ * and none reaches the script, whatever `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, unless
+ * (B16) the deployed script declares that it enforces a binding carried in the call, and the call
+ * carries one. Observed or unset, the placement is as before. A synthetic connector and credential:
+ * nothing here is a provider's.
  */
 const PROVIDER = 'bolagsverket';
 const TOKEN_HOST = 'token.acme.example';
 const SECRET = { clientId: 'synthetic-client', clientSecret: 'synthetic-secret-3f9e1c' };
+const BINDINGS: CredentialBindings = { clientSecret: credentialBinding.parse({ hosts: [TOKEN_HOST], methods: ['POST'] }) };
 const PROBE = { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null };
 const t = tenantId.parse(ulid());
 const conn = connectionId.parse(ulid());
@@ -32,9 +35,19 @@ afterAll(() => egress.mockRestore());
  * A connector whose probe makes one call: the credential, posted to `to`. `guard` is the spec's own,
  * built from this environment as the registration builds it, and spied so a test sees it was used.
  */
-function world(env: ConnectorScriptEnv, opts: { guarded?: false; to?: string } = {}) {
+function world(
+  env: ConnectorScriptEnv,
+  opts: {
+    guarded?: false;
+    to?: string;
+    bindings?: () => CredentialBindings;
+    describe?: () => Promise<ConnectorCallTransportResult>;
+    /** What the stored connection opens to: `null` is no live connection. Default: {@link SECRET}. */
+    stored?: Record<string, unknown> | null;
+  } = {},
+) {
   const served: string[] = [];
-  const guard = vi.fn<CredentialGuard>(credentialGuard(env, PROVIDER, () => ({ clientSecret: credentialBinding.parse({ hosts: [TOKEN_HOST], methods: ['POST'] }) })));
+  const guard = vi.fn<CredentialGuard>(credentialGuard(env, PROVIDER, () => BINDINGS));
   const spec: ConnectorScriptSpec = {
     provider: PROVIDER,
     serve: async (request, io) => {
@@ -47,20 +60,30 @@ function world(env: ConnectorScriptEnv, opts: { guarded?: false; to?: string } =
     config: () => ({}),
     hosts: () => [TOKEN_HOST],
     ...(opts.guarded === false ? {} : { guard }),
+    ...(opts.bindings ? { bindings: opts.bindings } : {}),
   };
   const scripted: unknown[] = [];
+  const described: unknown[] = [];
   const answer: ConnectorCallTransportResult = { status: 200, body: { ok: true, result: PROBE, state: [], uses: [] } };
-  const calls = { callScript: async (_target: unknown, request: unknown) => (scripted.push(request), answer) };
+  const declaration = opts.describe;
+  const calls = {
+    callScript: async (_target: unknown, request: unknown) => (scripted.push(request), answer),
+    ...(declaration ? { describeScript: async (target: unknown) => (described.push(target), declaration()) } : {}),
+  };
   const opened: string[] = [];
   const recorded: unknown[] = [];
   const host = {
     admin: {
-      openConnection: async (...a: unknown[]) => (opened.push(String(a[2])), { id: conn, secret: SECRET, expiresAt: null }),
+      openConnection: async (...a: unknown[]) => {
+        opened.push(String(a[2]));
+        const stored = opts.stored === undefined ? SECRET : opts.stored;
+        return stored === null ? null : { id: conn, secret: stored, expiresAt: null };
+      },
       recordConnectionUse: async (id: unknown, use: unknown) => void recorded.push([id, use]),
     },
   } as unknown as ScopeHost;
   const probes = placedProbes({ ...env, CONNECTOR_CALLS: calls }, spec);
-  return { probes, host, served, scripted, opened, recorded, guard };
+  return { probes, host, served, scripted, described, opened, recorded, guard };
 }
 
 const EVERYWHERE = { REMOTE_CONNECTORS: PROVIDER, PROBE_CONNECTOR_HOP: PROVIDER };
@@ -128,5 +151,82 @@ describe('D-81: an enforced credential binding keeps a scripted connector in thi
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe('D-81 inside the connector\'s own script: the binding carried in the call (B16)', () => {
+  const ENFORCED = { REMOTE_CONNECTORS: PROVIDER, CREDENTIAL_BINDING_ENFORCE: PROVIDER };
+  const DECLARED = async (): Promise<ConnectorCallTransportResult> => ({ status: 200, body: { provider: PROVIDER, credentialBinding: true } });
+
+  it('sends both probes to a script that declares it enforces a carried binding, each carrying the binding, and serves nothing here', async () => {
+    const w = world({ ...ENFORCED, PROBE_CONNECTOR_HOP: PROVIDER }, { bindings: () => BINDINGS, describe: DECLARED });
+    expect(await w.probes.probe(w.host, connection)).toEqual(PROBE);
+    expect(await w.probes.probeCandidate({ ...SECRET })).toEqual(PROBE);
+    // Asked before each probe, naming the script alone: no credential, no tenant, no host.
+    expect(w.described).toEqual([{ script: `substrat-connector-${PROVIDER}` }, { script: `substrat-connector-${PROVIDER}` }]);
+    expect(w.scripted).toEqual([
+      expect.objectContaining({ role: 'probe', credentialBinding: BINDINGS }),
+      expect.objectContaining({ role: 'probe-candidate', credentialBinding: BINDINGS }),
+    ]);
+    expect(w.served).toEqual([]);
+    expect(egress).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['answers 404, as a script built before the door', async () => ({ status: 404, body: { error: 'not here' } })],
+    ['declares it enforces none', async () => ({ status: 200, body: { provider: PROVIDER, credentialBinding: false } })],
+    ['declares for another provider', async () => ({ status: 200, body: { provider: 'stripe', credentialBinding: true } })],
+    ['answers something that is not a declaration', async () => ({ status: 200, body: null })],
+    ['is not reached', async () => Promise.reject(new Error('Worker not found.'))],
+  ])('keeps both probes in this process, through its guard, when the script %s', async (_, describe) => {
+    const w = world(ENFORCED, { bindings: () => BINDINGS, describe });
+    expect(await w.probes.probe(w.host, connection)).toEqual(PROBE);
+    expect(await w.probes.probeCandidate({ ...SECRET })).toEqual(PROBE);
+    expect(w.described).toHaveLength(2);
+    expect(w.scripted).toEqual([]);
+    expect(w.served).toEqual(['probe', 'probe-candidate']);
+    expect(w.guard).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['a router that cannot ask', { bindings: () => BINDINGS }],
+    ['a spec that cannot read its binding', { describe: DECLARED }],
+  ])('keeps both probes in this process, asking nothing, with %s', async (_, opts) => {
+    const w = world(ENFORCED, opts);
+    await w.probes.probe(w.host, connection);
+    await w.probes.probeCandidate({ ...SECRET });
+    expect(w.described).toEqual([]);
+    expect(w.scripted).toEqual([]);
+    expect(w.served).toEqual(['probe', 'probe-candidate']);
+  });
+
+  it.each([
+    ['no live connection', null, /no live 'bolagsverket' connection/],
+    ['a stored value that is not a string', { clientId: 'synthetic-client', clientSecret: 7 }, /non-string value under 'clientSecret'/],
+  ])('throws, as in process, when the stored credential cannot be opened (%s): the platform\'s fault, and nothing is sent', async (_, stored, error) => {
+    const w = world(ENFORCED, { bindings: () => BINDINGS, describe: DECLARED, stored });
+    await expect(w.probes.probe(w.host, connection)).rejects.toThrow(error);
+    expect(w.scripted).toEqual([]);
+    expect(w.served).toEqual([]);
+  });
+
+  it('sends nothing when the binding cannot be read for the credential: the probe could not run', async () => {
+    const w = world(ENFORCED, {
+      bindings: () => {
+        throw new Error('a configured host outside the outbound grammar');
+      },
+      describe: DECLARED,
+    });
+    expect(await w.probes.probeCandidate({ ...SECRET })).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(/could not run: a configured host/) });
+    expect(await w.probes.probe(w.host, connection)).toMatchObject({ ok: false, error: expect.stringMatching(/could not run/) });
+    expect(w.scripted).toEqual([]);
+    expect(w.served).toEqual([]);
+  });
+
+  it('carries no binding, and asks nothing, where the provider is observed: the placement is as before', async () => {
+    const w = world({ REMOTE_CONNECTORS: PROVIDER }, { bindings: () => BINDINGS, describe: DECLARED });
+    await w.probes.probeCandidate({ ...SECRET });
+    expect(w.described).toEqual([]);
+    expect(w.scripted).toEqual([expect.not.objectContaining({ credentialBinding: expect.anything() })]);
   });
 });
