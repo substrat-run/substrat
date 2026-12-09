@@ -77,13 +77,15 @@ export async function admitPassRead(
       retryAfter: admission.retryAfter,
     };
   }
-  return { ok: true, day: admission.day, reserved: admission.reserved };
+  return { ok: true, day: admission.day, reserved: admission.reserved, hold: admission.hold };
 }
 
 /**
- * Settle a hop `admitPassRead` admitted: it carried `bytes` of the `reserved` it held. A call that
- * cannot be read settles nothing, which leaves the hop counted at its maximum. The reservation given
- * back is never more than a day's bytes, whatever the call says it held.
+ * Settle a hop `admitPassRead` admitted, by the hold it was handed: it carried `bytes` of what it
+ * reserved. The budget looks the reservation up by the hold and forgets it, so a call naming a hold it
+ * never handed out, or one already settled, gives nothing back: the app's own code shares the script
+ * with the box, and can call this. A call that cannot be read settles nothing, which leaves the hop
+ * counted at its maximum.
  */
 export async function settlePassRead(env: PassPublicReadsEnv, rawProps: unknown, rawClaim: unknown, rawSettle: unknown): Promise<boolean> {
   const app = appOf(rawProps);
@@ -91,7 +93,6 @@ export async function settlePassRead(env: PassPublicReadsEnv, rawProps: unknown,
   const settle = passPublicReadSettle.safeParse(rawSettle);
   const ns = env.PUBLIC_READ_BUDGET;
   if (app === null || !claim.success || !settle.success || !ns) return false;
-  const reserved = Math.min(settle.data.reserved, budgetLimitsOf(env).bytes);
-  await settleOnBudget(ns, claim.data.tenantId, app, settle.data.day, settle.data.bytes, reserved);
+  await settleOnBudget(ns, claim.data.tenantId, app, settle.data.day, settle.data.hold, settle.data.bytes);
   return true;
 }

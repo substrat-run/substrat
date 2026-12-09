@@ -268,7 +268,7 @@ describe("the pass box follows a public read's redirects itself, at most five (D
 });
 
 describe("the pass box counts a public read against its (tenant, app)'s daily budget (D-86, owner decision 2026-12-09)", () => {
-  type Admission = { ok: true; day: string; reserved: number } | { ok: false; status: number; detail: string; retryAfter?: number };
+  type Admission = { ok: true; day: string; reserved: number; hold: string } | { ok: false; status: number; detail: string; retryAfter?: number };
   /** The egress worker's `PassPublicReads` as the binding presents it: what the box asked, and what it answers. */
   const budget = (answer: () => Admission | Promise<Admission>) => {
     const calls: unknown[][] = [];
@@ -304,23 +304,28 @@ describe("the pass box counts a public read against its (tenant, app)'s daily bu
         ? new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/rss' } })
         : new Response('hello world'),
     );
-    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 1_000 }));
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 1_000, hold: 'h1' }));
     expect(await (await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'))).text()).toBe('hello world');
     const claim = { tenantId: 't', scopeId: 's' };
     expect(b.calls).toEqual([
       ['admit', claim, { maxBytes: 1_000 }],
-      ['settle', claim, { day: '2026-12-09', reserved: 1_000, bytes: 0 }],
+      ['settle', claim, { day: '2026-12-09', hold: 'h1', bytes: 0 }],
       ['admit', claim, { maxBytes: 1_000 }],
-      ['settle', claim, { day: '2026-12-09', reserved: 1_000, bytes: 11 }],
+      ['settle', claim, { day: '2026-12-09', hold: 'h1', bytes: 11 }],
     ]);
   });
 
-  it('cuts a read off at what the budget reserved for it, when that is less than the job declares', async () => {
+  it('cuts a read off at what the budget reserved for it, when that is less than the job declares, and settles it at no more', async () => {
     internet(() => new Response('hello world', { headers: { 'content-length': '11' } }));
-    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 4 }));
+    const b = budget(() => ({ ok: true, day: '2026-12-09', reserved: 4, hold: 'h1' }));
     const refused = await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'));
     expect(refused.status).toBe(413);
-    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', reserved: 4, bytes: 0 }]);
+    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', hold: 'h1', bytes: 0 }]);
+    // A streamed body, no Content-Length: cut off as it passes the reservation, and settled at it, never past.
+    internet(() => new Response(new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new TextEncoder().encode('hello world')), c.close()) })));
+    const capped = await exit(b.binding).fetch(new Request('https://feeds.example.com/rss'));
+    await expect(capped.text()).rejects.toThrow(/4-byte maximum/);
+    expect(b.calls.at(-1)).toEqual(['settle', { tenantId: 't', scopeId: 's' }, { day: '2026-12-09', hold: 'h1', bytes: 4 }]);
   });
 
   it.each([

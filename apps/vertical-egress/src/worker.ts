@@ -670,11 +670,11 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
       { error: 'outbound refused', host: hostname, vertical: policy.slug },
     );
   }
-  const { day, reserved } = admission;
+  const { day, reserved, hold } = admission;
   return {
     reserved,
     record(bytes, ctx) {
-      const sent = settleOnBudget(ns, tenant, app, day, bytes, reserved);
+      const sent = settleOnBudget(ns, tenant, app, day, hold, bytes);
       ctx?.waitUntil(sent);
       return sent;
     },

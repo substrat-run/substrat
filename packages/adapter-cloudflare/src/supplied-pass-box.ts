@@ -341,11 +341,11 @@ export class SubstratPassDoor extends WorkerEntrypoint {
 }
 
 /** What the egress worker's `PassPublicReads` answers (contracts' `PassPublicReadAdmission`). */
-type Admission = { ok: true; day: string; reserved: number } | { ok: false; status: number; detail: string; retryAfter?: number };
+type Admission = { ok: true; day: string; reserved: number; hold: string } | { ok: false; status: number; detail: string; retryAfter?: number };
 /** The binding to it. The app is the binding's props, which the uploader writes; the box names only its run's tenant and scope. */
 interface PublicReadsBinding {
   admit(claim: { tenantId: string; scopeId: string }, request: { maxBytes: number }): Promise<Admission>;
-  settle(claim: { tenantId: string; scopeId: string }, settle: { day: string; reserved: number; bytes: number }): Promise<boolean>;
+  settle(claim: { tenantId: string; scopeId: string }, settle: { day: string; hold: string; bytes: number }): Promise<boolean>;
 }
 
 interface EgressProps {
@@ -419,7 +419,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     // D-86: the hold the hop in flight has on its (tenant, app)'s budget, and how it is let go.
     const budget = env[PUBLIC_READS_BINDING] as PublicReadsBinding | undefined;
     const claim = { tenantId: props.tenantId, scopeId: props.scopeId };
-    let hold: { day: string; reserved: number } | undefined;
+    let hold: { day: string; reserved: number; hold: string } | undefined;
     const admit = async (maxBytes: number): Promise<Response | undefined> => {
       if (!budget) return undefined;
       let a: Admission;
@@ -429,7 +429,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         a = { ok: false, status: 503, detail: `the budget public reads are counted against could not be reached, so none is sent; try again: ${messageOf(err)}` };
       }
       if (a.ok) {
-        hold = { day: a.day, reserved: a.reserved };
+        hold = { day: a.day, reserved: a.reserved, hold: a.hold };
         return undefined;
       }
       // Nothing went out for this hop, so it is not counted; a hop before it already was.
@@ -441,7 +441,8 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       hold = undefined;
       if (!budget || !held) return;
       try {
-        await budget.settle(claim, { ...held, bytes });
+        // Never past what the hop reserved: the budget gives back the rest.
+        await budget.settle(claim, { day: held.day, hold: held.hold, bytes: Math.min(bytes, held.reserved) });
       } catch (err) {
         // Counted at its maximum, as a read nobody finishes is; it never fails the read.
         console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, unsettled: messageOf(err) }));

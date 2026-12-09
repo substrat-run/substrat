@@ -25,7 +25,13 @@ function budgets() {
       if (!o) {
         const storage = {
           get: async (k: string) => days.get(`${name}:${k}`),
-          put: async (k: string, v: BudgetDay) => void days.set(`${name}:${k}`, v),
+          put: async (k: string | Record<string, unknown>, v?: unknown) => {
+            for (const [key, value] of typeof k === 'string' ? [[k, v] as const] : Object.entries(k)) days.set(`${name}:${key}`, value as BudgetDay);
+          },
+          delete: async (k: string) => days.delete(`${name}:${k}`),
+          deleteAll: async () => {
+            for (const key of [...days.keys()]) if (key.startsWith(`${name}:`)) days.delete(key);
+          },
         };
         o = new PublicReadBudget({ storage } as unknown as DurableObjectState);
         objects.set(name, o);
@@ -53,7 +59,7 @@ describe("a container pass's public reads, through the egress worker's entrypoin
     expect(hop).toMatchObject({ ok: true, reserved: 64 });
     expect(b.day(`${TENANT}/feeds`)).toMatchObject({ requests: 1, bytes: 64 });
     if (!hop.ok) throw new Error('admitted');
-    expect(await settlePassRead(env, props, claim, { day: hop.day, reserved: hop.reserved, bytes: 10 })).toBe(true);
+    expect(await settlePassRead(env, props, claim, { day: hop.day, hold: hop.hold, bytes: 10 })).toBe(true);
     expect(b.day(`${TENANT}/feeds`)).toMatchObject({ requests: 1, bytes: 10 });
 
     // The worker's read of the same tenant and app lands in the same object.
@@ -87,7 +93,7 @@ describe("a container pass's public reads, through the egress worker's entrypoin
 
     // A claim that names an app is not read past: it is refused, and nothing is counted.
     expect(await admitPassRead(env, { app: 'feeds' }, { ...claim, app: 'billing' }, { maxBytes: 8 })).toMatchObject({ ok: false, status: 400 });
-    expect(await settlePassRead(env, { app: 'feeds' }, { ...claim, app: 'billing' }, { day: '2026-12-09', reserved: 8, bytes: 0 })).toBe(false);
+    expect(await settlePassRead(env, { app: 'feeds' }, { ...claim, app: 'billing' }, { day: '2026-12-09', hold: 'h', bytes: 0 })).toBe(false);
     // A binding with no props an upload wrote counts against nobody, and sends nothing.
     for (const props of [undefined, {}, { app: 'feeds', tenant: TENANT }, { app: 'Not A Slug' }]) {
       expect(await admitPassRead(env, props, claim, { maxBytes: 8 })).toMatchObject({ ok: false, status: 503 });
@@ -96,6 +102,26 @@ describe("a container pass's public reads, through the egress worker's entrypoin
 
     expect(await admitPassRead(env, { app: 'feeds' }, claim, { maxBytes: 8 })).toMatchObject({ ok: true });
     expect(b.names()).toEqual([`${TENANT}/feeds`]);
+  });
+
+  it('gives back only what an admit reserved, once: a settle naming no hold it handed out, or one already settled, changes nothing', async () => {
+    const b = budgets();
+    const env = { PUBLIC_READ_BUDGET: b.ns };
+    const props = { app: 'feeds' };
+    const hop = await admitPassRead(env, props, claim, { maxBytes: 64 });
+    if (!hop.ok) throw new Error('admitted');
+    const held = { requests: 1, bytes: 64 };
+    expect(b.day(`${TENANT}/feeds`)).toMatchObject(held);
+
+    // The app's own code shares the binding: a settle it makes up gives nothing back.
+    await settlePassRead(env, props, claim, { day: hop.day, hold: 'made-up', bytes: 0 });
+    expect(b.day(`${TENANT}/feeds`)).toMatchObject(held);
+
+    await settlePassRead(env, props, claim, { day: hop.day, hold: hop.hold, bytes: 4 });
+    expect(b.day(`${TENANT}/feeds`)).toMatchObject({ requests: 1, bytes: 4 });
+    // The hold is gone once settled: settling it again gives back nothing more.
+    await settlePassRead(env, props, claim, { day: hop.day, hold: hop.hold, bytes: 0 });
+    expect(b.day(`${TENANT}/feeds`)).toMatchObject({ requests: 1, bytes: 4 });
   });
 
   it('refuses with a 503, counting nothing, where the egress worker has no budget bound, whatever PUBLIC_READ says', async () => {

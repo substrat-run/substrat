@@ -30,7 +30,13 @@ function budgets() {
       if (!o) {
         const storage = {
           get: async (k: string) => days.get(`${name}:${k}`),
-          put: async (k: string, v: BudgetDay) => void days.set(`${name}:${k}`, v),
+          put: async (k: string | Record<string, unknown>, v?: unknown) => {
+            for (const [key, value] of typeof k === 'string' ? [[k, v] as const] : Object.entries(k)) days.set(`${name}:${key}`, value as BudgetDay);
+          },
+          delete: async (k: string) => days.delete(`${name}:${k}`),
+          deleteAll: async () => {
+            for (const key of [...days.keys()]) if (key.startsWith(`${name}:`)) days.delete(key);
+          },
         };
         o = new PublicReadBudget({ storage } as unknown as DurableObjectState);
         objects.set(name, o);
