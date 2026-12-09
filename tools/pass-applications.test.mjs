@@ -164,6 +164,8 @@ const runCleanup = (args, after = {}, before = {}) => {
       nextCursor: null,
     },
     'http://cp.test/api/verticals/v/channels?limit=200': { entries: [{ channel: 'prod', versionId: 'ver-z0', servingVersionId: 'ver-z0' }], nextCursor: null },
+    // Read by the dispatch-script phase (#4206): unanswered, it would delete no script at all.
+    'http://cp.test/api/verticals/v/environments': [],
     ...Object.fromEntries(Object.entries(whole).map(([p, b]) => [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${p}`, b])),
     // One genuinely orphaned dispatch script, so --apply has something of its own to delete.
     [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${BINDINGS}?per_page=1000`]: ok([{ id: 'v-1' }, { id: 'v-2' }, { id: 'stray' }]),

@@ -15,9 +15,16 @@
  *      the sweep hasn't caught up. Reaped via the orchestrated
  *      `DELETE /tenants/:t/scopes/:s` — fork-only below the seam, so a
  *      mislabeled row fails closed there.
- *   3. WfP DISPATCH SCRIPTS with no recorded version: deploy is upload-then-
- *      record (api.ts), so a failed record leaves a namespace script nothing
- *      references. Removed via the Cloudflare API (needs CLOUDFLARE_API_TOKEN).
+ *   3. WfP DISPATCH SCRIPTS nothing references: deploy is upload-then-record
+ *      (api.ts), so a failed record leaves a namespace script nothing references.
+ *      Referenced means named by a version (`deploymentRef`), an app (`servingRef`,
+ *      earlier majors), a scope (`servingRef`) or a named environment (its own
+ *      script, earlier majors); tools/dispatch-scripts.mjs decides (#4206: serving
+ *      scripts were once listed here). If any app's environments cannot be read,
+ *      none is called orphaned. Removed via the Cloudflare API (needs
+ *      CLOUDFLARE_API_TOKEN). `--namespace` must be the namespace of the control
+ *      plane `--cp` names: the TEST and production namespaces share one account, and
+ *      every script of the other one is unreferenced by this directory.
  *
  *   4. D-85 PASS-BOX CONTAINER APPLICATIONS (opt-in, `--pass-applications`): the
  *      uploader makes one per uploaded script and never deletes one. Reported as
@@ -28,6 +35,10 @@
  *      when `--reap-pass-applications <level>` is set too, and only up to that level:
  *      `orphaned` reaps the apparently orphaned ones (no script binds them), and
  *      `retired` reaps those and the retired ones. An unknown one is never reaped.
+ *      Every namespace in the account is read, and a partial script list of ANY of
+ *      them makes the reap refuse: an unread script may bind an application. On an
+ *      account two control planes share, the other's namespace can be too large for
+ *      the single-page list, so the reap refuses there, by design, until it pages.
  *
  * What it deliberately does NOT touch: tenant tombstones, archived primary
  * scopes and their DO storage, revoked tuples/entitlements — those are the
@@ -60,13 +71,16 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { orphanDispatchScripts } from './dispatch-scripts.mjs';
 import {
+  LIST_PAGE_SIZE,
   REAP_LEVELS,
   classifyPassApplications,
   deletePassApplications,
   readPassApplicationInventory,
   restorePassApplications,
   retiredPassApplications,
+  wholeList,
 } from './pass-applications.mjs';
 
 const args = process.argv.slice(2);
@@ -193,6 +207,8 @@ const cfToken = process.env.CLOUDFLARE_API_TOKEN ?? process.env.CF_API_TOKEN;
 const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906c77214a3';
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
+/** The platform's own scripts in the namespace (scope stores, connectors): reported, never deleted. */
+let platformScripts = [];
 let wfpNote = '';
 /** Each vertical's rows under `/verticals/:slug/<what>`, stamped with the vertical's slug. */
 const perVertical = (verticals, what) =>
@@ -211,19 +227,38 @@ if (flag('--skip-wfp')) {
 } else if (!cfToken) {
   wfpNote = 'skipped — set CLOUDFLARE_API_TOKEN to include dispatch scripts';
 } else {
-  const { versions } = await recordedVersions();
-  const recordedRefs = new Set(versions.map((v) => v.deploymentRef).filter((r) => r != null));
+  const { verticals, versions } = await recordedVersions();
+  // #4206: a script is an orphan only if NOTHING references it: versions, apps' and scopes'
+  // serving scripts, and named environments' scripts (tools/dispatch-scripts.mjs).
+  const environmentGaps = [];
+  const environments = (await Promise.all(verticals.map(async (v) => {
+    const res = await fetch(`${cpUrl}/api/verticals/${encodeURIComponent(v.slug)}/environments`, { headers: authHeader });
+    if (res.ok) return res.json();
+    // The route answers 409 only for an app with no owner tenant, which can have no named environment.
+    if (res.status === 409) return [];
+    environmentGaps.push(`${v.slug} (${res.status})`);
+    return [];
+  }))).flat();
   const cfBase = `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/workers/dispatch/namespaces/${namespace}`;
   const cfHeaders = { authorization: `Bearer ${cfToken}` };
-  const listed = await fetch(`${cfBase}/scripts?per_page=1000`, { headers: cfHeaders });
+  const listed = await fetch(`${cfBase}/scripts?per_page=${LIST_PAGE_SIZE}`, { headers: cfHeaders });
   if (!listed.ok) {
     wfpNote = `skipped — CF list scripts failed (${listed.status})`;
   } else {
-    const scripts = (await listed.json()).result ?? [];
-    orphanScripts = scripts
-      .map((s) => s.id ?? s.script_name ?? s.name)
-      .filter((name) => name && !recordedRefs.has(name));
-    wfpNote = `${scripts.length} scripts in '${namespace}', ${recordedRefs.size} recorded versions`;
+    const body = await listed.json();
+    const rows = body.result ?? [];
+    const names = rows.map((s) => s?.id ?? s?.script_name ?? s?.name).filter((n) => typeof n === 'string' && n);
+    const judged = orphanDispatchScripts({
+      listing: { scripts: names, complete: wholeList(body, rows.length) && names.length === rows.length },
+      verticals, versions, scopes, environments, environmentGaps,
+    });
+    orphanScripts = judged.orphaned;
+    platformScripts = judged.platform;
+    wfpNote = [
+      `${names.length} scripts in '${namespace}', ${judged.referenced} referenced by the directory`,
+      judged.partial ? 'the script list may be partial, so orphans beyond it are not seen' : null,
+      judged.refused ? `NONE deleted or counted: ${judged.refused}; ${judged.unreferenced.length} unreferenced as read` : null,
+    ].filter(Boolean).join('; ');
   }
 }
 
@@ -274,6 +309,10 @@ list('orphaned hostname rows (unbind)', orphanHostnames,
   (h) => `${h.row.hostname} [${h.row.status}] → scope ${h.row.scopeId} — ${h.reason}`);
 console.log(`\norphaned dispatch scripts: ${orphanScripts.length}${wfpNote ? ` (${wfpNote})` : ''}`);
 for (const name of orphanScripts) console.log(`  - ${name}`);
+if (platformScripts.length) {
+  list('report only — platform-owned dispatch scripts (kept: no directory row names them)', platformScripts,
+    (s) => `${s.name} — ${s.reason}`);
+}
 
 if (!passApplications) {
   console.log(`\npass-box applications: ${passNote}`);
