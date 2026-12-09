@@ -23,12 +23,14 @@
  */
 import {
   LAKE_SEALER_BINDING,
+  LAKE_SEALER_MAX_CHARS,
   LAKE_SEALER_MAX_ITEMS,
   OUTBOX_LAKE_BINDING,
   OUTBOX_LAKE_TRACE_ID_BINDING,
   platformActorId,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
+  type LakeSealedCell,
   type LakeSealerCallsBinding,
 } from '@substrat-run/contracts';
 import {
@@ -63,6 +65,32 @@ export const LAKE_WRITER_ROUNDS = 5;
 /** The actor `drainScopeEvents` carries; the platform's sealer stamps the access and admin rows with its own. */
 const LAKE_WRITER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
 
+/**
+ * A batch split into the seal calls the sealer admits, in order: each at most `bounds.items` payloads
+ * and `bounds.chars` UTF-16 code units of plaintext. The drain reads by count alone, so 200 large
+ * payloads (mail bodies) would otherwise be refused as one call on every retry. A payload over the
+ * char bound alone goes in a call by itself; a stored one never is.
+ */
+export function sealCallsOf<T extends { plaintext: string }>(
+  items: readonly T[],
+  bounds: { items: number; chars: number } = { items: LAKE_SEALER_MAX_ITEMS, chars: LAKE_SEALER_MAX_CHARS },
+): T[][] {
+  const calls: T[][] = [];
+  let call: T[] = [];
+  let chars = 0;
+  for (const item of items) {
+    if (call.length > 0 && (call.length >= bounds.items || chars + item.plaintext.length > bounds.chars)) {
+      calls.push(call);
+      call = [];
+      chars = 0;
+    }
+    call.push(item);
+    chars += item.plaintext.length;
+  }
+  if (call.length > 0) calls.push(call);
+  return calls;
+}
+
 /** Whether the uploader gave this script the writer's bindings. */
 export function lakeWriterBound(env: LakeWriterEnv): boolean {
   return Boolean(env[OUTBOX_LAKE_BINDING] && env[LAKE_SEALER_BINDING] && env.SCOPE);
@@ -86,11 +114,15 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
     admin: {
       readUndrainedEvents: async (_actor, _t, _s, limit) => undrainedEventsOf(await scope.undrainedEventsRead(limit ?? LAKE_SEALER_MAX_ITEMS)),
       sealSubjectPayloads: async (_actor, t, s, items) => {
-        const sealed = await sealer.seal(t, s, items);
-        if (!sealed.ok || sealed.seal !== 'on') {
-          throw new DeliveryFailure(`the platform did not seal the lake batch: ${sealed.ok ? 'sealing is off now' : sealed.reason}`, { status: 503 });
+        const cells: (LakeSealedCell | null)[] = [];
+        for (const call of sealCallsOf(items)) {
+          const sealed = await sealer.seal(t, s, call);
+          if (!sealed.ok || sealed.seal !== 'on') {
+            throw new DeliveryFailure(`the platform did not seal the lake batch: ${sealed.ok ? 'sealing is off now' : sealed.reason}`, { status: 503 });
+          }
+          cells.push(...sealed.cells);
         }
-        return sealed.cells;
+        return cells;
       },
       markEventsDrained: async (_actor, t, s, ids) => {
         const marked = await sealer.markShipped(t, s, ids);

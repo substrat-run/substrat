@@ -20,7 +20,7 @@ import {
 import { brokerLakeContractSuite, type LakeShipHandler } from '@substrat-run/contract-tests';
 import { brokerName, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
 import { askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
-import { lakeWriterBound, shipLakeFromScript } from '../src/lake-writer.js';
+import { lakeWriterBound, sealCallsOf, shipLakeFromScript } from '../src/lake-writer.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
 
@@ -143,6 +143,22 @@ describe('the lake writer on the app’s own script (K-74)', () => {
     expect(await shipLakeFromScript({ SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_OUTBOX_LAKE: { send }, SUBSTRAT_LAKE_SEALER: sealer }, { id, tenantId: t, scopeId: s })).toBeNull();
     expect([send.mock.calls.length, sealer.markShipped.mock.calls.length]).toEqual([0, 0]);
     expect(lakeWriterBound({ SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_LAKE_SEALER: sealer })).toBe(false);
+  });
+
+  it('splits a batch the sealer would refuse as one call into calls under both of its bounds, in order', () => {
+    const item = (id: string, chars: number) => ({ subjectId: id, plaintext: 'x'.repeat(chars) });
+    const bounds = { items: 3, chars: 10 };
+    const ids = (calls: { subjectId: string }[][]) => calls.map((call) => call.map((i) => i.subjectId));
+    // Over the char bound: a call closes before the payload that would take it past 10.
+    expect(ids(sealCallsOf([item('a', 4), item('b', 4), item('c', 4), item('d', 6)], bounds))).toEqual([['a', 'b'], ['c', 'd']]);
+    // Over the item bound with small payloads; a payload over the char bound alone travels alone.
+    expect(ids(sealCallsOf([item('a', 1), item('b', 1), item('c', 1), item('d', 1), item('e', 11), item('f', 1)], bounds))).toEqual([
+      ['a', 'b', 'c'],
+      ['d'],
+      ['e'],
+      ['f'],
+    ]);
+    expect(sealCallsOf([], bounds)).toEqual([]);
   });
 });
 

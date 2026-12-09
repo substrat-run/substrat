@@ -20,6 +20,13 @@ export const OUTBOX_LAKE_TRACE_ID_BINDING = 'SUBSTRAT_OUTBOX_LAKE_TRACE_ID';
 /** The most payloads one seal call takes: one batch of a scope's event drain. */
 export const LAKE_SEALER_MAX_ITEMS = 200;
 
+/**
+ * The most plaintext one seal call takes, in UTF-16 code units: a batch's payloads, summed. The
+ * sealer refuses a call over it, so a caller splits a batch to fit (a stored payload is under the
+ * 2 MB row limit, so one always fits alone).
+ */
+export const LAKE_SEALER_MAX_CHARS = 4 * 1024 * 1024;
+
 /** One payload to seal: its subject and the payload's JSON text. */
 export interface LakeSealItem {
   subjectId: string;

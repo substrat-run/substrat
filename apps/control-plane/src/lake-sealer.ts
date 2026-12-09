@@ -14,6 +14,7 @@
  * Unset or `off` (the default): every ask is refused, and no uploader binds it.
  */
 import {
+  LAKE_SEALER_MAX_CHARS,
   LAKE_SEALER_MAX_ITEMS,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -24,9 +25,6 @@ import {
   type LakeSealItem,
   type Scope,
 } from '@substrat-run/contracts';
-
-/** The most plaintext one seal call takes, in UTF-16 code units: a batch's payloads, bounded. */
-export const LAKE_SEALER_MAX_CHARS = 4 * 1024 * 1024;
 
 /**
  * `DELIVERY_BROKER_LAKE_WRITER_APPS` → the listed app IDs. `off` or unset is none; anything that is
