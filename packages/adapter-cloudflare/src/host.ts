@@ -402,7 +402,10 @@ import {
   resolveScopeRecord,
   provisionedScopeType,
   // #2995: the parent link a provision-child writes, and the doors it decides.
+  childCallerActor,
   childDoorRefusal,
+  childStoreCallerActor,
+  type ChildDoorActor,
   childScopeRefusal,
   claimsHome,
   directAccessRefusal,
@@ -7049,6 +7052,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * lifecycle the platform delivered it. A parent this deployment does not hold (a child on another
    * script) reads as unknown, so the call is refused rather than sent to an empty object. Then the
    * person's door runs as `getScope` runs it, and every check in the child is the person's own grants.
+   * The app acting as itself (K-64), where the child's type accepts `app`, gets the module's system
+   * door on the child instead, as `getSystemScope` opens it: every check its own `system:` grants there.
    */
   async getChildScope(
     caller: ChildScopeCaller,
@@ -7056,9 +7061,13 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: PersonScopeOptions,
   ): Promise<ScopeStub> {
+    const actor = childCallerActor(caller, options);
     const parsedDelegation = parseScopeDelegation(options?.delegation);
-    await this.childDoor(caller, tenantId, scopeId, 'getChildScope');
-    return this.personDoor(caller.actor.principal, tenantId, scopeId, options, parsedDelegation);
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScope', actor);
+    if (actor.kind === 'app') {
+      return this.buildStub(tenantId, scopeId, undefined, undefined, await this.openSystemDoor(actor.moduleId, tenantId, scopeId));
+    }
+    return this.personDoor(actor.principal, tenantId, scopeId, options, parsedDelegation);
   }
 
   /**
@@ -7073,19 +7082,18 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore');
-    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+    const actor = childStoreCallerActor(caller);
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore', actor);
+    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /**
-   * #2995: what both child doors judge before anything runs: a person acts, the caller is the child's
-   * own parent in the tenant, the child's type accepts `parent`, the parent is active (`childDoorRefusal`),
-   * and the child is live. Read from the directory, or on a CP-less host from the two scopes' own storage.
+   * #2995: what both child doors judge before anything runs: the caller is the child's own parent in
+   * the tenant, the child's type accepts the actor (`parent` for a person, `app` for the app as itself,
+   * K-64), the parent is active (`childDoorRefusal`), and the child is live. Read from the directory,
+   * or on a CP-less host from the two scopes' own storage.
    */
-  private async childDoor(caller: ChildScopeCaller, tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
-    if (caller?.actor?.kind !== 'person') {
-      throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
-    }
+  private async childDoor(caller: ChildScopeCaller, tenantId: TenantId, scopeId: ScopeId, door: string, actor: ChildDoorActor): Promise<void> {
     let child: { tenantId: string; type: string; parentScopeId: string | null } | undefined;
     let parent: { tenantId: string; status: string } | undefined;
     if (this.cpLess) {
@@ -7101,7 +7109,7 @@ export class CloudflareScopeHost implements ScopeHost {
       child = c && { tenantId: c.tenant_id, type: c.scope_type ?? HOME_SCOPE_TYPE, parentScopeId: c.parent_scope_id ?? null };
       parent = p && { tenantId: p.tenant_id, status: p.status };
     }
-    const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent);
+    const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent, actor.kind === 'app' ? 'app' : 'parent');
     if (refusal) throw refusal;
     await this.assertLive(tenantId, scopeId, door);
   }

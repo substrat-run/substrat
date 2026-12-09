@@ -1128,7 +1128,9 @@ import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMes
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
+  childCallerActor,
   childDoorRefusal,
+  childStoreCallerActor,
   childScopeRefusal,
   directAccessRefusal,
   HOME_SCOPE_TYPE,
@@ -5734,7 +5736,9 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * `ScopeHost.getChildScope` (#2995): the person's stub on a child, for host code of its parent. The
    * link, the child's type and the parent's state are checked first (`childDoorRefusal`); then the
-   * person's door runs as `getScope` runs it, with every check in the child the person's own.
+   * person's door runs as `getScope` runs it, with every check in the child the person's own. The app
+   * acting as itself (K-64), where the child's type accepts `app`, gets the module's system door on the
+   * child instead, every check its own `system:` grants there.
    */
   async getChildScope(
     caller: ChildScopeCaller,
@@ -5742,9 +5746,7 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: PersonScopeOptions,
   ): Promise<ScopeStub> {
-    if (caller?.actor?.kind !== 'person') {
-      throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
-    }
+    const actor = childCallerActor(caller, options);
     const parsedDelegation = parseScopeDelegation(options?.delegation);
     const delegation = parsedDelegation?.via
       ? Object.freeze({ ...parsedDelegation, via: peerCallerAt(this.peerDeclarations(), parsedDelegation.via) })
@@ -5759,9 +5761,11 @@ export class SqliteScopeHost implements ScopeHost {
       scopeId,
       child && { tenantId: child.tenant_id, type: this.scopeTypeOf(scopeId), parentScopeId: child.parent_scope_id },
       parent && { tenantId: parent.tenant_id, status: parent.status },
+      actor.kind === 'app' ? 'app' : 'parent',
     );
     if (refusal) throw refusal;
-    return this.personDoor(caller.actor.principal, tenantId, scopeId, child!.status, options, delegation);
+    if (actor.kind === 'app') return this.openSystemScope(actor.moduleId, tenantId, scopeId, false, options);
+    return this.personDoor(actor.principal, tenantId, scopeId, child!.status, options, delegation);
   }
 
   /** The person's door past the directory pair and the reach check: lifecycle gates, migrations, the stub. */
@@ -5839,8 +5843,9 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    const actor = childStoreCallerActor(caller);
     await this.getChildScope(caller, tenantId, scopeId);
-    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /** The store door past the reach check: the binding, the runner, and the proof spent on the scope's queue. */

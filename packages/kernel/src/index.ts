@@ -341,7 +341,9 @@ export type { ResolvedScopeRecord } from './scope-record.js';
 // #2993: which modules a scope of each declared type runs, and the type a provision fixes.
 // #2995: the parent link a provision-child writes, and the doors it decides.
 export {
+  childCallerActor,
   childDoorRefusal,
+  childStoreCallerActor,
   childScopeRefusal,
   directAccessRefusal,
   HOME_SCOPE_TYPE,
@@ -1215,6 +1217,7 @@ export {
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
+export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {

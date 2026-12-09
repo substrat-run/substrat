@@ -2124,7 +2124,7 @@ export const permissionRegistryScopeType = z.object({
   roles: z.array(z.string().min(1)),
   stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
   children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
-  accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+  accepts: z.array(z.enum(['direct', 'parent', 'app'])).min(1),
   // #3962: omitted when the type declares none, so a vertical that names no owner role per type
   // keeps the permission digest it had.
   ownerRole: z.string().min(1).optional(),
@@ -2783,7 +2783,7 @@ export function assertScopeTypesKept(vertical: string, held: readonly string[], 
  */
 export function scopeTypesOfManifestJson(
   manifestJson: string | null | undefined,
-): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[]; ownerRole?: string }[] | undefined {
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent' | 'app')[]; ownerRole?: string }[] | undefined {
   if (!manifestJson) return undefined;
   let raw: unknown;
   try {

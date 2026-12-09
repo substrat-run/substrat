@@ -921,7 +921,7 @@ function tableOf(section: string): string[][] {
 
 const rowsOf = (section: string): string[][] => tableOf(section).slice(1); // the header row
 
-/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`, as declared. */
+/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`/`app`, as declared. */
 export interface ScopeTypeRow {
   readonly modules: string[];
   readonly roles: string[];
@@ -936,7 +936,7 @@ const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'R
 /** #3962: the column `lint:permissions` adds once a type names its owner role. */
 const OWNER_ROLE_COLUMN = 'Owner role';
 const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
-const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
+const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent', 'as the app through its parent': 'app' };
 
 /** A list cell as the emitter writes it: `—`, or code spans joined by `, `. Anything else is `undefined`. */
 function listCell(cell: string): string[] | undefined {
@@ -1262,7 +1262,8 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
     breaks('scope types', `section cannot be read ${side} (${h.scopeTypesUnreadable ?? b.scopeTypesUnreadable}) — judged as breaking`);
     return;
   }
-  const reach = (a: readonly string[]) => a.map((x) => (x === 'direct' ? 'directly' : 'through its parent')).join(', ');
+  const reach = (a: readonly string[]) =>
+    a.map((x) => Object.keys(REACHED).find((words) => REACHED[words] === x) ?? x).join(', ');
   const listed = (xs: readonly string[]) => xs.join(', ') || 'nothing';
 
   if (b.scopeTypes === undefined && h.scopeTypes !== undefined) {

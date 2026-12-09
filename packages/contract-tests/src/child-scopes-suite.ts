@@ -13,6 +13,8 @@
  *   the parent does not declare, a child of a child (one level), a parent not active, and a copy;
  * - a call into a child goes through the door as a person, and every check in the child is that
  *   person's own: a role at the parent reaches nothing in the child;
+ * - the app calls a child as itself only where the child's type declares `accepts: ['app']` (K-64),
+ *   through a module's system door in the child, and holds there only what the child grants it;
  * - reach follows the link: a sibling, another tenant's scope and the child itself are answered as if
  *   the child did not exist, and a child reached through its parent only refuses a direct request;
  * - a child's store is reached the same way (K-64's store rule unchanged): a proof the person mints in
@@ -29,6 +31,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
+  moduleId,
   platformActorId,
   principalId,
   scopeId,
@@ -41,7 +44,13 @@ import {
 import { SIBLING_OF_HOME_REASON, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStoreRunner, type ScopeStub } from '@substrat-run/kernel';
 import { counterScopeStoreRunner } from './counter-runner.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE, SCOPE_TYPE_STORE } from './scope-types-module.js';
+import {
+  SCOPE_TYPE_CLINIC_ROLE,
+  SCOPE_TYPE_READ_NOTE,
+  SCOPE_TYPE_RECORD_MODULE_ID,
+  SCOPE_TYPE_RECORD_ROLE,
+  SCOPE_TYPE_STORE,
+} from './scope-types-module.js';
 
 const staff = platformActorId.parse(ulid());
 const VERTICAL = 'scope-types';
@@ -184,6 +193,27 @@ export function childScopesContractSuite(
       await expect(host.getScope(state.reader, t, state.record)).rejects.toMatchObject({ code: 'forbidden' });
       await expect((await host.getScope(state.reader, t, state.ledger)).invoke('scope-type/read-note', { id: 'n3' })).resolves.toEqual({ id: 'n3' });
       await expect(state.door(state.home, t, state.ledger)).rejects.toMatchObject({ code: 'forbidden' });
+    });
+
+    it("reaches a child as the app only where its type accepts 'app', holding there only what the child grants it", async () => {
+      const { host, t } = state;
+      const app = { kind: 'app', moduleId: moduleId.parse(SCOPE_TYPE_RECORD_MODULE_ID) } as const;
+      const asApp = (caller: ScopeId, child: ScopeId) => host.getChildScope!({ parentScopeId: caller, actor: app }, t, child);
+      // A record child declares it: the app acts through the record module's system door there.
+      const stub = await asApp(state.home, state.record);
+      await expect(stub.invoke('scope-type/note', { id: 'a1' })).resolves.toEqual({ id: 'a1' });
+      // Every check is the child's own: the key the record's people hold is no grant to the app.
+      await expect(stub.invoke('scope-type/read-note', { id: 'a2' })).rejects.toMatchObject({ code: 'permission_denied' });
+      // Off unless declared: a ledger child does not accept it. Reach still follows the link.
+      await expect(asApp(state.home, state.ledger)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(asApp(state.otherHome, state.record)).rejects.toMatchObject({ code: 'not_found' });
+      // The app is no person: it carries no person's delegation, and reaches no child's store as itself.
+      await expect(
+        host.getChildScope!({ parentScopeId: state.home, actor: app }, t, state.record, { delegation: { actor: 'client-a', scope: [SCOPE_TYPE_READ_NOTE] } }),
+      ).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.getChildScopeStore!({ parentScopeId: state.home, actor: app }, t, state.record, SCOPE_TYPE_STORE)).rejects.toMatchObject({
+        code: 'validation_failed',
+      });
     });
 
     it('answers every caller but the child\'s own parent as if the child did not exist: a sibling, itself, another tenant', async () => {
