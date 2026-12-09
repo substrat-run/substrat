@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { paymentCardChange } from '@substrat-run/contracts';
-import { STRIPE_WEBHOOK_EVENTS, StripeApi, createStripeCardSetup, openStripeCardPortal, refreshStripeCard } from '../src/index.js';
+import { STRIPE_WEBHOOK_EVENTS, StripeApi, chargeStripeOverage, createStripeCardSetup, openStripeCardPortal, refreshStripeCard } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { world, type World } from './world.js';
 
@@ -117,5 +117,41 @@ describe('stripe connector — saving a card', () => {
       status: 400,
       message: expect.stringMatching(/saving your customer portal settings/),
     });
+  });
+});
+
+describe('stripe connector — the monthly overage (D-88)', () => {
+  const charge = { holder: HOLDER, period: '2026-11', amountUsd: '2.30', description: 'Usage past the free allowance, November 2026' };
+
+  it('charges a month once, on its own invoice, resuming a charge Stripe failed half-way', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    // No card yet: nothing to charge, and Stripe is not asked.
+    await expect(chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/no card/) });
+    const setup = await createStripeCardSetup(w.door(), w.scopeId, ask, w.options);
+    mock.saveCard(setup.checkoutId);
+    const [customer] = [...mock.customers.values()];
+    // Another line already pending on the customer is not swept onto this month's invoice.
+    await new StripeApi(await w.door().open(), { apiBase: w.options.apiBase }).createInvoiceItem({ customer: customer!.id, amount: 999, currency: 'usd' }, 'unrelated');
+
+    // Stripe fails the last step: the retry carries on with the same draft and line, opening neither again.
+    mock.failInvoiceFinalizes = 1;
+    await expect(chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).rejects.toThrow();
+    expect([mock.invoices.size, mock.invoiceItems.size]).toEqual([1, 2]);
+    const first = await chargeStripeOverage(w.door(), w.scopeId, charge, w.options);
+    expect(first).toMatchObject({ amountMinor: 230, status: 'open', already: false, live: false });
+    const invoice = mock.invoices.get(first.invoiceId)!;
+    expect(invoice).toMatchObject({ customer: customer!.id, status: 'open', amountDue: 230, collection: 'charge_automatically', autoAdvance: true, metadata: { substrat_holder: HOLDER, substrat_period: '2026-11' } });
+    expect(invoice.items).toHaveLength(1);
+
+    // Asked again, nothing new is opened; a different amount for the same month is refused.
+    const before = mock.requests.length;
+    expect(await chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).toMatchObject({ invoiceId: first.invoiceId, already: true });
+    expect(mock.requests.length).toBe(before);
+    await expect(chargeStripeOverage(w.door(), w.scopeId, { ...charge, amountUsd: '3.00' }, w.options)).rejects.toMatchObject({ status: 409 });
+    expect([mock.invoices.size, mock.invoiceItems.size]).toEqual([1, 2]);
+    // An amount finer than a cent is the opener's to round, never the connector's.
+    await expect(chargeStripeOverage(w.door(), w.scopeId, { ...charge, period: '2026-12', amountUsd: '0.001' }, w.options)).rejects.toMatchObject({ status: 400 });
   });
 });

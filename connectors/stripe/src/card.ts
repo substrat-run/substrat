@@ -1,6 +1,7 @@
 import { connectionId as connectionIdSchema, instant } from '@substrat-run/contracts';
 import { z } from 'zod';
-import { StripeApi, StripeApiError, type StripeEvent, type StripePaymentMethod } from './api.js';
+import { STRIPE_CARD_KEY_PERMISSIONS, StripeApi, StripeApiError, type StripeEvent, type StripePaymentMethod } from './api.js';
+import { StripeMoneyError, toMinorUnits } from './money.js';
 import type { StripeConnection, StripeConnectionDoor, StripeState } from './connection.js';
 import { ensureStripeWebhook, listStripeBindings, StripeAccountMismatch, StripeCheckoutRefusal, type StripeCallOptions } from './index.js';
 
@@ -234,6 +235,140 @@ export async function refreshStripeCard(
   return (await reconcileStripeCard(conn, api, row.customerId, options)).change;
 }
 
+/** One team-month's overage (D-88): what the opener asks this connection to charge. */
+export interface StripeOverageCharge {
+  holder: string;
+  /** The UTC month charged for, `YYYY-MM`. */
+  period: string;
+  /** What is owed, a decimal US dollar amount in whole cents (`2.30`). */
+  amountUsd: string;
+  /** The line the team reads on its invoice. */
+  description: string;
+}
+
+export interface StripeOverageCharged {
+  invoiceId: string;
+  amountMinor: number;
+  /** Stripe's invoice status after finalizing (`open`, then `paid` once the card is charged). */
+  status: string | null;
+  /** True when this team-month was charged before, and nothing new was opened. */
+  already: boolean;
+  live: boolean;
+}
+
+/**
+ * The record of one team-month's charge, kept at `stripe:overage:<scopeId>:<holder>:<period>` as each
+ * step lands, so a retry resumes where the last stopped and a month is never charged twice.
+ */
+export interface StripeOverageRow {
+  holder: string;
+  period: string;
+  account: string;
+  customerId: string;
+  amountMinor: number;
+  invoiceId: string;
+  itemId: string | null;
+  finalized: boolean;
+  createdAt: string;
+}
+
+const OVERAGE_PREFIX = 'stripe:overage:';
+const overageKey = (scopeId: string, holder: string, period: string) => `${OVERAGE_PREFIX}${scopeId}:${holder}:${period}`;
+
+/**
+ * Charge `holder` for one month's usage past its free allowance (D-88): a draft invoice on the holder's
+ * customer, one line on it, then finalized so Stripe charges the default card. The draft excludes any
+ * other pending line, so a month is billed alone. Each step is recorded as it lands and carries an
+ * idempotency key keyed on the team-month, so asking again resumes the charge rather than repeating it,
+ * and a month already finalized answers `already` without a call to Stripe. Refused (409) for a holder
+ * with no card saved here, and for an amount that differs from the one a charge already started with.
+ */
+export async function chargeStripeOverage(
+  door: StripeConnectionDoor,
+  scopeId: string,
+  charge: StripeOverageCharge,
+  options: StripeCallOptions,
+): Promise<StripeOverageCharged> {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(charge.period)) throw new StripeCheckoutRefusal(`'${charge.period}' is not a month, YYYY-MM`, 400);
+  let amountMinor: number;
+  try {
+    amountMinor = toMinorUnits(charge.amountUsd, 'usd');
+  } catch (err) {
+    if (err instanceof StripeMoneyError) throw new StripeCheckoutRefusal(err.message, 400);
+    throw err;
+  }
+  if (amountMinor <= 0) throw new StripeCheckoutRefusal('an overage charge is more than nothing', 400);
+  if (!(await bound(door.state, scopeId))) {
+    throw new StripeCheckoutRefusal(`connection ${door.connectionId} is not bound to this scope; bind it first`, 409);
+  }
+  const customer = await customerRowOf(door.state, scopeId, charge.holder);
+  if (!customer) throw new StripeCheckoutRefusal('no card has been saved for this holder, so there is nothing to charge', 409);
+  const key = overageKey(scopeId, charge.holder, charge.period);
+  let raw = await door.state.get(key);
+  let row = isOverageRow(raw) ? raw : null;
+  if (row && row.amountMinor !== amountMinor) {
+    throw new StripeCheckoutRefusal(`${charge.period} was charged at ${row.amountMinor} cents already, not ${amountMinor}`, 409);
+  }
+  if (row?.finalized) return { invoiceId: row.invoiceId, amountMinor, status: null, already: true, live: !row.account.endsWith(':test') };
+
+  const conn = await door.open();
+  const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
+  const account = await api.accountRef();
+  if (customer.account !== account) throw new StripeCheckoutRefusal(new StripeAccountMismatch(`customer ${customer.customerId}`, customer.account, account).message, 409);
+  if (row && row.account !== account) throw new StripeCheckoutRefusal(new StripeAccountMismatch(`invoice ${row.invoiceId}`, row.account, account).message, 409);
+  const digest = await sha256Hex(JSON.stringify([conn.connection.id, account, scopeId, charge.holder, charge.period]));
+  const metadata = { substrat_connection: conn.connection.id, substrat_scope: scopeId, substrat_holder: charge.holder, substrat_period: charge.period };
+  /** Record the next step; a row another ask recorded first wins, and is carried on from. */
+  const record = async (next: StripeOverageRow): Promise<StripeOverageRow> => {
+    if (await door.state.swap(key, raw, next)) {
+      raw = next;
+      return next;
+    }
+    raw = await door.state.get(key);
+    if (!isOverageRow(raw) || raw.amountMinor !== amountMinor) throw new StripeCheckoutRefusal(`${charge.period} is being charged by another request; ask again`, 409);
+    return raw;
+  };
+
+  if (!row) {
+    const draft = await refusing('open an invoice', () =>
+      api.createInvoice(
+        {
+          customer: customer.customerId,
+          collection_method: 'charge_automatically',
+          auto_advance: false,
+          pending_invoice_items_behavior: 'exclude',
+          description: charge.description,
+          metadata,
+        },
+        `substrat-overage-invoice-${digest}`,
+      ),
+    );
+    row = await record({
+      holder: charge.holder, period: charge.period, account, customerId: customer.customerId, amountMinor,
+      invoiceId: draft.id, itemId: null, finalized: false, createdAt: iso(nowOf(options)),
+    });
+  }
+  if (!row.itemId) {
+    const invoiceId = row.invoiceId;
+    const item = await refusing('add the overage line', () =>
+      api.createInvoiceItem(
+        { customer: customer.customerId, invoice: invoiceId, amount: amountMinor, currency: 'usd', description: charge.description, metadata },
+        `substrat-overage-item-${digest}`,
+      ),
+    );
+    row = await record({ ...row, itemId: item.id });
+  }
+  if (row.finalized) return { invoiceId: row.invoiceId, amountMinor, status: null, already: true, live: !account.endsWith(':test') };
+  const invoiceId = row.invoiceId;
+  const finalized = await refusing('finalize the invoice', () => api.finalizeInvoice(invoiceId, { auto_advance: true }, `substrat-overage-finalize-${digest}`));
+  row = await record({ ...row, finalized: true });
+  return { invoiceId: row.invoiceId, amountMinor, status: finalized.status, already: false, live: finalized.livemode ?? !account.endsWith(':test') };
+}
+
+function isOverageRow(v: unknown): v is StripeOverageRow {
+  return typeof v === 'object' && v !== null && typeof (v as StripeOverageRow).invoiceId === 'string' && typeof (v as StripeOverageRow).amountMinor === 'number';
+}
+
 /** The holder's customer on this connection's account: the one it keeps, or a new one. */
 async function customerFor(
   conn: Pick<StripeConnection, 'connection' | 'state'>,
@@ -266,7 +401,7 @@ async function refusing<T>(what: string, call: () => Promise<T>): Promise<T> {
     return await call();
   } catch (err) {
     if (err instanceof StripeApiError && err.refused) throw new StripeCheckoutRefusal("Stripe no longer accepts this connection's key; reconnect Stripe", 409);
-    if (err instanceof StripeApiError && err.forbidden) throw new StripeCheckoutRefusal(`this connection's key may not ${what}; it needs Customers: Write, PaymentMethods: Read and Customer portal: Write`, 409);
+    if (err instanceof StripeApiError && err.forbidden) throw new StripeCheckoutRefusal(`this connection's key may not ${what}; it needs ${STRIPE_CARD_KEY_PERMISSIONS.join(', ')}`, 409);
     // A portal that was never configured on the account, a URL Stripe will not take: Stripe's own words.
     if (err instanceof StripeApiError && err.status >= 400 && err.status < 500) throw new StripeCheckoutRefusal(`Stripe refused to ${what}: ${err.message}`, 400);
     throw err;

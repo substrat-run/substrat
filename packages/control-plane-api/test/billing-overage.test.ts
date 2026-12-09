@@ -1,0 +1,128 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { connectionId, PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type CloudflareUsageDay, type TenantId } from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox, type ConnectionBinder } from '@substrat-run/kernel';
+import { centsDown, createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type BillingCardDoors } from '../src/index.js';
+
+/**
+ * D-88 (#3186): staff charge a closed month's overage. Only a team holding a card, whose month is
+ * settled and over its allowance, is charged, the amount over cut to whole cents, and a month run
+ * twice charges nobody twice. The doors stand in for the Stripe connector, which keeps that promise.
+ */
+describe("charging a closed month's overage (D-88)", () => {
+  const secret = 'billing-overage-secret';
+  const staff = platformActorId.parse(ulid());
+  const service = platformActorId.parse(ulid());
+  const APP = 'platform/billing';
+  const OWNER = tenantId.parse(ulid());
+  /** Over, with a card. */
+  const CARD = tenantId.parse(ulid());
+  /** Over, no card. */
+  const NOCARD = tenantId.parse(ulid());
+  /** No usage, with a card. */
+  const UNDER = tenantId.parse(ulid());
+  /** Over, provisioned by CARD (D-80). */
+  const MANAGED = tenantId.parse(ulid());
+  // The plane's clock: mid-January 2027, so December 2026, the first month with an allowance, has ended.
+  const NOW = new Date('2027-01-15T12:00:00.000Z');
+  const MONTH = '2026-12';
+  const DAYS = 31;
+
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const charged = new Map<string, { invoiceId: string; amountUsd: string }>();
+  const asked: unknown[] = [];
+  const doors: BillingCardDoors = {
+    setup: async () => ({ url: 'https://checkout.example.com/x', live: false }),
+    portal: async () => ({ url: 'https://billing.example.com/x' }),
+    refresh: async () => null,
+    charge: async (_h, _c, _s, req) => {
+      asked.push(req);
+      const key = `${req.holder}:${req.period}`;
+      const held = charged.get(key);
+      if (held) return { invoiceId: held.invoiceId, already: true, live: false };
+      charged.set(key, { invoiceId: `in_${charged.size + 1}`, amountUsd: req.amountUsd });
+      return { invoiceId: `in_${charged.size}`, already: false, live: false };
+    },
+  };
+  const binder: ConnectionBinder = {
+    list: async () => [{ scopeId: install, operation: 'billing/land-card', permission: 'billing:land-card' }],
+    bind: async () => undefined,
+    unbind: async () => undefined,
+    options: () => ({}),
+    exclusive: true,
+  };
+  let install: ReturnType<typeof scopeId.parse>;
+  const plane = (on: boolean) =>
+    createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
+      connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders: { stripe: binder } },
+      billingCard: { app: APP, doors },
+      ...(on ? { billingOverage: { now: () => NOW } } : {}),
+    });
+  const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const run = (month = MONTH, on = app) => on.request(`/billing/overage/${month}?limit=50`, { method: 'POST', headers: asStaff });
+  const outcomes = async (res: Response) => {
+    const body = (await res.json()) as { results: { tenantId: TenantId; outcome: string; amountUsd?: string }[] };
+    return Object.fromEntries(body.results.filter((r) => r.tenantId !== OWNER).map((r) => [r.tenantId, r.amountUsd ? `${r.outcome} ${r.amountUsd}` : r.outcome]));
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-billing-overage-'));
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
+    app = plane(true);
+    for (const [id, slug] of [[OWNER, 'platform'], [CARD, 'acme'], [NOCARD, 'tenant-b'], [UNDER, 'tenant-c']] as const) await host.admin.createTenant(staff, { id, slug, name: slug });
+    await host.admin.createTenant(staff, { id: MANAGED, slug: 'tenant-m', name: 'tenant-m', provisionedByTenant: CARD });
+    await host.admin.registerVertical(staff, { slug: APP, name: 'Billing', source: 'cli', ownerTenant: OWNER });
+    install = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: OWNER, scopeId: install, vertical: APP });
+    await host.admin.activateScope(staff, OWNER, install);
+    await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: OWNER, vertical: APP, provider: 'stripe', label: 'platform', externalAccountRef: 'acct_platform', secret: { key: 'k' } });
+    for (const t of [CARD, UNDER]) await host.admin.grantEntitlement(staff, t, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    // $5.123 at list each: $6.6599 at the model-calls markup, $1.6599 past the allowance.
+    for (const tenant of [CARD, NOCARD, MANAGED]) {
+      await host.admin.recordModelUsage({ requestId: ulid(), line: {
+        attribution: { tenant, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+        model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+        inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '5.123', at: `${MONTH}-02T00:00:00.000Z`, elapsedMs: 10,
+      } });
+    }
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is off by default, staff-only, and charges only a month that has ended', async () => {
+    expect((await run(MONTH, plane(false))).status).toBe(501);
+    const asTeam = await app.request(`/billing/overage/${MONTH}`, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: CARD }) } });
+    expect(asTeam.status).toBe(403);
+    expect((await run('2027-01')).status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it('charges each card-holding team the settled amount over, in whole cents, once', async () => {
+    // Until the rollup has read every day of the month, nobody is charged.
+    expect(await outcomes(await run())).toEqual({ [CARD]: 'not-settled', [NOCARD]: 'no-card', [UNDER]: 'not-settled', [MANAGED]: 'managed' });
+    for (let d = 1; d <= DAYS; d += 1) {
+      const day: CloudflareUsageDay = { day: `${MONTH}-${String(d).padStart(2, '0')}`, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+      // Planted as the daily pass records it: the route refuses a day that has not ended on the wall clock.
+      await host.admin.recordCostDay!(staff, { day: day.day, attemptedAt: `${day.day}T23:30:00.000Z`, usage: day });
+    }
+    const settled = await outcomes(await run());
+    expect(settled).toEqual({ [CARD]: 'charged 1.65', [NOCARD]: 'no-card', [UNDER]: 'within', [MANAGED]: 'managed' });
+    expect(asked).toEqual([{ holder: CARD, period: MONTH, amountUsd: '1.65', description: 'Usage past the free allowance, December 2026' }]);
+    // Run again: the connector answers `already`, and nothing new is charged.
+    expect((await outcomes(await run()))[CARD]).toBe('already 1.65');
+    expect(charged.size).toBe(1);
+  });
+
+  it('cuts an amount down to whole cents, never up', () => {
+    expect([centsDown('1.6599'), centsDown('2'), centsDown('0.009'), centsDown('10.5')]).toEqual(['1.65', '2.00', '0.00', '10.50']);
+  });
+});

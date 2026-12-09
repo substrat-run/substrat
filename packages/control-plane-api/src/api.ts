@@ -545,7 +545,7 @@ import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_R
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
-import { billingCardTarget, type BillingCardOptions } from './billing-card.js';
+import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -1059,6 +1059,14 @@ export interface ControlPlaneApiOptions {
    * routes also need `connectionLandings`, which is how the billing app's connection is found.
    */
   billingCard?: BillingCardOptions;
+  /**
+   * D-88 (#3186): whether staff may charge a closed month's overage (`POST /billing/overage/:month`):
+   * each card-holding team past its free allowance is charged the amount over, cut to whole cents,
+   * through `billingCard`'s connection, once per team-month. Needs `billingCard`. Absent ⇒ the route
+   * answers 501 (the default), and nothing is charged. `now` is the clock which months have ended by
+   * (default the wall clock); a suite sets it rather than waiting for a month to end.
+   */
+  billingOverage?: { now?: () => Date };
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -4603,6 +4611,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch (err) {
       return cardRefusal(c, err);
     }
+  });
+
+  // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
+  // tenant registry's page). A team is charged only when it holds a card now, its month is settled
+  // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
+  // nothing; a managed tenant (D-80) is its manager's. The connector keeps one charge per team-month,
+  // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
+  // Behind `billingOverage`.
+  app.post('/billing/overage/:month', async (c) => {
+    const card = options.billingCard;
+    if (!options.billingOverage || !card || !options.connectionLandings) return refuseStatus(c, 501, 'the monthly overage charge is not switched on');
+    const month = utcMonth.safeParse(c.req.param('month'));
+    if (!month.success) return refuse(c, 'validation_failed', 'month is a UTC month, YYYY-MM');
+    const now = options.billingOverage.now?.() ?? new Date();
+    if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
+    const window = allowanceWindow(month.data, now);
+    if (typeof window === 'string') return refuse(c, 'validation_failed', window);
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const page = pageParams(c);
+    const tenants = await admin.listTenants(actor, page);
+    const description = `Usage past the free allowance, ${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`))}`;
+    let target: BillingCardTarget | null = null;
+    const results: { tenantId: TenantId; outcome: string; amountUsd?: string; invoiceId?: string; live?: boolean; detail?: string }[] = [];
+    for (const tenant of tenants) {
+      if (tenant.provisionedByTenant) {
+        results.push({ tenantId: tenant.id, outcome: 'managed' });
+        continue;
+      }
+      const at = now.toISOString();
+      const grants = await admin.listEntitlements(actor, tenant.id);
+      if (!grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) {
+        results.push({ tenantId: tenant.id, outcome: 'no-card' });
+        continue;
+      }
+      const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now);
+      if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+      if (allowance.lowerBound) {
+        results.push({ tenantId: tenant.id, outcome: 'not-settled' });
+        continue;
+      }
+      const amountUsd = centsDown(allowance.overUsd ?? '0');
+      if (/^0\.00$/.test(amountUsd)) {
+        results.push({ tenantId: tenant.id, outcome: 'within' });
+        continue;
+      }
+      try {
+        target ??= await billingCardTarget(c.var.host, actor, card.app, options.connectionLandings);
+      } catch (err) {
+        return cardRefusal(c, err);
+      }
+      try {
+        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
+        console.log(JSON.stringify({ event: 'billing-overage.charged', tenantId: tenant.id, month: month.data, amountUsd, invoiceId: charged.invoiceId, already: charged.already, live: charged.live }));
+        results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        console.warn(JSON.stringify({ event: 'billing-overage.failed', tenantId: tenant.id, month: month.data, amountUsd, error: detail }));
+        results.push({ tenantId: tenant.id, outcome: 'failed', amountUsd, ...(err instanceof ConnectionRelayError ? { detail } : {}) });
+      }
+    }
+    const last = tenants.at(-1);
+    return c.json({ month: month.data, results, nextCursor: tenants.length === page.limit && last ? last.id : null });
   });
 
   // The daily meter snapshot (#2501): meters 1 and 2 as the first scheduled pass of each UTC day

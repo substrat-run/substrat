@@ -54,6 +54,7 @@ export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANC
 export { StripeMock, type StripeMockOptions } from './mock.js';
 export {
   cardCustomerOf,
+  chargeStripeOverage,
   createStripeCardSetup,
   openStripeCardPortal,
   reconcileStripeCard,
@@ -61,6 +62,9 @@ export {
   type StripeCardSetup,
   type StripeCardSetupRequest,
   type StripeCustomerRow,
+  type StripeOverageCharge,
+  type StripeOverageCharged,
+  type StripeOverageRow,
 } from './card.js';
 export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
 export {

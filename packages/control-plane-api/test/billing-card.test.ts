@@ -50,6 +50,9 @@ describe("a team's card on file (D-88)", () => {
       asked.push(['refresh', c.id, s, holder]);
       return holder === TEAM ? { hasCard: true } : null;
     },
+    charge: async () => {
+      throw new Error('not asked here');
+    },
   };
   const plane = (on: boolean) =>
     createControlPlaneApi({
