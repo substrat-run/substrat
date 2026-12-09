@@ -17,6 +17,12 @@ tracking: ["#3186"]
 > what it decides, and Stripe never decides access. The per-meter prices are a **proposal**, and the owner
 > confirms them before anything is charged in production. The slices and their switches are on
 > [#3186](https://github.com/substrat-run/substrat/issues/3186#issuecomment-7557133708).
+>
+> **Amended 2026-12-09, by owner decision.** Running apps keep serving past the allowance only up to a
+> ceiling. A team with no card on file whose month reaches the ceiling, 50 USD by default and set on the
+> control plane, stops serving too, until a card is added or the month turns. A team's owner pays for all
+> usage within the team, so a managed tenant's usage (D-80) counts toward its manager team's one
+> allowance, gate and ceiling. How serving stops is designed on #3186 before it is built.
 
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page
 already meters: requests, CPU, database requests and time, rows read and written, storage, containers
@@ -32,10 +38,17 @@ preview, and logs and traces are not priced.
 
 **Past the allowance, a team with no card on file cannot make changes.** Push, promote, deploy, a hosted
 build, a preview, an environment, a new install and a studio turn are each refused. The refusal is a
-problem document (`payment_required`, 402) that tells the owner to add a card in Billing. Apps that already
-run keep serving, and nothing is suspended. Reading, Billing itself and adding a card are never gated. The
+problem document (`payment_required`, 402) that tells the owner to add a card in Billing. Apps that already run keep serving,
+up to the ceiling below. Reading, Billing itself and adding a card are never gated. The
 gate compares a lower bound of the month's usage and fails open: a team is never refused on usage it may
 not have, and never refused because the usage read failed.
+
+**Past a ceiling, a team with no card on file stops serving as well.** The ceiling is the month's
+priced usage, allowance included, and it is 50 USD unless the control plane sets another figure. A team
+that reaches it with no card has its apps stop answering, so a team that never adds a card costs the
+platform a bounded amount each month. Serving resumes when a card is added or when the month turns. Like
+the gate, the ceiling compares a lower bound of the month's usage, so a team is never stopped on usage it
+may not have. A team with a card on file has no ceiling.
 
 **A person without a card may create one team.** A second team needs a card on file. Whose card lifts that
 limit, the person's on any team they own or the new team's own, is an open question for the owner. The
@@ -55,16 +68,18 @@ platform key, so no app can declare it and no install can grant it. Before the g
 `payment-method` grant that predates that reservation is revoked, so the gate reads only the billing app's
 word.
 
-**A managed tenant (D-80) has no allowance and no gate yet.** It is billed through its manager, and that
-is not built.
+**A managed tenant (D-80) has no allowance of its own.** A team's owner pays for all usage within the
+team, so the usage of every tenant a team manages counts toward that team's one allowance, gate and
+ceiling (amended 2026-12-09). That is not built yet.
 
 ## Why
 
 A free allowance in dollars lets a team try the platform without a card, using only the price the team
-already sees. Past it, the gate limits new changes; it does not bound what a team costs, since apps that
-already run keep serving and keep using requests, storage and model calls. Refusing changes rather than
-suspending apps keeps a lapse from breaking anyone's running business, and it still stops the usage that
-grows fastest, which is building and deploying. The figures are the markup schedule's, so there is one
+already sees. Past it, the gate limits new changes, but that alone does not bound what a team costs, since apps
+that already run keep serving and keep using requests, storage and model calls. Refusing changes rather
+than suspending apps keeps a lapse from breaking anyone's running business, and it still stops the usage
+that grows fastest, which is building and deploying. The ceiling is what bounds the cost: a team that
+never adds a card cannot run up more than the ceiling in a month, while a team below it keeps serving. The figures are the markup schedule's, so there is one
 price list and no second copy in Stripe to drift from it.
 
 Invoice items beat Stripe Meters here, for three reasons:
