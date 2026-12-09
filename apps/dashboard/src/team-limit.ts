@@ -12,6 +12,10 @@ import { VERTICAL } from './provision.js';
  * answers. A team a manager provisioned (`provisionedByTenant`, D-80) is billed through its
  * manager and is not counted. A card is an unexpired `payment-method` grant on the team, the fact
  * the billing app records through `set-payment-standing`.
+ *
+ * A soft check, read when a team is created and held by no lock: two creations at the same moment
+ * can both pass. Each such team is still held by its own allowance, so what slips through is a team,
+ * never usage past 5 USD.
  */
 
 /** The `reason` a refused team carries, the same one the plane's change gate refuses with. */
