@@ -35,6 +35,9 @@
 import {
   appDependencies,
   connectorsOfManifestJson,
+  INSTALL_REVIEW_REASONS,
+  substratError,
+  type AdmissionReview,
   outboundOfManifestJson,
   permissionKey,
   permissionRegistry,
@@ -208,4 +211,28 @@ export async function installReviewOf(
     migrationsWithheld: opts.withholdSql,
     review: { versionId, digest: await installReviewDigest(vertical, facts) },
   };
+}
+
+/**
+ * A staff admission's check of the install review it was made on (#3613): the review of version
+ * `versionId` of `vertical`, recomputed from the stored rows now, still gives the digest that was
+ * read. Refused `precondition_failed` with `install_review_stale` otherwise, before anything is
+ * admitted. The refusal carries nothing to retry with: reading the review again is what shows the
+ * reviewer what would be admitted.
+ */
+export async function assertAdmissionReviewCurrent(
+  deps: InstallReviewDeps,
+  vertical: string,
+  versionId: string,
+  review: AdmissionReview,
+): Promise<void> {
+  const now = await installReviewOf(deps, vertical, { withholdSql: false, versionId });
+  if (now?.review.digest !== review.digest) {
+    throw substratError(
+      'precondition_failed',
+      'the install review is stale: the stored rows of the version no longer give the digest it was read with. ' +
+        'Read the review again and admit on what it shows now',
+      { reason: INSTALL_REVIEW_REASONS.stale },
+    );
+  }
 }

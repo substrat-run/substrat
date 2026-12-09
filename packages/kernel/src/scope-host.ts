@@ -2590,8 +2590,13 @@ export interface HostAdmin {
    * Admit a pending version — the gates passed. Idempotent on an already-admitted one,
    * EXCEPT an auto-admitted one (`AUTO_ADMISSION_NOTE`), which it upgrades to a manual
    * vouch by clearing the note — the recorded human decision `setVerticalListed` requires.
+   *
+   * #3613: `opts.review` is the digest of the version's install review the admission was made on,
+   * which the control plane checked against the stored rows before calling. The host does not judge
+   * it: it records it on the admission's admin-log row, beside the bundle digest, so the row says
+   * what was read. Not recorded on an idempotent re-admission, which writes no row.
    */
-  admitVersion(actor: PlatformActorId, versionId: string): Promise<void>;
+  admitVersion(actor: PlatformActorId, versionId: string, opts?: { review?: { digest: string } }): Promise<void>;
   /** Reject a pending version, with the reason. Rejected is terminal: publish a new one. */
   rejectVersion(actor: PlatformActorId, versionId: string, note: string): Promise<void>;
   /**

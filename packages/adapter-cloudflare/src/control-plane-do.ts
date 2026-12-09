@@ -6367,17 +6367,19 @@ export class ControlPlaneDO extends DurableObject {
    * admitted one — except an AUTO-admitted version, which this upgrades to a manual vouch by
    * clearing the note (what the publish seam requires). A rejected one is refused.
    */
-  admitVersion(id: string, audit?: AdminEntryInput): void {
+  admitVersion(id: string, audit?: AdminEntryInput, review?: { digest: string }): void {
     let row: { before: unknown; after: unknown } = { before: null, after: null };
+    // #3613: the install review the admission was made on, beside the bundle digest.
+    const reviewed = review ? { review: { digest: review.digest } } : {};
     this.writeAndAudit(() => {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
         if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
       } else {
-        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       }
       return this.sql.exec("UPDATE vertical_versions SET admission = 'admitted', admission_note = NULL WHERE id = ?", id)
         .rowsWritten > 0;

@@ -12497,21 +12497,23 @@ export class SqliteScopeHost implements ScopeHost {
         return periods;
       },
       // #2528: the admission is judged, and the row's `before` read, in the transaction that writes.
-      admitVersion: async (actor, versionId: string) => {
+      admitVersion: async (actor, versionId: string, opts?: { review?: { digest: string } }) => {
         let row: { before: unknown; after: unknown } = { before: null, after: null };
+        // #3613: the install review the admission was made on, beside the bundle digest.
+        const reviewed = opts?.review ? { review: { digest: opts.review.digest } } : {};
         this.directoryWriteAndAudit(() => {
           const v = versionAdmission(versionId);
           if (v.admission === 'admitted') {
             // Idempotent — except an AUTO-admitted version, which this upgrades to a
             // manual vouch by clearing the note (what the publish seam requires).
             if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest) } };
+            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
             return this.directory.prepare('UPDATE vertical_versions SET admission_note = NULL WHERE id = ?').run(versionId).changes > 0;
           }
           if (v.admission === 'rejected') {
             throw substratError('conflict', `version ${versionId} was rejected — publish a new one`);
           }
-          row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(versionId, v.bundle_digest) } };
+          row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
           return this.directory.prepare("UPDATE vertical_versions SET admission = 'admitted' WHERE id = ?").run(versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'admitVersion', { tenantId: null }, row.before, row.after));
       },
