@@ -584,6 +584,7 @@ import {
   backoffAt,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
   readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
@@ -9495,6 +9496,14 @@ export class SqliteScopeHost implements ScopeHost {
     const db = this.readDb(rt);
     const page = readPendingPlatformRequestPage((sql, ...params) => db.prepare(sql).all(...params), after);
     return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const row = readPendingPlatformRequest((sql, ...params) => db.prepare(sql).all(...params), id);
+    return row ? platformRequestOf(row) : null;
   }
 
   async listPlatformRequestHistory(

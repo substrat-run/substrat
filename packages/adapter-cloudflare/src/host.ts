@@ -1801,6 +1801,7 @@ interface ScopeStubRpc {
   executorDeadLetters(): Promise<ExecutorDeadLetter[]>;
   pendingPlatformRequests(): Promise<PlatformRequestRawRow[]>;
   pendingPlatformRequestPage(after: string | null): Promise<PendingPlatformRequestRawPage>;
+  pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null>;
   /** #618: the intent JOURNAL (every status, newest first), where the read above is pending-only. */
   platformRequestHistory(filter?: PlatformRequestFilter): Promise<PlatformRequestRawRow[]>;
   settlePlatformRequest(
@@ -4814,6 +4815,13 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.migrateAndRecord(scopeId);
     const page = await this.scopeStub(scopeId).pendingPlatformRequestPage(after);
     return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
+    await this.migrateAndRecord(scopeId);
+    const row = await this.scopeStub(scopeId).pendingPlatformRequestById(id);
+    return row ? platformRequestOf(row) : null;
   }
 
   /**

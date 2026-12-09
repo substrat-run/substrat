@@ -625,6 +625,8 @@ export interface VerticalScopeHost {
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
   /** #4183: one bounded page of the same read; what the control plane's drain asks for. */
   listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
+  /** One pending intent by id, or null: what the control plane's connect doors read. */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
   listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -2605,6 +2607,14 @@ export function mountPlatformSurface<Env extends object>(
     if (c.req.query('page') !== undefined) {
       const after = c.req.query('after');
       return c.json(await deps.hostFor(c.env).listPlatformRequestPage(t, s, after === undefined || after === '' ? null : after));
+    }
+    // A caller after one request (`id`) is answered the list with that request alone, or empty: the
+    // same shape as the whole list, so a control plane that asks this of a deployment from before,
+    // which ignores `id`, still finds it in the whole list it is answered.
+    const id = c.req.query('id');
+    if (id !== undefined) {
+      const one = await deps.hostFor(c.env).getPendingPlatformRequest(t, s, id);
+      return c.json(one ? [one] : []);
     }
     return c.json(await deps.hostFor(c.env).listPlatformRequests(t, s));
   });

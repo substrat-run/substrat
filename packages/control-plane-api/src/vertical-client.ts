@@ -1216,6 +1216,19 @@ export class VerticalClient {
   }
 
   /**
+   * One pending intent by id, or null when none is pending under it: what a door after one request
+   * reads (the connect pages), so it never carries the scope's whole backlog. The deployment answers
+   * the whole list's shape with that request alone; one from before ignores `id` and answers the
+   * whole list, which is searched here instead.
+   */
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const q = new URLSearchParams({ tenantId, scopeId, id });
+    const answer = await this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
+    if (!Array.isArray(answer)) throw new Error('the pending intent read did not answer a list');
+    return answer.find((e) => (e as { id?: unknown }).id === id) ?? null;
+  }
+
+  /**
    * #4183: one bounded page of the pending read, oldest first, after `after` (the `next` of the page
    * before, or null). A deployment from before pages ignores the ask and answers its whole list as
    * a bare array, which is read as one page with no `next`, so the drain still drains it. `broker`
