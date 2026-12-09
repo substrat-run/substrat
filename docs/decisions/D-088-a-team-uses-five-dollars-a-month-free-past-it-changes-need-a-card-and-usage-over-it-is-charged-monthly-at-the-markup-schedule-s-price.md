@@ -44,7 +44,8 @@ not have, and never refused because the usage read failed.
 owns: one card is enough for any number of teams (owner decision, 2026-12-09). Each new team still has its
 own allowance and is refused changes past it until it has a card of its own. "Owns" is the team's roster
 naming the person `owner`, so a card on a team they are only a member of does not count, and a team a
-manager provisioned (D-80) is not counted.
+manager provisioned (D-80) is not counted. The limit is a check made when a team is created, not a lock:
+two teams created at the same moment can both pass it, and each is still held by its own allowance.
 
 **A card is added through the control plane, never the dashboard straight to Stripe** (owner decision,
 2026-12-09). Billing's "Add a card" asks the control plane, which opens Stripe's Checkout in setup mode,
