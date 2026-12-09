@@ -27,7 +27,8 @@ tracking: ["#3752"]
 > `priceOf` (`packages/contracts/src/markup.ts`) applies the markup schedule's rate, list price ×
 > (1 + percent / 100): twice list price at the default 100 %, list price for a preview at 0 %. It is a
 > per-pass reading of the usage the #3316 rollup already bills, never added to it. A preview bound to a version restores that script's pass
-> application if the operator's cleanup reaped it (#4107), behind a setting that is off.
+> application if the operator's cleanup reaped it (#4107), behind a setting that is off by default and set
+> in TEST and production.
 >
 > **Owner decision 2026-12-08: the 202 ([#3475](https://github.com/substrat-run/substrat/issues/3475)).** An operation that waits may answer 202 with a status address, and only an operation declared to wait does; every other operation answers as it does today ([rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) §5.4). No record is added for it: the answer is the one this record already gives the run.
 
