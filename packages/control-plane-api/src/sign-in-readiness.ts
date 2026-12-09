@@ -82,8 +82,10 @@ export async function signInReadinessPage(
  *
  * The record is written by `deliverSignIn`, under the scope's hold, with a second read as its
  * "delivery": a real delivery that raced the first read is refused while the hold stands, and one
- * that landed between the two reads makes them differ, which records nothing. The secret the reads
- * carry is parsed away at once (`deliveredSignIn`), and is never kept, logged or answered.
+ * that landed between the two reads, naming another issuer or client, makes them differ, which
+ * records nothing. Only the issuer and the client are compared, since they are all the record holds.
+ * The secret the reads carry is parsed away at once (`deliveredSignIn`), and is never kept, logged
+ * or answered. Every outcome but `recorded` leaves the scope without a record.
  */
 
 /** The key the instance's sign-in is read from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -103,7 +105,7 @@ export type SignInAdoptOutcome =
   | 'unreadable'
   /** A delivery of its sign-in was in progress: try again. */
   | 'busy'
-  /** What the instance holds changed between the two reads: nothing recorded; try again. */
+  /** The second read named another issuer or client than the first: nothing recorded; try again. */
   | 'changed'
   /** The record could not be written. */
   | 'failed';
