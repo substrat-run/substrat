@@ -22,8 +22,10 @@
  * not own the app, as the rebind review withholds it (#2347): the reader still sees each migration
  * and what it declares, and can still be bound.
  *
- * This read refuses nothing, and no install is refused on it yet. Whether every install of
- * somebody else's listed app must answer it, or only a plugin's, is owner question Q4.
+ * The read refuses nothing. An install that carries the binding it hands out is refused when the
+ * binding no longer holds ({@link assertInstallReviewCurrent}), and the provision's admin-log row
+ * records it. An install that carries none is judged as before: whether every install of somebody
+ * else's listed app must carry one, or only a plugin's, is owner question Q4.
  *
  * Target architecture: the "apps it names" half reads today's `calls` and `people`, which the one
  * dependency of target §3 replaces, and a plugin's host contracts (app-contracts.md) are not built.
@@ -31,6 +33,9 @@
 import {
   appDependencies,
   connectorsOfManifestJson,
+  INSTALL_REVIEW_REASONS,
+  substratError,
+  type InstallReviewBinding,
   outboundOfManifestJson,
   permissionKey,
   permissionRegistry,
@@ -203,4 +208,29 @@ export async function installReviewOf(
     migrationsWithheld: opts.withholdSql,
     review: { versionId, digest: await installReviewDigest(vertical, facts) },
   };
+}
+
+/**
+ * The install's check of the review its admin acknowledged (#3613): the version a new install of
+ * `vertical` would bind is still the one the review was read over, and the review of it, recomputed
+ * from the stored rows now, still gives the acknowledged digest. Refused `precondition_failed` with
+ * `install_review_stale` otherwise, before anything is provisioned. The refusal carries nothing to
+ * retry with: reading the review again is what shows the admin what an install would now bind.
+ *
+ * It holds at the moment of the install. A later promote within the major moves what the install
+ * runs as it moves every install on that major (K-65), which is owner question Q5's to rank.
+ */
+export async function assertInstallReviewCurrent(
+  deps: InstallReviewDeps,
+  vertical: string,
+  binding: InstallReviewBinding,
+): Promise<void> {
+  const now = await installReviewOf(deps, vertical, { withholdSql: true });
+  const stale = (why: string) =>
+    substratError('precondition_failed', `the install review is stale: ${why}. Read the review again and acknowledge what it shows now`, {
+      reason: INSTALL_REVIEW_REASONS.stale,
+    });
+  if (!now) throw stale(`app '${vertical}' has no version an install would bind`);
+  if (now.review.versionId !== binding.versionId) throw stale('an install would now bind another version than the one it was read over');
+  if (now.review.digest !== binding.digest) throw stale('the stored rows of the version it was read over no longer give the digest it was acknowledged with');
 }

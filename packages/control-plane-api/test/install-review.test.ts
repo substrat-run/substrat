@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldVersion } from './held-manifest.js';
 import {
   DEV_ACTOR_HEADER,
@@ -19,8 +19,9 @@ import {
 
 /**
  * #3613, the read half: the install review of the version an install would bind, read from its
- * stored rows, with the digest an install acknowledging it would carry. It refuses nothing, so what
- * is asserted is the answer, what moves its digest, and who may read it.
+ * stored rows, with the digest an install acknowledging it would carry. The read refuses nothing, so
+ * what is asserted is the answer, what moves its digest, and who may read it; an install that carries
+ * the binding is refused when it no longer holds, and records it when it does.
  */
 describe('the install review (#3613)', () => {
   const SECRET = 'install-review-tenant-secret';
@@ -78,7 +79,7 @@ describe('the install review (#3613)', () => {
     };
     asInstaller = await token(installer);
     asPublisher = await token(publisher);
-    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true]] as const) {
+    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true], ['board', true]] as const) {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed });
     }
     await serve('hidden', '1.0.0', {});
@@ -141,5 +142,39 @@ describe('the install review (#3613)', () => {
     expect((await read('hidden', asPublisher, publisher)).status).toBe(200);
     expect((await read('notes', asInstaller, publisher)).status).toBe(403);
     expect((await read('idle')).status).toBe(409);
+  });
+
+  it('binds an install to the review its admin acknowledged: refused when stale or altered, recorded when current', async () => {
+    const v1 = await serve('board', '1.0.0', { registry, migrations, calls: [] });
+    const review = ((await (await read('board')).json()) as InstallReview).review;
+    const install = (binding: unknown, extra: Record<string, unknown> = { install: true }) => {
+      const id = scopeId.parse(ulid());
+      const res = app.request('/scopes', {
+        method: 'POST',
+        headers: { ...asInstaller, 'content-type': 'application/json' },
+        body: JSON.stringify({ tenantId: installer, scopeId: id, vertical: 'board', ...extra, installReview: binding }),
+      });
+      return { id, res };
+    };
+    const refusedStale = async (binding: unknown) => {
+      const { id, res } = install(binding);
+      const answer = await res;
+      expect(answer.status, await answer.clone().text()).toBe(412);
+      expect(((await answer.json()) as { reason: string }).reason).toBe('install_review_stale');
+      expect(await host.admin.getScopeRecord(staff, installer, id)).toBeUndefined();
+    };
+    // A binding is only for an install of an app.
+    expect((await install(review, {}).res).status).toBe(400);
+    // Another digest over the same version, and a review of a version an install no longer binds.
+    await refusedStale({ ...review, digest: '0'.repeat(64) });
+    const v2 = await serve('board', '1.1.0', { registry, migrations, calls: [], ownerGrants: ['note:read'] });
+    expect(v2).not.toBe(v1);
+    await refusedStale(review);
+
+    const current = ((await (await read('board')).json()) as InstallReview).review;
+    const { id, res } = install(current);
+    expect((await res).status).toBe(201);
+    const rows = (await host.admin.auditLog(staff, { tenantId: installer })).filter((r) => r.action === 'provisionScope' && r.scopeId === id);
+    expect(rows.map((r) => (r.after as { installReview?: unknown }).installReview)).toEqual([current]);
   });
 });

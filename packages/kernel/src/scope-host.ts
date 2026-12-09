@@ -5569,6 +5569,13 @@ export interface ProvisionScopeInput {
    */
   install?: boolean;
   /**
+   * #3613: the install review its admin acknowledged (`installReviewBinding`), which the control
+   * plane checked against its own stored rows before calling. A host does not judge it: it records
+   * it on the provision's admin-log row, so the row says what the admin was shown. Only with
+   * `install`.
+   */
+  installReview?: { versionId: string; digest: string };
+  /**
    * #2993 (K-64): this provision is a SIBLING another scope of the app asked for beside itself (the
    * `provision-sibling` intent, the `POST /tenants/:tenantId/scopes` route), and so takes that scope's
    * type with no parent. For an app that declares scope types, a sibling of type `home` is a second

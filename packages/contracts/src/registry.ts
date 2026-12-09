@@ -699,3 +699,29 @@ export type RebindReviewReason = (typeof REBIND_REVIEW_REASONS)[keyof typeof REB
 export function rebindReviewReasonIn(body: unknown): RebindReviewReason | undefined {
   return reasonIn(body, REBIND_REVIEW_REASONS);
 }
+
+/**
+ * #3613 (`docs/rfc/plugin-listing.md` §5): what an install carries when its admin acknowledged the
+ * install review, the version it was read over and the review's digest, as
+ * `GET /tenants/:tenantId/install-review` handed them out. The control plane recomputes the review
+ * from its own stored rows and refuses the install when either no longer holds. Optional: an
+ * install that carries none is judged as before.
+ */
+export const installReviewBinding = z
+  .object({
+    versionId: z.string().min(1).max(200),
+    digest: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+export type InstallReviewBinding = z.infer<typeof installReviewBinding>;
+
+/**
+ * #3613: the `reason` on an install's refusal of its review binding (`precondition_failed`): the
+ * version an install would bind, or what the review of it shows, moved after the review was read.
+ * A client answers it by reading the review again. There is no `unbound`: no install has to carry
+ * one yet.
+ */
+export const INSTALL_REVIEW_REASONS = {
+  stale: 'install_review_stale',
+} as const;
+export type InstallReviewReason = (typeof INSTALL_REVIEW_REASONS)[keyof typeof INSTALL_REVIEW_REASONS];

@@ -6140,11 +6140,12 @@ export class CloudflareScopeHost implements ScopeHost {
         { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
         null,
         // #2993: a typed scope's audit row names its type, as on the pure host; a home scope's reads as it always did.
-        // #2995: a child's names its parent.
+        // #2995: a child's names its parent. #3613: an install's names the review its admin acknowledged.
         {
           ...record,
           ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
           ...(parentScopeId === null ? {} : { parentScopeId }),
+          ...(input.install && input.installReview ? { installReview: { versionId: input.installReview.versionId, digest: input.installReview.digest } } : {}),
         },
       );
     }

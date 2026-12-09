@@ -185,6 +185,7 @@ import {
   isVerticalConnectorProvider,
   previewTag,
   buildPreviewTagPrefix,
+  installReviewBinding,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -302,7 +303,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
-import { installReviewOf } from './install-review.js';
+import { assertInstallReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -1708,6 +1709,13 @@ const provisionScopeBody = z.object({
   // #3625 (K-64): the caller is installing the app for the tenant, so the host refuses it (409) while
   // the app already has a home scope there. Absent: provisioned as before, unjudged.
   install: z.boolean().optional(),
+  // #3613: the install review its admin acknowledged, as `GET /tenants/:t/install-review` handed it
+  // out. Checked against the stored rows before anything is provisioned, and recorded on the
+  // provision's admin-log row. Only on an install of an app; absent, the install is judged as before.
+  installReview: installReviewBinding.optional(),
+}).refine((b) => b.installReview === undefined || (b.install === true && typeof b.vertical === 'string'), {
+  message: 'an install review binds an install of an app: send it with install: true and the app it installs',
+  path: ['installReview'],
 });
 
 const setTenantStatusBody = z.object({ status: tenantStatus });
@@ -5428,6 +5436,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.post('/scopes', async (c) => {
     const input = provisionScopeBody.parse(await c.req.json());
+    // #3613: an acknowledged install review must still be the one an install would bind now.
+    if (input.installReview && input.vertical) {
+      await assertInstallReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, input.vertical, input.installReview);
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
