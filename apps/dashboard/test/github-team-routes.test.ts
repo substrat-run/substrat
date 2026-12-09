@@ -297,8 +297,12 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(storedLink).toMatchObject({ pushBuilds: null });
   });
 
-  it('building on push is refused to anyone but the team owner, and on a repo this team did not link', async () => {
+  it('building on push is refused without a branch, to anyone but the team owner, and on a repo this team did not link', async () => {
     await seedRoster();
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
+    const noBranch = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true });
+    expect(noBranch.status).toBe(400);
+
     const viewer = 'sub-viewer';
     const viewerA = principalId.parse(ulid());
     await host.admin.assignRole(staff, { principalId: viewerA, roleKey: 'viewer', node: { tenantId: teamA, scopeId: null } });

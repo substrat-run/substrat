@@ -1064,7 +1064,7 @@ export interface DashboardClient {
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request" }>;
+  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses
@@ -1629,6 +1629,13 @@ export interface DashboardClient {
   setFindingStatus(input: { id: string; status: "open" | "acked" | "resolved" }): Promise<FindingEntry>;
 
   /**
+   * Turn building on push on or off for a repo this team linked: the team owner's consent, stored with the link
+   *
+   * `POST /github/push-builds` — `dashboard/set-github-push-builds`
+   */
+  setGithubPushBuilds(input: { repo: string; on: boolean; branch?: string }): Promise<{ pushBuilds: { branch: string; by: string; at: string } | null }>;
+
+  /**
    * One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret
    *
    * `POST /github/setup-ci` — `dashboard/setup-github-ci`
@@ -2097,6 +2104,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/trace-sampling`, "POST", omit(input, ["scopeId"]), undefined),
     setFindingStatus: (input: Args) =>
       send(`/findings/${encodeURIComponent(String(input.id))}/status`, "PUT", omit(input, ["id"]), undefined),
+    setGithubPushBuilds: (input: Args) =>
+      send("/github/push-builds", "POST", input, undefined),
     setupGithubCi: (input: Args) =>
       send("/github/setup-ci", "POST", input, undefined),
     subjectAccess: (input: Args) =>

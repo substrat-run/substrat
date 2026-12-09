@@ -31287,47 +31287,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "repo": {
-                        "type": "string",
-                        "pattern": "^[^/\\s]+\\/[^/\\s]+$"
-                      },
-                      "on": {
-                        "type": "boolean",
-                        "const": true
-                      },
-                      "branch": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 200
-                      }
-                    },
-                    "required": [
-                      "repo",
-                      "on",
-                      "branch"
-                    ]
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "type": "string",
+                    "pattern": "^[^/\\s]+\\/[^/\\s]+$"
                   },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "repo": {
-                        "type": "string",
-                        "pattern": "^[^/\\s]+\\/[^/\\s]+$"
-                      },
-                      "on": {
-                        "type": "boolean",
-                        "const": false
-                      }
-                    },
-                    "required": [
-                      "repo",
-                      "on"
-                    ]
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
                   }
+                },
+                "required": [
+                  "repo",
+                  "on"
                 ]
               }
             }

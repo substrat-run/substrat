@@ -24,7 +24,7 @@ export interface ConsentLink {
 
 /** A refusal of a consent change, with the status its route answers. */
 export class ConsentRefused extends Error {
-  constructor(readonly status: 403 | 404, message: string) {
+  constructor(readonly status: 400 | 403 | 404, message: string) {
     super(message);
   }
 }
@@ -35,13 +35,15 @@ export class ConsentRefused extends Error {
  * Turning it on again for the branch already consented to keeps the consent as it was given.
  */
 export function changedConsent(
-  change: { on: true; branch: string } | { on: false },
+  change: { on: boolean; branch?: string },
   at: { role: string | null; link: ConsentLink | null; principal: string; now: string },
 ): PushBuildConsent | null {
+  if (change.on && !change.branch) throw new ConsentRefused(400, 'Name the branch whose pushes should build.');
   if (at.role !== 'owner') throw new ConsentRefused(403, 'Only the team owner can turn on building on push.');
   if (!at.link) throw new ConsentRefused(404, 'This repository is not linked to this team. Set up deployment first.');
   if (!change.on) return null;
   const kept = at.link.pushBuilds;
-  if (kept?.branch === change.branch) return kept;
-  return { branch: change.branch, by: at.principal, at: at.now };
+  const branch = change.branch as string;
+  if (kept?.branch === branch) return kept;
+  return { branch, by: at.principal, at: at.now };
 }

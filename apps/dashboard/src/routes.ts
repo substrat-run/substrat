@@ -2328,10 +2328,9 @@ export const dashboardRoutes = defineRoutes({
     // D-66: only the team owner (403 otherwise), only on a repo this team linked (404 otherwise).
     // `on` names the branch whose pushes build; turning it on again for that branch keeps the
     // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
-    input: z.discriminatedUnion('on', [
-      z.object({ repo: githubRepo, on: z.literal(true), branch: z.string().min(1).max(200) }),
-      z.object({ repo: githubRepo, on: z.literal(false) }),
-    ]),
+    // A flat object rather than a union on `on`, so the generated client can type it; turning
+    // it on without a branch is refused with a 400 by the handler.
+    input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
     output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'POST', path: '/github/push-builds' },
   },

@@ -6938,7 +6938,7 @@ async function setGithubPushBuildsIn(
   let consent: PushBuildConsent | null;
   try {
     consent = changedConsent(
-      body.on ? { on: true, branch: body.branch } : { on: false },
+      body,
       { role, link, principal: ctx.node.principal, now: new Date().toISOString() },
     );
   } catch (e) {
