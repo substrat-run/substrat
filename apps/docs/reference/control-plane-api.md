@@ -194,8 +194,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   allowance (5 USD). `?month=YYYY-MM`, default the current UTC month, back two months. It answers
   `usedUsd`, `remainingUsd` and `overUsd`, each part on its own (`platform`, `models`), and
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
-  only once it has closed. Price only, and nothing is charged yet. Behind the control plane's
-  `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  only once it has closed. The allowance starts with December 2026: an earlier month in the window
+  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
+  and nothing is charged yet. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
   default yesterday) what the team's apps used of the platform (rows written and read, storage,
