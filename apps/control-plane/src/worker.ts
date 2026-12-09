@@ -4688,22 +4688,32 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
   }
 }
 
-/** Use the same capability decision before telling a scope live, holding intents or handing off its lake. */
+/**
+ * Use the same capability decision before telling a scope live, holding intents or handing off its lake.
+ * G (#3473): a retired drain holds every intent for the broker, whatever its age, so it is kept only for
+ * a scope proven to hand its intents to one: a live production install whose running version carries the
+ * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
+ * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
+ */
 export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
-  if (!rec || selected.mode === 'off' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
+  if (!rec || selected.mode === 'off') return selected;
+  const additional = switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical);
+  if (!additional && !selected.drainRetired) return selected;
 
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  if (
-    selected.mode === 'live' && isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET &&
-    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)
-  ) {
-    return selected;
-  }
-  return deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false));
+  const proven = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET) &&
+    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
+  if (proven) return selected;
+  return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+}
+
+function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {
+  const { drainRetired: _retired, ...rest } = d;
+  return rest;
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
