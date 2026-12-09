@@ -14907,13 +14907,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const sourceBuilds = options.sourceBuilds;
       const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
-      const streams = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST && sourceBuilds.buildStream !== undefined &&
+      const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
+      const streams = sentLast && sourceBuilds.buildStream !== undefined &&
         !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
       if (streams && declaredBytes > sourceRequestBytesMax) {
         return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
       }
       if (!streams && declaredBytes > bufferedSourceRequestBytesMax) {
-        return refuseStatus(c, 413, bufferedSourceRequestRefusal(bufferedSourceRequestBytesMax).message);
+        return refuseStatus(c, 413, bufferedSourceRequestRefusal(bufferedSourceRequestBytesMax, sentLast).message);
       }
       let streamed: StreamedSourceBody | undefined;
       let received: string | undefined;
@@ -14925,7 +14926,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
         submittedBytes = Number.POSITIVE_INFINITY;
       } else {
-        received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax);
+        received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax, sentLast);
         ({ request: input, submittedBytes } = judgedSourceBuildRequest(received));
       }
       try {

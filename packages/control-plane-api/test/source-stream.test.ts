@@ -230,6 +230,18 @@ describe('a push sent with its snapshot last', () => {
       expect(current.pulls).toBe(2);
     });
 
+    it('sent last to a control plane that cannot stream it, is refused over its bound without being told to upgrade', async () => {
+      app = createControlPlaneApi({
+        host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+        sourceBuilds: { build, projects: vi.fn(), record: vi.fn(), changes: vi.fn() }, deployVertical: deploy,
+        bufferedSourceRequestBytesMax: body.length - 1,
+      });
+      const response = await push([body.slice(0, 20), body.slice(20)]);
+      expect(response.status).toBe(413);
+      expect((await response.json()).detail).toBe(`the source request is over ${body.length - 1} bytes, the most this control plane reads whole, and it cannot stream a build's snapshot; push a smaller source, or push to a control plane whose build service streams`);
+      expect(build).not.toHaveBeenCalled();
+    });
+
     it('is bounded at 24 MiB by default', () => {
       expect(BUFFERED_SOURCE_REQUEST_BYTES_MAX).toBe(24 * 1024 * 1024);
     });
