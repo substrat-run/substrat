@@ -115,6 +115,7 @@ export * from './peer.js';
 export * from './peer-transport.js';
 export * from './broker-relay.js';
 export * from './issuer-mail-broker.js';
+export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './broker-dead-letters.js';

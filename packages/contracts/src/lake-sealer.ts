@@ -1,0 +1,39 @@
+/**
+ * K-74 (owner decision 2026-12-09): the lake's bytes leave from the app's own script, and the keys
+ * that seal them stay on the platform. The control plane's `LakeSealerCalls` entrypoint seals one
+ * scope's batch of personal-data payloads under each subject's key; the uploader gives it, as the
+ * service binding {@link LAKE_SEALER_BINDING} with the app in its props, only to a script whose app
+ * the control plane lists for the script-side lake writer.
+ */
+export const LAKE_SEALER_BINDING = 'SUBSTRAT_LAKE_SEALER';
+export const LAKE_SEALER_ENTRYPOINT = 'LakeSealerCalls';
+
+/** The most payloads one seal call takes: one batch of a scope's event drain. */
+export const LAKE_SEALER_MAX_ITEMS = 200;
+
+/** One payload to seal: its subject and the payload's JSON text. */
+export interface LakeSealItem {
+  subjectId: string;
+  plaintext: string;
+}
+
+/** A sealed payload as it travels: the wrapping key's id and the ciphertext. */
+export interface LakeSealedCell {
+  keyId: string;
+  ciphertext: string;
+}
+
+/**
+ * - `seal: 'on'`: `cells[i]` seals `items[i]`, and a `null` cell is a subject a shred tombstoned,
+ *   whose payload ships as `null`.
+ * - `seal: 'off'`: this environment ships payloads in the clear (`LAKE_PAYLOAD_SEAL=off`).
+ * - `ok: false`: refused, and the writer ships nothing for the batch.
+ */
+export type LakeSealAnswer =
+  | { ok: true; seal: 'on'; cells: (LakeSealedCell | null)[] }
+  | { ok: true; seal: 'off' }
+  | { ok: false; reason: string };
+
+export interface LakeSealerCallsBinding {
+  seal(tenantId: string, scopeId: string, items: readonly LakeSealItem[]): Promise<LakeSealAnswer>;
+}
