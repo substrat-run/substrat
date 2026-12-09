@@ -686,11 +686,15 @@ export {
   type ConnectLinkKeyRow,
 } from './connect-links.js';
 export {
+  PENDING_PAGE_BYTES,
+  PENDING_PAGE_ROWS,
   PLATFORM_REQUEST_COLUMNS,
+  PLATFORM_REQUEST_ROW_BYTES_SQL,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequestPage,
 } from './platform-request-query.js';
-export type { PlatformRequestRawRow } from './platform-request-query.js';
+export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
   assertBrokerLiveRoom,
   assertPlatformRequestRoom,

@@ -112,6 +112,8 @@ function fakeHost(overrides: Partial<VerticalScopeHost> = {}): VerticalScopeHost
     revokeCapabilityLocal: async (s: unknown, id: unknown, actor: unknown) =>
       note('revokeCapabilityLocal', s === SCOPE && id === CAPABILITY && actor ? { ...LIVE_LINK, revokedBy: null, undeclared: 'dropped' } : null) as never,
     listPlatformRequests: async () => note('listPlatformRequests', []),
+    listPlatformRequestPage: async (_t: unknown, _s: unknown, after: string | null) =>
+      note('listPlatformRequestPage', { requests: [], next: after, pending: 0 }),
     listPlatformRequestHistory: async (_t: unknown, _s: unknown, filter?: unknown) =>
       note('listPlatformRequestHistory', [filter]) as never,
     settlePlatformRequest: async () => note('settlePlatformRequest', undefined),
@@ -932,6 +934,22 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ kind: 'connector:scrive', status: 'failed', limit: 5 }]);
+  });
+
+  // #4183: a drain that pages asks for one page and hands back the cursor; one that does not gets
+  // the whole list, as a control plane from before pages reads it.
+  it('answers a page only when one is asked for', async () => {
+    const host = fakeHost();
+    const base = `/internal/platform-requests?tenantId=${TENANT}&scopeId=${SCOPE}`;
+    const paged = await appWith(host).request(`${base}&page=1&after=42`, { headers: authed() }, ENV);
+    expect(await paged.json()).toEqual({ requests: [], next: '42', pending: 0 });
+    const first = await appWith(host).request(`${base}&page=1`, { headers: authed() }, ENV);
+    expect(await first.json()).toEqual({ requests: [], next: null, pending: 0 });
+    const whole = await appWith(host).request(base, { headers: authed() }, ENV);
+    expect(await whole.json()).toEqual([]);
+    expect(host.calls.filter((c) => c.startsWith('listPlatformRequest'))).toEqual([
+      'listPlatformRequestPage', 'listPlatformRequestPage', 'listPlatformRequests',
+    ]);
   });
 
   it('refuses a malformed history filter rather than widening it', async () => {

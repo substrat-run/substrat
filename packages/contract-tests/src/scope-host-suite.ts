@@ -698,11 +698,17 @@ export function scopeHostContractSuite(
       expect(mine.kind).toBe('provision-sibling');
       expect(mine.status).toBe('pending');
       expect(mine.payload).toEqual({ slug: 'padel' }); // JSON parsed back to the contract shape
+      // #4183: the drain's paged read answers the same rows (in insertion order, which two ids minted
+      // in one millisecond need not share), with the scope's count.
+      const page = await host.listPlatformRequestPage(t1, s1, null);
+      expect(page).toEqual({ requests: expect.arrayContaining(pending), next: null, pending: pending.length });
+      expect(page.requests).toHaveLength(pending.length);
 
       await host.settlePlatformRequest(t1, s1, mine.id, { status: 'done', result: { scopeId: 'NEWSITE' } });
 
-      // A settled intent drops out of the pending list…
+      // A settled intent drops out of the pending list, on both reads…
       expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(false);
+      expect((await host.listPlatformRequestPage(t1, s1, null)).requests.some((r) => r.id === id)).toBe(false);
       // …and the row now reads done with its handler result recorded.
       const rows = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
       const settled = rows.find((r) => r.id === id)!;

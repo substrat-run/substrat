@@ -51,6 +51,90 @@ export function platformRequestHistoryQuery(filter?: PlatformRequestFilter): {
   };
 }
 
+/**
+ * The stored bytes of one intent row: every column a read returns that can grow (`CAST … AS BLOB`,
+ * so UTF-8 bytes, not characters). The rest (id, status, attempts, the instants) are fixed width
+ * for a row the kernel wrote. One expression, so the page bound below and the broker-live budget
+ * (`PENDING_INTENT_LOAD_SQL`) measure a row the same way.
+ */
+export const PLATFORM_REQUEST_ROW_BYTES_SQL =
+  `LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
+    + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0)
+    + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0) + COALESCE(LENGTH(CAST(result AS BLOB)), 0)`;
+
+/** #4183: the most rows one page of the pending read carries. */
+export const PENDING_PAGE_ROWS = 50;
+
+/**
+ * #4183: the stored bytes one page of the pending read carries, unless its first row alone is
+ * larger, which is then read alone (a Durable Object's row is at most 2 MB, so a page is at most
+ * that). 1 MiB stored is at most 6 MiB once JSON escapes it sixfold on the vertical's pending
+ * route, held twice on the way through the control plane's client (#4193).
+ */
+export const PENDING_PAGE_BYTES = 1024 * 1024;
+
+/** #4183: one page of pending rows as the adapters read it, before the rows are decoded. */
+export interface PendingPlatformRequestRawPage {
+  rows: PlatformRequestRawRow[];
+  next: string | null;
+  pending: number;
+}
+
+/**
+ * #4183: read one page of a scope's pending intents, oldest first, after `after` (a cursor this
+ * returned, or null for the first page). Both adapters call it with their own statement runner, so
+ * the Durable Object and the pure host page identically.
+ *
+ * The page is ordered and cursored by `rowid`, not by `id`: `id` is nullable on a stored row (an
+ * imported dump may carry one, #1637), and a cursor that is null cannot say where it stood, while
+ * every row has a rowid, in insertion order. Three statements, none with more than three bound
+ * parameters and none with a pattern: the size of the next rows, to pick a prefix within
+ * {@link PENDING_PAGE_BYTES} and {@link PENDING_PAGE_ROWS}; that prefix's rows by rowid range; and
+ * the count of every pending row. Each runs synchronously inside one call on both adapters, so
+ * nothing settles between them.
+ */
+export function readPendingPlatformRequestPage(
+  all: (sql: string, ...params: (string | number)[]) => unknown[],
+  after: string | null,
+  bounds: { rows?: number; bytes?: number } = {},
+): PendingPlatformRequestRawPage {
+  const maxRows = bounds.rows ?? PENDING_PAGE_ROWS;
+  const maxBytes = bounds.bytes ?? PENDING_PAGE_BYTES;
+  const from = pendingPageCursor(after);
+  const sizes = all(
+    `SELECT rowid AS r, ${PLATFORM_REQUEST_ROW_BYTES_SQL} AS b
+       FROM _substrat_platform_requests WHERE status = 'pending' AND rowid > ? ORDER BY rowid LIMIT ?`,
+    from,
+    maxRows + 1,
+  ) as { r: number; b: number }[];
+  let taken = 0;
+  let bytes = 0;
+  while (taken < Math.min(maxRows, sizes.length)) {
+    const b = Number(sizes[taken]!.b);
+    if (taken > 0 && bytes + b > maxBytes) break;
+    bytes += b;
+    taken++;
+  }
+  const [count] = all(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`) as { c: number }[];
+  const pending = Number(count?.c ?? 0);
+  if (taken === 0) return { rows: [], next: null, pending };
+  const last = Number(sizes[taken - 1]!.r);
+  const rows = all(
+    `SELECT ${PLATFORM_REQUEST_COLUMNS} FROM _substrat_platform_requests
+       WHERE status = 'pending' AND rowid > ? AND rowid <= ? ORDER BY rowid`,
+    from,
+    last,
+  ) as PlatformRequestRawRow[];
+  return { rows, next: sizes.length > taken ? String(last) : null, pending };
+}
+
+/** A page cursor back to the rowid it stands at; anything else is refused, never read as the start. */
+function pendingPageCursor(after: string | null): number {
+  if (after === null) return 0;
+  if (!/^\d{1,15}$/.test(after)) throw new Error(`not a pending-intent page cursor: ${JSON.stringify(after.slice(0, 32))}`);
+  return Number(after);
+}
+
 /** A stored `_substrat_platform_requests` row — snake_case, the JSON columns still text. */
 export interface PlatformRequestRawRow {
   id: string;

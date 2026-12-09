@@ -175,6 +175,7 @@ import {
   type PlatformRequestInput,
   type PlatformRequestId,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestStatus,
   type PlatformRequestFailure,
@@ -583,6 +584,7 @@ import {
   backoffAt,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
   PLATFORM_REQUEST_REDACTION_SQL,
@@ -9485,6 +9487,14 @@ export class SqliteScopeHost implements ScopeHost {
       .all() as PlatformRequestRawRow[];
     // Tolerant (#1588, #1637): an undecodable row comes back naming why, never throws for the list.
     return rows.map(platformRequestOf);
+  }
+
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const page = readPendingPlatformRequestPage((sql, ...params) => db.prepare(sql).all(...params), after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
   }
 
   async listPlatformRequestHistory(

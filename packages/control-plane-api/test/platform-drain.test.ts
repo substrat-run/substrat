@@ -183,6 +183,72 @@ describe('drainScopePlatformRequests — a backlog larger than the room (#3365)'
   });
 });
 
+/**
+ * #4183: a vertical that answers its pending intents a page of `size` at a time, as a paged
+ * deployment does: oldest first, with the scope's whole pending count on every page.
+ */
+function pagedVertical(rows: PlatformRequest[], size: number) {
+  const journal = new Map(rows.map((r) => [r.id, r]));
+  const pages: number[] = [];
+  const client = {
+    listPlatformRequests: async () => {
+      throw new Error('a paged drain never reads the whole list');
+    },
+    listPlatformRequestPage: async (_t: unknown, _s: unknown, after: string | null) => {
+      const pending = [...journal.values()].filter((r) => r.status === 'pending');
+      const from = after === null ? 0 : rows.findIndex((r) => r.id === after) + 1;
+      const rest = rows.slice(from).filter((r) => journal.get(r.id)!.status === 'pending');
+      const requests = rest.slice(0, size);
+      pages.push(requests.length);
+      return { requests, next: rest.length > size ? requests.at(-1)!.id : null, pending: pending.length };
+    },
+    settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: PlatformRequest['status'] }) => {
+      journal.set(id, { ...journal.get(id)!, status: o.status });
+    },
+  };
+  return { client, pages };
+}
+
+describe('drainScopePlatformRequests — the pending read in pages (#4183)', () => {
+  const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE };
+  const done: PlatformRequestHandler = async () => ({ status: 'done' });
+
+  it('drains a backlog larger than a page in one drain, and no read carries more than a page', async () => {
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 2);
+    expect(await drainScopePlatformRequests(v.client, ctx, { k: done })).toEqual({ drained: 5, done: 5, failed: 0, pending: 0 });
+    expect(v.pages).toEqual([2, 2, 1]);
+  });
+
+  it('stops at its deadline before reading a later page', async () => {
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 2);
+    let now = 1_000;
+    const slow: PlatformRequestHandler = async () => ((now += 600), { status: 'done' });
+    const report = await drainScopePlatformRequests(v.client, ctx, { k: slow }, { deadline: 2_000, now: () => new Date(now) });
+    expect(report).toEqual({ drained: 2, done: 2, failed: 0, pending: 0, more: true });
+    expect(v.pages).toEqual([2]);
+  });
+
+  it("judges a crowded scope by its whole pending count, not by one page's", async () => {
+    const young = new Date().toISOString() as PlatformRequest['requestedAt'];
+    const v = pagedVertical(Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, () => intent('k', { requestedAt: young })), 2);
+    const report = await drainScopePlatformRequests(v.client, ctx, { k: done }, { holdFrom: '2000-01-01T00:00:00.000Z' });
+    // The first page is judged by the scope's 16 and run; its settles leave the scope below the
+    // ceiling, so the later pages are held as any uncrowded scope's are.
+    expect(report).toMatchObject({ drained: 2, crowded: 2, leftToScope: PLATFORM_REQUEST_HOLD_CEILING - 2 });
+  });
+
+  it('reads a deployment from before pages, which answers its whole list, as one last page', async () => {
+    const rows = [intent('k'), intent('k')];
+    const asked: string[] = [];
+    const client = new VerticalClient({
+      fetch: (async (input: RequestInfo) => (asked.push(String(input)), Response.json(rows))) as typeof fetch,
+      platformSecret: 'secret',
+    });
+    expect(await client.listPlatformRequestPage(ctx.tenantId, ctx.scopeId, null)).toEqual({ requests: rows, next: null, pending: 2 });
+    expect(asked[0]).toContain('page=1');
+  });
+});
+
 describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
   const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE };
 
