@@ -76,7 +76,9 @@ export interface ConnectorScriptCallsBinding {
 export interface ConnectorScriptEnv extends CredentialGuardEnv {
   /**
    * Providers whose calls go to their own script, comma-separated (`bolagsverket`). Unset or empty
-   * runs every connector in-process. A provider with no script registration is ignored.
+   * runs every connector in-process. It selects a placement the registration declares and never adds
+   * one: a provider whose spec declares no script ({@link ConnectorScriptSpec.script}), and a role its
+   * script does not serve, run in-process whatever it says.
    */
   REMOTE_CONNECTORS?: string;
   /**
@@ -84,6 +86,7 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * random order, with one `connector-hop-probe` log line per call comparing the two. The answer
    * the person sees is still the one `REMOTE_CONNECTORS` places; the other is a shadow, which
    * calls the provider but records no use. Set it in TEST only, for as long as a measurement takes.
+   * Like `REMOTE_CONNECTORS`, it names nothing for a provider whose spec declares no script.
    */
   PROBE_CONNECTOR_HOP?: string;
   /**
@@ -123,9 +126,20 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
 const listed = (value: string | undefined, provider: string): boolean =>
   (value ?? '').split(',').map((p) => p.trim()).includes(provider);
 
-/** Whether `provider`'s calls go to its script in this environment. */
-export function runsAsScript(env: ConnectorScriptEnv, provider: string): boolean {
-  return listed(env.REMOTE_CONNECTORS, provider);
+/**
+ * Whether `spec` declares a script placement for `role` (D-73: where a connector runs is a registration
+ * fact). Without one, nothing in this environment can send the call there.
+ */
+export function hasScriptFor(spec: Pick<ConnectorScriptSpec, 'script'>, role: ConnectorScriptRole): boolean {
+  return spec.script?.roles.includes(role) ?? false;
+}
+
+/**
+ * Whether `spec`'s `role` calls go to its script in this environment: the registration declares a script
+ * serving the role, and `REMOTE_CONNECTORS` selects it.
+ */
+export function runsAsScript(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider' | 'script'>, role: ConnectorScriptRole): boolean {
+  return hasScriptFor(spec, role) && listed(env.REMOTE_CONNECTORS, spec.provider);
 }
 
 /** Whether `provider`'s calls carry their connector state in the call in this environment (`CONNECTOR_STATE_IN_CALL`). */
@@ -211,9 +225,31 @@ export interface InProcessCall {
   mail?: { attachments: readonly Uint8Array[] };
 }
 
+/**
+ * The roles a call may be placed on a connector's own script for: the connection-level ones the router
+ * sends a script (docs/rfc/connector-scripts.md, phase 1). A scoped role needs a door into a scope,
+ * which no hop carries yet, so it is served in this process wherever its connector's probes are placed.
+ */
+export type ConnectorScriptRole = 'probe' | 'probe-candidate';
+
+/**
+ * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
+ * `substrat-connector-<provider>`, serving {@link roles}. Read from the connector's own export, never
+ * re-listed here, so the registration and the script cannot disagree about what the script serves.
+ */
+export interface ConnectorScriptPlacement {
+  readonly roles: readonly ConnectorScriptRole[];
+}
+
 /** A connector the control plane calls over the contract, in process or as its script. */
 export interface ConnectorScriptSpec {
   readonly provider: string;
+  /**
+   * D-73: the script placement this connector's registration declares. Absent, it runs in this process
+   * only: `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` select a declared placement and never add one,
+   * so naming a provider with no script sends nothing to a script that does not exist.
+   */
+  readonly script?: ConnectorScriptPlacement;
   /** The event types routed to its dispatch; another type is not handed to it. */
   readonly events?: readonly string[];
   /**
@@ -515,11 +551,12 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
   }
   const local = inProcessProbes(spec);
   const bindingsOf = spec.bindings;
-  if (!runsAsScript(env, spec.provider) || !bindingsOf) return local;
+  if (!bindingsOf) return local;
   const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }), { unopenable: 'throws' });
+  const placed = async (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) && (await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local);
   return {
-    probe: async (host, connection) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probe(host, connection),
-    probeCandidate: async (secret) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probeCandidate(secret),
+    probe: async (host, connection) => (await placed('probe')).probe(host, connection),
+    probeCandidate: async (secret) => (await placed('probe-candidate')).probeCandidate(secret),
   };
 }
 
@@ -569,13 +606,21 @@ function scriptProbes(
 
 /**
  * The probes a registration hands over for `spec.provider`: in-process, or through its script,
- * as {@link runsAsScript} says, and both ways at once under the hop probe. A provider whose
- * credential binding is enforced is the exception: {@link enforcedProbes}.
+ * as {@link runsAsScript} says, and both ways at once under the hop probe. Each probe is placed by
+ * its own role, and only where the spec declares a script serving it. A provider whose credential
+ * binding is enforced is the exception: {@link enforcedProbes}.
  */
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
   if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(env, spec);
-  const remote = runsAsScript(env, spec.provider);
-  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) return remote ? scriptProbes(env, spec) : inProcessProbes(spec);
+  const local = inProcessProbes(spec);
+  const viaScript = scriptProbes(env, spec);
+  const placed = (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) ? viaScript : local);
+  const hop = (role: ConnectorScriptRole) => hasScriptFor(spec, role) && listed(env.PROBE_CONNECTOR_HOP, spec.provider);
+  if (!hop('probe') || !hop('probe-candidate')) {
+    // The hop probe compares both probes or neither; a spec serving one probe on its script is placed per role.
+    return { probe: (host, connection) => placed('probe').probe(host, connection), probeCandidate: (secret) => placed('probe-candidate').probeCandidate(secret) };
+  }
+  const remote = runsAsScript(env, spec, 'probe');
 
   /**
    * The hop probe. Both samples do the same work and only that work: one provider round over an
