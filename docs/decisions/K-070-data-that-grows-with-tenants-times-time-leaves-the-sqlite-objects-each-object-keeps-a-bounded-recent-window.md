@@ -3,7 +3,7 @@ id: K-70
 date: 2026-11-25
 layer: kernel
 title: "Data that grows with tenants times time leaves the SQLite objects: each object keeps a bounded recent window, and the admin log is written where the change is made and shipped onward"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
@@ -11,10 +11,14 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 
 # K-70 — Data that grows with tenants times time leaves the SQLite objects: each object keeps a bounded recent window, and the admin log is written where the change is made and shipped onward
 
-> **Proposed 2026-11-25, not ratified.** The inventory and the numbers are in
+> **Proposed 2026-11-25, ratified 2026-12-09.** The inventory and the numbers are in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§3, §5, §8.3, §8.4). Nothing in it is built.
 >
-> **Owner decision 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)); the record stays proposed.** Of the two logs, only the access log is windowed on its lake copy. The admin log is not windowed on a projection, so the directory keeps every admin row until the lake holds a whole archive of it; whether a window follows then is not decided. The two facts the prune cannot check (which lake a finished backfill went into, and whether the stream committed what it confirmed) are settled by a read-only census before anything is pruned. Not built.
+> **Owner decision 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)).** Of the two logs, only the access log is windowed on its lake copy. The admin log is not windowed on a projection, so the directory keeps every admin row until the lake holds a whole archive of it; whether a window follows then is not decided. The two facts the prune cannot check (which lake a finished backfill went into, and whether the stream committed what it confirmed) are settled by a read-only census before anything is pruned. Not built.
+>
+> **Ratified 2026-12-09 by the owner.** The admin log stays whole in the directory until the lake holds a
+> whole archive of it, as the owner decided on 2026-12-08. Whether a window follows then, and how long,
+> is still open: it is one of the open choices at the end.
 
 **No Durable Object or D1 database holds data that grows with tenants times time without a bound**,
 except, for now, the admin log. The owner decided on 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)) not to window it on the strength of

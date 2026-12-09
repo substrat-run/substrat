@@ -3,7 +3,7 @@ id: D-78
 date: 2026-11-25
 layer: plan
 title: "A directory object recovers by point-in-time restore and an incremental export to R2, not by a daily whole copy"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3325", "#40", "#2868"]
@@ -11,10 +11,12 @@ tracking: ["#3325", "#40", "#2868"]
 
 # D-78 — A directory object recovers by point-in-time restore and an incremental export to R2, not by a daily whole copy
 
-> **Proposed 2026-11-25, not ratified.** The reasoning is in
+> **Proposed 2026-11-25, ratified 2026-12-09.** The reasoning is in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§13). Nothing in it is built.
 >
-> **Owner decision 2026-12-08, on what this record left to the owner; the record stays proposed.** The outside copy of a directory export goes to R2 in a second Cloudflare account: one copy now, and one per jurisdiction when the first jurisdiction opens. Exports are kept 35 days. None of it is configured, and nothing deletes an export yet.
+> **Owner decision 2026-12-08, on what this record left to the owner.** The outside copy of a directory export goes to R2 in a second Cloudflare account: one copy now, and one per jurisdiction when the first jurisdiction opens. Exports are kept 35 days. None of it is configured, and nothing deletes an export yet.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **Point-in-time recovery is the first recovery tool for every directory object.** A SQLite-backed
 Durable Object can be restored to any point in the past 30 days, in place, and the restore can be

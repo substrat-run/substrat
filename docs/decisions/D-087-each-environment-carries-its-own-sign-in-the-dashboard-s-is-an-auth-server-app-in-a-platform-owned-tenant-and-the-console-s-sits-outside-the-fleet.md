@@ -3,7 +3,7 @@ id: D-87
 date: 2026-12-08
 layer: plan
 title: "Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: []
@@ -11,9 +11,11 @@ tracking: []
 
 # D-87 — Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers
 
-> **Proposed 2026-12-08, not ratified.** The owner asked for this proposal on 2026-12-08. Nothing in
-> it is built, and nothing changes until the owner ratifies it and then approves each migration
-> window below, TEST first and production after it, each on its own.
+> **Proposed 2026-12-08, ratified 2026-12-09.** The owner asked for this proposal on 2026-12-08. Nothing in
+> it is built, and nothing changes until the owner approves each migration window
+> below, TEST first and production after it, each on its own.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **Each hosted environment, production and TEST, carries its own sign-in. Nothing in another
 environment has to be up for a person to sign in to this one, and no shared "auth environment"
