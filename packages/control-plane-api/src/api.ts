@@ -329,6 +329,7 @@ import {
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { signInReadinessPage, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -19439,6 +19440,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Advisory and read-only: it reads the registry, the capability records and the walk's rows, and
   // nothing else; its record reads leave their access-log rows. A staff sign-in, never a service token.
   // Bounded and resumable like the walk: at most `limit` scripts, from `cursor`, answering `next`.
+  // K-67 (W5b): one page of an app's active and suspended scopes, and which have a recorded sign-in. An
+  // app is listed in VERTICAL_STORE_CALL_PERSON only once every page names none missing. Reads only;
+  // each record read leaves its access-log row. A staff sign-in, never a service token.
+  app.post('/sign-in-records/readiness', async (c) => {
+    const actor = await byAPerson(c, { write: 'a sign-in record read', person: 'which instances have a recorded sign-in is read by a person' });
+    const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
+    if (!scopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_READINESS_LIMIT_MAX).optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    return c.json(
+      await signInReadinessPage(
+        { listScopes: c.var.admin.listScopes.bind(c.var.admin), scopeSignIn },
+        actor,
+        { vertical: body.vertical, limit: body.limit ?? SIGN_IN_READINESS_LIMIT_DEFAULT, ...(body.cursor ? { cursor: body.cursor } : {}) },
+      ),
+    );
+  });
+
   app.post('/wire-auth/readiness', async (c) => {
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');

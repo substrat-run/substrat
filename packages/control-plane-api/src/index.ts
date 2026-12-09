@@ -202,6 +202,7 @@ export {
   type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
+export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export {
   removeManagedSignIn,
   unlistManagedTenant,

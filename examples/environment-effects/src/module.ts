@@ -42,6 +42,9 @@ const manifest = moduleManifest.parse({
   }),
   ...manifestEntities(fixtureEntities, {}),
   lists: listsDeclaredBy(fixtureOperations, fixtureEntities),
+  // The SKU flag that gates loading (D-20): a tenant without this entitlement loads none of
+  // these operations.
+  entitlementKey: 'environment-effects',
 });
 
 /** A value of an intent payload or result, read as a string when it is one. */
