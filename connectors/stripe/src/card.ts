@@ -1,7 +1,34 @@
-import { connectionId as connectionIdSchema, instant, paymentCardChange, type PaymentCardChange } from '@substrat-run/contracts';
+import { connectionId as connectionIdSchema, instant } from '@substrat-run/contracts';
+import { z } from 'zod';
 import { StripeApi, StripeApiError, type StripeEvent, type StripePaymentMethod } from './api.js';
 import type { StripeConnection, StripeConnectionDoor, StripeState } from './connection.js';
 import { ensureStripeWebhook, listStripeBindings, StripeAccountMismatch, StripeCheckoutRefusal, type StripeCallOptions } from './index.js';
+
+/**
+ * The card standing this connector lands: contracts' `paymentCardChange`, field for field. A copy
+ * because no published contracts has it yet and this package's contracts peer floor has to be one a
+ * vertical can install (`lint:peer-floor`). Once a release carries it, import it from there and raise
+ * the floor to that version, as #4022 did for the failure reader.
+ */
+export const paymentCardChange = z.object({
+  record: z.literal('card'),
+  change: z.literal('upsert'),
+  connectionId: z.string().min(1),
+  holder: z.string().min(1),
+  customerId: z.string().min(1),
+  hasCard: z.boolean(),
+  card: z
+    .object({
+      brand: z.string().min(1),
+      last4: z.string().regex(/^\d{4}$/),
+      expMonth: z.number().int().min(1).max(12),
+      expYear: z.number().int().min(2000),
+    })
+    .nullable(),
+  live: z.boolean(),
+  observedAt: instant,
+});
+export type PaymentCardChange = z.infer<typeof paymentCardChange>;
 
 /**
  * Saved cards (D-88, #3186): the platform's billing app asks for a hosted page that saves a card for
