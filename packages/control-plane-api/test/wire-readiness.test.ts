@@ -570,6 +570,13 @@ describe('the readiness report', () => {
     rows = [line('legacy-accepted', 'valid', 3)];
     const late = await vertical(app, 'flip-b');
     for (const s of late.scripts) expect(await stateOf(late.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    // Nor is the window: a refused one holds a flip not yet given, never one a walk already gave.
+    const typo = appWith({ ...asked, cutoverWindowHours: '24h' }, observability);
+    const kept = await vertical(typo, 'flip-e');
+    for (const s of kept.scripts) expect(await stateOf(kept.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    const typoed = await report(typo);
+    expect(typoed.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
+    expect(typoed.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).not.toContainEqual(expect.stringContaining('WIRE_CUTOVER_WINDOW_HOURS'));
     // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
     const bare = await vertical(app, 'flip-c', 'export default {}');
     for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);

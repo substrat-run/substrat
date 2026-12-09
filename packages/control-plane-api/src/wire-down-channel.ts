@@ -244,7 +244,6 @@ export async function wireDownChannelFor(
 
   const held: string[] = [];
   const cutover = wireCutoverWindowOf(deps.settings?.cutoverWindowHours);
-  if (cutover.refused) held.push(cutover.refused);
   const refused = await wireSettingsRefusal(deps.settings);
   if (refused) {
     held.push(`the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}`);
@@ -260,6 +259,9 @@ export async function wireDownChannelFor(
   }
   const rows = await deps.admin.auditLog(deps.actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_DOWN_CHANNEL_ROWS });
   const admitted = wireDownChannelAdmitted(rows);
+  // The window only shapes the counts, which an admitted flip no longer judges: a refused window
+  // holds a flip not yet admitted, and never takes back one a walk already gave.
+  if (cutover.refused && !admitted) held.push(cutover.refused);
   let counts: WireDownChannelReading['counts'];
   if (options.judgeCounts) {
     const read =

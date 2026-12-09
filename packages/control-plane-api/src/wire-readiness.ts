@@ -335,7 +335,7 @@ export async function wireReadinessReport(
   const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
   // The window the counts were read over (`WIRE_CUTOVER_WINDOW_HOURS`); a refused setting holds the flip.
   const cutover = wireCutoverWindowOf(settings?.cutoverWindowHours);
-  if (cutover.refused) signedOnly.push({ kind: 'settings', reason: cutover.refused });
+  if (cutover.refused && !deps.downChannel?.admitted) signedOnly.push({ kind: 'settings', reason: cutover.refused });
   if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts, cutover.hours)) signedOnly.push({ kind: 'counters', reason });
   /**
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
