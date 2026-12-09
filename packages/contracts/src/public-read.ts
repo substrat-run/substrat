@@ -20,6 +20,35 @@ export const PUBLIC_READ_MAX_BYTES_DEFAULT = 100 * 1024 * 1024;
 /** How long one public read may take, from request to the end of its body. */
 export const PUBLIC_READ_TIMEOUT_MS = 10 * 60_000;
 
+/**
+ * The most redirects one public read follows (D-86, owner decision 2026-12-08). The exit follows a
+ * public read's redirects itself, whatever the client asked for, judging each hop by the rule; a
+ * response that would send the read on a sixth redirect is refused, and nothing is sent for it.
+ */
+export const PUBLIC_READ_MAX_REDIRECTS = 5;
+
+/** The statuses a public read's exit follows: the Fetch standard's redirect statuses. */
+const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
+
+/**
+ * Where a public read's response sends it next (D-86): the next hop's absolute address, `null` when
+ * the response is the read's answer (not a redirect status, or a redirect with no `Location`, which
+ * the Fetch standard hands back as it is), or a refusal when the `Location` cannot be read. The method
+ * stays the read's own: a public read is a `GET` or a `HEAD`, and no redirect status changes either.
+ * The next hop is a request like any other, judged again by `publicReadRefusal`.
+ */
+export function publicReadRedirect(
+  response: { readonly status: number; readonly location: string | null },
+  from: string,
+): { readonly url: string } | { readonly refusal: string } | null {
+  if (!REDIRECT_STATUSES.includes(response.status) || response.location === null) return null;
+  try {
+    return { url: new URL(response.location, from).href };
+  } catch {
+    return { refusal: `a public read follows a redirect to an address, and '${response.location}' is not one` };
+  }
+}
+
 /** Names no public host carries: the machine itself, and the suffixes reserved for private networks. */
 const PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.home.arpa', '.lan', '.corp', '.private'];
 

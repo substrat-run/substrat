@@ -62,7 +62,9 @@
  * declared.
  *
  * The declared surface bounds where a request LANDS, not only where it starts (#2011): this
- * worker never follows a redirect itself, so every hop comes back through here (`passThrough`).
+ * worker never follows a redirect itself, so every hop comes back through here (`passThrough`). A
+ * public read is the one exception: the platform follows its chain itself, judging every hop, and
+ * stops it after `PUBLIC_READ_MAX_REDIRECTS` (D-86).
  *
  * Honest limits (self-serve-deploy.md §4.2): Cloudflare outbound workers do not
  * intercept subrequests made from inside Durable Objects, so a DO-originated fetch
@@ -101,7 +103,9 @@ import {
   PUBLIC_READ_DROPPED_REQUEST_HEADERS,
   PUBLIC_READ_DROPPED_RESPONSE_HEADERS,
   PUBLIC_READ_MAX_BYTES_CEILING,
+  PUBLIC_READ_MAX_REDIRECTS,
   PUBLIC_READ_TIMEOUT_MS,
+  publicReadRedirect,
   publicReadRefusal,
   RELAY_CALLER_HEADER,
   substratError,
@@ -488,17 +492,21 @@ function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPo
  * A public read (D-86): a request to a host the version did not declare, admitted only as a read
  * that cannot act as the tenant. Judged by contracts' `publicReadRefusal` against the platform's own
  * domains and the relay's host, so a public read never reaches the platform. Sent without the
- * credentials a header carries and without following a redirect, so each hop comes back here and
- * is judged on its own, as every request is (`passThrough`). The response loses its cookies, its
- * body is cut off at the version's maximum (at most the platform's) and the whole read at the
- * platform's time limit. One `public-read` datapoint per read carries its bytes, written when the
- * body ends, is cut off (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ * credentials a header carries. The response loses its cookies, its body is cut off at the version's
+ * maximum (at most the platform's) and the whole read at the platform's time limit. One
+ * `public-read` datapoint per read carries its bytes, written when the body ends, is cut off
+ * (`capped`) or is cancelled; a body nobody reads is counted as far as it went.
+ *
+ * The platform follows a public read's redirects itself, whatever the vertical asked for (owner
+ * decision 2026-12-08): each hop is sent with `redirect: 'manual'`, and a redirect's next hop is
+ * judged here by the same rule as a read of its own, whether or not the version declares its host,
+ * admitted against the budget and metered (`redirect`, then the hop's `public-read`). At most
+ * `PUBLIC_READ_MAX_REDIRECTS` are followed: a response that would send the read on one more is
+ * refused, with nothing sent for it. A cap the vertical's `fetch` counted would be one it could opt
+ * out of. The vertical sees the answer the chain ended at, under the address it asked for.
  *
  * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), reserving
  * its maximum, and the part it did not carry is given back when the datapoint is written.
- *
- * Not here yet: the five-hop count over a redirect chain, which waits on a contract naming the hops
- * of one chain (D-86, as ratified).
  */
 async function publicRead(
   request: Request,
@@ -508,10 +516,8 @@ async function publicRead(
   ctx?: ExecutionContext,
 ): Promise<Response> {
   const own = relayHost(env);
-  const why = publicReadRefusal(
-    { method: request.method, url: request.url, hasBody: request.body !== null },
-    [...baseDomains(env), ...(own ? [own] : [])],
-  );
+  const domains = [...baseDomains(env), ...(own ? [own] : [])];
+  const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
   if (why !== null) {
     return outboundRefused(
       env,
@@ -522,19 +528,52 @@ async function publicRead(
         `read: ${why}. Declare the host in package.json substrat.outbound to send anything else (D-86).`,
     );
   }
-  const budget = await admitBudget(hostname, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
-  if (budget instanceof Response) return budget;
-  const max = budget.reserved;
   const headers = new Headers(request.headers);
   for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
-  const upstream = await fetch(request.url, {
-    method: request.method,
-    headers,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS),
-  });
-  const location = upstream.status >= 300 && upstream.status < 400 ? upstream.headers.get('location') : null;
-  if (location !== null) meter(env, hostname, 'redirect', locationHost(location, request.url));
+  // One time limit for the whole chain: it bounds the read, from its first request to its body's end.
+  const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
+  let url = request.url;
+  let host = hostname;
+  for (let redirects = 0; ; redirects++) {
+    const budget = await admitBudget(host, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
+    if (budget instanceof Response) return budget;
+    const upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+    const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url);
+    if (next === null) return publicReadAnswer(request, upstream, host, policy, budget, env, ctx);
+    // A hop of the chain: its body is never the vertical's, so it carries nothing and is counted as a read of none.
+    await upstream.body?.cancel();
+    meter(env, host, 'redirect', 'url' in next ? new URL(next.url).hostname : '');
+    meter(env, host, 'public-read', undefined, 0);
+    // Settled before the next hop is admitted, so the chain never holds its own reservation against itself.
+    await budget.record(0, ctx);
+    const from = host;
+    const refuse = (detail: string) =>
+      outboundRefused(env, 'refused', from, policy.slug, `'${from}' answered this public read with a redirect, and it is not followed: ${detail} (D-86).`);
+    if ('refusal' in next) return refuse(next.refusal);
+    if (redirects === PUBLIC_READ_MAX_REDIRECTS) {
+      return refuse(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects, and this would be one more`);
+    }
+    const hop = publicReadRefusal({ method: request.method, url: next.url, hasBody: false }, domains);
+    if (hop !== null) return refuse(`its next hop is not a public read: ${hop}`);
+    url = next.url;
+    host = new URL(url).hostname;
+  }
+}
+
+/**
+ * The answer a public read's chain ended at, as the vertical gets it (D-86): its cookies dropped, its
+ * body cut off at the read's maximum, and its bytes metered and settled on the budget once it is done.
+ */
+async function publicReadAnswer(
+  request: Request,
+  upstream: Response,
+  hostname: string,
+  policy: OutboundPolicy,
+  budget: BudgetHold,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const max = budget.reserved;
   const out = new Headers(upstream.headers);
   for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
   out.delete(EGRESS_HEADER);
@@ -597,7 +636,8 @@ async function publicRead(
 interface BudgetHold {
   /** The most the read may carry: its maximum, within the day's budget. */
   readonly reserved: number;
-  record(bytes: number, ctx?: ExecutionContext): void;
+  /** Settles the read at `bytes`; the promise is for a caller that must see it settled, as a redirect's next hop does. */
+  record(bytes: number, ctx?: ExecutionContext): Promise<void>;
 }
 
 /**
@@ -657,6 +697,7 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
           // A lost settle leaves the read counted at its maximum; it never fails the read that already went out.
         });
       ctx?.waitUntil(sent);
+      return sent;
     },
   };
 }
