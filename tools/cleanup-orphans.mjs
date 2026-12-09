@@ -207,6 +207,8 @@ const cfToken = process.env.CLOUDFLARE_API_TOKEN ?? process.env.CF_API_TOKEN;
 const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID ?? '8cbb7553a78d4d4bc4159906c77214a3';
 const namespace = opt('--namespace') ?? 'substrat-verticals';
 let orphanScripts = [];
+/** The platform's own scripts in the namespace (scope stores, connectors): reported, never deleted. */
+let platformScripts = [];
 let wfpNote = '';
 /** Each vertical's rows under `/verticals/:slug/<what>`, stamped with the vertical's slug. */
 const perVertical = (verticals, what) =>
@@ -251,6 +253,7 @@ if (flag('--skip-wfp')) {
       verticals, versions, scopes, environments, environmentGaps,
     });
     orphanScripts = judged.orphaned;
+    platformScripts = judged.platform;
     wfpNote = [
       `${names.length} scripts in '${namespace}', ${judged.referenced} referenced by the directory`,
       judged.partial ? 'the script list may be partial, so orphans beyond it are not seen' : null,
@@ -306,6 +309,10 @@ list('orphaned hostname rows (unbind)', orphanHostnames,
   (h) => `${h.row.hostname} [${h.row.status}] → scope ${h.row.scopeId} — ${h.reason}`);
 console.log(`\norphaned dispatch scripts: ${orphanScripts.length}${wfpNote ? ` (${wfpNote})` : ''}`);
 for (const name of orphanScripts) console.log(`  - ${name}`);
+if (platformScripts.length) {
+  list('report only — platform-owned dispatch scripts (kept: no directory row names them)', platformScripts,
+    (s) => `${s.name} — ${s.reason}`);
+}
 
 if (!passApplications) {
   console.log(`\npass-box applications: ${passNote}`);

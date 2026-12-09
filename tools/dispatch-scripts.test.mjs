@@ -24,11 +24,19 @@ const directory = {
   ],
 };
 const referenced = ['acme-todo', 'acme-todo-major1', 'acme-todo-v1', 'acme-todo-old', 'acme-todo-staging', 'acme-todo-staging-major1'];
+/** The platform's own scripts in the same namespace, which no directory row names (script-names.ts). */
+const platformOwned = ['substrat-store-sqlite-acme_todo', 'substrat-store-sqlite--canary', 'substrat-connector-fortnox'];
 
 test('a script any version, app, scope or environment names is never an orphan', () => {
   const r = orphanDispatchScripts({ listing: { scripts: [...referenced, 'acme-gone-v9'], complete: true }, ...directory });
   assert.deepEqual(r.orphaned, ['acme-gone-v9']);
   assert.equal(r.refused, null);
+});
+
+test("the platform's scope-store and connector scripts are kept, never orphans", () => {
+  const r = orphanDispatchScripts({ listing: { scripts: [...platformOwned, 'acme-gone-v9'], complete: true }, ...directory });
+  assert.deepEqual(r.orphaned, ['acme-gone-v9']);
+  assert.deepEqual(r.platform.map((p) => p.name), platformOwned);
 });
 
 test('an app whose environments were not read refuses: nothing is called orphaned', () => {
@@ -46,7 +54,7 @@ test('an app whose environments were not read refuses: nothing is called orphane
  */
 function runTool({ environmentsStatus = 200 } = {}) {
   const tool = join(root, 'tools', 'cleanup-orphans.mjs');
-  const scripts = [...referenced, 'acme-gone-v9'];
+  const scripts = [...referenced, ...platformOwned, 'acme-gone-v9'];
   const input = `
     const page = (entries) => Response.json({ entries, nextCursor: null });
     const directory = ${JSON.stringify(directory)};
@@ -85,12 +93,13 @@ function runTool({ environmentsStatus = 200 } = {}) {
   return r.stdout;
 }
 
-test('cleanup-orphans lists only the unreferenced script, never the serving one', () => {
+test('cleanup-orphans lists only the unreferenced script, never a serving or platform one', () => {
   const out = runTool();
   const listed = out.split('orphaned dispatch scripts:')[1].split('\n\n')[0];
   assert.match(listed, /^ 1 /);
   assert.match(listed, /- acme-gone-v9/);
-  for (const ref of referenced) assert.doesNotMatch(listed, new RegExp(`- ${ref}$`, 'm'));
+  for (const ref of [...referenced, ...platformOwned]) assert.doesNotMatch(listed, new RegExp(`- ${ref}$`, 'm'));
+  for (const name of platformOwned) assert.match(out, new RegExp(`- ${name} — `));
   assert.doesNotMatch(out, /SENT/);
 });
 

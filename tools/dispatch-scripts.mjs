@@ -14,11 +14,27 @@
  * Phase 3 used to read versions alone, so every serving script was listed as an orphan and
  * `--apply` would have deleted the scripts every install is served from.
  *
+ * The platform's own scripts share the namespace and no directory row names them: every scope
+ * store (`substrat-store-<driver>-<app>`, and each driver's `substrat-store-<driver>--canary`) and
+ * every first-party connector (`substrat-connector-<provider>`). They are KEPT, never orphans:
+ * deleting one cuts every app's scope store, or every call to that connector, off at once. The
+ * names come from `packages/contracts/src/script-names.ts`, the one place they are formed, with
+ * the platform workers' names besides (a top-level worker, but never a vertical's script).
+ *
  * A reading that may have missed a reference refuses: with the environments unread, an
  * environment's script would look unreferenced, so nothing is called orphaned. A partial SCRIPT
  * list refuses nothing: every listed script is still judged against the whole directory, so a
  * partial list only leaves orphans unseen, and the report says so.
  */
+import { CONNECTOR_SCRIPT_PREFIX, PLATFORM_SCRIPT_NAMES, SCOPE_STORE_SCRIPT_PREFIX } from '@substrat-run/contracts';
+
+/** Why `name` is a script the platform owns, or null when it is not one. */
+export function platformOwnedScript(name) {
+  if (name.startsWith(SCOPE_STORE_SCRIPT_PREFIX)) return 'a scope-store driver script';
+  if (name.startsWith(CONNECTOR_SCRIPT_PREFIX)) return 'a first-party connector script';
+  if (PLATFORM_SCRIPT_NAMES.has(name)) return 'a platform worker';
+  return null;
+}
 
 /**
  * @param {object} input
@@ -60,13 +76,21 @@ export function referencedScripts({ verticals, versions, scopes, environments })
  */
 export function orphanDispatchScripts({ listing, verticals, versions, scopes, environments, environmentGaps = [] }) {
   const referenced = referencedScripts({ verticals, versions, scopes, environments });
-  const unreferenced = listing.scripts.filter((name) => !referenced.has(name));
+  const platform = [];
+  const unreferenced = [];
+  for (const name of listing.scripts) {
+    if (referenced.has(name)) continue;
+    const owned = platformOwnedScript(name);
+    if (owned) platform.push({ name, reason: owned });
+    else unreferenced.push(name);
+  }
   const refused = environmentGaps.length > 0
     ? `the environments of ${environmentGaps.length} app(s) were not read, so a script one serves from may look unreferenced: ${environmentGaps.join('; ')}`
     : null;
   return {
     orphaned: refused ? [] : unreferenced,
     unreferenced,
+    platform,
     refused,
     referenced: referenced.size,
     partial: !listing.complete,
