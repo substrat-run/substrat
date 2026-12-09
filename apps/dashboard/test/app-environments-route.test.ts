@@ -90,6 +90,7 @@ describe('the app environments route (#3648)', () => {
           asks.push(`${init?.method ?? 'GET'} ${path}${init?.body ? ` ${String(init.body)}` : ''}`);
           const setting = /^\/verticals\/[^/]+\/environments\/staging\/settings\/([^/]+)$/.exec(path);
           if (setting) {
+            if (setting[1] === 'UNREACHABLE') throw new TypeError('network connection lost');
             if (setting[1] === 'API_TOKEN') {
               return Response.json(
                 { type: 'about:blank', title: 'Validation failed', status: 422, detail: 'API_TOKEN is a secret setting, which an environment cannot hold yet' },
@@ -193,6 +194,11 @@ describe('the app environments route (#3648)', () => {
     const refused = await send('PUT', `${base}/API_TOKEN`, { value: 'x' });
     expect(refused.status).toBe(422);
     expect(JSON.stringify(await refused.json())).toContain('API_TOKEN is a secret setting');
+
+    // An unreachable plane (status 0) is the 502 problem, not a handler that cannot build a response.
+    const unreachable = await send('PUT', `${base}/UNREACHABLE`, { value: 'x' });
+    expect(unreachable.status).toBe(502);
+    expect(JSON.stringify(await unreachable.json())).toContain('control plane unreachable');
 
     // Production's settings are the app's; a listed app's environments are the publisher's.
     expect((await send('PUT', `/apps/${ownScope}/environments/prod/settings/FEATURE_FLAGS`, { value: 'x' })).status).toBe(409);

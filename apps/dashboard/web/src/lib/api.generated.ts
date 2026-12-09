@@ -773,7 +773,7 @@ export interface DashboardClient {
   deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string }>;
 
   /**
-   * Stop giving a named environment its own value for one setting, so production's carried value applies again
+   * Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */

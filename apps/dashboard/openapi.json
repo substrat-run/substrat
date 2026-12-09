@@ -7291,7 +7291,7 @@
     "/api/teams/{teamId}/apps/{scopeId}/environments/{name}/settings/{key}": {
       "delete": {
         "operationId": "dashboard-delete-app-environment-setting",
-        "summary": "Stop giving a named environment its own value for one setting, so production's carried value applies again",
+        "summary": "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
         "parameters": [
           {
             "name": "teamId",

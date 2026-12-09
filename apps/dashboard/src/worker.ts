@@ -2733,7 +2733,8 @@ async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, bod
   try {
     moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw e;
   }
   if (!moved.alreadyOnMajor) {
@@ -2767,7 +2768,8 @@ async function bindInstalledAppIn(ctx: TeamContext, appScopeId: string, body: { 
     await cp.bindScopeVersion(target, body.versionId, { snapshot: body.snapshot, acknowledge: body.acknowledge });
     return { bound: true as const };
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw new HTTPException(409, { message: e instanceof Error ? e.message : 'could not bind version' });
   }
 }
@@ -6062,7 +6064,8 @@ async function createPreviewIn(
       ...(body.refresh ? { refresh: true } : {}),
     });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw e;
   }
 }
@@ -6098,7 +6101,8 @@ async function bindPreviewDomainIn(
       canonical: !!body.canonical,
     });
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw new HTTPException(409, { message: e instanceof Error ? e.message : 'could not bind domain' });
   }
 }
@@ -6167,7 +6171,8 @@ async function appEnvironmentSettingIn(ctx: TeamContext, appScopeId: string, nam
   try {
     return await cp.setEnvironmentSetting(row.vertical_slug, name, key, value);
   } catch (e) {
-    if (e instanceof ControlPlaneError) throw new HTTPException(e.status as ContentfulStatusCode, { message: e.message });
+    // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
+    if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
     throw e;
   }
 }
