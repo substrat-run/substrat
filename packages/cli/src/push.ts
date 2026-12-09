@@ -2516,8 +2516,11 @@ export const BUILDER_BUSY_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 120_000
 const builderBusy = (status: number, body: string): boolean =>
   status === 409 && /\boperation already in progress\b/.test(body);
 
-/** What a push answers with: the version a deploy published, as the deploy route answers it. */
-export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; warnings?: string[]; dataLoss: DataLossCheck };
+/**
+ * What a push answers with: the version a deploy published, as the deploy route answers it. A
+ * followed build's release also carries the version's label, which a resumed follow never chose.
+ */
+export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
 
 /** Whether a push asked for an accepted build: --async-build, or SUBSTRAT_ASYNC_BUILD=1/true/yes. */
 export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
@@ -2622,9 +2625,62 @@ async function sendSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (opts.asyncBuild && res.status === 202) return followAcceptedBuild(plane, parseJsonBody(body, url), url);
+    if (opts.asyncBuild && res.status === 202) {
+      const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
+      if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
+      const { buildId, status } = accepted.data;
+      console.log(`build ${buildId} accepted; following it until it is published`);
+      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status);
+    }
     return parseJsonBody(body, url);
   }
+}
+
+/** The progress route of build `buildId` of app `slug`, as the deploy route names it to a builder. */
+const progressPath = (slug: string, buildId: string): string =>
+  `/verticals/${encodeURIComponent(slug)}/deploy/${encodeURIComponent(buildId)}`;
+
+/** A progress route the platform answered: one app's, one build's, and, for staff, one workspace's. */
+const PROGRESS_PATH = /^\/verticals\/[^/?#]+\/deploy\/([^/?#]+)(\?tenantId=[^&#]+)?$/;
+
+/**
+ * What `--follow` is told to pick a build up again by: the progress route the platform answered,
+ * whole. It names the slug the build was accepted for (a push's `--slug` included) and, for staff,
+ * the workspace, and a builder addressing its own full id is not prefixed twice, so it reads the
+ * same record whoever follows it and from wherever.
+ */
+const resumeReference = (status: string): string => `'${status}'`;
+
+/**
+ * The build `substrat push --follow <ref>` names: a build id of the app in `slug`, or a progress route
+ * the platform answered when it accepted one (`resumeReference`), which is read as it is.
+ */
+export function followTarget(ref: string, slug: string): { buildId: string; status: string } {
+  const trimmed = ref.trim();
+  if (trimmed.startsWith('/')) {
+    const route = PROGRESS_PATH.exec(trimmed);
+    if (!route) throw new Error(`--follow takes a build id, or the progress route a push printed (/verticals/<slug>/deploy/<buildId>); got ${trimmed}`);
+    return { buildId: decodeURIComponent(route[1]!), status: trimmed };
+  }
+  if (!trimmed || /[/?#\s]/.test(trimmed)) throw new Error(`--follow takes a build id, or the progress route a push printed; got '${ref}'`);
+  if (!slug) throw new Error('no --slug given and none in package.json — run `substrat push --follow` in the app\'s directory, or pass --slug');
+  return { buildId: trimmed, status: progressPath(slug, trimmed) };
+}
+
+/**
+ * Follow a build the platform already accepted (`substrat push --follow`), as a push that asked for
+ * an accepted build follows it: what the build's record says, to the version it published or the
+ * sentence it was refused with. A push that stopped following, its terminal closed or its network
+ * gone, loses nothing the platform keeps.
+ */
+export async function followSourceBuild(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  target: { buildId: string; status: string },
+): Promise<PushedRelease> {
+  const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status);
 }
 
 /**
@@ -2648,11 +2704,9 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unknown, url: string): Promise<PushedRelease> {
-  const accepted = sourceDeployAccepted.safeParse(raw);
-  if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
-  const { buildId, status } = accepted.data;
-  console.log(`build ${buildId} accepted; following it until it is published`);
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+  // Said whenever the push stops following with the build's outcome still to come: the build goes on.
+  const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
   let seen: string = 'building';
   let failures = 0;
@@ -2660,20 +2714,21 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, raw: unkn
     await new Promise((resolve) => setTimeout(resolve, ACCEPTED_BUILD_POLL_MS[Math.min(read, ACCEPTED_BUILD_POLL_MS.length - 1)]));
     if (Date.now() - started > ACCEPTED_BUILD_FOLLOW_MS) {
       throw new Error(
-        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of being accepted; ` +
-          'the platform may still finish it — `substrat versions` lists what it published',
+        `build ${buildId} was not published within ${ACCEPTED_BUILD_FOLLOW_MS / 60_000} minutes of this push following it` + resume,
       );
     }
     let res: Response;
     try {
       res = await plane.request(status);
     } catch (e) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw e;
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) {
+        throw new Error(`reading build ${buildId} failed: ${e instanceof Error ? e.message : String(e)}${resume}`, { cause: e });
+      }
       continue;
     }
     const body = await res.text();
     if (res.status >= 500 || res.status === 429) {
-      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+      if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body) + resume);
       continue;
     }
     if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
