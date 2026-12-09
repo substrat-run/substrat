@@ -136,6 +136,7 @@ import {
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
   setEnvironmentPeerPairIn,
+  setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   SWITCH_OWED_DDL,
@@ -2060,6 +2061,8 @@ export const REPLIED_METHODS = [
   // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
   'setEnvironmentPeerRecordingAndAudit',
   'setEnvironmentPeerPairAndAudit',
+  // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
+  'setEnvironmentSettingAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -3146,6 +3149,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
     // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
     this.addColumn('app_environments', 'peer_pairs TEXT');
+    // D-83 (#3530): the settings an environment holds of its own (`APP_ENVIRONMENT_SETTINGS_COLUMNS`); NULL
+    // reads as none.
+    this.addColumn('app_environments', 'settings TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5318,6 +5324,30 @@ export class ControlPlaneDO extends DurableObject {
       after: { vertical: input.vertical, scopeId: out!.scopeId, target, paired: pair !== null, pair },
     }));
     return { changed: out!.changed, before: out!.before };
+  }
+
+  /**
+   * D-83 (#3530): a named environment's own value for the setting `key`, or that taken away (kernel
+   * `setEnvironmentSettingIn`), with its admin row in the same transaction. The row names the key, never
+   * the value. No row when nothing changed.
+   */
+  setEnvironmentSettingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; had: boolean; scopeId: string | null } {
+    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentSettingIn(this.kernelSql, input, key, value);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { key, set: out!.had },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, key, set: value !== null },
+    }));
+    return out!;
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */

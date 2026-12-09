@@ -36,6 +36,7 @@ import {
   VerticalClient,
 } from '../src/index.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { heldVersion } from './held-manifest.js';
 
 /**
  * A preview's own login, over HTTP (#1704).
@@ -466,13 +467,14 @@ describe('a preview of an app on a team auth server gets its own login (#1704)',
 
 async function publishSettingsVersion(label: string, settings: Array<{ key: string; description: string; secret: boolean; previewCarry?: boolean }>): Promise<string> {
   const id = ulid();
-  await host.admin.publishVersion(staff, {
+  // One held migration set for every one of these, so a serve into a named environment changes none.
+  await host.admin.publishVersion(staff, await heldVersion({
     id, verticalSlug: APP, version: label, manifestDigest: `m-${label}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
     manifestJson: JSON.stringify({
       version: label, entry: 'worker.ts', compatibilityDate: '2026-01-01', envSpec: settings,
       digests: { manifest: `m-${label}`, permission: 'p', migration: 'g' },
     }),
-  });
+  }));
   await host.admin.admitVersion(staff, id);
   return id;
 }
@@ -497,6 +499,42 @@ it('carries only declared non-secret Env values from the parent on each preview 
     expect(config).not.toHaveProperty('REGION');
     expect(config).not.toHaveProperty('API_KEY');
   }
+});
+
+it("delivers a named environment's own settings at once and on every serve, over production's carried value (D-83, #3530)", async () => {
+  const settings = [
+    { key: 'THEME', description: 'Display theme', secret: false, previewCarry: true },
+    { key: 'REGION', description: 'Region', secret: false },
+    { key: 'API_KEY', description: 'Credential', secret: true },
+  ];
+  const sourceVersion = await publishSettingsVersion('1.0.4', settings);
+  await host.admin.bindScopeVersion(staff, tenant, prod, sourceVersion);
+  deployments.stores.set(sourceVersion, new Map([[prod, { THEME: 'dark', REGION: 'north' }]]));
+  const [v1, v2, v3] = [await publishSettingsVersion('1.1.0', settings), await publishSettingsVersion('1.1.1', settings), await publishSettingsVersion('1.1.2', settings)];
+  const env = await created({ tag: 'staging', versionId: v1, ttlHours: null });
+  const base = `/verticals/${encodeURIComponent(APP)}/environments`;
+  expect((await app.request(base, { method: 'POST', headers: asStaff, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+  const put = (key: string, value: string) =>
+    app.request(`${base}/staging/settings/${key}`, { method: 'PUT', headers: asStaff, body: JSON.stringify({ value }) });
+
+  // Delivered at once into the version the environment serves; a secret and an undeclared key are refused.
+  expect(await (await put('THEME', 'light')).json()).toEqual({ name: 'staging', key: 'THEME', set: true, changed: true, delivered: true });
+  expect(deployments.stores.get(v1)?.get(env.scopeId)?.THEME).toBe('light');
+  expect((await put('API_KEY', 'private')).status).toBe(400);
+  expect((await put('NOT_DECLARED', 'x')).status).toBe(400);
+  expect((await put('REGION', 'south')).status).toBe(200);
+
+  // The next serve delivers them again, after the carry, so the environment's own value wins.
+  await created({ tag: 'staging', versionId: v2, ttlHours: null });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'light', REGION: 'south' }));
+  expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('API_KEY');
+  expect(deployments.stores.get(sourceVersion)?.get(prod)).toEqual({ THEME: 'dark', REGION: 'north' });
+
+  // Taken away, the carried key takes production's value again at the next serve.
+  expect(await (await app.request(`${base}/staging/settings/THEME`, { method: 'DELETE', headers: asStaff })).json())
+    .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true });
+  await created({ tag: 'staging', versionId: v3, ttlHours: null });
+  expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark', REGION: 'south' }));
 });
 
 it('requires the source version to declare a carried setting non-secret and opted in', async () => {

@@ -681,6 +681,18 @@ through `/internal/configure`. The app implements `onReadPreviewConfig` beside
 cannot opt in. Other settings remain absent from the preview and use the new deployment's
 defaults. A clean-room preview has no parent settings to carry.
 
+A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
+(`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
+person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment
+set`), refused unless the version the environment serves declares the key and declares it neither
+secret nor a model choice (`environmentSettingRefusal`), since the row holds the value in the clear
+and a model choice is priced. The admin row names the key, never the value. The value is delivered
+at once through `/internal/configure` to the environment's scope, and again on every serve, after
+the carry above, so the environment's own value wins over production's for a carried key. A key the
+version being served does not declare is held and not delivered. `DELETE` on the same path stops the
+delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
+replaces it (production's, for a carried key). An environment's own secrets are not built.
+
 The delete-scope hook clears a preview's delivered settings from the deployment being
 deleted. After a push moves the preview to another deployment, `/internal/wipe-carried`
 wipes the earlier deployment's scope data but does not clear its per-scope config rows:

@@ -28,6 +28,9 @@ import { promotionAcknowledgement } from './registry.js';
  * with (`setEnvironmentPeerPair`), which may have another name and is never production. One whose
  * target app has no such environment is answered from a recording the environment was given
  * (`peer-recording.ts`), or refused.
+ *
+ * A named environment has settings of its own (D-83, #3530): a value a person gives it for a setting
+ * the app declares, held on its row and delivered to its scope on every serve, never production's.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -143,8 +146,29 @@ export const appEnvironment = z.object({
    * paired with production alone, and on an environment paired by name only.
    */
   peerPairs: z.record(z.string(), z.string()).optional(),
+  /**
+   * D-83 (#3530): the settings a person gave a named environment of its own (`setEnvironmentSetting`),
+   * by declared key. Delivered to its scope at once and again on every serve, after anything the app
+   * carries from production (`previewCarry`), so its own value wins. Never a secret or a model choice.
+   * Absent on production, whose settings are each install's, and on an environment given none.
+   */
+  settings: z.record(z.string(), z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
+
+/** The most settings one named environment holds of its own. */
+export const ENVIRONMENT_SETTINGS_MAX = 64;
+
+/** The longest value an environment's own setting may hold, in characters. */
+export const ENVIRONMENT_SETTING_VALUE_MAX = 4096;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/settings/:key`: the named environment's own value for a
+ * setting the app declares (D-83, #3530). Only a declared setting that is neither secret nor a model
+ * choice; `DELETE` on the same path stops delivering it.
+ */
+export const setEnvironmentSettingBody = z.object({ value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX) });
+export type SetEnvironmentSettingBody = z.infer<typeof setEnvironmentSettingBody>;
 
 /** The most target apps one environment is paired with an environment of another name for. */
 export const PEER_PAIRS_PER_ENVIRONMENT_MAX = 16;

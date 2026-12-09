@@ -3517,6 +3517,19 @@ export interface HostAdmin {
     pair: string | null,
   ): Promise<{ changed: boolean; before: string | null }>;
   /**
+   * Give a named environment its own value for the setting `key`, or take it away with `null` (D-83,
+   * #3530, kernel `setEnvironmentSettingIn`): a choice a person makes per environment. `prod` and a name
+   * that is no environment are `not_found`. Whether the app declares `key`, as neither a secret nor a model
+   * choice, is the caller's to judge first. Audited (never the value) when it changed; `changed: false`
+   * writes nothing. Delivering it to the environment's scope is the caller's too.
+   */
+  setEnvironmentSetting(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string | null,
+  ): Promise<{ changed: boolean; had: boolean; scopeId: ScopeId | null }>;
+  /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
    * connections of its own, `none` for everything else, a scope not on record or of another tenant
