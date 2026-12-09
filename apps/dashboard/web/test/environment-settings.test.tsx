@@ -56,11 +56,22 @@ const row = (key: string) => container.querySelector<HTMLElement>(`[data-environ
 it('saves an environment’s own value, follows production again, and leaves secrets to production', async () => {
   // Each write is reported to the page key by key, and the tab shows what the page's row holds (review on #4209).
   const kept = vi.fn();
+  // EMAIL_FROM is declared with a default and has no stored value in production: production runs with the default.
+  client.getAppEnv.mockResolvedValue({ ...MOCK_APP_ENV, spec: MOCK_APP_ENV.spec.map((s) => (s.key === 'EMAIL_FROM' ? { ...s, default: 'mail@hr.acme.com' } : s)) });
   await act(async () => root.render(<Harness kept={kept} />));
   expect(client.getAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
-  expect(row('PUBLIC_ORIGIN').textContent).toContain('https://hr.acme.com');
+  expect(row('PUBLIC_ORIGIN').textContent).toContain('Production: https://hr.acme.com');
+  expect(row('PUBLIC_ORIGIN').textContent).not.toContain('(default)');
   expect(row('EMAIL_FROM').textContent).toContain('follows production');
+  expect(row('EMAIL_FROM').textContent).toContain('Production: mail@hr.acme.com (default)');
+  // Each input is named after its setting, for a screen reader (#4209 review).
+  const named = (key: string) => {
+    const input = row(key).querySelector('wa-input') as (HTMLElement & { label?: string }) | null;
+    return input?.label ?? input?.getAttribute('label');
+  };
+  expect(named('EMAIL_FROM')).toBe('Sender address');
+  expect(named('PUBLIC_ORIGIN')).toBe('Public origin');
   expect(row('SMTP_PASSWORD')).toBeNull();
   expect(container.textContent).toContain('SMTP_PASSWORD is a secret or model setting');
 
@@ -76,6 +87,8 @@ it('saves an environment’s own value, follows production again, and leaves sec
   expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
   expect(kept).toHaveBeenLastCalledWith('PUBLIC_ORIGIN', null);
+  // Removal stops the delivery; the running app keeps the value until the next serve (#4209 review).
+  expect(container.textContent).toContain('The running app keeps it until the environment is served again');
 
   client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));

@@ -412,7 +412,14 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
   const productions = view.spec.filter((s) => s.secret || s.kind === 'model');
   const declared = new Set(view.spec.map((s) => s.key));
   const undeclared = Object.keys(own).filter((k) => !declared.has(k));
-  const productionValue = (key: string) => view.values.find((v) => v.key === key && !v.isSecret)?.value ?? null;
+  // Production's stored value, else what the app declares as the setting's default: the values read holds
+  // stored rows only, so a setting production never set still runs with its default.
+  const productionValue = (key: string): { value: string; isDefault: boolean } | null => {
+    const stored = view.values.find((v) => v.key === key && !v.isSecret)?.value;
+    if (stored !== undefined && stored !== null) return { value: stored, isDefault: false };
+    const fallback = settable.find((s) => s.key === key)?.default;
+    return fallback !== undefined && fallback !== null && fallback !== '' ? { value: fallback, isDefault: true } : null;
+  };
 
   const write = async (key: string, value: string | null) => {
     setBusy(key);
@@ -422,7 +429,8 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
         if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
         setInputs(({ [key]: _was, ...others }) => others);
-        setNote(`${key} now follows production in ${environmentLabel(env.name)}.`);
+        // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
+        setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps it until the environment is served again, which gives it production’s value if the app carries ${key} from production.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true }
@@ -451,7 +459,7 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
         </div>
         {opts.description && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8, lineHeight: 1.5 }}>{opts.description}</div>}
         <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-          Production: {prod !== null ? <MonoTag>{prod}</MonoTag> : <span>no value</span>}
+          Production: {prod !== null ? <><MonoTag>{prod.value}</MonoTag>{prod.isDefault && <span> (default)</span>}</> : <span>no value</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {opts.declared && (
@@ -459,7 +467,8 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
               mono
               value={input}
               onChange={(e) => setInputs((m) => ({ ...m, [key]: e.target.value }))}
-              placeholder={prod ?? opts.placeholder ?? ''}
+              ariaLabel={opts.label ?? key}
+              placeholder={prod?.value ?? opts.placeholder ?? ''}
               style={{ maxWidth: 460, flex: 1 }}
             />
           )}
