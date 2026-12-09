@@ -1090,6 +1090,21 @@ export const platformUsageOut = z.object({
   })),
   truncated: z.boolean(),
 });
+// D-88: contracts' `teamBillingAllowance`, with the vocabulary the plane owns (`state`) open, as #2401
+// asks of a declared output. Price only.
+export const billingAllowanceOut = z.object({
+  month: z.string(), readAt: z.string(),
+  allowanceUsd: z.string().nullable(), usedUsd: z.string(), remainingUsd: z.string().nullable(), overUsd: z.string().nullable(),
+  lowerBound: z.boolean(),
+  platform: z.object({
+    usedUsd: z.string(), liveUsd: z.string(), previewUsd: z.string(),
+    closedDays: z.number().int(), readDays: z.number().int(), through: z.string().nullable(), state: z.string(),
+    byDimension: platformPricesOut, truncated: z.boolean(),
+  }),
+  models: z.object({
+    usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
+  }),
+});
 interface EventEffectsOut {
   event: z.infer<typeof historyEntryOut>;
   deliveries: z.infer<typeof eventDeliveryOut>[];
@@ -1134,6 +1149,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ days: z.number().int().min(1).max(92).optional() }),
     output: platformUsageOut,
     http: { method: 'GET', path: '/platform-usage' },
+  },
+  'dashboard/read-billing-allowance': {
+    summary: "This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet",
+    input: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }),
+    output: billingAllowanceOut,
+    http: { method: 'GET', path: '/billing/allowance' },
   },
   // -- apps: the read side (#2170) --------------------------------------------
   'dashboard/list-apps': {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Page } from '../components/layout';
+import { Allowance } from '../components/Allowance';
 import { PlatformUsage } from '../components/PlatformUsage';
 import { UsageChart } from '../components/UsageChart';
 import { card, PageTitle, Pill, type PillKind } from '../components/ui';
@@ -181,6 +182,8 @@ export function Billing({ teamId, canRead, names }: { teamId: string; canRead: b
   return (
     <Page maxWidth={960}>
       <PageTitle title="Billing" subtitle="What this team has used over the last 30 closed days. Nothing here is charged yet." />
+      {/* D-88: its own read, shown only where the plane answers it; a failed metered read does not hide it. */}
+      {!refused && <Allowance teamId={teamId} />}
       {refused ? (
         <div role="status" style={{ ...card, padding: 20 }}>Ask a team owner or admin to view usage.</div>
       ) : !shownUsage ? (
