@@ -262,6 +262,9 @@ export const PLATFORM_REQUEST_HOLD_CEILING = MAX_PENDING_PLATFORM_REQUESTS / 2;
 /** How many stored ids an `unsettleable` report names; `count` stays exact. */
 export const UNSETTLEABLE_IDS = 10;
 
+/** #4183: the pages one drain round reads at most, whatever cursor the deployment hands back. */
+export const PLATFORM_DRAIN_MAX_PAGES = 64;
+
 /** Who refused an intent the drain would not run because its row did not decode. */
 const UNDECODED_REFUSAL: PlatformRequestFailure = { origin: 'platform', code: 'validation_failed', permission: null };
 
@@ -330,6 +333,11 @@ export interface PlatformDrainOptions {
   rounds?: number;
   /** #3365: epoch ms (on {@link now}'s clock) after which no further intent is started; `more` then. */
   deadline?: number;
+  /**
+   * #4183: the most pages one round reads (default {@link PLATFORM_DRAIN_MAX_PAGES}). The cursor comes
+   * from the vertical's deployment, so the walk bounds itself: at the cap the drain stops with `more`.
+   */
+  maxPages?: number;
   /**
    * K-69 (no scheduled walk over tenants), step 4 check mode: an intent requested at or after this
    * instant is its scope's own wake's to drain (`scope-wake.ts` in adapter-cloudflare), so the pass
@@ -679,13 +687,17 @@ export async function drainScopePlatformRequests(
     let unsettleableCount = 0;
     const unsettleableIds: (string | null)[] = [];
     let after: string | null = null;
+    let pagesRead = 0;
     do {
-      // #4183: a deadline stops before a later page is read, as it does before an intent.
-      if (after !== null && report !== undefined && opts?.deadline !== undefined && clock() >= opts.deadline) {
+      // #4183: a deadline stops before a later page is read, as it does before an intent; so does the
+      // page cap, since the cursor is the deployment's and nothing else bounds the walk.
+      if (after !== null && report !== undefined
+        && ((opts?.deadline !== undefined && clock() >= opts.deadline) || pagesRead >= (opts?.maxPages ?? PLATFORM_DRAIN_MAX_PAGES))) {
         report.more = true;
         return report;
       }
       const page = await readPage(after);
+      pagesRead++;
       const listed = page.requests;
       // #1637: a row whose identity did not decode can be refused only if its stored id is still an
       // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
@@ -737,7 +749,9 @@ export async function drainScopePlatformRequests(
         ran = true;
         await drainOne(request, report);
       }
-      after = page.next;
+      // #4183: a page that does not advance (its cursor is the one it was read after, or it is empty
+      // with a cursor) ends the walk: a deployment answering the same page again would loop forever.
+      after = page.next !== null && page.next !== after && listed.length > 0 ? page.next : null;
     } while (after !== null);
     if (!ran) break;
     if (round === rounds - 1) {
