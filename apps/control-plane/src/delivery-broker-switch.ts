@@ -43,6 +43,15 @@
  *   run (`brokerOverdue`): the evidence that the drain is no longer needed. The crowded yield stays, so
  *   a scope near the pending cap is still drained, and counted. **Off by default.** Removing an entry
  *   gives the drain back its backstop at the next kick.
+ * - `DELIVERY_BROKER_RELAY` (K-74, the relay's sending half): the tenants or exact tenant/app pairs
+ *   whose scopes owe their events to their app's relay as well, which hands each to every app of the
+ *   tenant importing its type. Like the lake, it means something only where the app is live, and
+ *   only for production's scopes: a named environment's events cross by #1705's sweep, as before.
+ *   It is the scope's half only: a broker relays only where the uploader gave its script the
+ *   router's binding (`SUPERVISOR_RELAY_SERVICE`), so the control plane tells no scope to owe the
+ *   relay while that is unset. Removing an entry stops owing new events to the relay; one already
+ *   owed is still relayed, and the receiving scope's import door drops a repeat by event id, so the
+ *   sweep carrying it as well imports it once. **Off by default.**
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
@@ -108,6 +117,7 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_LAKE?: string;
     DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
     DELIVERY_DRAIN_RETIRED?: string;
+    DELIVERY_BROKER_RELAY?: string;
   },
   allowAdditionalTenant = true,
 ): {
@@ -130,6 +140,11 @@ export function deliveryBrokerSwitchesOf(
   lakeEnvironmentsFor(tenantId: string, app?: string | null): boolean;
   /** G (#3473): the drain no longer runs this tenant and app's intents. Only ever true where `modeFor` is `live`. */
   drainRetiredFor(tenantId: string, app?: string | null): boolean;
+  /**
+   * K-74: whether this tenant and app's production scopes owe their events to the relay. Only ever
+   * true where `modeFor` is `live`; a named environment never does.
+   */
+  relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -153,6 +168,7 @@ export function deliveryBrokerSwitchesOf(
     none,
   );
   const retired = read(() => parseAppSwitch('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED), none);
+  const relay = read(() => parseAppSwitch('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY), none);
   const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
     listed(live, tenantId, app) || holds(additionalLive, tenantId) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
@@ -168,6 +184,8 @@ export function deliveryBrokerSwitchesOf(
         : lakeEnvironmentsFor(tenantId, app),
     lakeEnvironmentsFor,
     drainRetiredFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(retired, tenantId, app),
+    relayFor: (tenantId, app, environment) =>
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
   };
 }
 

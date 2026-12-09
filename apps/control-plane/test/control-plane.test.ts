@@ -763,6 +763,18 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
   });
 
+  it('K-74: tells a live production scope to owe the relay only while scripts are given one', () => {
+    const t = ulid();
+    const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
+    const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
+    const on = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_RELAY: t, SUPERVISOR_RELAY_SERVICE: 'substrat-router' };
+    expect(deliveryOfScope(on, install)).toEqual({ mode: 'live', relay: true });
+    // No relay service, no relay: no broker could relay what it would be owed.
+    expect(deliveryOfScope({ ...on, SUPERVISOR_RELAY_SERVICE: undefined }, install)).toEqual({ mode: 'live' });
+    // A named environment's events cross by #1705's sweep, as before.
+    expect(deliveryOfScope(on, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+  });
+
   it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {
     const t = ulid();
     const app = 'acme/auth-server';

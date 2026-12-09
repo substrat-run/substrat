@@ -46,7 +46,7 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
       body: JSON.stringify(body),
     });
     const text = await res.text();
-    return new Response(text, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
+    return new Response(text, { status: res.status, headers: { 'content-type': res.headers?.get('content-type') ?? 'application/json' } });
   }
 
   app.post('/api/fixture/connect', async (c) => {

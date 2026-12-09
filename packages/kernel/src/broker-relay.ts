@@ -59,6 +59,7 @@ import {
   type WithheldEvent,
 } from '@substrat-run/contracts';
 import { screenRelayBody, screenRelayError } from './broker-relay-erasure.js';
+import { RELAY_SUBSCRIPTION } from './broker-shadow.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
   BROKER_DELIVERED_RETENTION_MS,
@@ -137,11 +138,8 @@ declare const console: { log(message: string): void };
 
 // -- constants ---------------------------------------------------------------------------------
 
-/**
- * The subscription an adapter registers the relay under (`BrokerRelay.receiver`). Its deliveries
- * have the store's retries, pause and dead letter (A4) like any receiver's.
- */
-export const RELAY_SUBSCRIPTION = 'relay';
+/** The subscription an adapter registers the relay under: declared beside the modes that owe it. */
+export { RELAY_SUBSCRIPTION };
 
 /**
  * K-74's receiver's half: the subscription a relayed event no declared import names is owed under,
