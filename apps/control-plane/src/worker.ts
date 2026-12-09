@@ -2631,7 +2631,7 @@ const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR
 const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
 // The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
 // log under this id, apart from the drain's own seals.
-const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000LW');
+const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
