@@ -51,7 +51,9 @@ export function setPaymentStandingHandler(deps: PaymentStandingDeps): PlatformRe
       return { status: 'failed', error: `unknown team ${tenantId}` };
     }
     // Both are idempotent: Stripe repeats and reorders its hints, and the app re-reads before asking.
-    if (parsed.data.hasCard) await admin.grantEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT, {});
+    // A card is standing until the app says otherwise, so the grant clears any expiry an earlier
+    // grant carried: `{}` would leave it, and the team would lapse on a date nobody chose.
+    if (parsed.data.hasCard) await admin.grantEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
     else await admin.revokeEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT);
     return { status: 'done', result: { tenantId, hasCard: parsed.data.hasCard, ...deliveryPathOf(ctx) } };
   };

@@ -26,7 +26,9 @@ describe('setPaymentStandingHandler', () => {
       { tenantId: PLATFORM, scopeId: scopeId.parse(ulid()), vertical: BILLING, ...ctx },
       { id: ulid(), kind: SET_PAYMENT_STANDING_KIND, payload } as unknown as PlatformRequest,
     );
-  const hasKey = async () => (await host.admin.listEntitlements(staff, TEAM)).some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT);
+  /** A standing grant: present and with no expiry, which is what the change gate reads as a card. */
+  const hasKey = async () =>
+    (await host.admin.listEntitlements(staff, TEAM)).some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && g.expiresAt == null);
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-payment-standing-'));
@@ -43,6 +45,8 @@ describe('setPaymentStandingHandler', () => {
   });
 
   it("grants the team's key on a card and revokes it when the card is gone, each time it is told", async () => {
+    // An earlier grant that expired (a staff grant, say) is replaced by a standing one, not kept.
+    await host.admin.grantEntitlement(staff, TEAM, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: '2026-01-01T00:00:00.000Z' });
     expect(await ask({}, { tenantId: TEAM, hasCard: true })).toMatchObject({ status: 'done', result: { tenantId: TEAM, hasCard: true } });
     expect(await ask({}, { tenantId: TEAM, hasCard: true })).toMatchObject({ status: 'done' });
     expect(await hasKey()).toBe(true);
