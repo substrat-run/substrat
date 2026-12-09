@@ -10,10 +10,12 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProjectInfo } from './api.js';
-import { followRelease } from './release-follow.js';
+import { browserStore, followedBuild, followRemembered, type FollowedAt, type FollowedBuild } from './followed-build.js';
 
 export function ProjectMenu(props: {
 	name: string;
+	/** The project's id: a release it is following is remembered under it, so a reload picks it up. */
+	project: string;
 	sourceProjects: boolean;
 	dir: string;
 	/** The branch a release builds; chats reach it by merging (ChatBar). */
@@ -119,6 +121,16 @@ export function ProjectMenu(props: {
 		finally { setSaving(false); }
 	}
 
+	const followedAt = (): FollowedAt => ({ store: browserStore(), project: props.project, kind: 'release' });
+
+	/** Follow an accepted release to its version, remembered so a reload picks it up (D-66). */
+	const follow = (build: FollowedBuild) => followRemembered(followedAt(), build, {
+		read: () => api.releaseProgress(build.buildId, build.slug),
+		onState: (state) => setReleaseResult(state === 'publishing'
+			? `Build ${build.buildId} built; publishing its release…`
+			: `Build ${build.buildId} accepted; building on the platform…`),
+	});
+
 	async function release(): Promise<void> {
 		if (saving) return;
 		setSaving(true);
@@ -128,16 +140,28 @@ export function ProjectMenu(props: {
 			const started = await api.buildRelease(version);
 			const result = 'release' in started
 				? started.release
-				: await followRelease(started.accepted.buildId, {
-					read: () => api.releaseProgress(started.accepted.buildId, started.accepted.slug),
-					onState: (state) => setReleaseResult(state === 'publishing'
-						? `Build ${started.accepted.buildId} built; publishing its release…`
-						: `Build ${started.accepted.buildId} accepted; building on the platform…`),
-				});
+				: await follow({ ...started.accepted, acceptedAt: Date.now() });
 			setReleaseResult(`Release ${result.id} is ${result.admission}. Promote it from the dashboard or CLI to go live.`);
 		} catch (e) { setError((e as Error).message); }
 		finally { setSaving(false); }
 	}
+
+	// A release this project was following when the page went away: the dialog opens on it again and
+	// follows it to its version, as the press that asked for it would have.
+	useEffect(() => {
+		if (!props.sourceProjects || !props.project) return;
+		const build = followedBuild(followedAt());
+		if (!build) return;
+		setReleasing(true);
+		setSaving(true);
+		setError('');
+		setReleaseResult(`Build ${build.buildId} accepted; building on the platform…`);
+		void follow(build)
+			.then((result) => setReleaseResult(`Release ${result.id} is ${result.admission}. Promote it from the dashboard or CLI to go live.`))
+			.catch((e: Error) => setError(e.message))
+			.finally(() => setSaving(false));
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [props.project, props.sourceProjects]);
 
 	return (
 		<span className="project-menu" ref={menuRef}>

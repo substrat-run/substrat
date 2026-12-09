@@ -317,6 +317,7 @@ export function App() {
 				{session ? (
 					<ProjectMenu
 						name={session.project.name}
+						project={session.project.id}
 						sourceProjects={session.sourceProjects ?? false}
 						dir={session.vertical}
 						base={session.base}
@@ -421,7 +422,7 @@ export function App() {
 					<div className="pane">
 						{tab === 'preview' && (
 							// Keyed to the project, so a switch never frames the previous project's slot.
-							<PreviewPane key={session?.project.id ?? ''} hosted={session?.sourceProjects ?? false} />
+							<PreviewPane key={session?.project.id ?? ''} project={session?.project.id ?? ''} hosted={session?.sourceProjects ?? false} />
 						)}
 						{tab === 'concept' && session && (
 							<ConceptPane vertical={session.vertical} refreshKey={refreshKey} />
