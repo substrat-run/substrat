@@ -22,8 +22,12 @@
  * not own the app, as the rebind review withholds it (#2347): the reader still sees each migration
  * and what it declares, and can still be bound.
  *
- * This read refuses nothing, and no install is refused on it yet. Whether every install of
- * somebody else's listed app must answer it, or only a plugin's, is owner question Q4.
+ * It is what a listing's approval reads, and what an installer may see. It refuses nothing, and no
+ * install is refused on it: by the owner's decision of 2026-12-09, an app published to the store is
+ * reviewed and approved by staff before it is listed, an app the tenant owns is not reviewed, and an
+ * install of an approved listing is not a consent step. So the app's owner and staff may also read
+ * the review of any one version of the app (`versionId`), a pending one included, which is the
+ * version a listing's approval is about.
  *
  * Target architecture: the "apps it names" half reads today's `calls` and `people`, which the one
  * dependency of target §3 replaces, and a plugin's host contracts (app-contracts.md) are not built.
@@ -177,16 +181,17 @@ export interface InstallReviewDeps {
 }
 
 /**
- * The install review of `vertical`, over the version a new install would bind (the newest major's
- * serving version, otherwise `prod`'s), or null when there is none. Reads only. The caller has
+ * The install review of `vertical`, over `opts.versionId` when given, otherwise the version a new
+ * install would bind (the newest major's serving version, otherwise `prod`'s), or null when there
+ * is none, or no such version of `vertical`. Reads only. The caller has
  * already judged that it may read `vertical`, and says whether the SQL is withheld from it.
  */
 export async function installReviewOf(
   deps: InstallReviewDeps,
   vertical: string,
-  opts: { withholdSql: boolean },
+  opts: { withholdSql: boolean; versionId?: string },
 ): Promise<InstallReview | null> {
-  const versionId = await versionToBind(deps, vertical);
+  const versionId = opts.versionId ?? (await versionToBind(deps, vertical));
   const record = versionId ? await deps.admin.getVersion(deps.actor, versionId, vertical) : null;
   if (!versionId || !record) return null;
   const [manifestJson, migrations] = await Promise.all([

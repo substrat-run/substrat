@@ -141,5 +141,22 @@ describe('the install review (#3613)', () => {
     expect((await read('hidden', asPublisher, publisher)).status).toBe(200);
     expect((await read('notes', asInstaller, publisher)).status).toBe(403);
     expect((await read('idle')).status).toBe(409);
+
+    // A listing's approval reads one version, a pending one included: its owner and staff may name it.
+    const pending = ulid();
+    await host.admin.publishVersion(staff, await heldVersion({
+      id: pending, verticalSlug: 'idle', version: '2.0.0', manifestDigest: 'm-idle', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `idle-${pending.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], registry, migrations }),
+    }));
+    const byVersion = (headers: Record<string, string>, t = installer, id = pending) =>
+      app.request(`/tenants/${t}/install-review?vertical=idle&versionId=${id}`, { headers });
+    const owned = await byVersion(asPublisher, publisher);
+    expect(owned.status, await owned.clone().text()).toBe(200);
+    expect(await owned.json()).toMatchObject({ version: { versionId: pending, version: '2.0.0' }, migrationsWithheld: false, review: { versionId: pending } });
+    expect((await byVersion(asStaff)).status).toBe(200);
+    // An installer names no version, and a version the app does not have is an unknown one.
+    const [named, missing] = [await byVersion(asInstaller), await byVersion(asPublisher, publisher, ulid())];
+    expect([named.status, missing.status]).toEqual([404, 404]);
+    expect(await named.text()).toBe(await (await read('nope')).text());
   });
 });

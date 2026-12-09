@@ -2,4 +2,4 @@
 '@substrat-run/control-plane-api': minor
 ---
 
-Add the install review read (`GET /tenants/:tenantId/install-review`): what the version an install would bind asks of the tenant, with a digest an install can be bound to.
+Add the install review read (`GET /tenants/:tenantId/install-review`): what a version of an app asks of the tenant that installs it, with a digest over all of it, for a listing's approval and an installer to read. Its owner and staff may name any one version with `versionId`.
