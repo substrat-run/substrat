@@ -124,7 +124,7 @@ export function classifyPassApplications(inventory) {
 }
 
 /** True when a single-shot Cloudflare list answer is provably the whole list. */
-function wholeList(body, n) {
+export function wholeList(body, n) {
   const info = body?.result_info;
   if (info?.total_pages != null && info.total_pages > 1) return false;
   if (info?.total_count != null && info.total_count > n) return false;
