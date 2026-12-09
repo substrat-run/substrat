@@ -354,6 +354,8 @@ A push then:
    names those by their SHA-256 instead of sending them; the builder writes them from its own
    copy and checks each hash, so it builds the same tree. If the builder no longer holds one
    (it was redeployed meanwhile), the CLI sends the snapshot again with every file inline.
+   A CLI older than 0.85.2 sends a request the platform reads whole, and one over 24 MiB is
+   refused with a `413` asking you to upgrade, since a newer CLI streams the snapshot through.
 2. **Persists the revision** in the project's hosted source storage before requesting a
    build. A CLI-created project appears in the builder's project menu.
 3. **Builds on the platform** in a fresh container: runs `pnpm install --frozen-lockfile`,

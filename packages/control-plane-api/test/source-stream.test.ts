@@ -8,7 +8,7 @@ import { ulid } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { createControlPlaneApi, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { SourceBodyScanner } from '../src/source-stream.js';
-import { ACCEPTED_SOURCE_REQUEST_BYTES_MAX } from '../src/source-builds.js';
+import { ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX } from '../src/source-builds.js';
 
 const encoder = new TextEncoder();
 const revision = 'a'.repeat(40);
@@ -184,6 +184,67 @@ describe('a push sent with its snapshot last', () => {
     expect(response.status, await response.clone().text()).toBe(201);
     expect(buildStream).not.toHaveBeenCalled();
     expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body);
+  });
+
+  describe('read whole, its client not sending the snapshot last', () => {
+    const body = `{"snapshot":{"files":[${file}]},"version":"1.0.0"}`;
+    const bounded = (limit: number) => {
+      app = createControlPlaneApi({
+        host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+        sourceBuilds: { build, buildStream, projects: vi.fn(), record: vi.fn(), changes: vi.fn() }, deployVertical: deploy,
+        sourceRequestBytesMax: 1024, bufferedSourceRequestBytesMax: limit,
+      });
+      const { [SOURCE_SNAPSHOT_HEADER]: _, ...buffered } = headers;
+      return buffered;
+    };
+    const refusedForItsSize = async (response: Response, limit: number) => {
+      expect(response.status).toBe(413);
+      expect(response.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+      expect((await response.json()).detail).toBe(`the source request is over ${limit} bytes, the most the platform reads whole; upgrade @substrat-run/cli to 0.85.2 or later, which sends the snapshot last so the platform streams it to the builder instead of holding it`);
+      expect(build).not.toHaveBeenCalled();
+      expect(deploy).not.toHaveBeenCalled();
+    };
+
+    it('is built at its bound, by its declared length or counted', async () => {
+      const buffered = bounded(body.length);
+      const declared = await push([body], { ...buffered, 'content-length': String(body.length) });
+      expect(declared.status, await declared.clone().text()).toBe(201);
+      // Another version, the same length: the first is published already.
+      const again = body.replace('1.0.0', '1.0.1');
+      const counted = await push([again.slice(0, 20), again.slice(20)], buffered);
+      expect(counted.status, await counted.clone().text()).toBe(201);
+      expect(build).toHaveBeenCalledTimes(2);
+    });
+
+    it('is refused one byte over its bound by its declared length, before any of it is read', async () => {
+      const buffered = bounded(body.length - 1);
+      const response = await push([body], { ...buffered, 'content-length': String(body.length) });
+      await refusedForItsSize(response, body.length - 1);
+      expect(current.pulls).toBe(0);
+    });
+
+    it('is refused once a chunked body passes its bound, unread past the chunk that crossed it', async () => {
+      const buffered = bounded(body.length - 1);
+      const response = await push([body.slice(0, 20), body.slice(20), body], buffered);
+      await refusedForItsSize(response, body.length - 1);
+      expect(current.pulls).toBe(2);
+    });
+
+    it('sent last to a control plane that cannot stream it, is refused over its bound without being told to upgrade', async () => {
+      app = createControlPlaneApi({
+        host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+        sourceBuilds: { build, projects: vi.fn(), record: vi.fn(), changes: vi.fn() }, deployVertical: deploy,
+        bufferedSourceRequestBytesMax: body.length - 1,
+      });
+      const response = await push([body.slice(0, 20), body.slice(20)]);
+      expect(response.status).toBe(413);
+      expect((await response.json()).detail).toBe(`the source request is over ${body.length - 1} bytes, the most this control plane reads whole, and it cannot stream a build's snapshot; push a smaller source, or push to a control plane whose build service streams`);
+      expect(build).not.toHaveBeenCalled();
+    });
+
+    it('is bounded at 24 MiB by default', () => {
+      expect(BUFFERED_SOURCE_REQUEST_BYTES_MAX).toBe(24 * 1024 * 1024);
+    });
   });
 
   it('is sent to the builder whole, beside the scalars judged, and never whole once its stream is refused', async () => {

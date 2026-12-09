@@ -25,6 +25,49 @@ export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 export const ACCEPTED_SOURCE_REQUEST_BYTES_MAX = 2 * ACCEPTED_SOURCE_BYTES_MAX + 1024 * 1024;
 
 /**
+ * The largest deploy request the control plane reads whole: one whose client does not send its
+ * snapshot last (`SOURCE_SNAPSHOT_HEADER`), a CLI older than 0.85.2 or any other client. Read whole,
+ * the body is held as text and then parsed, and a push of about 35 MB took that past the 128 MB
+ * isolate (Cloudflare 1102). A larger request is refused with 413 before it is read, telling its
+ * caller to upgrade the CLI, which streams the snapshot through instead (`SOURCE_REQUEST_BYTES_MAX`).
+ */
+export const BUFFERED_SOURCE_REQUEST_BYTES_MAX = 24 * 1024 * 1024;
+
+/**
+ * The refusal of a deploy request too large to read whole, as its caller reads it. A client that did
+ * not send its snapshot last is told to upgrade the CLI, which does. One that did was read whole
+ * because this control plane cannot stream a build (its build service has no `buildStream`), and
+ * an upgrade changes nothing for it, so it is told that instead.
+ */
+export function bufferedSourceRequestRefusal(limit: number, sentLast: boolean): ControlPlaneError {
+  return new ControlPlaneError(413, sentLast
+    ? `the source request is over ${limit} bytes, the most this control plane reads whole, and it cannot stream a build's snapshot; push a smaller source, or push to a control plane whose build service streams`
+    : `the source request is over ${limit} bytes, the most the platform reads whole; upgrade @substrat-run/cli to 0.85.2 or later, which sends the snapshot last so the platform streams it to the builder instead of holding it`);
+}
+
+/**
+ * A request body read whole as text, and refused with {@link bufferedSourceRequestRefusal} the
+ * moment more than `limit` bytes have arrived, so a body with no declared length (chunked) is never
+ * held past the bound either. A declared length over it is the caller's to refuse before calling this.
+ */
+export async function boundedRequestText(body: ReadableStream<Uint8Array> | null, limit: number, sentLast: boolean): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let read = 0;
+  let text = '';
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    read += r.value.byteLength;
+    if (read > limit) {
+      await reader.cancel().catch(() => {});
+      throw bufferedSourceRequestRefusal(limit, sentLast);
+    }
+    text += decoder.decode(r.value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+/**
  * What `ACCEPTED_SOURCE_BYTES_MAX` is judged against: a submitted snapshot's inline base64, 0 for a
  * pinned revision. A held file (#4196) is not kept with the snapshot, so it counts nothing.
  */

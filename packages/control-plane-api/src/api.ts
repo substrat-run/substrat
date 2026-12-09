@@ -5,7 +5,7 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
@@ -900,6 +900,8 @@ export interface ControlPlaneApiOptions {
   acceptedSourceRequestBytesMax?: number;
   /** The largest request body streamed with its snapshot last: `SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
   sourceRequestBytesMax?: number;
+  /** The largest request body read whole, its snapshot not sent last: `BUFFERED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
+  bufferedSourceRequestBytesMax?: number;
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
@@ -2674,6 +2676,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
   const acceptedSourceRequestBytesMax = options.acceptedSourceRequestBytesMax ?? ACCEPTED_SOURCE_REQUEST_BYTES_MAX;
   const sourceRequestBytesMax = options.sourceRequestBytesMax ?? SOURCE_REQUEST_BYTES_MAX;
+  const bufferedSourceRequestBytesMax = options.bufferedSourceRequestBytesMax ?? BUFFERED_SOURCE_REQUEST_BYTES_MAX;
   const copyMaxBytes = options.copyMaxBytes ?? COPY_MAX_BYTES;
 
   /** The stores of the version the scope's deployment runs (`scopeStoresOf`, #2207). */
@@ -14897,14 +14900,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // request whose scalars differ from the ones judged here. A request whose client asked for the
       // build to be accepted is still read whole when it is small enough, as sent, to be: an accepted
       // build keeps its snapshot, and its paths and framing count against the request, not the
-      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`).
+      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
+      // (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`): by its declared length before any of it is read, and
+      // by counting as it is read when it declares none, so an older client's large push is refused
+      // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
       const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
-      const streams = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST && sourceBuilds.buildStream !== undefined &&
+      const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
+      const streams = sentLast && sourceBuilds.buildStream !== undefined &&
         !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
       if (streams && declaredBytes > sourceRequestBytesMax) {
         return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
+      }
+      if (!streams && declaredBytes > bufferedSourceRequestBytesMax) {
+        return refuseStatus(c, 413, bufferedSourceRequestRefusal(bufferedSourceRequestBytesMax, sentLast).message);
       }
       let streamed: StreamedSourceBody | undefined;
       let received: string | undefined;
@@ -14916,7 +14926,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
         submittedBytes = Number.POSITIVE_INFINITY;
       } else {
-        received = await c.req.raw.text();
+        received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax, sentLast);
         ({ request: input, submittedBytes } = judgedSourceBuildRequest(received));
       }
       try {
