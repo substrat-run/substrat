@@ -106,6 +106,30 @@ describe('stripe connector — saving a card', () => {
     expect(mock.customers.get(theirs.id)?.defaultPaymentMethod).toBeNull();
   });
 
+  it("fails no delivery for the account's own customers on a key that may not read customers, and still fails for its own", async () => {
+    // A shop's restricted key has no Customers permission, yet its endpoint gets every customer's events.
+    const mock = new StripeMock({ customerReadable: false });
+    w = await world(mock);
+    await w.bind();
+    // Our own setup registers the endpoint, on a customer this connection made.
+    await createStripeCardSetup(w.door(), w.scopeId, ask, w.options);
+    const api = new StripeApi({ secret: mock.secret, fetch: mock.fetch });
+    const theirs = await api.createCustomer({ email: 'buyer@example.com' }, 'their-customer');
+    const session = await api.createCheckoutSession({ mode: 'setup', customer: theirs.id, payment_method_types: ['card'], success_url: 'https://x.example/ok', cancel_url: 'https://x.example/no' }, 'their-setup');
+    const saved = mock.saveCard(session.id);
+    const reads = () => mock.requests.filter((r) => r.startsWith('GET /v1/customers/'));
+    // The setup session and the customer name no connection of ours: ruled out before any read.
+    expect(await w.deliver(saved.completed)).toMatchObject({ accepted: true, result: { landed: false } });
+    expect(await w.deliver(mock.updateCustomer(theirs.id, { email: 'new@example.com' }))).toMatchObject({ accepted: true, result: { landed: false } });
+    expect(reads()).toEqual([]);
+    // A payment method cannot say whose customer it is: Stripe refusing the read means not ours.
+    expect(await w.deliver(saved.attached)).toMatchObject({ accepted: true, result: { landed: false } });
+    expect(reads()).toHaveLength(1);
+    expect(w.landed).toEqual([]);
+    // A customer this connection made, unreadable, is a failure rather than nothing to land.
+    await expect(refreshStripeCard(w.door(), w.scopeId, HOLDER, w.options)).rejects.toMatchObject({ status: 403 });
+  });
+
   it('refuses a portal for a holder with no customer, and passes on Stripe’s words for a portal never configured', async () => {
     const mock = new StripeMock({ portalConfigured: false });
     w = await world(mock);
