@@ -116,8 +116,13 @@ export async function checkServingCeiling(
   const used = allowance.usedUsd;
   const tell = async (kind: 'warn' | 'stop', heldUntil: string | null): Promise<void> => {
     if (!(await admin.recordServingNotice!(actor, payer, servingNoticeFor(window.month, kind)))) return;
+    if (!options.notify) {
+      // No sender bound (the dashboard's `BillingNotices`): the notice is recorded, and goes nowhere.
+      console.log(JSON.stringify({ event: 'serving-ceiling.notice-unsent', payer, kind, month: window.month, reason: 'no notice sender is bound' }));
+      return;
+    }
     try {
-      await options.notify?.({ payer, kind, month: window.month, usedUsd: used, ceilingUsd: options.ceilingUsd, heldUntil });
+      await options.notify({ payer, kind, month: window.month, usedUsd: used, ceilingUsd: options.ceilingUsd, heldUntil });
     } catch (e) {
       console.warn(JSON.stringify({ event: 'serving-ceiling.notify-failed', payer, kind, error: e instanceof Error ? e.message : String(e) }));
     }

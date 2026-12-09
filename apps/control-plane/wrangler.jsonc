@@ -327,7 +327,11 @@
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
-		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" }
+		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
+		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
+		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING=on;
+		// a call that fails (the dashboard deployed without the entrypoint yet) is logged, never retried.
+		{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard", "entrypoint": "BillingNotices" }
 	],
 	// Cloudflare Email Service — the email RELAY (#303). The control plane is the ONE worker
 	// that holds an outbound-mail credential: a hosted vertical cannot bind `send_email` (a WfP
@@ -550,7 +554,8 @@
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },
-				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" }
+				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" },
+				{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard-test", "entrypoint": "BillingNotices" }
 			], // differs
 				"send_email": [{ "name": "EMAIL" }], // relay binding (#303); a named env inherits no bindings
 			// #1691: TEST's own dataset — test calls stay out of prod's connector charts.

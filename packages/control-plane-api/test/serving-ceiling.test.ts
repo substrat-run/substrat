@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,6 +94,25 @@ describe('the serving ceiling (D-88)', () => {
     expect([await hold(root), await hold(managed)]).toEqual([NEXT_MONTH, NEXT_MONTH]);
     expect(notices(root)).toEqual(['stop']);
     expect(sent.find((n) => n.payer === root)?.heldUntil).toBe(NEXT_MONTH);
+  });
+
+  it('holds and records the stop with no sender bound, and logs it unsent once', async () => {
+    const t = await team('8');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const unbound = () => checkServingCeiling(
+        { ceilingUsd: CEILING, intervalMs: 0, readAllowance: (admin, actor, payer, window, now) => readTeamAllowanceOf({}, admin, actor, payer, window, now) },
+        host.admin, staff, t, new Date(),
+      );
+      expect((await unbound()).outcome).toBe('held');
+      expect((await unbound()).outcome).toBe('held');
+      expect(await hold(t)).toBe(NEXT_MONTH);
+      const unsent = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('serving-ceiling.notice-unsent'));
+      expect(unsent).toHaveLength(1);
+      expect(JSON.parse(unsent[0]!)).toMatchObject({ payer: t, kind: 'stop', month });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('never holds a team with a card, and a card releases a hold it already has', async () => {

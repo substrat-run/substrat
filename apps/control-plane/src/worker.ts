@@ -1,5 +1,5 @@
 import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
-import { servingCeilingOf, type ServingCeilingApiOptions } from '@substrat-run/control-plane-api';
+import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -1618,6 +1618,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
   BILLING_SERVING_CEILING_USD?: string;
   /**
+   * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
+   * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
+   * Absent, a notice is recorded and logged as unsent.
+   */
+  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> };
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -2403,10 +2409,12 @@ export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_I
  * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
  */
 export function servingCeilingOptionsFor(
-  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD'> & { MODEL_MARGIN_PERCENT?: string },
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
 ): ServingCeilingApiOptions {
   const usd = env.BILLING_SERVING_CEILING_USD?.trim();
+  const notices = env.BILLING_NOTICES;
   return {
+    ...(notices ? { servingNotify: async (notice: ServingNotice) => { await notices.notify(notice); } } : {}),
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
@@ -7141,10 +7149,12 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
-        // D-88 (#3186): the serving ceiling, off unless switched on. No owner notice is wired yet.
-        ...(({ billingServingCeiling, billingServingCeilingUsd }) => ({
+        // D-88 (#3186): the serving ceiling, off unless switched on; its notices go to the dashboard's
+        // BillingNotices when bound.
+        ...(({ billingServingCeiling, billingServingCeilingUsd, servingNotify }) => ({
           ...(billingServingCeiling ? { billingServingCeiling } : {}),
           ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+          ...(servingNotify ? { servingNotify } : {}),
         }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
