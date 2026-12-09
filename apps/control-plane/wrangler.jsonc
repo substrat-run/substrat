@@ -125,6 +125,12 @@
 		// and host. Empty here, which is off: the read 501s and the dashboard shows no public reads
 		// until the worker's public reads are switched on. TEST names its own below.
 		"EGRESS_ANALYTICS_DATASET": "",
+		// D-86 (owner decision 2026-12-09, option b): the egress worker's service, whose
+		// `PassPublicReads` entrypoint the uploader binds into every script carrying the pass box, so
+		// a container pass's public reads count against the (tenant, app) budget. Empty here, which is
+		// off: a pass-box script is uploaded without the binding and reads unbudgeted. TEST names its
+		// own below.
+		"PASS_PUBLIC_READS_SERVICE": "",
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -485,6 +491,9 @@
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
 				// D-86: see the prod entry. On for TEST, over TEST's own egress dataset.
 				"EGRESS_ANALYTICS_DATASET": "substrat_egress_test", // differs
+				// D-86: see the prod entry. TEST's own egress worker (`--env test` suffixes the name), so a
+				// TEST pass box counts its reads against TEST's budget objects, never prod's.
+				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// #3540: see the prod entry.

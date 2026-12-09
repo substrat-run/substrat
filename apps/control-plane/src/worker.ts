@@ -1928,7 +1928,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
-    // D-86: off unless set; no wrangler config sets it.
+    // D-86: off unless set; only TEST's wrangler config sets it.
     ...passPublicReadsUploadOptions(env),
   };
 }
