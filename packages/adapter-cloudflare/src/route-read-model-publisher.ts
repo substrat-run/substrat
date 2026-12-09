@@ -205,6 +205,16 @@ const SIGN_IN_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_scopes_sign_in_au', `AFTER UPDATE OF sign_in_issuer, sign_in_client_id ON scopes BEGIN ${hostnamesOfScope('NEW.scope_id')} END`],
 ];
 
+/**
+ * D-88: a tenant's serving hold is in each of its routes and its peer answers, so writing or clearing
+ * it re-marks them. `setServingHold` writes every tenant the payer pays for, so each one's own row
+ * fires. New names, as above.
+ */
+const SERVING_HOLD_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${hostnamesOfTenant('NEW.tenant_id')} END`],
+  ['rrm_peer_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -235,11 +245,11 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
 
-export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS, ...SIGN_IN_TRIGGERS].map(([name]) => name);
+export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS, ...SIGN_IN_TRIGGERS, ...SERVING_HOLD_TRIGGERS].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        vv.id AS version_id, vv.deployment_ref AS version_ref,
        json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
@@ -267,7 +277,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
  * two to the same entries, so a drift between them reads as a difference there.
  */
 export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
                 WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
@@ -383,6 +393,8 @@ export interface RouteSourceFields {
   /** K-67: the sign-in recorded for the scope. Optional: a source read from before it records none. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-88: the tenant's serving hold. Optional: a source read from before it holds nobody. */
+  serving_held_until?: string | null;
 }
 
 type PolicyFields = Pick<ServingPolicyEntry, 'outbound_json' | 'calls_json' | 'scope_stores_json' | 'public_read_json'>;
@@ -432,6 +444,8 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
     scope_hostnames: f.scope_hostnames,
     // K-67: only when one is recorded, so a route with none keeps the entry (and digest) it had.
     ...(f.sign_in_issuer && f.sign_in_client_id ? { sign_in: { issuer: f.sign_in_issuer, client_id: f.sign_in_client_id } } : {}),
+    // D-88: only while a hold is written, so a route that is not held keeps the entry (and digest) it had.
+    ...(f.serving_held_until ? { held_until: f.serving_held_until } : {}),
     dispatch,
   };
 }
@@ -480,6 +494,7 @@ export function peerCallEntryOf(
     v: ROUTE_READ_MODEL_VERSION,
     peer: true,
     caller_tenant_slug: row.caller.tenantSlug,
+    ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -618,6 +633,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
     scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
     sign_in_issuer: (r['sign_in_issuer'] as Text | undefined) ?? null,
     sign_in_client_id: (r['sign_in_client_id'] as Text | undefined) ?? null,
+    serving_held_until: (r['serving_held_until'] as Text | undefined) ?? null,
   });
 }
 
@@ -751,6 +767,10 @@ export class RouteReadModelPublisher {
     }
     // K-67: no scope held a recorded sign-in before this trigger existed, so its arrival re-marks nothing.
     for (const [name, ddl] of SIGN_IN_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // D-88: no tenant was held before this trigger existed, so its arrival re-marks nothing.
+    for (const [name, ddl] of SERVING_HOLD_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
     return fresh;

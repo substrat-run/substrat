@@ -3598,6 +3598,23 @@ export interface HostAdmin {
    */
   setTenantName(actor: PlatformActorId, tenantId: TenantId, name: string): Promise<void>;
   /**
+   * D-88's serving ceiling (amended 2026-12-09): hold a paying team's apps from serving until
+   * `until`, or release them (`until` null). `tenantId` may be any tenant: the hold is the PAYER's
+   * (`payerOf`, the root of its provisioning chain), and one statement writes it onto every tenant
+   * that payer pays for (`payerSql`), the payer included, so each tenant's route reads only its own
+   * row (K-68: a tenant's directory object holds no other tenant). Releasing through a managed
+   * tenant therefore releases the whole team. A tenant provisioned later copies its provisioner's
+   * hold at creation, which under this write is the payer's. `until` is when the hold lapses on its
+   * own (the next UTC month's first instant): the router serves again from then without a write.
+   * Audited as one admin row naming the payer, with the hold before and after.
+   *
+   * Optional: an adapter built before the ceiling still satisfies `HostAdmin`, and a host without it
+   * holds nobody. Unknown tenant: `not_found`.
+   */
+  setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
+  servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,

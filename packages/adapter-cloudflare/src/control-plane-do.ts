@@ -298,7 +298,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { canonicalInstant, provisionedParent } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -668,6 +668,8 @@ export interface RouteRow {
   /** K-67: the sign-in recorded for the scope (`recordScopeSignIn`), both null when none is. */
   sign_in_issuer: string | null;
   sign_in_client_id: string | null;
+  /** D-88: when the tenant's serving hold lapses (`setServingHold`), null when it is not held. */
+  serving_held_until: string | null;
   /** The public read the same version declares (D-86) as JSON text. Null when it declares none. */
   public_read_json: string | null;
   /** Whether the scope is the real install (`isPrimaryScope`, #2005), decided HERE, where the
@@ -711,6 +713,8 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                      ELSE NULL END AS scope_stores_json,
                 -- K-67: the sign-in the scope's instance was delivered, which a person's token is verified against.
                 s.sign_in_issuer, s.sign_in_client_id,
+                -- D-88: the tenant's own copy of its payer's serving hold (K-68: no other tenant's row).
+                t.serving_held_until,
                 s.kind, s.forked_from,
                 (SELECT json_group_array(sh.hostname) FROM (
                    -- INDEXED BY: unpinned, the planner reads hostnames_status — every active
@@ -1963,6 +1967,7 @@ export function backfillBackoffMs(failures: number): number {
 export const REPLIED_METHODS = [
   'createTenant',
   'setTenantStatus',
+  'setServingHold',
   'markScopeStoresFenced',
   'reapTenant',
   'setTenantName',
@@ -3058,6 +3063,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('scope_lifecycle_receipts', 'deployment TEXT');
     // #412 provenance: the manager tenant that provisioned this one (NULL = direct staff).
     this.addColumn('tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)');
+    // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving). See setServingHold.
+    this.addColumn('tenants', 'serving_held_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -3841,13 +3848,15 @@ export class ControlPlaneDO extends DurableObject {
     if (slugOwner) {
       throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
     }
+    // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
     this.writeAndAudit(() => this.sql.exec(
-      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant)
-       VALUES (?, ?, ?, 'active', ?, ?)`,
+      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
+       VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
       id,
       slug,
       name,
       createdAt,
+      provisionedByTenant,
       provisionedByTenant,
     ).rowsWritten > 0, audit && (() => ({ ...audit, after: this.readTenant(id) })));
     return this.readTenant(id) ?? null;
@@ -3976,6 +3985,33 @@ export class ControlPlaneDO extends DurableObject {
 
   getTenant(tenantId: string): Tenant | undefined {
     return this.readTenant(tenantId);
+  }
+
+  /**
+   * D-88's serving ceiling (`HostAdmin.setServingHold`): one statement writes the hold onto every
+   * tenant the payer of `tenantId` pays for (`payerSql`, the one definition of who pays), the payer
+   * included, so each tenant's route reads only its own row. Writes nothing, and audits nothing,
+   * when every row already holds `until`. The route read model's trigger re-marks their hostnames.
+   */
+  setServingHold(tenantId: string, until: string | null, audit?: AdminEntryInput): { payer: string; tenants: string[] } {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const covered = `${payerSql('tenants.tenant_id')} = ?`;
+    const tenants = (this.sql.exec(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`, payer).toArray() as { tenant_id: string }[])
+      .map((r) => r.tenant_id);
+    const before = (this.sql.exec('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?', payer).toArray()[0] as { until: string | null }).until;
+    this.writeAndAudit(
+      () => this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0,
+      // The row names the payer, whichever of its tenants the caller named.
+      audit && { ...audit, tenantId: payer, before: { until: before }, after: { until, tenants: tenants.length } },
+    );
+    return { payer, tenants };
+  }
+
+  /** The serving hold on a tenant's own row (`setServingHold`), or null. */
+  servingHoldOf(tenantId: string): string | null {
+    const row = this.sql.exec('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { until: string | null } | undefined;
+    return row?.until ?? null;
   }
 
   listTenants(page?: ListPage): Tenant[] {

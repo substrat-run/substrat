@@ -47,7 +47,11 @@ export interface PeerCallTargetRow {
    * `pair`: the environment of the target app a person paired it with (`setEnvironmentPeerPair`), only
    * when there is one; absent, the pair is the environment of its own name.
    */
-  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string };
+  caller: {
+    state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string;
+    /** D-88: when the caller's tenant's serving hold lapses; absent when it is not held. Caller and target are one tenant. */
+    heldUntil?: string;
+  };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
@@ -129,7 +133,7 @@ export function readPeerCallTarget(
     .exec(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
-              t.status AS tenant_status, pb.target_scope_id AS bound_target_scope_id,
+              t.status AS tenant_status, t.serving_held_until, pb.target_scope_id AS bound_target_scope_id,
               pb.invalidated AS binding_invalidated,
               (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
          FROM scopes s
@@ -146,6 +150,7 @@ export function readPeerCallTarget(
         tenant_id: string; vertical: string | null; status: string; tenant_status: string | null; kind: string | null;
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
         bound_target_scope_id: string | null; binding_invalidated: number | null; peer_tenant_slug: string | null;
+        serving_held_until: string | null;
       }
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
@@ -243,6 +248,7 @@ export function readPeerCallTarget(
         status: caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status,
         // The directory's own, for the tenant this call was authenticated in.
         tenantSlug: tenant.slug,
+        ...(caller?.serving_held_until ? { heldUntil: caller.serving_held_until } : {}),
         ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
         ...(callerEnvironment !== null && callerPair !== null ? { pair: callerPair } : {}),
       },
