@@ -1,5 +1,28 @@
 # @substrat-run/control-plane
 
+## 0.20.6
+
+### Patch Changes
+
+- 584f3c4: A push that asks for its build to be accepted (`substrat push --async-build`) and sends its snapshot last is read whole, and accepted when its source is within 8 MiB, up to 17 MiB as sent (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). It used to be accepted only up to 8 MiB as sent, so a source just under 8 MiB, with its paths and JSON framing on top, built while the push waited. A larger request still streams to the builder unread.
+- 2af1c05: Installing an app that takes its people from another app of the team (K-63) binds it to the team's install of that app. The control plane's new `POST /tenants/:t/scopes/:s/people-master` reads the running version's `people` master and, when the team has exactly one live install of it, records it as the app's peer binding for the master, so the person question keeps reaching that install after a second one is added, and refuses rather than moving to another when it goes away. No install, several, or a binding already held writes nothing, and the answer (`peopleMasterBinding` in contracts) says which. The dashboard's install and resume end with a **Bind where its people come from** step that calls it, and an unbound app still installs.
+- 2d3a825: An erasure at the app a tenant's people come from now reaches the apps that take their people from it when the tenant pushed them itself (K-63). Such a push registers `<tenantSlug>/<slug>`, while `substrat.people` names its master by the bare slug, and the fan-out compared the two exactly, so it found no dependent and left the person's login and seat rows in each. It now reads the two spellings as one app, by the rule peer calls already use.
+- 5451fcd: The install preflight finds a tenant's install of an app it pushed itself. Such a push registers `<tenantSlug>/<slug>`, while `calls` and `people` name the bare slug, so the preflight reported the app the version calls, or takes its people from, as missing while the tenant ran it. It now looks it up under both spellings, as the peer call resolves it, and reads each install's major under the name it is registered as.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/vertical-host@0.253.0
+
 ## 0.20.5
 
 ### Patch Changes

@@ -1,5 +1,28 @@
 # @substrat-run/dashboard
 
+## 0.52.5
+
+### Patch Changes
+
+- 2af1c05: Installing an app that takes its people from another app of the team (K-63) binds it to the team's install of that app. The control plane's new `POST /tenants/:t/scopes/:s/people-master` reads the running version's `people` master and, when the team has exactly one live install of it, records it as the app's peer binding for the master, so the person question keeps reaching that install after a second one is added, and refuses rather than moving to another when it goes away. No install, several, or a binding already held writes nothing, and the answer (`peopleMasterBinding` in contracts) says which. The dashboard's install and resume end with a **Bind where its people come from** step that calls it, and an unbound app still installs.
+- 22cdca9: A named environment's Settings tab sets its own settings (D-83, #3530): each declared setting it can hold is listed with production's value beside it, **Save** gives the environment its own value and **Follow production** stops it. Secrets and model settings stay production's.
+- af3f2f3: Production is only ever offered a release. A version with a semver prerelease part (`0.23.1-pr-1048.2` from a PR preview, `-test.<run>` from the test environment) is a preview or test build. The dashboard's "Waiting for production" card, an app's Deployments tab, the console's promote dialog, `substrat status` and `substrat promote --review-only` no longer offer one, or default to one, as the next production version. A promote still warns about a schema change from a prerelease it crosses. New in contracts: `isPrereleaseVersion`.
+- 45d9179: A team owner can turn building on push on or off for a repository the team linked (`POST /api/teams/:teamId/github/push-builds`, D-66): the consent names the branch and is stored with the repository's link, which setup keeps when it runs again. Stored only; nothing starts a build from a push yet.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/vertical-host@0.253.0
+
 ## 0.52.4
 
 ### Patch Changes

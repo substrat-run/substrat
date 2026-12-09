@@ -1,5 +1,32 @@
 # @substrat-run/builder
 
+## 0.16.28
+
+### Patch Changes
+
+- 5b670f6: A pushed source snapshot names the files the platform's builder already holds by their SHA-256 instead of carrying them (#4196). The builder's image keeps its own checkout by content and lists it at `GET /source-builds/held-files`, behind the builder's `SOURCE_HELD_FILES` switch, off by default; `substrat push` asks for a snapshot of 2 MiB or more and sends the rest inline, and sends every file inline to a platform that lists none or no longer holds one it named.
+- 61e529b: A studio page reloaded or reopened while it follows an accepted build (`STUDIO_ASYNC_BUILD`) picks the build up again: **Build release** reopens on it and Run resumes on the slot it was for, counting the follow's bound from when the build was accepted.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [3391b7f]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/cli@0.86.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.28
+  - @substrat-run/model-providers@0.6.32
+  - @substrat-run/builder-generator@0.12.64
+
 ## 0.16.27
 
 ### Patch Changes
