@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-161 decisions · 87 plan · 74 kernel
+162 decisions · 88 plan · 74 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -58,7 +58,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-29](decisions/D-029-event-payloads-get-per-type-schemaversion-zod-schemas-owned-.md) | 2026-07-14 | plan | Event payloads get per-(type, schemaVersion) Zod schemas owned by the emitting engine |  |
 | [K-17](decisions/K-017-vertical-substates-7-5.md) | 2026-07-14 | kernel | Vertical substates (§7.5) |  |
 | [K-18](decisions/K-018-queryable-custom-fields.md) | 2026-07-14 | kernel | Queryable custom fields <br>*amended by K-41* |  |
-| [D-30](decisions/D-030-control-plane-the-shared-layer-across-n-per-vertical-deploym.md) | 2026-07-15 | plan | Control plane = the shared layer across N per-vertical deployments; billing deferred <br>*restated as K-20* <br>*amended by D-59* |  |
+| [D-30](decisions/D-030-control-plane-the-shared-layer-across-n-per-vertical-deploym.md) | 2026-07-15 | plan | Control plane = the shared layer across N per-vertical deployments; billing deferred <br>*restated as K-20* <br>*amended by D-59* <br>*amended by D-88* |  |
 | [K-19](decisions/K-019-read-path-tiering-5-6.md) | 2026-07-15 | kernel | Read-path tiering (§5.6) |  |
 | [K-20](decisions/K-020-control-plane.md) | 2026-07-15 | kernel | Control plane <br>*restated as D-30* |  |
 | [D-31](decisions/D-031-the-admin-s-record-keeping-half-becomes-a-vertical-and-is-th.md) | 2026-07-18 | plan | The admin's record-keeping half becomes a vertical, and is the first consumer of the… | #38, #39, #33, #34 |
@@ -172,3 +172,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-85](decisions/D-085-heavy-work-is-a-job-run-whose-pass-the-platform-runs-in-a-container-and-an-app-deploys-no-companion-service.md) | 2026-12-02 | plan | Heavy work is a job run whose pass the platform runs in a container, and an app deploys no companion service | #3752 |
 | [D-86](decisions/D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md) | 2026-12-02 | plan | A public read is an egress class: GET and HEAD to any public host, without credentials, capped and metered, through the one exit <br>*amends D-46* | #3752 |
 | [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | 2026-12-08 | plan | Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers |  |
+| [D-88](decisions/D-088-a-team-uses-five-dollars-a-month-free-past-it-changes-need-a-card-and-usage-over-it-is-charged-monthly-at-the-markup-schedule-s-price.md) | 2026-12-09 | plan | A team uses 5 USD a month free; past it, changes need a card on file, and usage over it is charged monthly at the markup schedule's price <br>*amends D-30* | #3186 |
