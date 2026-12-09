@@ -467,6 +467,12 @@
 				// this worker's log alone (src/loopback-mail.ts). Production never sets it, and there
 				// every loopback credential is refused.
 				"LOOPBACK_MAIL": "on", // differs
+				// #3530 step 6, TEST only, for #4038's evidence (owner approval 2026-12-09): a named environment
+				// given connections of its own sends its own mail, queued and through the relay, and its scope is
+				// reconciled as soon as its own connection is stored. Production leaves both unset (off) until
+				// #4038 makes them the only path.
+				"ENVIRONMENT_OWN_MAIL": "on", // differs
+				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -502,7 +508,13 @@
 				"DIRECTORY_VERIFY": "on",
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
-				"PASS_APPLICATION_RESTORE": "on"
+				"PASS_APPLICATION_RESTORE": "on",
+				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
+				// and its dispatch carries what this process opened for it, rather than being handed both live.
+				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
+				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
+				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

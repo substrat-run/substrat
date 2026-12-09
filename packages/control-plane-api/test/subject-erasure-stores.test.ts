@@ -552,6 +552,68 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           expect(driver.callsOf('substrat.erase')).toBe(0);
           expect(await keyKept()).toBe(true);
         });
+
+        describe("an erasure naming no sign-in finds the person's own: the recorded issuer, and each login the app binds to them", () => {
+          const ISSUER = 'https://auth.example.test';
+          let recorded: { issuer: string; clientId: string } | null = null;
+          // The pure host records no sign-in (the hosted directory does): stand its read in.
+          beforeAll(() => void Object.assign(host.admin, { scopeSignIn: async () => recorded }));
+          afterAll(() => void delete (host.admin as { scopeSignIn?: unknown }).scopeSignIn);
+
+          /** A scope bound to a version declaring GRAPH, whose deployment answers `logins` for the subject. */
+          const found = async (logins: () => Promise<string[]>, keys: () => Promise<readonly string[] | undefined> = async () => [NEXT, KEY]) => {
+            const slug = await ownVertical();
+            const scope = await sealedScope(slug);
+            const version = await publish(stores, slug);
+            await host.admin.bindScopeVersion(staff, t, scope.s, version.id);
+            const driver = fakeStoreDriver();
+            const asked: unknown[] = [];
+            const deployment = { ...redactOnly, personLogins: async (input: unknown) => (asked.push(input), logins()) };
+            const api = createControlPlaneApi({
+              host,
+              authenticate: UNSAFE_devPlatformActorAuth(),
+              storeDrivers: [graph],
+              resolveVerticalRef: async (r) => (r === version.ref ? (deployment as unknown as VerticalClient) : undefined),
+              platformScopeStores: platformOver(driver),
+              storeActorKeys: keys,
+            });
+            const res = await shred(api, scope.s, scope.subject);
+            const erased = driver.calls.filter((call) => call.operation === 'substrat.erase').map((call) => call.input);
+            return { ...scope, status: res.status, asked, erased };
+          };
+
+          it('hands every store the actor of each login under every held key, at the issuer the directory records', async () => {
+            recorded = { issuer: ISSUER, clientId: 'app' };
+            const { s, subject, status, asked, erased, keyKept } = await found(async () => ['user-1', 'user-2']);
+            expect(status).toBe(200);
+            expect(asked).toEqual([{ tenantId: t, scopeId: s, principal: subject }]);
+            const actors = [...(await storePersonActors([NEXT, KEY], ISSUER, 'user-1')), ...(await storePersonActors([NEXT, KEY], ISSUER, 'user-2'))];
+            expect(erased).toEqual([{ subjectId: subject, actors }]);
+            expect(await keyKept()).toBe(false);
+          });
+
+          it.each<[string, { issuer: string; clientId: string } | null, (() => Promise<readonly string[] | undefined>) | undefined, string[]]>([
+            ['no sign-in recorded for the scope', null, undefined, ['user-1']],
+            ['no key held', { issuer: ISSUER, clientId: 'app' }, async () => undefined, ['user-1']],
+            ['no login bound to the subject', { issuer: ISSUER, clientId: 'app' }, undefined, []],
+          ])('with %s, erases by the subject alone, as before', async (_name, signIn, keys, logins) => {
+            recorded = signIn;
+            const { subject, status, erased, keyKept } = await found(async () => logins, keys);
+            expect(status).toBe(200);
+            expect(erased).toEqual([{ subjectId: subject }]);
+            expect(await keyKept()).toBe(false);
+          });
+
+          it('refuses before anything is erased when the deployment cannot say who the person signs in as', async () => {
+            recorded = { issuer: ISSUER, clientId: 'app' };
+            const { status, erased, keyKept } = await found(async () => {
+              throw new ControlPlaneError(501, "the deployment predates reading a person's logins");
+            });
+            expect(status).toBe(503);
+            expect(erased).toEqual([]);
+            expect(await keyKept()).toBe(true);
+          });
+        });
       });
     });
   });

@@ -328,6 +328,7 @@ import {
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { signInReadinessPage, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -415,6 +416,8 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
 
 /** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
 const SUBJECT_SIGN_INS_MAX = 8;
+/** The most person actors one store erasure names (`storeEraseInput`'s `actors`). */
+const STORE_ERASE_ACTORS_MAX = 64;
 
 /**
  * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
@@ -5738,6 +5741,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<VerticalClient | undefined> => (await deploymentForScope(c, scope))?.client;
 
+  /**
+   * K-67: the store actors a subject erasure that names no sign-in erases (`storePersonActors`), found
+   * rather than named: the issuer the directory records for the scope, and each login (`sub`) the
+   * scope's deployment (`ref`, the script it runs, as the erasure's redaction reaches it) binds to the subject, under every actor key held. Undefined when there is
+   * nothing to find: no key held, or no sign-in recorded, so the router signed no person for the scope
+   * under it. Refuses (503), before anything is erased, when the keys are unusable, the deployment
+   * cannot be reached or answers no logins, or there are more actors than one store erasure takes.
+   * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
+   */
+  const foundStoreActors = async (c: ReqCtx, scope: Scope, ref: string | null, subjectId: string): Promise<string[] | undefined> => {
+    const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+    if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
+    if (!keys || keys.length === 0 || !c.var.admin.scopeSignIn) return undefined;
+    const signIn = await c.var.admin.scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
+    if (!signIn) return undefined;
+    const unfound = (why: string) =>
+      new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
+    // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
+    const deployment = ref ? await options.resolveVerticalRef?.(ref) : await verticalForScope(c, scope);
+    if (!deployment) throw unfound('no deployment resolves for the scope');
+    let subs: string[];
+    try {
+      subs = await deployment.personLogins({ tenantId: scope.tenantId, scopeId: scope.id, principal: subjectId });
+    } catch (e) {
+      throw unfound(e instanceof Error ? e.message : String(e));
+    }
+    if (subs.length === 0) return undefined;
+    const actors = [...new Set((await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat())];
+    if (actors.length > STORE_ERASE_ACTORS_MAX) throw unfound(`${actors.length} store actors, more than one store erasure takes`);
+    return actors;
+  };
+
   /** What `managed-sign-in.ts` needs, for this request (#3261). */
   const managedSignInDeps = (c: ReqCtx): ManagedSignInDeps => ({
     admin: c.var.admin,
@@ -9769,10 +9804,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
+    // They are held as owed only once every check that may refuse has passed (below).
     const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
-    // Held as owed before the master's erasure commits, so a failure anywhere after this (a door, the
-    // outcomes' write, the worker) leaves each one for the scheduled pass rather than unrecorded.
-    await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
     const eraseAt = erasePersonAtScope({
       admin: c.var.admin,
       actor: c.get('actor'),
@@ -9817,6 +9850,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         `scope ${scopeId}'s store '${unerasable.binding}' runs driver '${unerasable.driver}', which cannot erase a subject yet; nothing was erased`,
       );
     }
+    // K-67: an erasure that names no sign-in finds the person's own, where a store may hold a session
+    // bound to them: the issuer the directory records for the scope (which the router verified the
+    // person against), and each login the app's identity directory binds to the subject there. Only
+    // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
+    // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
+    if (!named.signIns && reach && reach.stores.length > 0) {
+      actors = await foundStoreActors(c, scope, currentRef, subjectId);
+    }
+    // K-63: the dependents are held as owed here, after every refusal above and before the first
+    // destructive call below. Held before the master's erasure commits, so a failure anywhere after
+    // this (a door, the outcomes' write, the worker) leaves each one for the scheduled pass rather than
+    // unrecorded; held after the refusals, so an erasure refused with nothing erased owes nothing, since
+    // the scheduled pass asks a dependent's door without checking that the master erased.
+    await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
     /**
      * L19: a bind, promote, rollback or serving re-upload that lands while the stores are erased
      * would run a version whose stores this erasure did not reach. Both arms take one atomic claim
@@ -16683,6 +16730,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : (await options.resolveVerticalVersion?.(slug, opts.versionId, actor)) ??
       options.verticals?.[slug] ??
       (await options.resolveVertical?.(slug, actor));
+    // #4134: a delivery into the version's own deployment names that version, so the directory records
+    // its sign-in only while the preview is bound to it. One served in place goes to the script the
+    // scope serves, and names none.
+    const deliveredVersion = environmentRef === null ? opts.versionId : undefined;
     // Refused before any branch below reaches `target`, which is the environment's script here: an
     // environment's preview is reused in place or not at all, never forked afresh into it.
     if (environmentRef !== null) {
@@ -16743,7 +16794,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
         await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
-          (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
+          (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
+          deliveredVersion);
       }
     };
 
@@ -16784,7 +16836,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
             await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
-              (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })));
+              (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
+              deliveredVersion);
           },
         });
       } catch (e) {
@@ -16834,7 +16887,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
       await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
-        (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })));
+        (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })),
+        deliveredVersion);
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',
@@ -19430,6 +19484,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Advisory and read-only: it reads the registry, the capability records and the walk's rows, and
   // nothing else; its record reads leave their access-log rows. A staff sign-in, never a service token.
   // Bounded and resumable like the walk: at most `limit` scripts, from `cursor`, answering `next`.
+  // K-67 (W5b): one page of an app's active and suspended scopes, and which have a recorded sign-in. An
+  // app is listed in VERTICAL_STORE_CALL_PERSON only once every page names none missing. Reads only;
+  // each record read leaves its access-log row. A staff sign-in, never a service token.
+  app.post('/sign-in-records/readiness', async (c) => {
+    const actor = await byAPerson(c, { write: 'a sign-in record read', person: 'which instances have a recorded sign-in is read by a person' });
+    const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
+    if (!scopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_READINESS_LIMIT_MAX).optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    return c.json(
+      await signInReadinessPage(
+        { listScopes: c.var.admin.listScopes.bind(c.var.admin), scopeSignIn },
+        actor,
+        { vertical: body.vertical, limit: body.limit ?? SIGN_IN_READINESS_LIMIT_DEFAULT, ...(body.cursor ? { cursor: body.cursor } : {}) },
+      ),
+    );
+  });
+
   app.post('/wire-auth/readiness', async (c) => {
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');

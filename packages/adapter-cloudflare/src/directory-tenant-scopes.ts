@@ -430,6 +430,11 @@ export function moveScopeIn(
   cond: ScopeMoveCondition,
   confirm: { move: ScopeCopyMoveConfirmation; at: string } | null,
   audit: ScopeAdminEntry | null,
+  /**
+   * #4134: clear the recorded sign-in with the move, only if it moves, audited from the record to none
+   * (`before`/`after` filled here): the version it now serves may still take a detached delivery's late write.
+   */
+  clearSignIn?: { audit: ScopeAdminEntry | null },
 ): boolean {
   const { sql: setSql, args } = scopeMoveSetSql(set);
   const moved = store.sql.exec(
@@ -446,6 +451,15 @@ export function moveScopeIn(
   touchedScope(store, scopeId);
   if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
   if (audit) store.admin(audit);
+  if (clearSignIn) {
+    const row = store.sql.exec('SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+      .toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id'> | undefined;
+    const before = row ? signInOfRow(row) : null;
+    if (before !== null) {
+      store.sql.exec('UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+      if (clearSignIn.audit) store.admin({ ...clearSignIn.audit, before: { signIn: before }, after: { signIn: null } });
+    }
+  }
   return true;
 }
 
@@ -603,6 +617,8 @@ export type ScopeOp =
       cond: ScopeMoveCondition;
       confirm: { move: ScopeCopyMoveConfirmation; at: string } | null;
       audit: ScopeAdminEntry | null;
+      /** #4134: the recorded sign-in cleared with the move, only if it moves (`moveScopeIn`). */
+      clearSignIn?: { audit: ScopeAdminEntry | null };
     }
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
@@ -646,7 +662,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'keepAlive':
       return keepAliveScopeIn(store, tenantId, op.scopeId, op.status, op.expectedExpiresAt, op.expiresAt, op.audit);
     case 'move':
-      return moveScopeIn(store, tenantId, op.scopeId, op.set, op.cond, op.confirm, op.audit);
+      return moveScopeIn(store, tenantId, op.scopeId, op.set, op.cond, op.confirm, op.audit, op.clearSignIn);
     case 'fenceStores':
       return fenceScopeStoresIn(
         store, tenantId, op.scopeId, op.archivedBy ?? undefined, op.tenantRefusal ? fromWireFailure(op.tenantRefusal) : null, op.audit,

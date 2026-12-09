@@ -1387,6 +1387,28 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await host.admin.listHostnames(staff, { scopeId: scopeId.parse(newScope) })).toEqual([]);
   });
 
+  it('refuses a provisioner already PAYER_ANCESTORS_MAX levels deep, and lets one a level higher provision (D-80)', async () => {
+    // manager → l1 → l2 → l3: l3 has three ancestors, l2 two.
+    const chain = [managerTenant];
+    for (const name of ['l1', 'l2', 'l3']) {
+      const next = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: next, slug: `${name}-${next.slice(-6).toLowerCase()}`, name, provisionedByTenant: chain.at(-1)! });
+      chain.push(next);
+    }
+    const refusedTenant = ulid();
+    const refused = await provisionTenantHandler(deps())(
+      { ...ctx, tenantId: chain[3]! },
+      intent('provision-tenant', { payload: payloadFor(refusedTenant, ulid()) }),
+    );
+    expect(refused).toMatchObject({ status: 'failed', error: expect.stringContaining('at most 3 are allowed') });
+    expect(await host.admin.getTenant(staff, tenantId.parse(refusedTenant))).toBeUndefined();
+    const allowed = await provisionTenantHandler(deps())(
+      { ...ctx, tenantId: chain[2]! },
+      intent('provision-tenant', { payload: payloadFor(ulid(), ulid()) }),
+    );
+    expect(allowed).toMatchObject({ status: 'done' });
+  });
+
   it('binds the default hostname <tenant>-<vertical> and keeps that one name on a retry (#3202)', async () => {
     const p = payloadFor(ulid(), ulid());
     const req = intent('provision-tenant', { payload: p });
