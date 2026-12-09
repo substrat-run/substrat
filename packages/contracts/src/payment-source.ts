@@ -95,3 +95,44 @@ export type PaymentCheckoutUpsert = z.infer<typeof paymentCheckoutUpsert>;
  */
 export const paymentChange = z.discriminatedUnion('record', [paymentCheckoutUpsert]);
 export type PaymentChange = z.infer<typeof paymentChange>;
+
+/**
+ * A saved card, as the provider now holds it for one holder (D-88, #3186): what a connector lands when
+ * a card is added, replaced or removed through the provider's own pages (a hosted setup page, a customer
+ * portal). It is a second shape beside {@link paymentChange}, never a member of it, so a vertical that
+ * switches over a payment's `record` is not handed one it has no case for. Only a landing operation
+ * whose binding was asked to set up cards receives it.
+ *
+ * - **`holder` is the opener's own.** What the caller named when it asked for the setup page (the
+ *   platform's billing app names a team), handed back unchanged.
+ * - **It is the whole standing, not a delta.** Each landing says whether the holder has a card now,
+ *   read from the provider when it lands, so two deliveries out of order are told apart by
+ *   `observedAt` and the later wins.
+ * - **No card data.** The brand, the last four digits and the expiry, for a person to recognise the
+ *   card by; never the number, which neither the platform nor the vertical ever sees.
+ */
+export const paymentCardChange = z.object({
+  record: z.literal('card'),
+  change: z.literal('upsert'),
+  connectionId: z.string().min(1),
+  /** What the opener named the card's holder, unchanged. */
+  holder: z.string().min(1),
+  /** The provider's customer the card is saved on. */
+  customerId: z.string().min(1),
+  /** Whether the holder has a card to charge now. */
+  hasCard: z.boolean(),
+  /** The card that is charged, or null when there is none. */
+  card: z
+    .object({
+      brand: z.string().min(1),
+      last4: z.string().regex(/^\d{4}$/),
+      expMonth: z.number().int().min(1).max(12),
+      expYear: z.number().int().min(2000),
+    })
+    .nullable(),
+  /** Whether the card can be charged real money: false for a provider's test mode. */
+  live: z.boolean(),
+  /** When the connector read this standing from the provider; the later of two wins. */
+  observedAt: instant,
+});
+export type PaymentCardChange = z.infer<typeof paymentCardChange>;

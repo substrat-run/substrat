@@ -27,6 +27,7 @@ import {
   type StripeCheckoutSession,
   type StripeSecret,
 } from './api.js';
+import { cardCustomerOf, reconcileStripeCard } from './card.js';
 import { currencyOf, fromMinorUnits, StripeMoneyError, toMinorUnits } from './money.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -41,6 +42,7 @@ export {
   STRIPE_API_BASE,
   STRIPE_API_VERSION,
   STRIPE_KEY_PERMISSIONS,
+  STRIPE_CARD_KEY_PERMISSIONS,
   type FormValue,
   type StripeAccountMemo,
   type StripeApiOptions,
@@ -50,6 +52,16 @@ export {
 export { currencyOf, fromMinorUnits, stripeExponent, StripeMoneyError, STRIPE_MAX_AMOUNT, toMinorUnits } from './money.js';
 export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANCE_SECONDS } from './signature.js';
 export { StripeMock, type StripeMockOptions } from './mock.js';
+export {
+  cardCustomerOf,
+  createStripeCardSetup,
+  openStripeCardPortal,
+  reconcileStripeCard,
+  refreshStripeCard,
+  type StripeCardSetup,
+  type StripeCardSetupRequest,
+  type StripeCustomerRow,
+} from './card.js';
 export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
 export {
   runStripeCall,
@@ -157,12 +169,19 @@ export const STRIPE_CONNECTION_GRANTS = [] as const;
 export const STRIPE_CALLBACK_ROUTE = '/hooks/stripe/:connectionId/:token';
 export const stripeCallbackPath = (connectionId: string, token: string): string => `/hooks/stripe/${connectionId}/${token}`;
 
-/** The events the registered endpoint asks for: every way a Checkout Session's outcome moves. */
+/**
+ * The events the registered endpoint asks for: every way a Checkout Session's outcome moves, and every
+ * way a saved card's standing moves (D-88: a card added, removed, or made the one invoices charge). An
+ * endpoint registered before the card events were added keeps the list it was registered with.
+ */
 export const STRIPE_WEBHOOK_EVENTS = [
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
   'checkout.session.async_payment_failed',
   'checkout.session.expired',
+  'payment_method.attached',
+  'payment_method.detached',
+  'customer.updated',
 ] as const;
 
 /** How many open or settling checkouts one sweep re-reads at most. */
@@ -891,6 +910,12 @@ export async function handleStripeCallback(
   const conn = await door.open({ tenantId: held.tenantId, vertical: held.vertical, externalAccountRef: held.account });
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
   const event = await api.event(eventId);
+  // A saved card's standing (D-88): read back from the customer the event names, never from the event.
+  const cardCustomer = cardCustomerOf(event);
+  if (cardCustomer) {
+    const { landed } = await reconcileStripeCard(conn, api, cardCustomer, options);
+    return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed } };
+  }
   const checkoutId = event.type.startsWith('checkout.session.') && event.data.object.object === 'checkout.session' ? (event.data.object.id ?? null) : null;
   if (!checkoutId) return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed: false } };
 
