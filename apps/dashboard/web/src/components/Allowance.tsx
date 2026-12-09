@@ -8,6 +8,8 @@ type Result = { teamId: string; reading: Reading | null; error: 'absent' | 'unav
 /** The plane's decimal dollar string, for display only: the plane did the arithmetic. */
 const usd = (amount: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount));
 const monthName = (month: string) => new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`));
+/** The current UTC month, `YYYY-MM`: the default month the plane answers for. */
+const utcMonth = () => new Date().toISOString().slice(0, 7);
 const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 
 /**
@@ -16,6 +18,13 @@ const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'shor
  */
 export function Allowance({ teamId }: { teamId: string }) {
   const [result, setResult] = useState<Result | null>(null);
+  // A page left open across a month's end reads the new month. An hourly check, rather than one
+  // timer to the boundary, since a timer past 24.8 days fires at once.
+  const [month, setMonth] = useState(utcMonth);
+  useEffect(() => {
+    const timer = setInterval(() => setMonth(utcMonth()), 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -26,7 +35,7 @@ export function Allowance({ teamId }: { teamId: string }) {
       },
     );
     return () => { current = false; };
-  }, [teamId]);
+  }, [teamId, month]);
 
   const shown = result?.teamId === teamId ? result : null;
   if (shown?.error === 'absent') return null;
@@ -44,7 +53,10 @@ export function Allowance({ teamId }: { teamId: string }) {
     <section aria-label="Free allowance" style={section}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0 }}>{monthName(reading.month)}</h3>
-        {allowance !== null && (over ? <Pill kind="warning">Over the free allowance</Pill> : <Pill kind="success">Within the free allowance</Pill>)}
+        {allowance !== null && (over
+          ? <Pill kind="warning">Over the free allowance</Pill>
+          // A partial count cannot prove the month stays within it, only that it has so far.
+          : <Pill kind="success">{reading.lowerBound ? 'Within the free allowance so far' : 'Within the free allowance'}</Pill>)}
       </div>
       <p style={{ margin: '10px 0 6px', fontFamily: 'var(--font-mono)', fontSize: 22 }}>
         {reading.lowerBound ? '≥ ' : ''}{usd(reading.usedUsd)}

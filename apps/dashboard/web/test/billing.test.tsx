@@ -381,9 +381,27 @@ it("shows the month's usage against the free allowance as a lower bound, and wha
   expect(section?.textContent).toContain('December 2026');
   expect(section?.textContent).toContain('≥ $1.25 of $5.00 free');
   expect(section?.textContent).toContain('$3.75 of the free allowance left at most.');
+  // A partial count proves only that the month is within the allowance so far.
+  expect(section?.textContent).toContain('Within the free allowance so far');
   expect(section?.textContent).toContain('previews $0.25, at cost');
   expect(section?.textContent).toContain('counted through Dec 8');
   expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('25');
+});
+
+it('reads the allowance again once the UTC month has turned, on a page left open', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-31T23:30:00Z'));
+    readAllowance.mockResolvedValue(allowanceReading({}));
+    await render();
+    expect(readAllowance).toHaveBeenCalledTimes(1);
+    readAllowance.mockResolvedValue(allowanceReading({ month: '2027-01' }));
+    await act(async () => { vi.advanceTimersByTime(60 * 60 * 1000); });
+    expect(readAllowance).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[aria-label="Free allowance"]')?.textContent).toContain('January 2027');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('says how far over the free allowance a team is, and that nothing is charged yet', async () => {
