@@ -17084,7 +17084,8 @@
                                       "type": "string",
                                       "enum": [
                                         "direct",
-                                        "parent"
+                                        "parent",
+                                        "app"
                                       ]
                                     }
                                   },
@@ -17583,7 +17584,8 @@
                                       "type": "string",
                                       "enum": [
                                         "direct",
-                                        "parent"
+                                        "parent",
+                                        "app"
                                       ]
                                     }
                                   },
