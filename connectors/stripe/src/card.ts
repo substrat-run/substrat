@@ -168,21 +168,51 @@ export function cardCustomerOf(event: StripeEvent): string | null {
 }
 
 /**
+ * The connection an event's own object says made it, where the object carries the metadata this
+ * connector writes (a customer, a setup session): the id, or null when it names none. Undefined where
+ * the object cannot say (a payment method), so only a read of the customer can tell.
+ */
+export function cardEventMaker(event: StripeEvent): string | null | undefined {
+  const object = event.data.object as Record<string, unknown>;
+  const carries = (event.type === 'customer.updated' && object['object'] === 'customer') || (event.type.startsWith('checkout.session.') && object['object'] === 'checkout.session');
+  if (!carries) return undefined;
+  const metadata = object['metadata'];
+  const made = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>)['substrat_connection'] : undefined;
+  return typeof made === 'string' && made !== '' ? made : null;
+}
+
+/**
  * Read `customerId` and its cards back from Stripe and land the holder's standing in the scope its row
  * (or, for a row never written, its metadata) names. Nothing lands for a customer this connection did
  * not make, or one whose scope is no longer bound. Throws when the landing fails, so the webhook is
  * answered with a failure and Stripe delivers again.
+ *
+ * The account's own customers raise the same events (their subscriptions, Dashboard edits, other
+ * integrations), and a shop's key may not read customers at all. So a customer with no row is ruled
+ * out by `madeBy`, the connection the event's own object names, before any read; and where the object
+ * cannot say, Stripe refusing the read (403) or not finding the customer (404) means it is not ours.
+ * Either throw would fail the delivery, Stripe would retry it for days and in the end disable the
+ * endpoint, with the checkout events a shop's payments rely on.
  */
 export async function reconcileStripeCard(
   conn: Pick<StripeConnection, 'connection' | 'state' | 'scope'>,
   api: StripeApi,
   customerId: string,
-  options: { now?: () => number },
+  options: { now?: () => number; madeBy?: string | null },
 ): Promise<{ landed: boolean; change: PaymentCardChange | null }> {
-  const account = await api.accountRef();
+  const notOurs = { landed: false, change: null } as const;
   let row = (await customerRows(conn.state)).find((r) => r.customerId === customerId) ?? null;
+  if (!row && options.madeBy !== undefined && options.madeBy !== conn.connection.id) return notOurs;
+  const account = await api.accountRef();
   if (row && row.account !== account) throw new StripeAccountMismatch(`customer ${customerId}`, row.account, account);
-  const customer = await api.customer(customerId);
+  let customer: Awaited<ReturnType<StripeApi['customer']>>;
+  try {
+    customer = await api.customer(customerId);
+  } catch (err) {
+    // A customer of our own that cannot be read is a failure; one with no row is somebody else's.
+    if (!row && err instanceof StripeApiError && (err.forbidden || err.status === 404)) return notOurs;
+    throw err;
+  }
   if (!row) {
     // A customer whose row was not written (Stripe answered the create, the write after it failed).
     const scopeId = customer.metadata['substrat_scope'];
