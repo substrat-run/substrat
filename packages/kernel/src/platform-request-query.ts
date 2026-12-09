@@ -52,14 +52,18 @@ export function platformRequestHistoryQuery(filter?: PlatformRequestFilter): {
 }
 
 /**
- * The stored bytes of one intent row: every column a read returns that can grow (`CAST … AS BLOB`,
- * so UTF-8 bytes, not characters). The rest (id, status, attempts, the instants) are fixed width
- * for a row the kernel wrote. What the page bound below measures a row by.
+ * The stored bytes of one intent row: every column a read returns (`CAST … AS BLOB`, so UTF-8 bytes,
+ * not characters). The scalars count too: a row the kernel wrote has them fixed width, but a restored
+ * dump inserts them as stored, so an `id` or `requested_at` can be any length. What the page bound
+ * below measures a row by.
  */
 export const PLATFORM_REQUEST_ROW_BYTES_SQL =
-  `LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
-    + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0)
-    + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0) + COALESCE(LENGTH(CAST(result AS BLOB)), 0)`;
+  `COALESCE(LENGTH(CAST(id AS BLOB)), 0) + LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB))
+    + LENGTH(CAST(requested_by AS BLOB)) + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0)
+    + LENGTH(CAST(status AS BLOB)) + LENGTH(CAST(attempts AS BLOB))
+    + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0)
+    + COALESCE(LENGTH(CAST(result AS BLOB)), 0) + LENGTH(CAST(requested_at AS BLOB))
+    + COALESCE(LENGTH(CAST(settled_at AS BLOB)), 0)`;
 
 /** #4183: the most rows one page of the pending read carries. */
 export const PENDING_PAGE_ROWS = 50;
