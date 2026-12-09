@@ -3,7 +3,7 @@ id: K-69
 date: 2026-11-25
 layer: kernel
 title: "Nothing iterates over every tenant on a schedule: work starts from an event or the owning object's alarm, and a fleet-wide change is applied on each scope's next wake, warmed by a queue and counted"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-33"]
 tracking: ["#3324", "#3331", "#3376", "#3388", "#3367", "#3369", "#1653"]
@@ -11,11 +11,13 @@ tracking: ["#3324", "#3331", "#3376", "#3388", "#3367", "#3369", "#1653"]
 
 # K-69 — Nothing iterates over every tenant on a schedule: work starts from an event or the owning object's alarm, and a fleet-wide change is applied on each scope's next wake, warmed by a queue and counted
 
-> **Proposed 2026-11-25, not ratified.** The design is in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
+> **Proposed 2026-11-25, ratified 2026-12-09.** The design is in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
 > (§7.4, §7.5). It builds on Design B of
 > [architecture/scheduler.md](../architecture/scheduler.md) (§4). Nothing in it is built.
 >
-> **Owner decision 2026-12-08: how a fixed cadence shows on a tenant's bill ([#3316](https://github.com/substrat-run/substrat/issues/3316)); the record stays proposed.** As a visible "scheduled wakes" line per app, counted from the cadence's share of scope work (#3908), priced at cost × (1 + percent / 100) at the markup schedule's default percent, as `priceOf` applies it (twice cost at today's 100 %). Not built.
+> **Owner decision 2026-12-08: how a fixed cadence shows on a tenant's bill ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** As a visible "scheduled wakes" line per app, counted from the cadence's share of scope work (#3908), priced at cost × (1 + percent / 100) at the markup schedule's default percent, as `priceOf` applies it (twice cost at today's 100 %). Not built.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **No scheduled job wakes or writes every tenant's or every scope's state.** Work is started by the
 event that makes it due, and runs in the object that owns the state:
