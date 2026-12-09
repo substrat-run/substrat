@@ -1,5 +1,13 @@
 # @substrat-run/cli
 
+## 0.86.1
+
+### Patch Changes
+
+- 017322a: `--help` / `-h` anywhere on the command line prints that command's usage and exits, reading no credential and sending nothing: `substrat push --help` used to start a push.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
 ## 0.86.0
 
 ### Minor Changes

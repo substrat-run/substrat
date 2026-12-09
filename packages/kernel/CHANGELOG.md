@@ -1,5 +1,13 @@
 # @substrat-run/kernel
 
+## 0.254.0
+
+### Patch Changes
+
+- e10c654: The platform's delivery broker relays over the relay's hosted transport where the uploader binds it (`SUBSTRAT_BROKER_RELAY`), through `supervisorRelayRouter`, with its scope ends on the app's own host; unbound, it relays nothing, as before. A relay router's `subscribers` is now told the sending scope.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
 ## 0.253.0
 
 ### Minor Changes

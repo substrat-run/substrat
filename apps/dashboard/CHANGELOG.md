@@ -1,5 +1,21 @@
 # @substrat-run/dashboard
 
+## 0.52.6
+
+### Patch Changes
+
+- b99c320: An environment's Settings tab keeps every saved value when it is closed and opened again while a save is still in flight: a later save no longer hides an earlier one. Production's value beside a setting falls back to its declared default, **Follow production** says the running app keeps the value until another delivery replaces it, which a serve does only for a key carried from production, and each input is named after its setting for screen readers. A control plane that cannot be reached is answered with a 502 on the routes that relay its refusals, instead of failing to answer at all.
+- 3e7d269: Installing an app that takes its people from another app of the team (K-63) now lets the person choose which install of that app it takes them from, when the team has several. `POST /tenants/:t/scopes/:s/people-master` takes an optional `{ "targetScopeId" }` naming the chosen install, binds it when it is a live install of the master in the tenant, and refuses it with `409` otherwise; a binding already held is still never replaced. The dashboard's install form asks **People from** when there is a choice to make, and a resume of an install that stopped part-way asks again.
+- Updated dependencies [e2ba156]
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+- Updated dependencies [3e7d269]
+  - @substrat-run/control-plane-api@0.254.0
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/adapter-cloudflare@0.254.0
+  - @substrat-run/contracts@0.248.0
+  - @substrat-run/vertical-host@0.254.0
+
 ## 0.52.5
 
 ### Patch Changes
