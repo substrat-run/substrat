@@ -3091,6 +3091,9 @@ export interface HostAdmin {
    * nothing is held and nobody is refused. The hold answered is then detached, so the scope rebound
    * to that version before the record records null, and so does every other delivery into that version
    * while this one may still land there: until it records, and for ten minutes after it is abandoned.
+   *
+   * W5b: with `unrecorded`, null too while the scope has a record, and nothing is cleared: an adoption
+   * of the sign-in an instance already holds records only into a scope with none.
    */
   beginScopeSignIn?(
     actor: PlatformActorId,
@@ -3098,6 +3101,7 @@ export interface HostAdmin {
     scopeId: ScopeId,
     signIn: ScopeSignIn | null,
     versionId?: string,
+    options?: { readonly unrecorded?: boolean },
   ): Promise<string | null>;
 
   /**

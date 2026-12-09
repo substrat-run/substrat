@@ -275,6 +275,39 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it('an unrecorded hold (W5b adoption) is refused, clearing nothing, while the scope has a record, and released by none over none leaves no taint (K-67)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string, unrecorded?: boolean):
+          { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const A = { issuer: 'https://a.example.com', clientId: 'a' };
+      const B = { issuer: 'https://b.example.com', clientId: 'b' };
+      const audit = () => ({ id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope, vertical: null, before: null, after: null, at: AT });
+      const hold = (signIn: SignIn, unrecorded?: boolean) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(), undefined, unrecorded);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+
+      // Adoption let go of its hold (its second read differed): none over none, no taint, so the next delivery records.
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, null, audit(), hold(A, true))).toBe(true);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, A, audit(), hold(A))).toBe(true);
+      expect(recorded()).toEqual(A);
+      // A record exists: refused, and A is not cleared, as a plain hold of B would clear it.
+      expect(dir.beginScopeSignIn(w.tenant, w.scope, B, audit(), undefined, true)).toEqual({ refused: 'recorded' });
+      expect(recorded()).toEqual(A);
+    });
+  });
+
   it('records one sign-in delivery at a time, clears a changing one as it begins, and records null after a hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       type SignIn = { issuer: string; clientId: string };

@@ -100,16 +100,28 @@ describe('adopting an instance’s own sign-in (K-67, W5b)', () => {
   const auth = (over: Record<string, unknown> = {}) => [
     { key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: ISSUER, clientId: 'app-client', clientSecret: 'never-recorded', ...over }) },
   ];
-  /** A stand-in directory: what it records, and whether a hold is free. */
-  const world = (opts: { recorded?: ScopeSignIn | null; busy?: boolean } = {}) => {
+  /**
+   * A stand-in directory: what it records, whether a hold is free, a record another delivery makes just
+   * after adoption's first look (`late`), and a hold taken tainted, which records none.
+   */
+  const world = (opts: { recorded?: ScopeSignIn | null; busy?: boolean; late?: ScopeSignIn; tainted?: boolean } = {}) => {
     const calls: string[] = [];
+    let record: ScopeSignIn | null = opts.recorded ?? null;
     const admin = {
-      scopeSignIn: async () => opts.recorded ?? null,
-      beginScopeSignIn: async () => (calls.push('begin'), opts.busy ? null : 'hold-1'),
-      recordScopeSignIn: async (_a: unknown, _t: unknown, _s: unknown, signIn: ScopeSignIn | null, hold?: string) => void calls.push(`record ${JSON.stringify(signIn)} ${hold}`),
+      scopeSignIn: async () => record,
+      beginScopeSignIn: async (_a: unknown, _t: unknown, _s: unknown, _signIn: unknown, versionId?: string, options?: { unrecorded?: boolean }) => {
+        // The other delivery recorded just before this hold was asked for.
+        if (opts.late) record = opts.late;
+        calls.push(`begin ${versionId} ${JSON.stringify(options)}`);
+        return opts.busy || (options?.unrecorded && record !== null) ? null : 'hold-1';
+      },
+      recordScopeSignIn: async (_a: unknown, _t: unknown, _s: unknown, signIn: ScopeSignIn | null, hold?: string, versionId?: string) => {
+        calls.push(`record ${JSON.stringify(signIn)} ${hold} ${versionId}`);
+        record = opts.tainted ? null : signIn;
+      },
       abandonScopeSignIn: async () => void calls.push('abandon'),
     } as unknown as HostAdmin;
-    return { admin, calls };
+    return { admin, calls, record: () => record };
   };
   const reading = (...answers: ({ key: string; value: string }[] | Error)[]) => {
     let i = 0;
@@ -119,7 +131,13 @@ describe('adopting an instance’s own sign-in (K-67, W5b)', () => {
       return a;
     };
   };
-  const recorded = `record ${JSON.stringify({ issuer: ISSUER, clientId: 'app-client' })} hold-1`;
+  const A = { issuer: ISSUER, clientId: 'app-client' };
+  const B = { issuer: ISSUER, clientId: 'delivered-meanwhile' };
+  const V = 'version-1';
+  const begin = `begin ${V} {"unrecorded":true}`;
+  const recordedA = `record ${JSON.stringify(A)} hold-1 ${V}`;
+  // Letting go of the hold records none over none, never abandons it: a read cannot land late.
+  const released = `record null hold-1 ${V}`;
 
   it.each([
     ['a scope with a record is left alone, unread', { recorded: { issuer: ISSUER, clientId: 'x' } }, reading(auth()), true, 'recorded-already', []],
@@ -128,13 +146,22 @@ describe('adopting an instance’s own sign-in (K-67, W5b)', () => {
     ['no sign-in the router could verify against', {}, reading(auth({ mode: 'header' })), true, 'no-sign-in', []],
     ['no substrat:auth at all', {}, reading([]), true, 'no-sign-in', []],
     ['a dry run reads and writes nothing', {}, reading(auth()), false, 'would-record', []],
-    ['applied: recorded under the hold, issuer and client only', {}, reading(auth()), true, 'recorded', ['begin', recorded]],
-    ['changed between the two reads: nothing recorded, the hold abandoned', {}, reading(auth(), auth({ clientId: 'other' })), true, 'changed', ['begin', 'abandon']],
-    ['a delivery in progress holds the scope', { busy: true }, reading(auth()), true, 'busy', ['begin']],
+    ['applied: recorded under an unrecorded hold of the read version, issuer and client only', {}, reading(auth()), true, 'recorded', [begin, recordedA]],
+    ['changed between the two reads: nothing recorded, the hold released', {}, reading(auth(), auth({ clientId: 'other' })), true, 'changed', [begin, released]],
+    ['the second read fails: nothing recorded, the hold released', {}, reading(auth(), new Error('reset')), true, 'unreadable', [begin, released]],
+    ['a delivery in progress holds the scope', { busy: true }, reading(auth()), true, 'busy', [begin]],
+    ['a hold the directory took tainted records none: not answered as recorded', { tainted: true }, reading(auth()), true, 'not-recorded', [begin, recordedA]],
   ] as const)('%s', async (_name, opts, read, apply, outcome, calls) => {
     const w = world(opts);
-    expect(await adoptScopeSignIn({ admin: w.admin, actor }, at, read, apply)).toBe(outcome);
+    expect(await adoptScopeSignIn({ admin: w.admin, actor }, { ...at, versionId: V }, read, apply)).toBe(outcome);
     expect(w.calls).toEqual(calls);
+  });
+
+  it('a record another delivery made after the first look is left standing', async () => {
+    const w = world({ late: B });
+    expect(await adoptScopeSignIn({ admin: w.admin, actor }, { ...at, versionId: V }, reading(auth()), true)).toBe('recorded-already');
+    expect(w.calls).toEqual([begin]);
+    expect(w.record()).toEqual(B);
   });
 });
 

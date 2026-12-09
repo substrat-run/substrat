@@ -19446,7 +19446,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const client = await verticalForScope(c, scope).catch(() => undefined);
       const outcome = await adoptScopeSignIn(
         { admin, actor },
-        { tenantId: scope.tenantId, scopeId: scope.id },
+        // The version the deployment read was chosen for: a scope rebound since records nothing.
+        { tenantId: scope.tenantId, scopeId: scope.id, ...(scope.verticalVersionId ? { versionId: scope.verticalVersionId } : {}) },
         client ? (keys) => client.readPreviewConfig({ tenantId: scope.tenantId, scopeId: scope.id, keys: [...keys] }) : undefined,
         apply,
       );
