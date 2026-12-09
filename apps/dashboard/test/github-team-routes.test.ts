@@ -85,9 +85,11 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let storedLink: Record<string, unknown> | null;
 
   /** A new team owned by the login `sub`; answers its dashboard scope. */
+  const owners = new Map<TenantId, ReturnType<typeof principalId.parse>>();
   const seat = async (team: TenantId, slug: string, sub = OWNER) => {
     const dash = scopeId.parse(ulid());
     const owner = principalId.parse(ulid());
+    owners.set(team, owner);
     await provisionDashboard(host, { tenantId: team, scopeId: dash, owner, slug, name: slug });
     await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: sub, principal: owner, tenantId: team, scopeId: dash });
     return dash;
@@ -184,7 +186,13 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       GITHUB_REPO_LINK: {
         idFromName: (name: string) => name,
         // `storedLink` is null by default: a repo never set up before.
-        get: () => ({ getLink: async () => storedLink, setLink: async (link: { tenantId: string; repo: string }) => void links.push(link) }),
+        get: () => ({
+          getLink: async () => storedLink,
+          setLink: async (link: { tenantId: string; repo: string }) => void links.push(link),
+          // As the DO does: writes only onto a link of the team it is told.
+          setPushBuilds: async (team: string, consent: unknown) =>
+            storedLink?.tenantId === team ? (storedLink = { ...storedLink, pushBuilds: consent }) : null,
+        }),
       },
     };
   });
@@ -255,11 +263,61 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
       expect(card.status, await card.clone().text()).toBe(200);
-      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode });
+      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null });
       const setup = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
       expect(await setup.json()).toMatchObject({ ok: true, previews: mode });
       expect(links).toEqual([expect.objectContaining({ previews: mode })]);
     }
+  });
+
+  /** The team's roster, as team creation seeds it: the owner its first member, role `owner`. */
+  const seedRoster = async () => {
+    await (await host.getScope(owners.get(teamA)!, teamA, dashA)).invoke('dashboard/init-team', { orgId: ulid(), ownerEmail: 'owner@team.test' });
+  };
+
+  it('building on push is the team owner’s to turn on and off, stored with the link, and kept by a re-run of setup (D-66)', async () => {
+    await seedRoster();
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk', previews: 'on-request', path: null };
+    const on = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+    expect(on.status, await on.clone().text()).toBe(200);
+    const given = (await on.json() as { pushBuilds: { branch: string; by: string; at: string } }).pushBuilds;
+    expect(given).toEqual({ branch: 'main', by: expect.any(String), at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
+    // Asked again for the same branch, the consent stays as first given.
+    const again = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+    expect(await again.json()).toEqual({ pushBuilds: given });
+    const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
+    expect(await card.json()).toMatchObject({ linked: true, pushBuilds: given });
+
+    const setup = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
+    expect(setup.status).toBe(200);
+    expect(links).toEqual([expect.objectContaining({ tenantId: teamA, pushBuilds: given })]);
+
+    const off = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: false });
+    expect(await off.json()).toEqual({ pushBuilds: null });
+    expect(storedLink).toMatchObject({ pushBuilds: null });
+  });
+
+  it('building on push is refused to anyone but the team owner, and on a repo this team did not link', async () => {
+    await seedRoster();
+    const viewer = 'sub-viewer';
+    const viewerA = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: viewerA, roleKey: 'viewer', node: { tenantId: teamA, scopeId: null } });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: viewer, principal: viewerA, tenantId: teamA, scopeId: dashA });
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
+    const byViewer = await app.request(
+      `/api/teams/${teamA}/github/push-builds`,
+      { method: 'POST', headers: { cookie: `sb_session=${viewer}; sb_team=${teamA}`, 'content-type': 'application/json' }, body: JSON.stringify({ repo: 'acme/helpdesk', on: true, branch: 'main' }) },
+      env,
+    );
+    expect(byViewer.status).toBe(403);
+    expect(await byViewer.json()).toMatchObject({ detail: expect.stringContaining('team owner') });
+
+    for (const link of [null, { tenantId: teamB, slug: 'helpdesk', repo: 'acme/helpdesk' }]) {
+      storedLink = link;
+      const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+      expect(res.status).toBe(404);
+    }
+    expect(storedLink).not.toHaveProperty('pushBuilds');
   });
 
   /** Nothing reached GitHub, the push-token mint or a repo link. */

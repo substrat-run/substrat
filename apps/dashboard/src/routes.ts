@@ -330,6 +330,8 @@ const processNoteInput = z.object({
 const githubRepo = z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'repo is owner/name');
 /** Which PRs of a repo preview (`PreviewMode` in contracts' ci.ts). */
 const previewMode = z.enum(PREVIEW_MODES);
+/** The team owner's consent to building on push (D-66): the branch, who gave it, and when. */
+const pushBuildConsent = z.object({ branch: z.string(), by: z.string(), at: z.string() });
 
 /** A suppress rule (contracts `findingRuleEntry`). Its `kind` and `code` are the plane's, as on a finding. */
 export const findingRuleRow = findingRuleEntry.extend({ kind: z.string().nullable(), code: z.string().nullable() });
@@ -2316,8 +2318,22 @@ export const dashboardRoutes = defineRoutes({
     // `previews` is what setup would commit unless told otherwise: the link's explicit choice,
     // else `on-request`.
     input: z.object({ repo: githubRepo }),
-    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode }),
+    // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
+    // when none was given; a repo not linked to this team reads as none.
+    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode, pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'GET', path: '/github/repo-link' },
+  },
+  'dashboard/set-github-push-builds': {
+    summary: "Turn building on push on or off for a repo this team linked: the team owner's consent, stored with the link",
+    // D-66: only the team owner (403 otherwise), only on a repo this team linked (404 otherwise).
+    // `on` names the branch whose pushes build; turning it on again for that branch keeps the
+    // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
+    input: z.discriminatedUnion('on', [
+      z.object({ repo: githubRepo, on: z.literal(true), branch: z.string().min(1).max(200) }),
+      z.object({ repo: githubRepo, on: z.literal(false) }),
+    ]),
+    output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
+    http: { method: 'POST', path: '/github/push-builds' },
   },
   'dashboard/github-preview-request': {
     summary: "One PR of a linked repo and its preview: what the Build preview page shows",

@@ -98,6 +98,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { changedConsent, ConsentRefused, type PushBuildConsent } from './push-build-consent.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -431,6 +432,12 @@ interface RepoLink {
    * says nothing, so such a repo gets no "No preview yet" comment (`prReachesWorkflow`).
    */
   path?: string | null;
+  /**
+   * The team owner's consent to have pushes to a branch build the app (D-66), set only through
+   * `dashboard/set-github-push-builds` and carried over when setup writes the link again. Absent
+   * or null: none given. Stored only; nothing starts a build from a push yet (#2955).
+   */
+  pushBuilds?: PushBuildConsent | null;
 }
 
 /**
@@ -461,6 +468,7 @@ interface PrPoll {
 interface RepoLinkStub {
   setLink(link: RepoLink): Promise<void>;
   getLink(): Promise<RepoLink | null>;
+  setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
 }
 
@@ -486,6 +494,18 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
   /** The stored link, or null for a repo never set up — what the settings and the Build preview page read. */
   async getLink(): Promise<RepoLink | null> {
     return (await this.ctx.storage.get<RepoLink>('link')) ?? null;
+  }
+
+  /**
+   * Give or withdraw the owner's consent to building on push (D-66) on the stored link, only while
+   * it is `tenantId`'s; null, writing nothing, when there is none or it is another team's.
+   */
+  async setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null> {
+    const link = await this.ctx.storage.get<RepoLink>('link');
+    if (!link || link.tenantId !== tenantId) return null;
+    const next: RepoLink = { ...link, pushBuilds: consent };
+    await this.ctx.storage.put('link', next);
+    return next;
   }
 
   async onPullRequest(evt: PrEvent): Promise<{ handled: boolean }> {
@@ -6532,6 +6552,7 @@ const routeHandlers = {
   'dashboard/setup-github-ci': async (ctx, body) => setupGithubCiIn(ctx, body),
   'dashboard/github-workflow-preview': async (ctx, input) => workflowPreviewIn(ctx, input),
   'dashboard/github-repo-link': async (ctx, input) => githubRepoLinkIn(ctx, input),
+  'dashboard/set-github-push-builds': async (ctx, body) => setGithubPushBuildsIn(ctx, body),
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
@@ -6758,7 +6779,12 @@ async function setupGithubCiIn(
   // event back to this tenant's app (preview comment + reap). Idempotent; re-running
   // setup refreshes it. Repos wired before this existed link on their next re-run.
   // The mode is stored only beside a committed workflow, so the two never disagree.
-  await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null });
+  // The owner's consent to building on push (D-66) is the owner's to change, never a re-run's: it
+  // stays, for the same team and app (a link of another is refused above).
+  await link.setLink({
+    tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null,
+    ...(stored?.pushBuilds ? { pushBuilds: stored.pushBuilds } : {}),
+  });
   // #2953: the connected repository becomes the vertical's project repository, with the branch and
   // directory the workflow was set up with, so the first push builds from it rather than creating a
   // hosted one. Asked after the link, and never a reason to fail the setup: the workflow, its
@@ -6894,7 +6920,37 @@ const DEPLOY_WORKFLOW_PATH = '.github/workflows/substrat-deploy.yml';
 async function githubRepoLinkIn(ctx: TeamContext, { repo }: { repo: string }) {
   const link = await teamRepoLink(ctx, repo);
   const previews = resolvePreviewMode({ stored: link?.previews });
-  return link ? { linked: true, slug: link.slug, previews } : { linked: false, slug: null, previews };
+  return link
+    ? { linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null }
+    : { linked: false, slug: null, previews, pushBuilds: null };
+}
+
+/**
+ * Turn building on push on or off for a repo this team linked (D-66): the team owner's consent,
+ * stored with the link. Judged by `changedConsent`; a refusal answers its status and sentence.
+ */
+async function setGithubPushBuildsIn(
+  ctx: TeamContext,
+  body: z.infer<(typeof dashboardRoutes)['dashboard/set-github-push-builds']['input']>,
+) {
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  const link = await teamRepoLink(ctx, body.repo);
+  let consent: PushBuildConsent | null;
+  try {
+    consent = changedConsent(
+      body.on ? { on: true, branch: body.branch } : { on: false },
+      { role, link, principal: ctx.node.principal, now: new Date().toISOString() },
+    );
+  } catch (e) {
+    if (e instanceof ConsentRefused) throw new HTTPException(e.status, { message: e.message });
+    throw e;
+  }
+  // A link removed or handed to another team between the read and the write is not written.
+  const stored = await repoLinkStub(ctx.c.env, body.repo).setPushBuilds(ctx.node.tenantId, consent);
+  if (!stored) {
+    throw new HTTPException(404, { message: 'This repository is not linked to this team. Set up deployment first.' });
+  }
+  return { pushBuilds: stored.pushBuilds ?? null };
 }
 
 /** The repo's link, its installation and the PR — or the 4xx a Build preview page reads as a message. */
