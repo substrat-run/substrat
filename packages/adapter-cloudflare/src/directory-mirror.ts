@@ -150,6 +150,7 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   _substrat_directory_capture: { notMirrored: 'each object switches its own lake capture (K-70)' },
   // K-67: a hold lasts a minute and is taken in the object the delivery's record is written in.
   scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written (K-67)' },
+  scope_sign_in_detached: { notMirrored: 'a transient record of a detached sign-in delivery, beside the holds (#4134)' },
 };
 
 /** The route of a mirrored table, or null for one no object takes a copy of. */
