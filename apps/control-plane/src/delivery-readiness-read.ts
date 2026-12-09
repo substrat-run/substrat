@@ -31,8 +31,10 @@
  *
  * Coverage is reported, not assumed: a scope limit, an evidence limit and a read that failed each
  * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
- * `oidc-issuer`, or the legacy `auth-server` slug) retains the `unsupported` configuration verdict:
- * the mail receipt reports past delivery and does not verify the receiver binding. Scopes on versions
+ * `oidc-issuer`, or the legacy `auth-server` slug) is `unsupported` unless, for every install read, the
+ * control plane routes its mail to its broker (`issuerMailFor`) and the issuer itself says it holds the
+ * live fence with both bindings bound (`GET /internal/delivery-mode`, K-74); then it is
+ * `broker-configured`. The mail receipt alone reports past delivery and verifies no binding. Scopes on versions
  * that disagree about the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
@@ -63,6 +65,7 @@ import {
   storedDeployManifest,
   type PlatformActorId,
   type PlatformRequestEntry,
+  type IssuerDeliveryModeState,
   type PlatformRequestFilter,
   type Scope,
   type ScopeId,
@@ -186,7 +189,16 @@ export interface ReadinessReadDeps {
   switches: RetirementSwitches;
   shipsLakeFromDrainObject: boolean;
   /** The scope's journal, through the deployment that serves it; undefined when none resolves. */
-  journalFor(scope: Scope): Promise<{ listPlatformRequestHistory(t: TenantId, s: ScopeId, f?: PlatformRequestFilter): Promise<PlatformRequestEntry[]> } | undefined>;
+  journalFor(scope: Scope): Promise<{
+    listPlatformRequestHistory(t: TenantId, s: ScopeId, f?: PlatformRequestFilter): Promise<PlatformRequestEntry[]>;
+    /** K-74: an issuer's own word on its delivery mode, read without telling it anything; null from an issuer from before. */
+    issuerDeliveryMode?(t: TenantId, s: ScopeId): Promise<IssuerDeliveryModeState | null>;
+  } | undefined>;
+  /**
+   * K-74: whether the control plane routes this issuer scope's mail to its broker, as the drain decides
+   * it (`issuerMail` on the scope's delivery). Absent: never, and an issuer stays `unsupported`.
+   */
+  issuerMailFor?(scope: Scope): Promise<boolean>;
 }
 
 export interface ReadinessQuery {
@@ -478,11 +490,29 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       }
     }
 
+    // K-74: issuer mail is the broker's only when the control plane routes it there AND the issuer says it
+    // holds the live fence. Its word is read only when the first half holds, through its own deployment.
+    let mail: { configured: boolean; acknowledged: boolean } | undefined;
+    if (issuer && errors.length === 0 && deps.issuerMailFor) {
+      try {
+        const configuredMail = await deps.issuerMailFor(scope);
+        let acknowledged = false;
+        if (configuredMail) {
+          const issuerJournal = await deps.journalFor(scope);
+          const state = issuerJournal?.issuerDeliveryMode ? await issuerJournal.issuerDeliveryMode(q.tenantId, scope.id) : null;
+          acknowledged = state?.issuerMailLive === true;
+        }
+        mail = { configured: configuredMail, acknowledged };
+      } catch (e) {
+        errors.push(`issuer mail: ${reason(e)}`);
+      }
+    }
+
     let configured: ScopeReadiness['configured'] = null;
     let mode: DeliveryBrokerMode = 'off';
     if (errors.length === 0) {
       const entry: FleetEntry = issuer
-        ? { issuer: { tenantId: q.tenantId, app: q.app } }
+        ? { issuer: { tenantId: q.tenantId, app: q.app, ...(mail ? { mail } : {}) } }
         : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
       const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
       const tenantEligible = !issuer && isPrimaryScope(scope) && platformBroker === true && knownServing;
@@ -548,8 +578,12 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const decided = rows.filter((r) => r.platformBroker !== 'unread').map((r) => r.platformBroker === true);
   const adapters = new Set(decided).size > 1 ? 'mixed' : 'uniform';
   const paths = rows.flatMap((r) => (r.configured ? [r.configured.intents, r.configured.lake] : []));
+  // K-74: an issuer is `broker-configured` only when every install's mail is the broker's (configured and
+  // acknowledged) with nothing missing; otherwise `unsupported`, as before.
   const verdict: ConfiguredVerdict = issuer
-    ? 'unsupported'
+    ? configuredGaps.length === 0 && rows.length > 0 && rows.every((r) => r.configured?.intents.path === 'broker')
+      ? 'broker-configured'
+      : 'unsupported'
     : configuredGaps.length > 0 || rows.length === 0
       ? 'incomplete'
       : adapters === 'mixed' || paths.some((p) => p.path === 'unknown' || p.path === 'unsupported')

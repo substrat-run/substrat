@@ -9,7 +9,8 @@
  *
  * - **intents**: what each scope is configured to ask first, against what the receipts attribute.
  *   `blocked` on any definite fact that the drain is still a path: a scope configured `drain` or
- *   `unsupported` (as `retirementReadiness` counts it), a team issuer, or a receipt naming `drain`.
+ *   `unsupported` (as `retirementReadiness` counts it), a team issuer whose mail is not configured to
+ *   the broker and acknowledged by the issuer (K-74), or a receipt naming `drain`.
  *   A blocker is never hidden by anything else. `consistent` only when every scope is the broker's,
  *   coverage is complete, nothing was cut, every install's own window holds at least one receipt
  *   attributed to a `broker-kick`, and no window holds a `drain`, unattributed or unreadable row
@@ -195,9 +196,14 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   if (gaps.length > 0) unproven.push(`coverage: ${gaps.length} gap${gaps.length === 1 ? '' : 's'}`);
 
   // -- limits on what the report can say ------------------------------------------------------------
-  if (r.issuer) {
+  // K-74: an issuer whose every install's mail is configured to the broker and acknowledged by the issuer
+  // (`broker` on each intent path) is judged by its mail receipts below; any other issuer is blocked.
+  const issuerOnBroker = r.issuer && intentPaths.length > 0 && intentPaths.every((p) => p.path === 'broker');
+  if (r.issuer && !issuerOnBroker) {
     limits.push('team issuer: its mail is reported unsupported; the mail receipt reports past delivery and does not verify the receiver binding');
     blocked.push('team issuer: intents unsupported');
+  } else if (issuerOnBroker) {
+    limits.push('team issuer: the issuer acknowledged the live mail receiver; only its send-email receipts are read');
   }
   if (r.adapters === 'mixed') {
     limits.push('scopes run versions that disagree about the platform\'s broker');
@@ -220,7 +226,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   const kindDrain = byKind.reduce((n, k) => n + k.drain, 0);
   const kindKick = byKind.reduce((n, k) => n + k.brokerKick, 0);
   if (receipts.drain > 0 || kindDrain > 0) blocked.push(`receipts name the drain as the path (${Math.max(receipts.drain, kindDrain)} at least)`);
-  if (receipts.brokerKick + kindKick === 0 && !r.issuer) unproven.push('no receipt attributes a broker kick');
+  if (receipts.brokerKick + kindKick === 0 && (!r.issuer || issuerOnBroker)) unproven.push('no receipt attributes a broker kick');
   // Empty observations stay unproven install by install: one install's receipts say nothing of another's.
   for (const s of scopes) {
     if (r.issuer || s.evidenceNotApplicable !== null || s.evidence === null) continue;
