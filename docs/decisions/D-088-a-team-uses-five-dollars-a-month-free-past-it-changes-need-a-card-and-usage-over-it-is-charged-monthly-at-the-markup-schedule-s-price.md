@@ -21,9 +21,12 @@ tracking: ["#3186"]
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page
 already meters: requests, CPU, database requests and time, rows read and written, storage, containers
 (hosted builds and passes) and platform-provided model calls. Each is priced as #3316 already prices it:
-Cloudflare's dated list rate for the meter or the model rate card's, times the markup schedule's rate in
-force for the team, the meter, the kind and the day. That rate is 100 % by default, 30 % on model calls and
-0 % in a preview. A preview's usage counts against the allowance at cost. Build time is priced only as the
+Cloudflare's dated list rate for the meter or the model rate card's, marked up by the markup schedule's
+percent in force for the team, the meter, the kind and the day: cost × (1 + percent / 100), so a dollar of
+cost at the default 100 % is priced at two. The percent is 100 by default, 30 on model calls and 0 in a
+preview, so a preview's platform usage counts against the allowance at cost. A model call is priced at the
+model-call percent wherever it ran: that row outranks the kind's, and the model ledger does not tell a
+preview's call from a live one. Build time is priced only as the
 container time it ran on, so a build is not charged twice. Code reviews stay free while the reviewer is in
 preview, and logs and traces are not priced.
 
@@ -40,24 +43,28 @@ limit is not built until it is answered.
 
 **Usage over the allowance is charged monthly through Stripe, as invoice items.** Once the cost rollup has
 read every day of a month, the billing app sets each team's overage, the priced total minus 5 USD, as
-invoice items on the team's Stripe customer, with one item per meter. It uses an idempotency key of team
-and month, and the invoice is charged to the card on file.
+invoice items on the team's Stripe customer, with one item per meter. Each item's idempotency key is its
+team, month and meter, reused only to retry that item, and the invoice is charged to the card on file.
 
 **The card-on-file fact reaches the control plane as one platform-granted entitlement,** `payment-method`.
 The billing app sets it through a platform request kind of its own, `set-payment-standing`. That request
 kind is admitted only from the app a control-plane setting names, and it grants or revokes that one key on
 a team through the audited entitlement writes. Nothing is projected into the team's apps, since the control
-plane's gate is the only reader. `set-entitlements` and managed tenants are unchanged.
+plane's gate is the only reader. `set-entitlements` and managed tenants are unchanged. The key is a
+platform key, so no app can declare it and no install can grant it. Before the gate is switched on, any
+`payment-method` grant that predates that reservation is revoked, so the gate reads only the billing app's
+word.
 
 **A managed tenant (D-80) has no allowance and no gate yet.** It is billed through its manager, and that
 is not built.
 
 ## Why
 
-A free allowance in dollars lets a team try the platform without a card. It also bounds what an abandoned
-or runaway team can cost the platform, using only the price the team already sees. Refusing changes rather
-than suspending apps keeps a lapse from breaking anyone's running business, and it still stops the usage
-that grows fastest, which is building and deploying. The figures are the markup schedule's, so there is one
+A free allowance in dollars lets a team try the platform without a card, using only the price the team
+already sees. Past it, the gate limits new changes; it does not bound what a team costs, since apps that
+already run keep serving and keep using requests, storage and model calls. Refusing changes rather than
+suspending apps keeps a lapse from breaking anyone's running business, and it still stops the usage that
+grows fastest, which is building and deploying. The figures are the markup schedule's, so there is one
 price list and no second copy in Stripe to drift from it.
 
 Invoice items beat Stripe Meters here, for three reasons:
