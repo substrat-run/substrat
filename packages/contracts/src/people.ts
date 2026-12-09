@@ -158,6 +158,26 @@ export const personErasureRequest = z
 export type PersonErasureRequest = z.infer<typeof personErasureRequest>;
 
 /**
+ * The most logins an app's door answers for one person in one scope (K-67). Each is one store actor
+ * per actor key the platform holds, and a store erasure names at most 64.
+ */
+export const PERSON_LOGINS_MAX = 16;
+
+/** What the platform asks an app's door for at an erasure (K-67): the logins one person signs in with, in one scope. */
+export const personLoginsRequest = personErasureRequest;
+export type PersonLoginsRequest = PersonErasureRequest;
+
+/**
+ * The door's answer (K-67): the `sub` of each login its identity directory binds to the person in the
+ * scope, at most {@link PERSON_LOGINS_MAX}. Read, never removed. The platform turns each into the
+ * store actor the router signed for it, at the issuer it records for the scope, and keeps none of them.
+ */
+export const personLogins = z
+  .object({ subs: z.array(z.string().min(1).max(1024)).max(PERSON_LOGINS_MAX) })
+  .strict();
+export type PersonLogins = z.infer<typeof personLogins>;
+
+/**
  * One dependent on an erasure's receipt (K-63): the scope of an app that takes its people from the
  * erased person's master, and what became of the person there.
  *

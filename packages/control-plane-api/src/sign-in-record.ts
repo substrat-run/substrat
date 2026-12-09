@@ -94,6 +94,12 @@ export const SIGN_IN_DELIVERY_DEADLINE_MS = 45_000;
  * its hold, and one whose hold lapsed or was taken over records null, since what the instance holds
  * is then not known; so does every delivery for ten minutes after a hold left unreleased. With
  * recording off no hold is taken, no deadline set, and nothing is refused.
+ *
+ * #4134: `versionId` names the version whose own deployment `deliver` reaches, for a delivery that goes
+ * there rather than to whatever the scope serves (a preview's push). The directory judges it against
+ * the version the scope is bound to as the hold is taken and again in the call that writes the record,
+ * so a delivery into a version the scope no longer serves records nothing: two racing pushes cannot
+ * leave the older one's client recorded while the newer one serves.
  */
 export async function deliverSignIn(
   deps: SignInRecordDeps,
@@ -101,6 +107,7 @@ export async function deliverSignIn(
   scopeId: ScopeId,
   entries: readonly { key: string; value: string }[],
   deliver: (deadlineMs?: number) => Promise<unknown>,
+  versionId?: string,
 ): Promise<void> {
   const { admin, actor } = deps;
   const signIn = admin.recordScopeSignIn ? deliveredSignIn(entries) : undefined;
@@ -112,10 +119,10 @@ export async function deliverSignIn(
     await deliver();
     // Off, the delivery still replaced the sign-in the instance uses, so a record an earlier delivery
     // left is cleared. With none recorded, the host writes nothing and leaves no admin row.
-    await admin.recordScopeSignIn(actor, tenantId, scopeId, deps.enabled === true ? signIn : null);
+    await admin.recordScopeSignIn(actor, tenantId, scopeId, deps.enabled === true ? signIn : null, undefined, versionId);
     return;
   }
-  const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId, signIn);
+  const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId, signIn, versionId);
   if (hold === null) throw substratError('conflict', SIGN_IN_BUSY);
   try {
     await deliver(SIGN_IN_DELIVERY_DEADLINE_MS);
@@ -124,5 +131,5 @@ export async function deliverSignIn(
     await admin.abandonScopeSignIn?.(actor, tenantId, scopeId, hold).catch(() => undefined);
     throw e;
   }
-  await admin.recordScopeSignIn(actor, tenantId, scopeId, signIn, hold);
+  await admin.recordScopeSignIn(actor, tenantId, scopeId, signIn, hold, versionId);
 }
