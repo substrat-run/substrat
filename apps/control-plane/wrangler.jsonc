@@ -154,6 +154,9 @@
 		// Unset until the billing app exists (D-88, #3186): BILLING_APP=<its registry slug> lets that app,
 		// from an install in its own tenant, grant or revoke a team's `payment-method` through the
 		// `set-payment-standing` request. Unset, the request is not handled. Stripe test mode only.
+		// Off until set (D-88, #3186): BILLING_CARD=on, with BILLING_APP, opens a team's card pages
+		// (/tenants/:tenantId/billing/card) through the Stripe connection bound to the billing app's
+		// running install, and Billing offers "Add a card". Unset, those routes answer 501.
 		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
 		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
 		// that route answers 501. Checked on TEST first (#4197).

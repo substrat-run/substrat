@@ -545,6 +545,7 @@ import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_R
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
+import { billingCardTarget, type BillingCardOptions } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -1051,6 +1052,13 @@ export interface ControlPlaneApiOptions {
    * ⇒ nothing is refused (the default), and the standing route answers every team open.
    */
   billingGate?: 'on';
+  /**
+   * D-88 (#3186): a team's card on file, saved through the billing app's own Stripe connection
+   * (`GET|POST /tenants/:tenantId/billing/card`, `POST …/card/portal`, `POST …/card/refresh`). See
+   * `billing-card.ts`. Absent ⇒ the routes answer 501 (the default), and Billing offers no card. The
+   * routes also need `connectionLandings`, which is how the billing app's connection is found.
+   */
+  billingCard?: BillingCardOptions;
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -2450,6 +2458,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // D-88: the team's month against its free allowance, at the platform's price. Prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/billing\/allowance$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/billing\/change-standing$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/billing\/card$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card\/portal$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card\/refresh$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
   // grant (`tenantGrantableEntitlement`): the pin alone would let it grant itself any.
   { method: 'PUT', re: /\/tenants\/[^/]+\/entitlements\/[^/]+$/, pin: 'path' },
@@ -4516,6 +4528,81 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return (await paymentRefusal(c, tenantId)) ?? c.json({ open: true });
+  });
+
+  // D-88 (#3186): a team's card on file. Billing's "Add a card" opens Stripe's setup Checkout, and
+  // "Manage card" the portal, through the billing app's own Stripe connection (`billing-card.ts`); the
+  // app keeps the webhooks, the record of each team's card and the standing it reports, which is the
+  // `payment-method` entitlement the GET reads. The team is the holder, so a team can only reach its
+  // own card. A managed tenant (D-80) is billed through its manager and is offered none. Behind
+  // `billingCard`.
+  const cardUrl = z
+    .string()
+    .url()
+    .max(2048)
+    .refine((u) => /^https?:$/.test(new URL(u).protocol), 'an http(s) URL');
+  const cardRefusal = (c: Context<{ Variables: Vars }>, err: unknown) => {
+    if (err instanceof ConnectionRelayError) return err.code ? refuse(c, err.code, err.message) : refuseStatus(c, err.status, err.message);
+    throw err;
+  };
+  const cardTeam = async (c: Context<{ Variables: Vars }>): Promise<{ tenantId: TenantId; card: BillingCardOptions } | Response> => {
+    const card = options.billingCard;
+    if (!card || !options.connectionLandings) return refuseStatus(c, 501, 'a team\u2019s card on file is not switched on');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    const tenant = await c.var.admin.getTenant(c.get('actor'), tenantId);
+    if (!tenant) return refuse(c, 'not_found', `tenant ${tenantId} not found`);
+    if (tenant.provisionedByTenant) return refuse(c, 'conflict', 'this team is billed through the team that manages it, so it keeps no card of its own');
+    return { tenantId, card };
+  };
+  const cardTarget = (c: Context<{ Variables: Vars }>, card: BillingCardOptions) =>
+    billingCardTarget(c.var.host, c.get('actor'), card.app, options.connectionLandings!);
+  app.get('/tenants/:tenantId/billing/card', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const at = new Date().toISOString();
+    const grants = await c.var.admin.listEntitlements(c.get('actor'), team.tenantId);
+    const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
+    return c.json({ hasCard: grant !== undefined });
+  });
+  app.post('/tenants/:tenantId/billing/card', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const body = z
+      .object({ successUrl: cardUrl, cancelUrl: cardUrl, email: z.string().email().max(320).optional() })
+      .strict()
+      .parse(await c.req.json());
+    try {
+      const target = await cardTarget(c, team.card);
+      const setup = await team.card.doors.setup(c.var.host, target.connection, target.scopeId, { holder: team.tenantId, ...body });
+      return c.json({ url: setup.url, live: setup.live });
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
+  });
+  app.post('/tenants/:tenantId/billing/card/portal', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const body = z.object({ returnUrl: cardUrl }).strict().parse(await c.req.json());
+    try {
+      const target = await cardTarget(c, team.card);
+      return c.json(await team.card.doors.portal(c.var.host, target.connection, target.scopeId, { holder: team.tenantId, returnUrl: body.returnUrl }));
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
+  });
+  // The floor where no webhook arrives: read the team's card from Stripe now and land it in the app,
+  // which reports the standing in turn. `saved: false` before any card was set up.
+  app.post('/tenants/:tenantId/billing/card/refresh', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    try {
+      const target = await cardTarget(c, team.card);
+      const standing = await team.card.doors.refresh(c.var.host, target.connection, target.scopeId, team.tenantId);
+      return c.json(standing ? { saved: true, hasCard: standing.hasCard } : { saved: false, hasCard: false });
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
   });
 
   // The daily meter snapshot (#2501): meters 1 and 2 as the first scheduled pass of each UTC day
