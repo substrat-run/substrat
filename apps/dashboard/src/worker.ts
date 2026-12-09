@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, appEnvironmentRow, billingAllowanceOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -6293,6 +6293,12 @@ const routeHandlers = {
     // The projection is the parse: the price-only shape names every field the browser gets, and
     // drops whatever else a newer plane answers with.
     return platformUsageOut.parse(raw);
+  },
+  'dashboard/read-billing-allowance': async (ctx, { month }) => {
+    await assertMayReadBilling(ctx);
+    const raw = await telemetry(ctx.c, ctx.node.tenantId, 'billing-allowance', { month }, () => teamPlane(ctx).readBillingAllowance(month));
+    // The projection is the parse: price only, and whatever else a newer plane answers is dropped.
+    return billingAllowanceOut.parse(raw);
   },
   'dashboard/get-app-concept': async (ctx, { scopeId: requested, section, versionId: expected, offset }) => {
     const dash = await teamScope(ctx);

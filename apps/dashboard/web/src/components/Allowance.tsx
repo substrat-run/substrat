@@ -1,0 +1,80 @@
+import { useEffect, useState } from 'react';
+import { isApiError, teamApi } from '../lib/api';
+import { card, Pill } from './ui';
+
+type Reading = Awaited<ReturnType<ReturnType<typeof teamApi>['readBillingAllowance']>>;
+type Result = { teamId: string; reading: Reading | null; error: 'absent' | 'unavailable' | null };
+
+/** The plane's decimal dollar string, for display only: the plane did the arithmetic. */
+const usd = (amount: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount));
+const monthName = (month: string) => new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`));
+const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
+
+/**
+ * D-88: this month's usage at the platform's price against the team's free allowance. A plane with the
+ * allowance switched off (501) shows nothing, so Billing reads as before. Nothing is charged yet.
+ */
+export function Allowance({ teamId }: { teamId: string }) {
+  const [result, setResult] = useState<Result | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void teamApi(teamId).readBillingAllowance({}).then(
+      (reading) => { if (current) setResult({ teamId, reading, error: null }); },
+      (error: unknown) => {
+        if (current) setResult({ teamId, reading: null, error: isApiError(error) && error.status === 501 ? 'absent' : 'unavailable' });
+      },
+    );
+    return () => { current = false; };
+  }, [teamId]);
+
+  const shown = result?.teamId === teamId ? result : null;
+  if (shown?.error === 'absent') return null;
+  const section = { ...card, padding: 20, marginBottom: 12 };
+  if (!shown) return <section aria-label="Free allowance" style={section}><div role="status">Loading this month's usage…</div></section>;
+  const reading = shown.reading;
+  if (!reading) return <section aria-label="Free allowance" style={section}><div role="status">This month's usage is unavailable. Try again later.</div></section>;
+
+  const atLeast = reading.lowerBound ? 'at least ' : '';
+  const allowance = reading.allowanceUsd;
+  const over = allowance !== null && reading.overUsd !== null && Number(reading.overUsd) > 0;
+  const share = allowance === null || Number(allowance) === 0 ? 0 : Math.min(1, Number(reading.usedUsd) / Number(allowance));
+  const through = reading.platform.through;
+  return (
+    <section aria-label="Free allowance" style={section}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <h3 style={{ margin: 0 }}>{monthName(reading.month)}</h3>
+        {allowance !== null && (over ? <Pill kind="warning">Over the free allowance</Pill> : <Pill kind="success">Within the free allowance</Pill>)}
+      </div>
+      <p style={{ margin: '10px 0 6px', fontFamily: 'var(--font-mono)', fontSize: 22 }}>
+        {reading.lowerBound ? '≥ ' : ''}{usd(reading.usedUsd)}
+        {allowance !== null && <span style={{ fontSize: 14, color: 'var(--text-secondary)' }}> of {usd(allowance)} free</span>}
+      </p>
+      {allowance !== null && (
+        <div
+          role="meter"
+          aria-label="Share of the free allowance used"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(share * 100)}
+          style={{ height: 6, borderRadius: 3, background: 'var(--surface-inset)', overflow: 'hidden' }}
+        >
+          <div style={{ width: `${share * 100}%`, height: '100%', background: over ? 'var(--status-warning-fg)' : 'var(--brand-500)' }} />
+        </div>
+      )}
+      <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+        {allowance === null
+          ? 'No free allowance applies to this month.'
+          : over
+            ? `${usd(reading.overUsd!)} over the free allowance${reading.lowerBound ? ' so far' : ''}. Nothing is charged yet.`
+            : `${usd(reading.remainingUsd!)} of the free allowance left${reading.lowerBound ? ' at most' : ''}.`}
+        {' '}Apps {atLeast}{usd(reading.platform.usedUsd)}{Number(reading.platform.previewUsd) > 0 ? ` (previews ${usd(reading.platform.previewUsd)}, at cost)` : ''} · models {usd(reading.models.usedUsd)}.
+      </p>
+      <p style={{ fontSize: 12.5, color: 'var(--text-tertiary)', margin: 0 }}>
+        {through === null ? 'No day of app usage has been counted yet this month.' : `App usage is counted through ${dayName(through)}; a day is added once it has ended.`}
+        {reading.models.unpriced > 0 ? ` ${reading.models.unpriced} model ${reading.models.unpriced === 1 ? 'call has' : 'calls have'} no price and ${reading.models.unpriced === 1 ? 'is' : 'are'} not counted.` : ''}
+        {' '}The free allowance renews on the first of each month (UTC).
+      </p>
+    </section>
+  );
+}

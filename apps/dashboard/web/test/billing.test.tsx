@@ -8,9 +8,10 @@ import { Billing } from '../src/views/Billing';
 const read = vi.hoisted(() => vi.fn());
 const readUsage = vi.hoisted(() => vi.fn());
 const readPlatform = vi.hoisted(() => vi.fn());
+const readAllowance = vi.hoisted(() => vi.fn());
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
-  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform }),
+  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform, readBillingAllowance: readAllowance }),
 }));
 
 let container: HTMLDivElement;
@@ -20,6 +21,9 @@ beforeEach(() => {
   read.mockReset();
   readUsage.mockReset();
   readPlatform.mockReset();
+  readAllowance.mockReset();
+  // A plane with the allowance switched off: Billing shows none (D-88).
+  readAllowance.mockRejectedValue(new ApiError(501, 'Not Implemented', null));
   readPlatform.mockResolvedValue(platformReading({ state: 'not-read', readDays: 0, lastReadAt: null, days: [] }));
   readUsage.mockResolvedValue({
     readAt: '2026-10-29T00:00:00Z',
@@ -355,4 +359,38 @@ it('shows platform usage even when the metered read fails', async () => {
   await render();
   expect(container.textContent).toContain('Usage is unavailable. Try again later.');
   expect(container.querySelector('section[aria-label="Platform usage"]')?.textContent).toContain('No platform usage.');
+});
+
+const allowanceReading = (over: object) => ({
+  month: '2026-12', readAt: '2026-12-09T10:00:00.000Z', allowanceUsd: '5', usedUsd: '1.25', remainingUsd: '3.75', overUsd: '0', lowerBound: true,
+  platform: { usedUsd: '1', liveUsd: '0.75', previewUsd: '0.25', closedDays: 8, readDays: 8, through: '2026-12-08', state: 'complete', byDimension: zero, truncated: false },
+  models: { usedUsd: '0.25', calls: 3, unpriced: 0, zeroRatedCalls: 0, until: '2026-12-09T10:00:00.000Z' },
+  ...over,
+});
+
+it('shows no allowance where the plane has it switched off', async () => {
+  await render();
+  expect(readAllowance).toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Free allowance"]')).toBeNull();
+});
+
+it("shows the month's usage against the free allowance as a lower bound, and what is left at most", async () => {
+  readAllowance.mockResolvedValue(allowanceReading({}));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.textContent).toContain('December 2026');
+  expect(section?.textContent).toContain('≥ $1.25 of $5.00 free');
+  expect(section?.textContent).toContain('$3.75 of the free allowance left at most.');
+  expect(section?.textContent).toContain('previews $0.25, at cost');
+  expect(section?.textContent).toContain('counted through Dec 8');
+  expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('25');
+});
+
+it('says how far over the free allowance a team is, and that nothing is charged yet', async () => {
+  readAllowance.mockResolvedValue(allowanceReading({ usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: false }));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.textContent).toContain('Over the free allowance');
+  expect(section?.textContent).toContain('$2.30 over the free allowance. Nothing is charged yet.');
+  expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
 });
