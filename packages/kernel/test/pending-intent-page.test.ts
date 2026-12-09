@@ -13,9 +13,9 @@ function journal() {
     requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT, last_failure TEXT, result TEXT, requested_at TEXT NOT NULL, settled_at TEXT)`);
   const insert = db.prepare(
-    `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, requested_at) VALUES (?, 'k', ?, '{}', ?, 't')`,
+    `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, requested_at) VALUES (?, 'k', ?, '{}', ?, ?)`,
   );
-  const add = (id: string | null, payload = '1', status = 'pending') => insert.run(id, payload, status);
+  const add = (id: string | null, payload = '1', status = 'pending', requestedAt = 't') => insert.run(id, payload, status, requestedAt);
   const all = (sql: string, ...params: (string | number)[]) => db.prepare(sql).all(...params);
   // Walk every page, the way the drain does, and keep what each page held.
   const walk = (bounds: { rows?: number; bytes?: number }) => {
@@ -45,12 +45,17 @@ describe('readPendingPlatformRequestPage', () => {
 
   it('bounds a page by stored bytes, and reads a row larger than the bound alone', () => {
     const { add, walk } = journal();
-    // Each row's stored bytes: kind 1 + payload + requested_by 2.
-    add('a', 'x'.repeat(7)); // 10
-    add('b', 'x'.repeat(7)); // 10
-    add('c', 'x'.repeat(97)); // 100, over the bound on its own
-    add('d', 'x'.repeat(7)); // 10
-    expect(walk({ bytes: 25 })).toEqual([['a', 'b'], ['c'], ['d']]);
+    // Each row's stored bytes: id 1 + kind 1 + payload + requested_by 2 + status 7 + attempts 1 + requested_at.
+    add('a', 'x'.repeat(7)); // 20
+    add('b', 'x'.repeat(7)); // 20
+    add('c', 'x'.repeat(97)); // 110, over the bound on its own
+    add('d', 'x'.repeat(7)); // 20
+    expect(walk({ bytes: 45 })).toEqual([['a', 'b'], ['c'], ['d']]);
+    // A restored row's scalars are as stored, and count: a long instant alone fills a page.
+    const restored = journal();
+    restored.add('a', 'x'.repeat(7));
+    restored.add('b', 'x'.repeat(7), 'pending', 't'.repeat(100));
+    expect(restored.walk({ bytes: 45 })).toEqual([['a'], ['b']]);
   });
 
   it('a row with no id cannot stall the cursor', () => {
