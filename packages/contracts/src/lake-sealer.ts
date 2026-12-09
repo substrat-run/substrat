@@ -43,6 +43,15 @@ export type LakeSealAnswer =
   | { ok: true; seal: 'off' }
   | { ok: false; reason: string };
 
+/** `markShipped`'s answer: how many of the ids were stamped now, or refused. */
+export type LakeMarkAnswer = { ok: true; drained: number } | { ok: false; reason: string };
+
 export interface LakeSealerCallsBinding {
   seal(tenantId: string, scopeId: string, items: readonly LakeSealItem[]): Promise<LakeSealAnswer>;
+  /**
+   * After the stream confirmed a batch, stamp it shipped in its scope through the platform's audited
+   * door (`markEventsDrained`), so the admin log records the egress as it does for the control
+   * plane's own drain. Ids only, at most {@link LAKE_SEALER_MAX_ITEMS}.
+   */
+  markShipped(tenantId: string, scopeId: string, eventIds: readonly string[]): Promise<LakeMarkAnswer>;
 }

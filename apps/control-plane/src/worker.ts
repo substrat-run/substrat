@@ -61,6 +61,7 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type LakeMarkAnswer,
   type LakeSealAnswer,
   type LakeSealerCallsBinding,
   type LakeSealItem,
@@ -428,7 +429,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
-import { lakeWriterAppsOf, lakeWriterOf, sealForLakeWriter } from './lake-sealer.js';
+import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
 import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
@@ -4696,6 +4697,21 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
       tenant,
       scope,
       items,
+    );
+  }
+
+  async markShipped(tenant: string, scope: string, eventIds: readonly string[]): Promise<LakeMarkAnswer> {
+    const host = hostFor(this.env);
+    return markShippedForLakeWriter(
+      {
+        apps: lakeWriterAppsOf(this.env.DELIVERY_BROKER_LAKE_WRITER_APPS),
+        props: this.ctx.props,
+        record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
+        markDrained: (t, s, ids) => host.admin.markEventsDrained(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), ids),
+      },
+      tenant,
+      scope,
+      eventIds,
     );
   }
 }

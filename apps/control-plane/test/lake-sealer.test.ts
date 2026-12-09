@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LAKE_SEALER_MAX_ITEMS } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { lakeWriterAppsOf, lakeWriterOf, sealForLakeWriter, type LakeSealerDeps } from '../src/lake-sealer.js';
+import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter, type LakeSealerDeps } from '../src/lake-sealer.js';
 
 describe('lake sealer (K-74)', () => {
   const [t, s, other] = [ulid(), ulid(), ulid()];
@@ -65,4 +65,19 @@ describe('lake sealer (K-74)', () => {
       { ...ready, LAKE_SEALER_SERVICE: undefined },
     ]) expect(lakeWriterOf(bad)).toMatchObject({ state: 'refused' });
   });
+
+  it("stamps a shipped batch for the listed app's own scope, even once its lake is no longer the broker's; refuses the rest", async () => {
+    const markDrained = vi.fn(async (_t: string, _s: string, ids: readonly string[]) => ids.length);
+    const mark = (over: Partial<Parameters<typeof markShippedForLakeWriter>[0]> = {}) => ({ apps: new Set([app]), props: { app }, record: deps().record, markDrained, ...over });
+    expect(await markShippedForLakeWriter(mark(), t, s, ['e1', 'e2'])).toEqual({ ok: true, drained: 2 });
+    expect(markDrained).toHaveBeenCalledWith(t, s, ['e1', 'e2']);
+    for (const [d, ids] of [
+      [mark({ props: { app: 'team/other' } }), ['e1']],
+      [mark({ record: async () => ({ tenantId: other as never, id: s as never, vertical: app }) }), ['e1']],
+      [mark(), Array.from({ length: LAKE_SEALER_MAX_ITEMS + 1 }, () => 'e')],
+      [mark(), [42]],
+    ] as const) expect(await markShippedForLakeWriter(d, t, s, ids)).toMatchObject({ ok: false });
+    expect(markDrained).toHaveBeenCalledTimes(1);
+  });
 });
+
