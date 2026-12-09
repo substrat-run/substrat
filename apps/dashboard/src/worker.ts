@@ -98,7 +98,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
-import { changedConsent, ConsentRefused, linkKeepingConsent, type PushBuildConsent } from './push-build-consent.js';
+import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -509,7 +509,7 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
   async setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null> {
     const link = await this.ctx.storage.get<RepoLink>('link');
     if (!link || link.tenantId !== tenantId) return null;
-    const next: RepoLink = { ...link, pushBuilds: consent };
+    const next: RepoLink = { ...link, pushBuilds: storedConsent(link.pushBuilds, consent) };
     await this.ctx.storage.put('link', next);
     return next;
   }

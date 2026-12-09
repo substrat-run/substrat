@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { deployWorkflowYaml } from '../src/github.js';
-import { linkKeepingConsent } from '../src/push-build-consent.js';
+import { linkKeepingConsent, storedConsent, type PushBuildConsent } from '../src/push-build-consent.js';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
@@ -203,8 +203,10 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             storedLink = linkKeepingConsent(storedLink as typeof link | null, link);
           },
           // As the DO does: writes only onto a link of the team it is told.
-          setPushBuilds: async (team: string, consent: unknown) =>
-            storedLink?.tenantId === team ? (storedLink = { ...storedLink, pushBuilds: consent }) : null,
+          setPushBuilds: async (team: string, consent: PushBuildConsent | null) =>
+            storedLink?.tenantId === team
+              ? (storedLink = { ...storedLink, pushBuilds: storedConsent(storedLink.pushBuilds as PushBuildConsent | null, consent) })
+              : null,
         }),
       },
     };
@@ -295,7 +297,10 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(on.status, await on.clone().text()).toBe(200);
     const given = (await on.json() as { pushBuilds: { branch: string; by: string; at: string } }).pushBuilds;
     expect(given).toEqual({ branch: 'main', by: expect.any(String), at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
-    // Asked again for the same branch, the consent stays as first given.
+    // Asked again for the same branch, the consent stays as first given, even by a request that
+    // read the link before the first one wrote.
+    storedLink = { ...storedLink, pushBuilds: null };
+    afterLinkRead = () => { storedLink = { ...storedLink, pushBuilds: given }; };
     const again = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
     expect(await again.json()).toEqual({ pushBuilds: given });
     const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);

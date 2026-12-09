@@ -60,3 +60,16 @@ export function linkKeepingConsent<L extends { tenantId: string; slug: string }>
   const kept = current && current.tenantId === next.tenantId && current.slug === next.slug ? current.pushBuilds : null;
   return kept ? { ...next, pushBuilds: kept } : next;
 }
+
+/**
+ * The consent the store writes for a change: a consent already stored for the same branch is kept
+ * as it was given, judged against what is stored at the write rather than the route's earlier read,
+ * so two owners turning it on for one branch at once keep the first time. A withdrawal, or another
+ * branch, replaces it.
+ */
+export function storedConsent(
+  current: PushBuildConsent | null | undefined,
+  next: PushBuildConsent | null,
+): PushBuildConsent | null {
+  return next && current?.branch === next.branch ? current : next;
+}
