@@ -138,7 +138,9 @@ import {
   requestRollupReading,
   costRollupReading,
   staffPlatformCosts,
+  teamBillingAllowance,
   tenantPlatformUsage,
+  utcMonth,
   costAttribution,
   cloudflareUsageDay,
   costContainersBackfill,
@@ -541,6 +543,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
+import { allowanceWindow, foldTeamAllowance } from './billing-allowance.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -1031,6 +1034,12 @@ export interface ControlPlaneApiOptions {
    * tenant's usage is read by staff and by the tenant itself, as before.
    */
   managedTenantUsage?: 'on';
+  /**
+   * D-88 (#3186): whether a team's month against its free allowance is read
+   * (`GET /tenants/:tenantId/billing/allowance`), at the platform's price. Absent ⇒ the route answers
+   * 501 (the default), and Billing shows no allowance.
+   */
+  billingAllowance?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -2427,6 +2436,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
+  // D-88: the team's month against its free allowance, at the platform's price. Prices only.
+  { method: 'GET', re: /\/tenants\/[^/]+\/billing\/allowance$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
   // grant (`tenantGrantableEntitlement`): the pin alone would let it grant itself any.
   { method: 'PUT', re: /\/tenants\/[^/]+\/entitlements\/[^/]+$/, pin: 'path' },
@@ -4406,6 +4417,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const inputs = await platformUsageInputs(c.var.admin, c.get('actor'), window);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
+  });
+
+  // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
+  // usage (the fold above) plus its model calls so far (the ledger, as `/model-usage/summary` prices
+  // them, a zero-rated review at nothing), both at the platform's price. `?month=YYYY-MM`, default the
+  // current UTC month, back `ALLOWANCE_MONTHS_BACK` months. Price only. Behind `billingAllowance`.
+  app.get('/tenants/:tenantId/billing/allowance', async (c) => {
+    if (options.billingAllowance !== 'on') return refuseStatus(c, 501, 'a team\u2019s monthly allowance is not switched on');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    const now = new Date();
+    const asked = c.req.query('month');
+    const month = asked === undefined || asked === '' ? now.toISOString().slice(0, 7) : utcMonth.safeParse(asked);
+    if (typeof month !== 'string' && !month.success) return refuse(c, 'validation_failed', 'month is a UTC month, YYYY-MM');
+    const window = allowanceWindow(typeof month === 'string' ? month : month.data, now);
+    if (typeof window === 'string') return refuse(c, 'validation_failed', window);
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    // Every source or none, as platform usage asks: a host missing one would read as less usage.
+    const markup = await markupScheduleFor(admin, actor, tenantId);
+    if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) {
+      return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+    }
+    let platform = null;
+    if (window.lastClosedDay !== null) {
+      const inputs = await platformUsageInputs(admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId);
+      if (inputs) platform = foldTenantPlatformUsage(inputs, tenantId);
+    }
+    const models = await admin.summarizeModelUsage(
+      actor,
+      { tenantId, since: window.modelsSince, until: window.modelsUntil },
+      platformModelMargin(markup, window.modelsUntil),
+      { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
+    );
+    return c.json(teamBillingAllowance.parse(foldTeamAllowance({ window, readAt: now.toISOString(), platform, models: models.totals })));
   });
 
   // The daily meter snapshot (#2501): meters 1 and 2 as the first scheduled pass of each UTC day
