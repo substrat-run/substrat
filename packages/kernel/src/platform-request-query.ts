@@ -54,8 +54,7 @@ export function platformRequestHistoryQuery(filter?: PlatformRequestFilter): {
 /**
  * The stored bytes of one intent row: every column a read returns that can grow (`CAST … AS BLOB`,
  * so UTF-8 bytes, not characters). The rest (id, status, attempts, the instants) are fixed width
- * for a row the kernel wrote. One expression, so the page bound below and the broker-live budget
- * (`PENDING_INTENT_LOAD_SQL`) measure a row the same way.
+ * for a row the kernel wrote. What the page bound below measures a row by.
  */
 export const PLATFORM_REQUEST_ROW_BYTES_SQL =
   `LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
