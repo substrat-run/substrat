@@ -487,6 +487,15 @@ export class StripeMock {
     return this.emitObject('customer.updated', this.renderCustomer(customer));
   }
 
+  /** The person makes `paymentMethodId` the default in the portal: Stripe sends `customer.updated`. */
+  chooseDefault(paymentMethodId: string): Json {
+    const pm = this.paymentMethods.get(paymentMethodId);
+    if (!pm?.customer) throw new Error(`${paymentMethodId} is not attached`);
+    const customer = this.customers.get(pm.customer)!;
+    customer.defaultPaymentMethod = pm.id;
+    return this.emitObject('customer.updated', this.renderCustomer(customer));
+  }
+
   /** The person removes a card in the portal: it is detached, and the customer's default goes with it. */
   removeCard(paymentMethodId: string): Json {
     const pm = this.paymentMethods.get(paymentMethodId);
