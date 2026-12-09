@@ -29,6 +29,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask } from './prompt.js';
 import { doctor } from './doctor.js';
+import { commandUsage, helpRequested } from './help.js';
 import { loadConfig, saveConfig, resolveAuth } from './config.js';
 import { browserLogin, LOGIN_HOW_TO_SET, loginWorkspace } from './login.js';
 import {
@@ -2177,6 +2178,12 @@ async function main(): Promise<void> {
   // build is older than src, so a stale-build failure is never chased as a real one.
   warnIfDistStale();
   const command = argv[0];
+  // #4205: decided before any command runs, so `substrat push --help` prints the usage
+  // instead of pushing with the stored credential.
+  if (helpRequested(argv)) {
+    process.stdout.write(commandUsage(USAGE, command === 'help' ? argv[1] : command));
+    return;
+  }
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
@@ -2274,8 +2281,8 @@ async function main(): Promise<void> {
       console.log(`substrat ${cliVersion()}`);
       return;
     case 'help':
-    case '--help':
-    case '-h':
+      process.stdout.write(commandUsage(USAGE, argv[1]));
+      return;
     case undefined:
       process.stdout.write(USAGE);
       return;
