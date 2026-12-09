@@ -48,7 +48,7 @@ import {
   type VerticalResolution,
 } from '@substrat-run/contracts';
 import { isPrimaryScope } from './scope-identity.js';
-import { homeScopeAmong } from './home-scope.js';
+import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
 import { inheritTupleTrust } from './permission-eval.js';
 import {
