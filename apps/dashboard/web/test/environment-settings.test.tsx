@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AppEnvironmentRow, AppRow } from '../src/lib/api';
 import { MOCK_APP_ENV } from '../src/lib/demo';
-import { EnvironmentSettings } from '../src/views/AppDetail';
+import { AppDetail, EnvironmentSettings } from '../src/views/AppDetail';
 import { button, type } from './wa';
 
 /**
@@ -13,8 +13,9 @@ import { button, type } from './wa';
  */
 
 const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn() }));
+const teamApiStub = vi.hoisted(() => vi.fn());
 vi.mock('../src/lib/api', async (original) => ({
-  ...(await original<typeof import('../src/lib/api')>()), teamApi: () => client,
+  ...(await original<typeof import('../src/lib/api')>()), teamApi: teamApiStub,
 }));
 
 const staging = {
@@ -29,6 +30,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   client.getAppEnv.mockResolvedValue(MOCK_APP_ENV);
+  teamApiStub.mockReturnValue(client);
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -68,4 +70,28 @@ it('saves an environment’s own value, follows production again, and leaves sec
   expect(container.textContent).toContain('is not declared by the version staging serves');
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
   expect(kept).toHaveBeenCalledTimes(2);
+});
+
+it('the page keeps a saved setting, so the tab opened again after another tab shows it (review on #4209)', async () => {
+  // Every other read the page makes stays pending: only the environment's own settings are judged here.
+  const pending = new Proxy(client, { get: (t, k) => (k in t ? t[k as keyof typeof t] : () => new Promise(() => undefined)) });
+  vi.mocked(teamApiStub).mockReturnValue(pending);
+  (client as Record<string, unknown>).listAppEnvironments = vi.fn().mockResolvedValue([
+    { ...staging, name: 'prod', production: true, scopeId: 'prod-scope', settings: {} },
+    staging,
+  ]);
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'EMAIL_FROM', changed: true, delivered: true });
+  const app = { app_scope_id: 'prod-scope', name: 'HR', vertical_slug: 'acme/hr', status: 'active', hostname: null } as AppRow;
+  const page = (tab: string) => (
+    <AppDetail teamId="team" app={app} tab={tab} environment="staging" onTab={() => undefined} onDeleted={() => undefined} canRestore={false} canManageApp />
+  );
+
+  await act(async () => root.render(page('settings/environment')));
+  await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
+  await act(async () => button('Save', row('EMAIL_FROM'))!.click());
+  await act(async () => root.render(page('overview')));
+  expect(row('EMAIL_FROM')).toBeNull();
+  await act(async () => root.render(page('settings/environment')));
+  expect(row('EMAIL_FROM').textContent).toContain('own value');
+  expect(row('EMAIL_FROM').querySelector<HTMLElement & { value: string }>('wa-input')!.value).toBe('staging@acme.com');
 });
