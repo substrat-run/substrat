@@ -1,0 +1,73 @@
+---
+id: D-88
+date: 2026-12-09
+layer: plan
+title: "A team uses 5 USD a month free; past it, changes need a card on file, and usage over it is charged monthly at the markup schedule's price"
+status: accepted
+aliases: []
+amends: [D-30]
+tracking: ["#3186"]
+---
+
+# D-88 — A team uses 5 USD a month free; past it, changes need a card on file, and usage over it is charged monthly at the markup schedule's price
+
+> **Decided by the owner on 2026-12-09.** These decisions replace #3186's first draft, which had fixed plans,
+> and they bring usage-based charges into scope. #3186 had left those for later. The design #3186 argued is
+> kept: Substrat's billing is an app in a platform tenant on `connectors/stripe`, the control plane effects
+> what it decides, and Stripe never decides access. The per-meter prices are a **proposal**, and the owner
+> confirms them before anything is charged in production. The slices and their switches are on
+> [#3186](https://github.com/substrat-run/substrat/issues/3186#issuecomment-7557133708).
+
+**Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page
+already meters: requests, CPU, database requests and time, rows read and written, storage, containers
+(hosted builds and passes) and platform-provided model calls. Each is priced as #3316 already prices it:
+Cloudflare's dated list rate for the meter or the model rate card's, times the markup schedule's rate in
+force for the team, the meter, the kind and the day. That rate is 100 % by default, 30 % on model calls and
+0 % in a preview. A preview's usage counts against the allowance at cost. Build time is priced only as the
+container time it ran on, so a build is not charged twice. Code reviews stay free while the reviewer is in
+preview, and logs and traces are not priced.
+
+**Past the allowance, a team with no card on file cannot make changes.** Push, promote, deploy, a hosted
+build, a preview, an environment, a new install and a studio turn are each refused. The refusal is a
+problem document (`payment_required`, 402) that tells the owner to add a card in Billing. Apps that already
+run keep serving, and nothing is suspended. Reading, Billing itself and adding a card are never gated. The
+gate compares a lower bound of the month's usage and fails open: a team is never refused on usage it may
+not have, and never refused because the usage read failed.
+
+**A person without a card may create one team.** A second team needs a card on file. Whose card lifts that
+limit, the person's on any team they own or the new team's own, is an open question for the owner. The
+limit is not built until it is answered.
+
+**Usage over the allowance is charged monthly through Stripe, as invoice items.** Once the cost rollup has
+read every day of a month, the billing app sets each team's overage, the priced total minus 5 USD, as
+invoice items on the team's Stripe customer, with one item per meter. It uses an idempotency key of team
+and month, and the invoice is charged to the card on file.
+
+**The card-on-file fact reaches the control plane as one platform-granted entitlement,** `payment-method`.
+The billing app sets it through a platform request kind of its own, `set-payment-standing`. That request
+kind is admitted only from the app a control-plane setting names, and it grants or revokes that one key on
+a team through the audited entitlement writes. Nothing is projected into the team's apps, since the control
+plane's gate is the only reader. `set-entitlements` and managed tenants are unchanged.
+
+**A managed tenant (D-80) has no allowance and no gate yet.** It is billed through its manager, and that
+is not built.
+
+## Why
+
+A free allowance in dollars lets a team try the platform without a card. It also bounds what an abandoned
+or runaway team can cost the platform, using only the price the team already sees. Refusing changes rather
+than suspending apps keeps a lapse from breaking anyone's running business, and it still stops the usage
+that grows fastest, which is building and deploying. The figures are the markup schedule's, so there is one
+price list and no second copy in Stripe to drift from it.
+
+Invoice items beat Stripe Meters here, for three reasons:
+
+- **The figure has to settle first.** The usage figure is final only once the cost rollup has read a closed
+  month, and Meters expect usage streamed as it happens.
+- **The price lives in one place.** The price is list rate times a dated markup per team, meter, kind and
+  day, so Meters would need that schedule mirrored as Stripe Prices.
+- **The allowance spans every meter.** A dollar allowance across meters has no single Stripe price to sit
+  on.
+
+A request kind for the one key, rather than making every team a managed tenant, keeps the billing app's
+reach to exactly the fact it owns. That leaves the dashboard's own move to a platform app (#1185) for later.
