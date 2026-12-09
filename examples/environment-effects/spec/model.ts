@@ -6,7 +6,7 @@
  * routes (`src/routes.ts`) make before they relay anything. The generated worker entry mounts each
  * at the `http` it declares, under `/api`.
  */
-import { defineEntities, defineOperations, z } from '@substrat-run/contracts';
+import { defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
 
 export const fixtureEntities = defineEntities({
   /** A mail this scope queued. Its outcome event (`email.sent`, `email.refused`, …) is written on it. */
@@ -71,3 +71,6 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     output: z.object({ principal: z.string() }),
   },
 });
+
+/** The emitted model `substrat surface` re-emits model.json from (D-76). */
+export const fixtureModel = emitModel(fixtureEntities, { operations: fixtureOperations });
