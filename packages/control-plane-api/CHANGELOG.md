@@ -1,5 +1,20 @@
 # @substrat-run/control-plane-api
 
+## 0.254.0
+
+### Minor Changes
+
+- 2fd5b6f: A container pass's public reads are counted against the daily budget per (tenant, app) the app's worker reads share (D-86, owner decision 2026-12-09): contracts adds the `PassPublicReads` binding's names and schemas, the egress worker exports the entrypoint, the uploader binds it to a pass-box script with the app in its props where the control plane names the egress worker's service, and the pass box admits and settles each hop through it, refusing a read past the budget with a 429.
+- 3e7d269: Installing an app that takes its people from another app of the team (K-63) now lets the person choose which install of that app it takes them from, when the team has several. `POST /tenants/:t/scopes/:s/people-master` takes an optional `{ "targetScopeId" }` naming the chosen install, binds it when it is a live install of the master in the tenant, and refuses it with `409` otherwise; a binding already held is still never replaced. The dashboard's install form asks **People from** when there is a choice to make, and a resume of an install that stopped part-way asks again.
+
+### Patch Changes
+
+- e2ba156: A push whose client does not send its snapshot last (`x-substrat-snapshot: last`, a CLI older than 0.85.2) is read whole only up to 24 MiB (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`). A larger one is refused with 413 and a problem document telling its caller to upgrade the CLI, which streams the snapshot to the builder: by its declared length before any of it is read, and by counting as it is read when it declares none. Such a push of about 35 MB used to exhaust the control plane's memory (Cloudflare 1102) instead.
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/contracts@0.248.0
+
 ## 0.253.0
 
 ### Minor Changes
