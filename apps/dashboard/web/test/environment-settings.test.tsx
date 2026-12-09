@@ -87,8 +87,9 @@ it('saves an environment’s own value, follows production again, and leaves sec
   expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
   expect(kept).toHaveBeenLastCalledWith('PUBLIC_ORIGIN', null);
-  // Removal stops the delivery; the running app keeps the value until the next serve (#4209 review).
-  expect(container.textContent).toContain('The running app keeps it until the environment is served again');
+  // Removal stops the delivery; the running app keeps the value until another delivery replaces it,
+  // which a serve does only for a key carried from production (#4209, #4215 review).
+  expect(container.textContent).toContain('The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries PUBLIC_ORIGIN from production.');
 
   client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));

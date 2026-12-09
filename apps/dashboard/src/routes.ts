@@ -1876,7 +1876,7 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
-    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until the environment's next serve, which applies production's carried value",
+    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
     output: z.object({ key: z.string(), changed: z.boolean() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },

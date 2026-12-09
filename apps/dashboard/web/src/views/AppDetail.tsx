@@ -438,7 +438,7 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
         onSetting(key, null);
         dropDraft(key);
         // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
-        setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps it until the environment is served again, which gives it production’s value if the app carries ${key} from production.`);
+        setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true }

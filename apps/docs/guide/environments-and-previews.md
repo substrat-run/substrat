@@ -411,7 +411,7 @@ otherwise with nothing. Secrets of an environment's own are not supported yet.
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
 and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
-until the environment is served again.
+until another delivery replaces it, which a serve does only for a key your app carries from production.
 
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:
