@@ -17,7 +17,7 @@ import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } fr
 const brokerOf = (t: TenantId) => env.SHADOW_DELIVERY_BROKER.get(env.SHADOW_DELIVERY_BROKER.idFromName(brokerName(t, DELIVERY_BROKER_APP)));
 const scopeOf = (s: ScopeId) =>
   env.SHADOW_BROKER_SCOPE.get(env.SHADOW_BROKER_SCOPE.idFromName(s)) as unknown as {
-    applyDeliveryMode(t: TenantId, s: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean): Promise<void>;
+    applyDeliveryMode(t: TenantId, s: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean, relay?: boolean): Promise<void>;
   };
 
 brokerLakeContractSuite('adapter-cloudflare', async () => {
@@ -30,7 +30,7 @@ brokerLakeContractSuite('adapter-cloudflare', async () => {
   let platform: LakeShipHandler = { answer: () => 'not-owned', ship: async () => {} };
   return {
     host,
-    applyMode: (t, s, mode, lake) => scopeOf(s).applyDeliveryMode(t, s, mode, undefined, lake),
+    applyMode: (t, s, mode, lake, relay) => scopeOf(s).applyDeliveryMode(t, s, mode, undefined, lake, relay),
     // The pass, then the ships its asks were answered with, run outside the broker.
     deliverDue: async (t) => {
       await runInDurableObject(brokerOf(t), (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
@@ -45,6 +45,13 @@ brokerLakeContractSuite('adapter-cloudflare', async () => {
         (state.storage.sql.exec('SELECT receiver FROM broker_deliveries WHERE message_id = ? ORDER BY receiver', messageId).toArray() as {
           receiver: string;
         }[]).map((r) => r.receiver),
+      ),
+    handoffMode: (t, messageId) =>
+      runInDurableObject(
+        brokerOf(t),
+        (_i, state) =>
+          (state.storage.sql.exec('SELECT handoff_mode FROM broker_messages WHERE id = ?', messageId).toArray()[0] as { handoff_mode: string | null } | undefined)
+            ?.handoff_mode ?? null,
       ),
     cleanup: async () => {
       brokerShadowTest().lakeAnswer = () => 'not-owned';
