@@ -57,10 +57,10 @@ describe("charging a closed month's overage (D-88)", () => {
     exclusive: true,
   };
   let install: ReturnType<typeof scopeId.parse>;
-  const plane = (on: boolean) =>
+  const plane = (on: boolean, binders: Record<string, ConnectionBinder> = { stripe: binder }) =>
     createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
-      connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders: { stripe: binder } },
+      connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders },
       billingCard: { app: APP, doors },
       ...(on ? { billingOverage: { now: () => NOW } } : {}),
     });
@@ -120,6 +120,21 @@ describe("charging a closed month's overage (D-88)", () => {
     // Run again: the connector answers `already`, and nothing new is charged.
     expect((await outcomes(await run()))[CARD]).toBe('already 1.65');
     expect(charged.size).toBe(1);
+  });
+
+  it('stops a page whose card connection cannot be found, carrying the teams it reached first', async () => {
+    // A full page, in the order the route walks teams.
+    const order = ((await (await run()).json()) as { results: { tenantId: TenantId }[] }).results.map((r) => r.tenantId);
+    // The page has to reach other teams before the first one owing a charge, or there is nothing to carry.
+    expect(order.indexOf(CARD)).toBeGreaterThan(0);
+    const before = asked.length;
+    const res = await run(MONTH, plane(true, {}));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { month: string; results: { tenantId: TenantId }[] };
+    expect(body.month).toBe(MONTH);
+    // Every team ahead of the first one owing a charge, and none from it on.
+    expect(body.results.map((r) => r.tenantId)).toEqual(order.slice(0, order.indexOf(CARD)));
+    expect(asked.length).toBe(before);
   });
 
   it('cuts an amount down to whole cents, never up', () => {

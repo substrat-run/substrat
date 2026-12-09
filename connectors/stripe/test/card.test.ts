@@ -197,4 +197,41 @@ describe('stripe connector — the monthly overage (D-88)', () => {
     // An amount finer than a cent is the opener's to round, never the connector's.
     await expect(chargeStripeOverage(w.door(), w.scopeId, { ...charge, period: '2026-12', amountUsd: '0.001' }, w.options)).rejects.toMatchObject({ status: 400 });
   });
+
+  it('charges a month once when the record of its line was lost and the retry comes after Stripe forgot the keys', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId);
+    // The worker is evicted between Stripe adding the line and the record of it landing.
+    const door = w.door();
+    const swap = door.state.swap.bind(door.state);
+    const evicted = { ...door, state: { ...door.state, swap: async (key: string, expected: unknown, next: unknown) => {
+      if ((next as { itemId?: string | null }).itemId) throw new Error('worker evicted');
+      return swap(key, expected, next);
+    } } };
+    await expect(chargeStripeOverage(evicted, w.scopeId, charge, w.options)).rejects.toThrow('worker evicted');
+    expect(mock.invoiceItems.size).toBe(1);
+    // A day later, staff run the month again: the line is adopted, not added twice.
+    mock.expireIdempotencyKeys();
+    const charged = await chargeStripeOverage(w.door(), w.scopeId, charge, w.options);
+    expect(charged).toMatchObject({ amountMinor: 230, status: 'open', already: false });
+    expect(mock.invoices.get(charged.invoiceId)).toMatchObject({ amountDue: 230, items: [expect.any(String)] });
+    expect(mock.requests.filter((r) => r.endsWith('/finalize'))).toHaveLength(1);
+  });
+
+  it('leaves a draft due anything but the month\'s amount for staff, unfinalized', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId);
+    // The first finalize fails, and someone adds a line to the draft in Stripe before the retry.
+    mock.failInvoiceFinalizes = 1;
+    await expect(chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).rejects.toThrow();
+    const [invoice] = [...mock.invoices.values()];
+    const [customer] = [...mock.customers.values()];
+    await new StripeApi(await w.door().open(), { apiBase: w.options.apiBase }).createInvoiceItem({ customer: customer!.id, invoice: invoice!.id, amount: 100, currency: 'usd' }, 'by-hand');
+    await expect(chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/due 330 usd, not 230 usd.*left a draft/) });
+    expect(invoice!.status).toBe('draft');
+  });
 });

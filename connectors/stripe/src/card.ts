@@ -388,16 +388,36 @@ export async function chargeStripeOverage(
   }
   if (!row.itemId) {
     const invoiceId = row.invoiceId;
-    const item = await refusing('add the overage line', () =>
-      api.createInvoiceItem(
-        { customer: customer.customerId, invoice: invoiceId, amount: amountMinor, currency: 'usd', description: charge.description, metadata },
-        `substrat-overage-item-${digest}`,
-      ),
-    );
-    row = await record({ ...row, itemId: item.id });
+    // A line made by an ask whose record never landed is adopted, not made again: past Stripe's day of
+    // idempotency the same key would add a second line, and the finalize would charge both.
+    const lines = await refusing('read the invoice', () => api.invoiceLines(invoiceId));
+    const made = lines.find((l) => l.metadata['substrat_connection'] === conn.connection.id && l.metadata['substrat_holder'] === charge.holder && l.metadata['substrat_period'] === charge.period);
+    const itemId = made
+      ? made.id
+      : (await refusing('add the overage line', () =>
+          api.createInvoiceItem(
+            { customer: customer.customerId, invoice: invoiceId, amount: amountMinor, currency: 'usd', description: charge.description, metadata },
+            `substrat-overage-item-${digest}`,
+          ),
+        )).id;
+    row = await record({ ...row, itemId });
   }
   if (row.finalized) return { invoiceId: row.invoiceId, amountMinor, status: null, already: true, live: !account.endsWith(':test') };
   const invoiceId = row.invoiceId;
+  // What Stripe would charge is read back before it is asked to: an invoice due anything but this
+  // month's amount is left a draft for staff, never charged.
+  const drafted = await refusing('read the invoice', () => api.invoice(invoiceId));
+  if (drafted.status !== 'draft') {
+    // Finalized by an ask whose record never landed: recorded now, charged once.
+    row = await record({ ...row, finalized: true });
+    return { invoiceId, amountMinor, status: drafted.status, already: true, live: drafted.livemode ?? !account.endsWith(':test') };
+  }
+  if (drafted.amount_due !== amountMinor || drafted.currency !== 'usd') {
+    throw new StripeCheckoutRefusal(
+      `invoice ${invoiceId} is due ${drafted.amount_due} ${drafted.currency}, not ${amountMinor} usd, so it is left a draft for staff to check in Stripe`,
+      409,
+    );
+  }
   const finalized = await refusing('finalize the invoice', () => api.finalizeInvoice(invoiceId, { auto_advance: true }, `substrat-overage-finalize-${digest}`));
   row = await record({ ...row, finalized: true });
   return { invoiceId: row.invoiceId, amountMinor, status: finalized.status, already: false, live: finalized.livemode ?? !account.endsWith(':test') };

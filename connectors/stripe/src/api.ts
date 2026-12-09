@@ -221,6 +221,14 @@ export const stripeInvoice = z.object({
 });
 export type StripeInvoice = z.infer<typeof stripeInvoice>;
 
+/** A line on an invoice, carrying the metadata of the item it was made from. */
+export const stripeInvoiceLine = z.object({
+  id: z.string(),
+  amount: z.number().int(),
+  metadata: z.record(z.string(), z.string()).nullable().optional().transform((v) => v ?? {}),
+});
+export type StripeInvoiceLine = z.infer<typeof stripeInvoiceLine>;
+
 export const stripeWebhookEndpoint = z.object({
   id: z.string(),
   url: z.string(),
@@ -445,6 +453,15 @@ export class StripeApi {
 
   createInvoice(body: Record<string, FormValue>, idempotencyKey: string): Promise<StripeInvoice> {
     return this.call('POST', '/v1/invoices', stripeInvoice, { body, idempotencyKey });
+  }
+
+  invoice(id: string): Promise<StripeInvoice> {
+    return this.call('GET', `/v1/invoices/${encodeURIComponent(id)}`, stripeInvoice);
+  }
+
+  /** An invoice's lines; the first page, which is more than one month's overage invoice holds. */
+  async invoiceLines(id: string): Promise<StripeInvoiceLine[]> {
+    return (await this.call('GET', `/v1/invoices/${encodeURIComponent(id)}/lines?limit=100`, list(stripeInvoiceLine))).data;
   }
 
   /** Finalize a draft invoice; with `auto_advance` Stripe then charges the default card. */

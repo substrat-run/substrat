@@ -126,6 +126,11 @@ export class StripeMock {
   readonly events = new Map<string, Json>();
   readonly invoiceItems = new Map<string, { id: string; customer: string; amount: number; currency: string; description: string | null; metadata: Record<string, string>; invoice: string | null }>();
   readonly invoices = new Map<string, MockInvoice>();
+  /** Forget every idempotency key, as Stripe does a day after a key was first used. */
+  expireIdempotencyKeys(): void {
+    this.idempotency.clear();
+  }
+
   /** The next this many invoice finalizations fail as a 500, as a Stripe outage would. */
   failInvoiceFinalizes = 0;
   readonly endpoints: { id: string; url: string; secret: string; enabledEvents: string[]; apiVersion: string | null }[] = [];
@@ -263,6 +268,18 @@ export class StripeMock {
         .filter((pm) => pm.customer === params.get('customer'))
         .sort((a, b) => b.created - a.created)
         .map((pm) => ({ id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: pm.customer, card: pm.card }));
+      return respond(200, { object: 'list', data, has_more: false });
+    }
+    m = /^\/v1\/invoices\/([^/]+)$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      return invoice ? respond(200, this.renderInvoice(invoice)) : stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+    }
+    m = /^\/v1\/invoices\/([^/]+)\/lines$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      if (!invoice) return stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      const data = invoice.items.map((id) => this.invoiceItems.get(id)!).map((i) => ({ id: `il_${i.id}`, object: 'line_item', amount: i.amount, currency: i.currency, metadata: i.metadata }));
       return respond(200, { object: 'list', data, has_more: false });
     }
     m = /^\/v1\/events\/([^/]+)$/.exec(path);

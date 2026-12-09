@@ -4550,8 +4550,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     .url()
     .max(2048)
     .refine((u) => /^https?:$/.test(new URL(u).protocol), 'an http(s) URL');
-  const cardRefusal = (c: Context<{ Variables: Vars }>, err: unknown) => {
-    if (err instanceof ConnectionRelayError) return err.code ? refuse(c, err.code, err.message) : refuseStatus(c, err.status, err.message);
+  const cardRefusal = (c: Context<{ Variables: Vars }>, err: unknown, carried?: Readonly<Record<string, unknown>>) => {
+    if (err instanceof ConnectionRelayError) return err.code ? refuse(c, err.code, err.message, carried) : refuseStatus(c, err.status, err.message, carried);
     throw err;
   };
   const cardTeam = async (c: Context<{ Variables: Vars }>): Promise<{ tenantId: TenantId; card: BillingCardOptions } | Response> => {
@@ -4620,6 +4620,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // nothing; a managed tenant (D-80) is its manager's. The connector keeps one charge per team-month,
   // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
   // Behind `billingOverage`.
+  //
+  // When to run it: once the month's last day has been read by the daily cost rollup, which reads a
+  // day after it ends, so from the second or third of the next month. Before that every team with a
+  // card reads `not-settled` and nothing is charged; a team's month is charged only when it is read in
+  // full, never on a lower bound, so running early is safe and running again later picks the rest up.
+  // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
+  // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
+  // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
   app.post('/billing/overage/:month', async (c) => {
     const card = options.billingCard;
     if (!options.billingOverage || !card || !options.connectionLandings) return refuseStatus(c, 501, 'the monthly overage charge is not switched on');
@@ -4648,7 +4656,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         continue;
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now);
-      if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+      if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule', { month: month.data, results });
       if (allowance.lowerBound) {
         results.push({ tenantId: tenant.id, outcome: 'not-settled' });
         continue;
@@ -4661,7 +4669,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       try {
         target ??= await billingCardTarget(c.var.host, actor, card.app, options.connectionLandings);
       } catch (err) {
-        return cardRefusal(c, err);
+        return cardRefusal(c, err, { month: month.data, results });
       }
       try {
         const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
