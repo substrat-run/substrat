@@ -3,7 +3,9 @@ import {
   isConnectorRefusal,
   isPrimaryScope,
   lifecycleRefusal,
+  PAYER_ANCESTORS_MAX,
   platformIntentFailureMessage,
+  provisioningChain,
   resolveScopeRecord,
   SIBLING_OF_HOME_REASON,
   ulid,
@@ -1684,6 +1686,17 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     });
     if (!checked.ok) return checked.refusal;
     const { tenantId, scopeId, scopeInput } = checked.value;
+    // D-80: a managed tenant may provision tenants of its own, and the root of the chain pays for
+    // all of them. `payerOf` and `payerSql` reach the root through `PAYER_ANCESTORS_MAX` ancestors,
+    // so a provisioner that already has that many is refused rather than starting a chain they
+    // would stop short of. Terminal: the chain does not get shorter.
+    const chain = await provisioningChain(deps.host.admin, deps.actor, ctx.tenantId);
+    if (chain && chain.length - 1 >= PAYER_ANCESTORS_MAX) {
+      return {
+        status: 'failed',
+        error: `this tenant sits ${chain.length - 1} provisioning levels below the tenant that pays for it, and a tenant it provisioned would sit ${chain.length}; at most ${PAYER_ANCESTORS_MAX} are allowed`,
+      };
+    }
     let signIn: ManagedSignIn | undefined;
     if (payload.instance.signIn) {
       const resolved = await resolveManagedSignIn(deps, ctx, payload, payload.instance.signIn);
