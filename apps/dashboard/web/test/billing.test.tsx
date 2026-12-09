@@ -412,3 +412,20 @@ it('says how far over the free allowance a team is, and that nothing is charged 
   expect(section?.textContent).toContain('$2.30 over the free allowance. Nothing is charged yet.');
   expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
 });
+
+it.each([
+  ['warns a team near the serving ceiling', { usedUsd: '42', servingCeiling: { ceilingUsd: '50', heldUntil: null } }, 'status', 'has used at least $42.00 of the $50.00 limit'],
+  ['says a held team is paused and when it resumes', { usedUsd: '51', servingCeiling: { ceilingUsd: '50', heldUntil: '2027-01-01T00:00:00.000Z' } }, 'alert', 'resume on January 1'],
+] as const)('%s (D-88)', async (_, over, role, text) => {
+  readAllowance.mockResolvedValue(allowanceReading(over));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.querySelector(`[role="${role}"]`)?.textContent).toContain(text);
+});
+
+it('shows no ceiling banner to a team well under it', async () => {
+  readAllowance.mockResolvedValue(allowanceReading({ servingCeiling: { ceilingUsd: '50', heldUntil: null } }));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.querySelector('[role="alert"], [role="status"]')).toBeNull();
+});

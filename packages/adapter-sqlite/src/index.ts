@@ -13940,6 +13940,21 @@ export class SqliteScopeHost implements ScopeHost {
       },
       servingHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      claimServingCheck: async (_actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string) => {
+        // D-88's serving ceiling: one statement claims the payer's check, so two writers of the same
+        // team's usage in one window run one check between them.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const claimed = this.directory
+          .prepare('UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)')
+          .run(at, payer, notBefore).changes > 0;
+        if (!claimed) return null;
+        const row = this.directory.prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?')
+          .get(payer) as { notice: string | null; heldUntil: string | null };
+        return { payer, notice: row.notice, heldUntil: row.heldUntil };
+      },
+      recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
+        this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       listTenants: async (actor, page): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -16844,6 +16859,8 @@ export class SqliteScopeHost implements ScopeHost {
     );
     // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving).
     this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_checked_at', 'serving_checked_at TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

@@ -84,5 +84,11 @@ export const teamBillingAllowance = z.object({
     /** The end of the window read: now for the current month, the month's end otherwise. */
     until: instant,
   }),
+  /**
+   * D-88's serving ceiling (amended 2026-12-09), present only while it is switched on and the read
+   * is the current month: the ceiling, and the hold on the team's serving with when it lapses, or
+   * null. A team with a card is never held, and reads `heldUntil: null`.
+   */
+  servingCeiling: z.object({ ceilingUsd: usd, heldUntil: instant.nullable() }).optional(),
 });
 export type TeamBillingAllowance = z.infer<typeof teamBillingAllowance>;

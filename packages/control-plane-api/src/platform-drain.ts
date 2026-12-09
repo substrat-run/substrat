@@ -2272,7 +2272,11 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
   };
 }
 
-export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHandler {
+export function modelUsageHandler(deps: {
+  host: ScopeHost;
+  /** D-88's serving ceiling (#3186): run for the line's tenant once the line is recorded. Must not throw. */
+  afterUsage?: (tenantId: TenantId) => Promise<void>;
+}): PlatformRequestHandler {
   return async (ctx, request) => {
     const parsed = modelUsageLine.safeParse(request.payload);
     if (!parsed.success) {
@@ -2289,6 +2293,7 @@ export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHan
     }
     const line = { ...parsed.data, attribution: { ...attribution, vertical: ctx.vertical } };
     const { recorded } = await deps.host.admin.recordModelUsage({ requestId: request.id, line });
+    if (recorded && deps.afterUsage) await deps.afterUsage(attribution.tenant);
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {
       status: 'done',

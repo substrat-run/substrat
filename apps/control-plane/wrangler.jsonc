@@ -153,6 +153,12 @@
 		// and releases, while the team is past its free allowance with no `payment-method` entitlement
 		// (forbidden, reason payment_required). Before setting it, staff grant `payment-method` to every
 		// platform-owned team whose apps are pushed with a team credential, or their deploys stop too.
+		// Off until set (D-88, #3186): BILLING_SERVING_CEILING=on holds every tenant a payer with no
+		// `payment-method` entitlement pays for from serving (503 at the router) once the payer's month
+		// reaches BILLING_SERVING_CEILING_USD (default 50), until a card is added, staff clear it (POST
+		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
+		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
+		// before setting it: a platform-owned team without the entitlement would stop serving.
 		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
 		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
 		// that route answers 501. Checked on TEST first (#4197).

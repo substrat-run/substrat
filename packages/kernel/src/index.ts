@@ -18,6 +18,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ServingCheckClaim,
   MigrateScopeOutcome,
   ReconcileOutcome,
   MigrationFrontier,

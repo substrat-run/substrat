@@ -30,7 +30,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'directoryTenantCutoverParity', 'directoryObjectBookmarks', 'rewindDirectoryObject', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',
   'publishRouteReadModel', 'reconcileRouteReadModel', 'alarm', 'exportDump', 'exportDumpPage', 'importDump',
   'stageRestorePage', 'commitStagedRestore', 'discardStagedRestore', 'createTenant', 'setTenantStatus',
-  'reapTenant', 'setTenantName', 'setServingHold', 'servingHoldOf', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
+  'reapTenant', 'setTenantName', 'setServingHold', 'servingHoldOf', 'claimServingCheck', 'recordServingNotice', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
   'putTenantStore', 'listTenantStores', 'getBlobStore', 'putBlobStore', 'listBlobStores',
   'recordStoreDriverRelease', 'getStoreDriverRelease', 'storeDriverApprovals', 'liveStoreDriverApproval',
   'approveStoreDriverReleaseAndAudit', 'storeDriverRevokeWalk', 'recordStoreDriverRevokeWalk',

@@ -1104,6 +1104,8 @@ export const billingAllowanceOut = z.object({
   models: z.object({
     usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
   }),
+  // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
+  servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
 });
 interface EventEffectsOut {
   event: z.infer<typeof historyEntryOut>;

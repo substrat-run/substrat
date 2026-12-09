@@ -1,4 +1,5 @@
 import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { servingCeilingOf, type ServingCeilingApiOptions } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -1609,6 +1610,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_GATE?: string;
   /**
+   * D-88 (#3186): `on` holds a team with no card on file from serving once its month reaches the
+   * serving ceiling, until a card is added, staff clear it or the month turns, and tells its owners
+   * at 80% and at the stop (`servingCeilingOf` in control-plane-api). Unset, no team is held.
+   */
+  BILLING_SERVING_CEILING?: string;
+  /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
+  BILLING_SERVING_CEILING_USD?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -2386,6 +2395,23 @@ export function requestRollupFor(
 export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_ID'>): ModelCostReader | undefined {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createCfModelCostReader({ accountId: env.CF_ACCOUNT_ID, apiToken: env.CF_API_TOKEN, fetch: globalFetch });
+}
+
+/**
+ * D-88's serving ceiling (#3186), as every writer of a team's usage runs it: the API's own routes,
+ * the drain's model-usage lines, the dev model relay and the cost rollup. The month is read as the
+ * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
+ */
+export function servingCeilingOptionsFor(
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD'> & { MODEL_MARGIN_PERCENT?: string },
+): ServingCeilingApiOptions {
+  const usd = env.BILLING_SERVING_CEILING_USD?.trim();
+  return {
+    ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
+    reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
+    ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
+    ...(usd && /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd) > 0 ? { billingServingCeilingUsd: usd } : {}),
+  };
 }
 
 /**
@@ -5027,7 +5053,13 @@ async function drainOneScope(
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
-      [MODEL_USAGE_KIND]: modelUsageHandler({ host }),
+      [MODEL_USAGE_KIND]: modelUsageHandler({
+        host,
+        // D-88 (#3186): the line's team, against the serving ceiling. Off unless switched on.
+        ...((ceiling) => (ceiling ? { afterUsage: (t) => ceiling.afterUsage(host.admin, SWEEP_ACTOR, t) } : {}))(
+          servingCeilingOf(servingCeilingOptionsFor(env)),
+        ),
+      }),
       // #1232: a CP-less pass's schedule outcomes, landed in _substrat_sweep_runs.
       [SWEEP_RUNS_KIND]: sweepRunsHandler({ host }),
       // K-69: the scope's own wake signal after a promote — reconciled now if the directory says it
@@ -5391,7 +5423,12 @@ export default {
       const requestRollup = requestRollupFor(env);
       // #3316: each scope's object id, through the script that holds its data, and the day's costs.
       const scopeObjects = scopeObjectsFor(resolveRef);
-      const cloudflareCosts = cloudflareCostsFor(env);
+      // D-88 (#3186): each day the rollup records, the serving ceiling reads the teams with usage on it.
+      const servingCeiling = servingCeilingOf(servingCeilingOptionsFor(env));
+      const cloudflareCosts = ((costs) =>
+        costs && servingCeiling
+          ? { ...costs, onRecorded: (day: string) => servingCeiling.afterCostDay(host.admin, SWEEP_ACTOR, day) }
+          : costs)(cloudflareCostsFor(env));
       // #2501: the storage gauge's database and attachment reads go through one deployment per scope.
       const gaugeReaders = storageGaugeReadersFor(env, host.admin);
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
@@ -5963,7 +6000,13 @@ export default {
               ...(e.CLOUDFLARE_AI_GATEWAY_ID ? { CLOUDFLARE_AI_GATEWAY_ID: e.CLOUDFLARE_AI_GATEWAY_ID } : {}),
             }
           : null,
-      record: (e, input) => hostFor(e).admin.recordModelUsage(input),
+      record: async (e, input) => {
+        const admin = hostFor(e).admin;
+        const recorded = await admin.recordModelUsage(input);
+        // D-88 (#3186): the call's team, against the serving ceiling. Off unless switched on.
+        if (recorded.recorded) await servingCeilingOf(servingCeilingOptionsFor(e))?.afterUsage(admin, SWEEP_ACTOR, input.line.attribution.tenant);
+        return recorded;
+      },
     });
 
     // #3108: the persona issuer a seeded preview signs in through, at /persona/<preview scope>.
@@ -7098,6 +7141,11 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        // D-88 (#3186): the serving ceiling, off unless switched on. No owner notice is wired yet.
+        ...(({ billingServingCeiling, billingServingCeilingUsd }) => ({
+          ...(billingServingCeiling ? { billingServingCeiling } : {}),
+          ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+        }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

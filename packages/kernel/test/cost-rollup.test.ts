@@ -282,4 +282,17 @@ describe('the Cloudflare cost rollup', () => {
       { tenantId: INSTALLER, scopeId: LIVE, script: 'tenant-a-crm-eu', vertical: 'tenant-a/crm', kind: 'live', versionId: null, previewTag: null },
     ]);
   });
+
+  it("tells D-88's serving ceiling each day it records, and a throw there unrecords nothing (#3186)", async () => {
+    const { sql, host } = directory();
+    const told: string[] = [];
+    const report = await sweep(host, {
+      scopeObjects: { read: objectIdOf },
+      cloudflareCosts: { ...costs(async () => USAGE), onRecorded: async (day) => { told.push(day); throw new Error('directory busy'); } },
+    });
+    expect(told).toEqual([DAY]);
+    expect(report.cloudflareCosts).toMatchObject({ read: 1, failed: 0, recorded: 14 });
+    expect(report.errors).toEqual([{ kind: 'cost-rollup', id: `${DAY}:after`, error: 'directory busy' }]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, error: null, rows: 14 }]);
+  });
 });
