@@ -54,14 +54,19 @@ export interface LakeShipHandler {
 
 export interface BrokerLakeFixture {
   host: ScopeHost;
-  /** Tell a scope its tenant's mode, and whether the lake is the broker's, as its control plane's answer does. */
-  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode, lake: boolean): Promise<void>;
+  /**
+   * Tell a scope its tenant's mode, and whether the lake is the broker's, as its control plane's answer
+   * does; and (K-74) whether its events go to the relay as well.
+   */
+  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode, lake: boolean, relay?: boolean): Promise<void>;
   /** Run one delivery pass for the tenant's broker, and answer the asks it made. */
   deliverDue(tenant: TenantId): Promise<void>;
   /** How the lake receiver's ask of the platform is answered. */
   setShip(handler: LakeShipHandler): void;
   /** The receivers the tenant's broker owes one message, by name. */
   owed(tenant: TenantId, messageId: string): Promise<readonly string[]>;
+  /** The mode the tenant's broker stored one message with (`broker_messages.handoff_mode`). */
+  handoffMode(tenant: TenantId, messageId: string): Promise<string | null>;
   cleanup(): Promise<void>;
 }
 
@@ -134,6 +139,22 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
         // The drain is the lake's path, as before A6.
         expect(await drain(t, s)).toBe(1);
         expect(shippedTimes(id)).toBe(1);
+      }
+    });
+
+    it('K-74: a scope told the relay hands its events off owing it beside live, and not in shadow', async () => {
+      for (const [mode, lakeOn, stored] of [
+        ['live', false, 'live+relay'],
+        ['live', true, 'live+lake+relay'],
+        ['shadow', true, 'shadow'],
+      ] as const) {
+        const { t, s } = await fresh();
+        await fixture.applyMode(t, s, mode, lakeOn, true);
+        const id = await emit(t, s);
+        await fixture.deliverDue(t);
+        expect(await fixture.handoffMode(t, id)).toBe(stored);
+        // This broker has no relay, so the event is owed no more than it was.
+        expect(await fixture.owed(t, id)).not.toContain('relay');
       }
     });
 

@@ -212,6 +212,10 @@ describe('the delivery mode on the wake answer (A5)', () => {
       // #3639: a named environment's broker; a name that is not one (production's included) takes the mode with it.
       { wake: { broker: 'shadow', brokerEnvironment: 'staging' } },
       { wake: { platformRequests: 'pass', broker: 'shadow', brokerEnvironment: 'prod' } },
+      // K-74: the lake and the relay, each a literal true beside live, and nothing otherwise.
+      { wake: { broker: 'live', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'shadow', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'live', brokerRelay: 'yes' } },
     ];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
@@ -224,6 +228,9 @@ describe('the delivery mode on the wake answer (A5)', () => {
     expect(await kick()).toEqual({});
     expect(await kick()).toEqual({ broker: 'shadow', brokerEnvironment: 'staging' });
     expect(await kick()).toEqual({ platformRequests: 'pass' });
+    expect(await kick()).toEqual({ broker: 'live', brokerLake: true, brokerRelay: true });
+    expect(await kick()).toEqual({ broker: 'shadow' });
+    expect(await kick()).toEqual({ broker: 'live' });
   });
 });
 
