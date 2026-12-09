@@ -56,8 +56,9 @@ platform key, so no app can declare it and no install can grant it. Before the g
 `payment-method` grant that predates that reservation is revoked, so the gate reads only the billing app's
 word.
 
-**A managed tenant (D-80) has no allowance and no gate yet.** It is billed through its manager, and that
-is not built.
+**A managed tenant (D-80) has no allowance of its own.** Its usage counts in its manager's team's month,
+against that team's allowance, and its changes are judged by that team's card and month (the owner,
+2026-12-09).
 
 ## Why
 
