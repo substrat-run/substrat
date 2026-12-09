@@ -101,6 +101,21 @@ describe('the change gate (D-88)', () => {
     expect(((await res.json()) as { reason?: string }).reason).toBeUndefined();
   });
 
+  it.each([
+    ['an install', (t: TenantId) => ({ path: '/scopes', body: { tenantId: t, scopeId: ulid(), vertical: 'acme/desk', install: true } })],
+    ['a new site', (t: TenantId) => ({ path: `/tenants/${t}/scopes`, body: { scopeId: ulid(), parentScopeId: ulid(), owner: 'owner', slug: 'site', name: 'Site' } })],
+  ] as const)("refuses %s on a team's own credential, and lets a team under its allowance past it", async (_, door) => {
+    const ask = async (t: TenantId) => {
+      const { path, body } = door(t);
+      return app.request(path, { method: 'POST', headers: await as(t), body: JSON.stringify(body) });
+    };
+    const refused = await ask(OVER);
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { reason?: string }).reason).toBe('payment_required');
+    const passed = await ask(UNDER);
+    expect(passed.status).not.toBe(403);
+  });
+
   it("refuses a change on a team's own CLI session, and lets a team under its allowance past it", async () => {
     const define = (t: TenantId) =>
       app.request('/verticals/desk/environments', { method: 'POST', headers: { 'x-test-builder': t, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'staging' }) });

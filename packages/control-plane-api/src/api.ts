@@ -1044,7 +1044,8 @@ export interface ControlPlaneApiOptions {
   /**
    * D-88 (#3186): whether a team past its month's free allowance with no card on file (the
    * `payment-method` entitlement) is refused changes: a push, a deploy, a promote, a preview, an
-   * environment, an install, an app's registration and a new studio project, each as a team's own
+   * environment, an install (`POST /scopes` with `install: true`) or a new site (`POST
+   * /tenants/:tenantId/scopes`), an app's registration and a new studio project, each as a team's own
    * credential asks (staff are never judged here; the builder studio asks
    * `GET /tenants/:tenantId/billing/change-standing` before each change it makes for a team). A
    * managed tenant (D-80) is not judged, and a usage read that fails lets the change through. Absent
@@ -5538,6 +5539,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.post('/scopes', async (c) => {
     const input = provisionScopeBody.parse(await c.req.json());
+    // D-88: an install starts new usage, so a team past its allowance with no card is refused one.
+    // Only an install, and only on the team's own credential: staff, and the scopes the platform
+    // provisions without installing an app, are not judged.
+    if (input.install === true) {
+      const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
+      if (paused) return paused;
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
@@ -5565,6 +5573,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (outsideTenant(p, tenantId)) {
       return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${input.parentScopeId})`);
     }
+    // D-88: a new site starts new usage like an install, so it is refused the same way.
+    const paused = await paymentRefusal(c, confinedTenant(p));
+    if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {

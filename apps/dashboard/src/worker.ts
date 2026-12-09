@@ -6308,7 +6308,9 @@ const routeHandlers = {
   },
   'dashboard/read-billing-allowance': async (ctx, { month }) => {
     await assertMayReadBilling(ctx);
-    const raw = await telemetry(ctx.c, ctx.node.tenantId, 'billing-allowance', { month }, () => teamPlane(ctx).readBillingAllowance(month));
+    // The default month is pinned here, so a cached November answer never stands in for December's.
+    const asked = month ?? new Date().toISOString().slice(0, 7);
+    const raw = await telemetry(ctx.c, ctx.node.tenantId, 'billing-allowance', { month: asked }, () => teamPlane(ctx).readBillingAllowance(asked));
     // The projection is the parse: price only, and whatever else a newer plane answers is dropped.
     return billingAllowanceOut.parse(raw);
   },
