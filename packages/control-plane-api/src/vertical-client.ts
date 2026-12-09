@@ -19,6 +19,8 @@ import {
   personErasure,
   type PersonErasure,
   type PersonErasureRequest,
+  personLogins,
+  type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
 import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
@@ -2099,6 +2101,21 @@ export class VerticalClient {
     // Bounded: a door that never answers is not reached (504), and stays owed, rather than stalling
     // every dependent after it and the scheduled pass.
     return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase', AUDITED_CALL_DEADLINE_MS));
+  }
+
+  /**
+   * K-67: the logins (`sub`s) this deployment's identity directory binds to a person in one scope,
+   * which an erasure turns into the store actors the router signed for them. Parsed, not trusted. A
+   * deployment pushed before the route existed answers 404, said as what it is and what fixes it.
+   */
+  async personLogins(input: PersonLoginsRequest): Promise<string[]> {
+    const answer = await this.postInternal<unknown>('/internal/people/logins', input, 'people-logins', AUDITED_CALL_DEADLINE_MS).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates reading a person's logins — push the app again and retry`);
+      }
+      throw err;
+    });
+    return personLogins.parse(answer).subs;
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */

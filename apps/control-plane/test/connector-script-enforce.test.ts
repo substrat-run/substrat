@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockIns
 import { credentialBinding, connectionId, tenantId, type Connection, type ConnectorCallTransportResult, type CredentialBindings } from '@substrat-run/contracts';
 import { settleConnectionUse, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { CredentialGuard } from '@substrat-run/control-plane-api';
-import { placedProbes, type ConnectorScriptEnv, type ConnectorScriptSpec } from '../src/connector-scripts.js';
+import { placedProbes, type ConnectorScriptEnv, type ConnectorScriptRole, type ConnectorScriptSpec } from '../src/connector-scripts.js';
 import { credentialGuard } from '../src/credential-guard.js';
 
 /**
@@ -44,12 +44,15 @@ function world(
     describe?: () => Promise<ConnectorCallTransportResult>;
     /** What the stored connection opens to: `null` is no live connection. Default: {@link SECRET}. */
     stored?: Record<string, unknown> | null;
+    /** The roles its registration declares a script for: `null` declares none. Default: both probes. */
+    script?: readonly ConnectorScriptRole[] | null;
   } = {},
 ) {
   const served: string[] = [];
   const guard = vi.fn<CredentialGuard>(credentialGuard(env, PROVIDER, () => BINDINGS));
   const spec: ConnectorScriptSpec = {
     provider: PROVIDER,
+    ...(opts.script === null ? {} : { script: { roles: opts.script ?? ['probe', 'probe-candidate'] } }),
     serve: async (request, io) => {
       served.push(request.role);
       const secret = request.role === 'probe-candidate' ? request.secret : 'connection' in request ? request.connection.secret : {};
@@ -87,6 +90,26 @@ function world(
 }
 
 const EVERYWHERE = { REMOTE_CONNECTORS: PROVIDER, PROBE_CONNECTOR_HOP: PROVIDER };
+
+describe('D-73: where a connector runs is a registration fact', () => {
+  it.each([
+    ['declares no script', null, [], ['probe', 'probe-candidate']],
+    ['declares a script for the candidate probe only', ['probe-candidate'] as const, ['probe-candidate'], ['probe']],
+  ])('places a call on a script only for a role the registration %s, whatever the flags name', async (_, script, scripted, served) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const w = world(EVERYWHERE, { script });
+      expect(await w.probes.probe(w.host, connection)).toEqual(PROBE);
+      expect(await w.probes.probeCandidate({ ...SECRET })).toEqual(PROBE);
+      expect(w.scripted.map((r) => (r as { role: string }).role)).toEqual(scripted);
+      expect(w.served).toEqual(served);
+      // The hop probe compares both probes or neither: with a side missing, it logs nothing.
+      expect(log.mock.calls.filter(([line]) => String(line).includes('connector-hop-probe'))).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe('D-81: an enforced credential binding keeps a scripted connector in this process (#3640)', () => {
   it.each([

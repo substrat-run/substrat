@@ -263,6 +263,9 @@ import {
   type RelayEnvelope,
   personErasure,
   personErasureRequest,
+  personLogins,
+  personLoginsRequest,
+  PERSON_LOGINS_MAX,
   type PersonErasure,
   STORE_PROOF_CONFIRM_PATH,
   storeProofConfirmBody,
@@ -1597,6 +1600,13 @@ export interface PlatformSurfaceDeps<Env> {
    */
   erasePerson?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId) => Promise<PersonErasure>;
   /**
+   * K-67: the logins (`sub`s) the app's identity directory binds to a person in one scope, at most
+   * `limit`, read and never removed, at `/internal/people/logins`. An erasure turns each into the
+   * store actor the router signed for it. `workerDoor` supplies it. Omit ⇒ that route answers 501,
+   * and an erasure that needs it names the person's sign-ins itself.
+   */
+  loginsOf?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId, limit: number) => Promise<string[]>;
+  /**
    * Vertical-specific delete-scope side effect — e.g. drop the scope from a deployment
    * sweep roster (#461) so its alarm never wakes a reaped scope. Runs after the host has
    * wiped the scope's storage. The tenant is supplied by current control planes;
@@ -2440,6 +2450,19 @@ export function mountPlatformSurface<Env extends object>(
     if (!deps.erasePerson) return refuseStatus(c, 501, 'this app takes no people from another app');
     const removed = await deps.erasePerson(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal));
     return c.json(personErasure.parse(removed));
+  });
+
+  // K-67: the logins a person signs in with in one scope, for an erasure to find the store actor the
+  // router signed for each. Read, never removed. More than an erasure can name is refused, never cut
+  // short: a list missing one would leave that login's sessions in a store.
+  app.post('/internal/people/logins', async (c) => {
+    const body = personLoginsRequest.parse(await c.req.json());
+    if (!deps.loginsOf) return refuseStatus(c, 501, 'this app keeps no identity directory the platform can read');
+    const subs = await deps.loginsOf(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal), PERSON_LOGINS_MAX + 1);
+    if (subs.length > PERSON_LOGINS_MAX) {
+      return refuseStatus(c, 409, `the person signs in with more than ${PERSON_LOGINS_MAX} logins in this scope, more than one erasure finds`);
+    }
+    return c.json(personLogins.parse({ subs }));
   });
 
   app.post('/internal/redact-subject', async (c) => {
