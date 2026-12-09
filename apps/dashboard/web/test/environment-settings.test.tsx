@@ -39,7 +39,9 @@ afterEach(() => {
 const row = (key: string) => container.querySelector<HTMLElement>(`[data-environment-setting="${key}"]`)!;
 
 it('saves an environment’s own value, follows production again, and leaves secrets to production', async () => {
-  await act(async () => root.render(<EnvironmentSettings teamId="team" app={{ app_scope_id: 'prod-scope', name: 'HR' } as AppRow} env={staging} onProduction={() => undefined} />));
+  // The page keeps what each write leaves, so the tab opened again shows it (review on #4209).
+  const kept = vi.fn();
+  await act(async () => root.render(<EnvironmentSettings teamId="team" app={{ app_scope_id: 'prod-scope', name: 'HR' } as AppRow} env={staging} onProduction={() => undefined} onSettings={kept} />));
   expect(client.getAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
   expect(row('PUBLIC_ORIGIN').textContent).toContain('https://hr.acme.com');
@@ -52,15 +54,18 @@ it('saves an environment’s own value, follows production again, and leaves sec
   await act(async () => button('Save', row('EMAIL_FROM'))!.click());
   expect(client.setAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'EMAIL_FROM', value: 'staging@acme.com' });
   expect(row('EMAIL_FROM').textContent).toContain('own value');
+  expect(kept).toHaveBeenLastCalledWith({ PUBLIC_ORIGIN: 'https://staging.acme.com', EMAIL_FROM: 'staging@acme.com' });
 
   client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true });
   await act(async () => button('Follow production', row('PUBLIC_ORIGIN'))!.click());
   expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+  expect(kept).toHaveBeenLastCalledWith({ EMAIL_FROM: 'staging@acme.com' });
 
   client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));
   await act(async () => button('Save', row('PUBLIC_ORIGIN'))!.click());
   expect(container.textContent).toContain('is not declared by the version staging serves');
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
+  expect(kept).toHaveBeenCalledTimes(2);
 });

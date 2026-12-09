@@ -233,6 +233,10 @@ export function AppDetail({
   }, [teamId, app.app_scope_id, app.hostname]);
   const shown = shownEnvironment(environment, environments);
   const showProduction = () => onEnvironment?.(PRODUCTION_ENVIRONMENT);
+  // #3530: a saved environment setting is patched onto the row it came from, so the tab shows it
+  // when it is opened again rather than the list read when the page loaded.
+  const onEnvironmentSettings = (name: string, settings: Record<string, string>) =>
+    setEnvironments((rows) => rows?.map((e) => (e.name === name ? { ...e, settings } : e)) ?? rows);
   // #1916: a request opened from a record's timeline (Data tab) is part of the address, as
   // on the Observability pages — linkable, kept on reload, closed by Back.
   const openRequest = useRequestInUrl();
@@ -284,7 +288,7 @@ export function AppDetail({
         onChange={onTab}
       />
 
-      {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} />}
+      {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} onSettings={onEnvironmentSettings} />}
       {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} />}
       {shown.kind === 'production' && main === 'data' && (
         <Data
@@ -318,7 +322,7 @@ export function AppDetail({
  * the section says so and offers production.
  */
 function EnvironmentTab({
-  shown, main, sub, teamId, app, onTab, canRestore, onProduction,
+  shown, main, sub, teamId, app, onTab, canRestore, onProduction, onSettings,
 }: {
   shown: Exclude<ShownEnvironment<AppEnvironmentRow>, { kind: 'production' }>;
   main: string;
@@ -328,6 +332,7 @@ function EnvironmentTab({
   onTab: (t: string) => void;
   canRestore: boolean;
   onProduction: () => void;
+  onSettings: (name: string, settings: Record<string, string>) => void;
 }) {
   if (shown.kind === 'loading') return <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Reading {app.name}’s environments…</div>;
   if (shown.kind === 'missing') {
@@ -356,7 +361,7 @@ function EnvironmentTab({
     );
   }
   if (main === 'settings' && (sub === undefined || sub === 'environment')) {
-    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} />;
+    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSettings={(settings) => onSettings(env.name, settings)} />;
   }
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
 }
@@ -368,7 +373,14 @@ function EnvironmentTab({
  * model setting is production's alone until an environment can hold one. The plane judges the key
  * against the version the environment serves, and its refusal is shown as it said it.
  */
-export function EnvironmentSettings({ teamId, app, env, onProduction }: { teamId: string; app: AppRow; env: AppEnvironmentRow; onProduction: () => void }) {
+export function EnvironmentSettings({ teamId, app, env, onProduction, onSettings }: {
+  teamId: string;
+  app: AppRow;
+  env: AppEnvironmentRow;
+  onProduction: () => void;
+  /** The environment's settings after a successful write, for the page to keep: the tab is re-seeded from them when it opens again. */
+  onSettings: (settings: Record<string, string>) => void;
+}) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [own, setOwn] = useState<Record<string, string>>(env.settings);
@@ -406,14 +418,18 @@ export function EnvironmentSettings({ teamId, app, env, onProduction }: { teamId
     try {
       if (value === null) {
         if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
-        setOwn(({ [key]: _gone, ...rest }) => rest);
-        setInputs(({ [key]: _gone, ...rest }) => rest);
+        const { [key]: _gone, ...rest } = own;
+        setOwn(rest);
+        onSettings(rest);
+        setInputs(({ [key]: _was, ...others }) => others);
         setNote(`${key} now follows production in ${environmentLabel(env.name)}.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true }
           : await teamApi(teamId).setAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key, value });
-        setOwn((m) => ({ ...m, [key]: value }));
+        const next = { ...own, [key]: value };
+        setOwn(next);
+        onSettings(next);
         setNote(r.delivered ? `Saved ${key} and applied it to ${environmentLabel(env.name)}.` : (('note' in r ? r.note : undefined) ?? `Saved ${key}; it applies on the environment’s next serve.`));
       }
     } catch (e) {
