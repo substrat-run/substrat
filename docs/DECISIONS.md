@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-168 decisions · 91 plan · 77 kernel
+170 decisions · 93 plan · 77 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -176,6 +176,8 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-89](decisions/D-089-between-two-apps-there-is-one-dependency-which-names-the-contracts-used-and-how-and-an-install-binds-it.md) | 2026-12-09 | plan | Between two apps there is one dependency, which names the contracts used and how, and an install binds it | #3535, #3611, #3977, #4170 |
 | [D-90](decisions/D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md) | 2026-12-09 | plan | A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused | #4025, #3475 |
 | [D-91](decisions/D-091-a-credential-is-injected-only-at-the-platform-s-exit-app-code-names-it-and-never-reads-it-and-a-connector-is-structure-not-a-security-boundary.md) | 2026-12-09 | plan | A credential is injected only at the platform's exit; app code names it and never reads it, and a connector is structure, not a security boundary <br>*amends D-46, D-64* | #3476, #3786 |
+| [D-92](decisions/D-092-one-w3c-trace-id-follows-a-call-through-every-hop-it-correlates-and-never-authorises-and-a-trace-is-read-within-one-tenant-without-content.md) | 2026-12-09 | plan | One W3C trace id follows a call through every hop; it correlates and never authorises, and a trace is read within one tenant, without content <br>*awaiting ratification* | #3368, #3628, #3472 |
+| [D-93](decisions/D-093-a-local-run-speaks-the-hosted-contract-network-parts-go-through-the-hosted-call-contract-held-to-the-declared-hosts-and-answer-from-recordings.md) | 2026-12-09 | plan | A local run speaks the hosted contract: network parts go through the hosted call contract, held to the declared hosts, and answer from recordings <br>*awaiting ratification* | #3379, #3420 |
 | [K-75](decisions/K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md) | 2026-12-09 | kernel | An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps | #4168 |
 | [K-76](decisions/K-076-the-kernel-runs-one-segment-at-a-time-per-scope-not-one-operation-and-a-read-waits-for-another-app-outside-the-queue.md) | 2026-12-09 | kernel | The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue <br>*amends K-6, K-62* | #3475 |
 | [K-77](decisions/K-077-a-write-that-waits-on-an-outside-answer-is-a-kernel-process-that-holds-the-entity-it-addresses-and-runs-each-step-as-the-person-who-started-it.md) | 2026-12-09 | kernel | A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it <br>*amends K-62* | #3475, #4030, #4032 |
