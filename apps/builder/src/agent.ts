@@ -101,18 +101,9 @@ import { MemoryTurns, stageSnapshot } from './submitted-source.js';
 import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
-import { ControlPlaneClient } from '@substrat-run/control-plane-api';
+import { placeContext, type StudioPlace } from './scope-studio.js';
+import { studioPlaneClient } from './teams.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
-
-/** The control plane over the service binding, as the studio (teams.ts builds the same). */
-function studioSignInClient(env: Env): ControlPlaneClient {
-	return new ControlPlaneClient({
-		baseUrl: 'https://control-plane',
-		actor: 'builder-studio',
-		serviceToken: env.CP_SERVICE_TOKEN,
-		fetch: env.CONTROL_PLANE_SVC.fetch.bind(env.CONTROL_PLANE_SVC),
-	});
-}
 
 const REPO = '/workspace';
 const TOOLCHAIN = '/workspace/substrat';
@@ -930,8 +921,10 @@ export class BuilderAgent extends DurableObject<Env> {
 
 	async #turn(req: Request): Promise<Response> {
 		if (this.#busy) return this.#refuseBusy();
-		const { message } = (await req.json().catch(() => ({}))) as { message?: string };
+		const { message, place: sentPlace } = (await req.json().catch(() => ({}))) as { message?: string; place?: StudioPlace };
 		if (!message?.trim()) return refuse(400, 'message required');
+		// D-94: what a scope's own builder builds for, from the worker's path for such a person alone.
+		const place = req.headers.get(BUILT_FOR_SCOPE_HEADER) ? sentPlace : undefined;
 
 		const { entry, chat } = await this.#current();
 		const state = await this.#state(chat.id);
@@ -1046,7 +1039,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					skills: await digestOf(phaseSkills.join('\n')),
 					toolchain: toolchain?.exitCode === 0 ? toolchain.stdout.trim() : null,
 				});
-				const concept = `${await buildContext(projectWs, phase)}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
+				const concept = `${place ? `${placeContext(place)}\n\n` : ''}${await buildContext(projectWs, phase)}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
 
 				// Same shape as the local server's handleTurn: pass → checks → capped
 				// repair loop (H5; the policy constants live in gates.ts so the hosts
@@ -1233,7 +1226,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (req.method === 'GET') {
 				const scope = scopeIdSchema.safeParse(url.searchParams.get('scope'));
 				if (!scope.success) return refuse(400, 'scope is required');
-				return json(200, await this.#heldSignIns.held(scope.data, () => studioSignInClient(this.env).studioSignIn(tenant.data, scope.data)));
+				return json(200, await this.#heldSignIns.held(scope.data, () => studioPlaneClient(this.env).studioSignIn(tenant.data, scope.data)));
 			}
 			if (req.method === 'POST') {
 				const { issuer, clientSecret } = await req.json() as { issuer?: unknown; clientSecret?: unknown };
@@ -1255,7 +1248,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 			const login = { scopeId: scope.data, issuer, sub, verifiedEmail };
 			try {
-				return json(200, await this.#builderAnswers.answer(login, () => studioSignInClient(this.env).studioBuilder(tenant.data, login)));
+				return json(200, await this.#builderAnswers.answer(login, () => studioPlaneClient(this.env).studioBuilder(tenant.data, login)));
 			} catch (e) {
 				console.warn(JSON.stringify({ msg: 'studio.builder.unanswered', tenant: tenant.data, scope: scope.data, reason: reasonOf(e) }));
 				return refuse(503, 'the app could not say whether you may build here; nobody is let in until it does');
