@@ -63,6 +63,7 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type LakeMarkAnswer,
   type LakeSealAnswer,
   type LakeSealerCallsBinding,
   type LakeSealItem,
@@ -431,7 +432,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
-import { lakeWriterAppsOf, sealForLakeWriter } from './lake-sealer.js';
+import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
@@ -1063,6 +1064,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_BROKER_LAKE_WRITER_APPS?: string;
   /**
+   * K-74: the outbox stream's id, for the lake writer's binding on a listed app's script: the stream
+   * the control plane's own `SUBSTRAT_OUTBOX_STREAM` binds, from the same deploy variable. Production only.
+   */
+  OUTBOX_LAKE_STREAM?: string;
+  /** K-74: this environment's control-plane Worker service name, which serves `LakeSealerCalls`. */
+  LAKE_SEALER_SERVICE?: string;
+  /**
    * G (#3473): the tenants or exact `<tenant id>:<registry app slug>` pairs whose drain no longer runs
    * intents, where they are live: only the broker's own kick does, and the pass and every other kick
    * count what they would have run (`brokerOverdue`, the `delivery-drain-retired` line). Retired
@@ -1649,6 +1657,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_GATE?: string;
   /**
+   * D-80: `on` lets a manager list the tenants it provisioned (`managedTenantList` in
+   * control-plane-api). Unset, that route answers 501.
+   */
+  MANAGED_TENANT_LIST?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -1987,9 +2000,23 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
-    // D-86: off unless set; no wrangler config sets it.
+    // D-86: off unless set; only TEST's wrangler config sets it.
     ...passPublicReadsUploadOptions(env),
+    // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
+    ...lakeWriterUploadOptions(env),
   };
+}
+
+let lakeWriterRefusalLogged = false;
+
+/** K-74: the lake writer's bindings for the listed apps' scripts; a refused setting binds nothing, once logged. */
+function lakeWriterUploadOptions(env: Env): { lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean } } {
+  const judged = lakeWriterOf(env);
+  if (judged.state === 'refused' && !lakeWriterRefusalLogged) {
+    lakeWriterRefusalLogged = true;
+    console.warn(`No pushed script writes its own lake. ${judged.reason}`);
+  }
+  return judged.state === 'ready' ? { lakeWriter: judged.writer } : {};
 }
 
 /**
@@ -4762,6 +4789,21 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
       items,
     );
   }
+
+  async markShipped(tenant: string, scope: string, eventIds: readonly string[]): Promise<LakeMarkAnswer> {
+    const host = hostFor(this.env);
+    return markShippedForLakeWriter(
+      {
+        apps: lakeWriterAppsOf(this.env.DELIVERY_BROKER_LAKE_WRITER_APPS),
+        props: this.ctx.props,
+        record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
+        markDrained: (t, s, ids) => host.admin.markEventsDrained(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), ids),
+      },
+      tenant,
+      scope,
+      eventIds,
+    );
+  }
 }
 
 /**
@@ -7235,6 +7277,7 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),

@@ -59,7 +59,9 @@ function permissionOf(error: unknown, message: string): string | null {
  * (a `ConnectorRefusal`). This error holds each where the drain's structural reads look for it —
  * `status` for {@link isTerminalDispatchFailure}, `code` for `errorCodeOf`, `permission` for the
  * attribution's key, `refused` for `isConnectorRefusal` — and {@link attributeFailure} takes the
- * `origin` as the answer says, so a dispatch that answered settles exactly as one that threw.
+ * `origin` as the answer says, so a dispatch that answered settles exactly as one that threw. A
+ * throttle's wait (`retryAfterSeconds`) is held as `retryAfter`, where the email relay reads a
+ * sender's (#2102), so a send that answered is retried no sooner than one that threw.
  *
  * An answer that carries none of them (a connector written before they existed) rebuilds as a bare
  * message, which is what the platform made of it before.
@@ -70,6 +72,8 @@ export class ConnectorCallFailed extends Error {
   readonly origin?: PlatformRequestFailureOrigin;
   readonly permission?: string;
   readonly refused?: true;
+  /** Seconds the refuser asked to be left alone, as a sender's throw carries it. */
+  readonly retryAfter?: number;
   constructor(answer: ConnectorCallFailure) {
     super(answer.error);
     this.name = 'ConnectorCallFailed';
@@ -78,6 +82,7 @@ export class ConnectorCallFailed extends Error {
     if (answer.origin !== undefined) this.origin = answer.origin;
     if (answer.permission !== undefined) this.permission = answer.permission;
     if (answer.refused) this.refused = true;
+    if (answer.retryAfterSeconds !== undefined) this.retryAfter = answer.retryAfterSeconds;
   }
 }
 

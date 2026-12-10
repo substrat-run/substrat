@@ -1412,7 +1412,8 @@ describe("Microsoft 365's mail send, in process over the call contract (#3377)",
     const w = world(() => Response.json({ error: { code: 'TooManyRequests', message: 'slow down' } }, { status: 429, headers: { 'retry-after': '7' } }));
     const err = await w.send().then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(TenantMailRefusal);
-    expect(err).toMatchObject({ status: 502, cause: { status: 429, retryAfter: 7 } });
+    // Answered, not thrown (#3377): the call's failure, rebuilt, carries the status and the wait the relay reads.
+    expect(err).toMatchObject({ status: 502, cause: { name: 'ConnectorCallFailed', origin: 'provider', status: 429, retryAfter: 7 } });
     expect(w.uses).toHaveLength(2);
     expect(w.state.size).toBe(0);
   });
