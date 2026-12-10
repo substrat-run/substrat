@@ -1,5 +1,23 @@
 # @substrat-run/dashboard
 
+## 0.52.9
+
+### Patch Changes
+
+- 00afcf5: K-69: a team's platform usage breaks each app's fixed-cadence rows out of its rows written and read as a "scheduled wakes" line (`scheduledWakes`, `scheduledWakesCounted`), priced as the rows it came from, so the total is the same; the dashboard's usage view shows it.
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [8d5c776]
+- Updated dependencies [cb9640e]
+- Updated dependencies [58b091d]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+  - @substrat-run/adapter-cloudflare@0.257.0
+  - @substrat-run/control-plane-api@0.257.0
+  - @substrat-run/vertical-host@0.257.0
+
 ## 0.52.8
 
 ### Patch Changes
