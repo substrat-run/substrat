@@ -1065,6 +1065,7 @@ export interface ControlPlaneApiOptions {
    * routes also need `connectionLandings`, which is how the billing app's connection is found.
    */
   billingCard?: BillingCardOptions;
+  /**
    * D-80 (#3439): a manager's list of the tenants it provisioned
    * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
    * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
