@@ -24,9 +24,13 @@ tracking: ["#3476", "#3786"]
 **Traffic to the internet leaves through one exit, in two parts.**
 
 - **The gate** is an entrypoint in a platform worker, never in the app's own script. It decides
-  whether a call may leave: the platform's deny list, then the app's declared hosts (D-46), then the
-  tenant's own policy, which narrows and never widens, then a rate limit per (tenant, app, host). It
-  meters the call. **It never touches a credential.**
+  whether a call may leave: the platform's deny list, then the app's declared hosts (D-46) or, for a
+  version that declares one, a public read as [D-86](./D-086-a-public-read-is-an-egress-class-get-and-head-to-any-public-host-without-credentials-capped-and-metered-through-the-one-exit.md)
+  admits it (`GET` or `HEAD` with no body and no credential, to any public host, within its caps and
+  its daily budget per (tenant, app), metered as `public-read`), then the tenant's own policy, which
+  narrows and never widens, then a rate limit per (tenant, app, host). It meters the call. **It never
+  touches a credential.** A request that names a credential is never a public read: it needs a
+  declared host.
 - **The fence** is the outbound worker (`apps/vertical-egress`), the only place a credential is
   injected.
 
@@ -62,7 +66,9 @@ an upload set.** The tenant a call claims is used for its log line and rate limi
 for a tenant's policy; what is billed is the app's.
 
 **What this amends.** D-46: the declared hosts stay the rule, and the exit gains the gate and the
-fence's injection. D-64: an app-defined connector stops receiving the plaintext.
+fence's injection. D-64: an app-defined connector stops receiving the plaintext. D-86 is unchanged:
+a public read passes the gate as D-86 says, and since it carries no credential the fence never injects
+into one.
 
 ## Why
 
