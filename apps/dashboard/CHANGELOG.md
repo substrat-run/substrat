@@ -1,5 +1,34 @@
 # @substrat-run/dashboard
 
+## 0.52.8
+
+### Patch Changes
+
+- f193c5f: Add a card in Billing (D-88): an owner or admin opens Stripe's page that saves a card for the team, and the portal where it is replaced or removed, through the platform billing app's own Stripe connection. On the way back the card is read from Stripe at once. Behind `BILLING_CARD=on` with `BILLING_APP`, off by default. Nothing is charged yet.
+- 63e6f29: A second team needs a card (D-88): a person who already owns a team is refused another until a team they own has a card on file, with a message telling them to add one in Billing. Each team keeps its own free allowance. Behind `BILLING_TEAM_LIMIT=on`, off by default.
+- Updated dependencies [f193c5f]
+- Updated dependencies [131b38d]
+- Updated dependencies [c354da5]
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [c4617cb]
+- Updated dependencies [7307a8e]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [352e3b1]
+- Updated dependencies [0215242]
+- Updated dependencies [53ce91b]
+- Updated dependencies [5c65b13]
+  - @substrat-run/control-plane-api@0.256.0
+  - @substrat-run/adapter-cloudflare@0.256.0
+  - @substrat-run/contracts@0.250.0
+  - @substrat-run/kernel@0.256.0
+  - @substrat-run/vertical-host@0.256.0
+
 ## 0.52.7
 
 ### Patch Changes
