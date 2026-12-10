@@ -28,6 +28,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
+    "cf:deploy:test": "wrangler deploy --dispatch-namespace substrat-verticals-test",
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "devDependencies": {
@@ -36,6 +37,7 @@
     "@substrat-run/kernel": "workspace:*",
     "typescript": "catalog:",
     "vitest": "catalog:",
+    "wrangler": "catalog:",
     "zod": "catalog:"
   },
   "peerDependencies": {
