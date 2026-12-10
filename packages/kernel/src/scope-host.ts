@@ -3624,8 +3624,10 @@ export interface HostAdmin {
   /**
    * The tenant registry — the directory's inventory (control-plane.md §4.5 console
    * item 1). Ordered by tenant id (ULID = chronological); the cursor is a tenant id.
+   * `provisionedByTenant` narrows it to the tenants one manager provisioned (D-80), read
+   * the same way on every host.
    */
-  listTenants(actor: PlatformActorId, page?: ListPage): Promise<Tenant[]>;
+  listTenants(actor: PlatformActorId, filter?: TenantFilter): Promise<Tenant[]>;
   getTenant(actor: PlatformActorId, tenantId: TenantId): Promise<Tenant | undefined>;
 
   // -- the scope directory, read side (control-plane.md §3.2/§4.5) -----------
@@ -5896,6 +5898,12 @@ export interface RoleFilter extends ListPage {
    * possible until something can create one.
    */
   source?: string;
+}
+
+/** Narrow `listTenants`: a page of the registry, optionally one manager's tenants only (D-80). */
+export interface TenantFilter extends ListPage {
+  /** The tenants this tenant provisioned: the directory's `provisionedByTenant`. */
+  provisionedByTenant?: TenantId;
 }
 
 /** Narrow `listScopes` (control-plane.md §4.5 console items 1 and 6). */

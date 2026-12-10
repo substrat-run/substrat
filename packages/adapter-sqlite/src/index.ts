@@ -13933,15 +13933,21 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
-        const tail = keysetTail(where, params, 'tenant_id', page);
+        // D-80: one manager's tenants only.
+        if (filter?.provisionedByTenant) {
+          where.push('provisioned_by_tenant = ?');
+          params.push(filter.provisionedByTenant);
+        }
+        const tail = keysetTail(where, params, 'tenant_id', filter);
         const sql =
           'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
         const rows = (this.directory.prepare(sql).all(...params) as TenantRow[]).map(mapTenant);
-        // Enumerating every tenant on the platform is the read this log exists for.
-        this.recordAccess(actor, 'listTenants', {}, page ?? null, rows.length);
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list is recorded against the manager.
+        this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, rows.length);
         return rows;
       },
       getTenant: async (actor, tenantId: TenantId): Promise<Tenant | undefined> => {
