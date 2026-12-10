@@ -862,6 +862,8 @@ export interface PermissionSnapshot {
   readonly schedules: Record<string, { keys: string[]; terms: string[] }>;
   /** Peer vertical and its declaring module (#1706) → the keys it holds here, then what it may invoke. */
   readonly peers: Record<string, { keys: string[]; terms: string[] }>;
+  /** App contracts step 5: an offered contract and its declaring module → the keys a bound install holds, then what it may invoke. */
+  readonly offers: Record<string, { keys: string[]; terms: string[] }>;
   /** #3161: an app that may act for a person here, and its declaring module → the keys it may act with, and its channels. */
   readonly delegations: Record<string, { keys: string[]; channels: string[] }>;
   /**
@@ -1033,6 +1035,7 @@ export function parsePermissions(text: string): PermissionSnapshot {
     grantShapes: {} as Record<string, { keys: string[]; terms: string[] }>,
     schedules: {} as Record<string, { keys: string[]; terms: string[] }>,
     peers: {} as Record<string, { keys: string[]; terms: string[] }>,
+    offers: {} as Record<string, { keys: string[]; terms: string[] }>,
     delegations: {} as Record<string, { keys: string[]; channels: string[] }>,
     unread: {} as Record<string, string>,
   } as PermissionSnapshot;
@@ -1062,6 +1065,14 @@ export function parsePermissions(text: string): PermissionSnapshot {
       // entry is named by both: two modules naming one app are two declarations.
       for (const cells of rowsOf(body)) {
         snap.peers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
+          keys: codesIn(cells[cells.length - 1] ?? ''),
+          terms: cells.slice(2, -1),
+        };
+      }
+    } else if (/^Offered to bound installs\b/.test(heading)) {
+      // | Contract | Declared by | May invoke | Holds | — named by both, as a peer's row is.
+      for (const cells of rowsOf(body)) {
+        snap.offers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
           keys: codesIn(cells[cells.length - 1] ?? ''),
           terms: cells.slice(2, -1),
         };
@@ -1155,10 +1166,14 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   holders('scheduled operation', keysOf(b.schedules), keysOf(h.schedules));
   // Another app of the tenant is ranked as a role is: what it may do here is the keys shown.
   holders('peer app', keysOf(b.peers), keysOf(h.peers));
+  // An offered contract is ranked as a peer app is: what any install bound for it may do here is the
+  // keys shown. Taking one away from a bound install is refused at push (app-contracts step 4).
+  holders('offered contract', keysOf(b.offers), keysOf(h.offers));
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
     ['peer app', b.peers, h.peers],
+    ['offered contract', b.offers, h.offers],
   ] as const) {
     for (const name of Object.keys(bm)) {
       if (name in hm && canon(bm[name]!.terms, false) !== canon(hm[name]!.terms, false)) {

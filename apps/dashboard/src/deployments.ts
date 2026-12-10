@@ -1,4 +1,4 @@
-import type { DeployAssets, PermissionRegistry, PlatformActorId, TenantId, VersionOrigin } from '@substrat-run/contracts';
+import type { PermissionRegistry, PlatformActorId, TenantId, VersionOrigin } from '@substrat-run/contracts';
 import { errorCodeOf, LIST_PAGE_MAX, storedDeployManifest, substratError, type DeployManifest } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
@@ -359,17 +359,6 @@ export async function versionSchedulesFromHost(
   }
   if (!json) return null;
   return storedDeployManifest.parse(JSON.parse(json)).schedules ?? null;
-}
-
-export async function versionAssetsFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  slug: string,
-  versionId: string,
-): Promise<DeployAssets | null> {
-  const json = await host.admin.versionManifest(actor, slug, versionId);
-  if (!json) return null;
-  return storedDeployManifest.parse(JSON.parse(json)).assets ?? null;
 }
 
 /**

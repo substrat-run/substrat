@@ -790,6 +790,18 @@ describe('PERMISSIONS.md', () => {
     expect(first).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
   });
 
+  it('an offered contract appearing, or serving another operation, is a flagged minor and never an unread section (app contracts step 5)', () => {
+    const offers = (invoke: string) =>
+      `\n## 6. Offered to bound installs — what an app using a contract may do here\n\n| Contract | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`@substrat/identity.person@1\` | \`@acme/vertical\` | ${invoke} | \`list:read\` |\n`;
+    const path = 'offered contract @substrat/identity.person@1 (declared by @acme/vertical)';
+    expect(parsePermissions(PERMS + offers('`todo/get`')).unread).toEqual({});
+    expect(classifyPermissions(PERMS, PERMS + offers('`todo/get`'))).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
+    expect(classifyPermissions(PERMS + offers('`todo/get`'), PERMS + offers('`todo/get`, `todo/list`'))).toMatchObject({
+      bump: 'minor',
+      changes: [{ path, flagged: true }],
+    });
+  });
+
   it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
     const peers = (who: string, head: string) =>
       `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;
