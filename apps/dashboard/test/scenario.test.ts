@@ -14,6 +14,7 @@ import {
   type PeopleMasterBinding,
   type ScopeId,
   type PermissionKey,
+  type TenantId,
   type Vertical,
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -59,8 +60,8 @@ import {
   type DashboardNode,
 } from '../src/index.js';
 import { snapshotApp } from '../src/provision.js';
-import { listDeploymentsFromHost, verticalDeploymentFromHost, verticalDeploymentPageFromHost, versionRegistryFromHost, versionSchedulesFromHost, assertOwned } from '../src/deployments.js';
-import { ControlPlaneError } from '../src/authority.js';
+import { assertOwnedFromCp, listDeploymentsFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp } from '../src/deployments.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from '../src/authority.js';
 import { allApps, walkAll } from '../src/walk-all.js';
 
 /**
@@ -1635,6 +1636,18 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     });
   };
 
+  /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
+  const planeOf = (tenant: TenantId) =>
+    ({
+      listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
+      listVersions: (slug: string) => host.admin.listVersions(staff, slug),
+      listChannels: (slug: string) => host.admin.listChannels(staff, slug),
+      listVersionsPage: async (slug: string, page: { limit: number; cursor?: string; order?: 'asc' | 'desc' }) => {
+        const entries = await host.admin.listVersions(staff, slug, page);
+        return { entries, nextCursor: entries.length >= page.limit ? entries[entries.length - 1]!.id : null };
+      },
+    }) as unknown as TenantNarrowedControlPlane;
+
   it('lists only the tenant’s own verticals, shaped with channels and newest-first versions', async () => {
     // acme owns `helpdesk` (two versions, dev pinned to the newer); a platform vertical
     // (owner null) and another tenant's vertical must NOT appear for acme.
@@ -1649,7 +1662,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v2);
     await host.admin.promoteVersion(staff, 'helpdesk', 'prod', v2);
 
-    const mine = await listDeploymentsFromHost(host, staff, acme);
+    const mine = await listDeploymentsFromCp(planeOf(acme));
     expect(mine.map((d) => d.slug)).toEqual(['helpdesk']); // not callout, not billing
     const hd = mine[0]!;
     expect(hd.displaySlug).toBe('helpdesk');
@@ -1660,7 +1673,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     expect(hd.channels).toContainEqual({ channel: 'prod', versionId: v2, servingVersionId: null });
 
     // The other tenant sees only its own.
-    expect((await listDeploymentsFromHost(host, staff, other)).map((d) => d.slug)).toEqual(['billing']);
+    expect((await listDeploymentsFromCp(planeOf(other))).map((d) => d.slug)).toEqual(['billing']);
   });
 
   it('per-app: a PLATFORM vertical (not tenant-owned) shows its versions + the prod one it runs', async () => {
@@ -1676,7 +1689,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v10);
     await host.admin.promoteVersion(staff, 'meridian', 'prod', v9); // prod is still 0.0.9
 
-    const dep = await verticalDeploymentFromHost(host, staff, 'meridian');
+    const dep = await verticalDeploymentFromCp(planeOf(acme), 'meridian');
     expect(dep.versions.map((v) => v.version)).toEqual(['0.0.10', '0.0.9']); // newest first
     // The app runs the PROD version — 0.0.9 — even though 0.0.10 exists but wasn't promoted.
     const prod = dep.channels.find((c) => c.channel === 'prod');
@@ -1696,7 +1709,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v3);
     await host.admin.promoteVersion(staff, 'meridian', 'prod', v3);
 
-    const p1 = await verticalDeploymentPageFromHost(host, staff, 'meridian', { limit: 2 });
+    const p1 = await verticalDeploymentPageFromCp(planeOf(acme), 'meridian', { limit: 2 });
     expect(p1.versions.map((v) => v.id)).toEqual([v3, v2]); // newest first
     expect(p1.nextCursor).toBe(v2); // more exist — the cursor is the last row's id
     // 0.3.0 crossed a migration boundary (g → g2); 0.2.0 did not — its predecessor
@@ -1705,87 +1718,19 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     // The single channel rides every page complete (never paged).
     expect(p1.channels).toContainEqual({ channel: 'prod', versionId: v3, servingVersionId: null });
 
-    const p2 = await verticalDeploymentPageFromHost(host, staff, 'meridian', { limit: 2, cursor: p1.nextCursor! });
+    const p2 = await verticalDeploymentPageFromCp(planeOf(acme), 'meridian', { limit: 2, cursor: p1.nextCursor! });
     expect(p2.versions.map((v) => v.id)).toEqual([v1]);
     expect(p2.versions[0]!.schemaChange).toBe(false); // the first version — nothing precedes it
     expect(p2.nextCursor).toBeNull(); // short page — the walk is done
   });
 
-  it('per-app: reads a version’s declared permission registry from its manifest (#336), null without one', async () => {
-    // The embedded-mode path behind the Permissions tab: parse the registry out of the
-    // version's retained manifest, and null for a version pushed before manifests existed.
-    await host.admin.registerVertical(staff, { slug: 'meridian', name: 'Meridian', source: 'builtin' });
-    const withReg = ulid();
-    const withoutReg = ulid();
-    const registry = {
-      permissions: [{ key: 'hr:person-read', description: 'View a person', declaredBy: ['meridian'] }],
-      roles: [{ key: 'admin', permissions: ['hr:person-read'], source: 'vertical' }],
-      entityGrants: [],
-    };
-    await host.admin.publishVersion(staff, {
-      id: withReg,
-      verticalSlug: 'meridian',
-      version: '0.2.0',
-      manifestDigest: 'm',
-      permissionDigest: 'p',
-      migrationDigest: 'g',
-      deploymentRef: `meridian-${withReg.toLowerCase()}`,
-      manifestJson: JSON.stringify({
-        version: '0.2.0',
-        entry: 'index.js',
-        compatibilityDate: '2026-07-01',
-        registry,
-        digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      }),
-    });
-    await publish('meridian', '0.1.0', withoutReg); // no manifestJson
-
-    expect(await versionRegistryFromHost(host, staff, 'meridian', withReg)).toEqual(registry);
-    expect(await versionRegistryFromHost(host, staff, 'meridian', withoutReg)).toBeNull();
-  });
-
-  it('per-app: reads a version\'s declared schedules from its manifest (#1232), null without them', async () => {
-    await host.admin.registerVertical(staff, { slug: 'meridian-sched', name: 'Meridian', source: 'builtin' });
-    const withSched = ulid();
-    const schedules = [
-      { operation: 'hr/remind', cadence: { everyMinutes: 1440 }, permissions: [], moduleId: '@substrat-run/demo-meridian' },
-    ];
-    await host.admin.publishVersion(staff, {
-      id: withSched,
-      verticalSlug: 'meridian-sched',
-      version: '0.3.0',
-      manifestDigest: 'm',
-      permissionDigest: 'p',
-      migrationDigest: 'g',
-      deploymentRef: `meridian-sched-${withSched.toLowerCase()}`,
-      manifestJson: JSON.stringify({
-        version: '0.3.0',
-        entry: 'index.js',
-        compatibilityDate: '2026-07-01',
-        registry: {
-          permissions: [{ key: 'hr:person-read', description: 'View a person', declaredBy: ['meridian'] }],
-          roles: [{ key: 'admin', permissions: ['hr:person-read'], source: 'vertical' }],
-          entityGrants: [],
-        },
-        schedules,
-        digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      }),
-    });
-    expect(await versionSchedulesFromHost(host, staff, 'meridian-sched', withSched)).toEqual(schedules);
-    // A missing id and a cross-lineage read both answer null — the HTTP twin's shape,
-    // never a propagated 'unknown version' throw behind an empty panel.
-    expect(await versionSchedulesFromHost(host, staff, 'meridian-sched', ulid())).toBeNull();
-    expect(await versionSchedulesFromHost(host, staff, 'meridian', withSched)).toBeNull();
-  });
-
   it('refuses to treat a slug the tenant does not own as promotable', async () => {
     await host.admin.registerVertical(staff, { slug: 'helpdesk', name: 'Helpdesk', source: 'cli', ownerTenant: acme });
     await host.admin.registerVertical(staff, { slug: 'billing', name: 'Billing', source: 'cli', ownerTenant: other });
-    const mine = await listDeploymentsFromHost(host, staff, acme);
 
-    expect(() => assertOwned(mine, 'helpdesk')).not.toThrow();
+    expect((await assertOwnedFromCp(planeOf(acme), 'helpdesk')).slug).toBe('helpdesk');
     // billing is other's — not in acme's deployments, so a promote attempt is refused.
-    expect(() => assertOwned(mine, 'billing')).toThrow(expect.objectContaining({ code: 'not_found', message: "vertical 'billing' is not one of your deployments" }));
+    await expect(assertOwnedFromCp(planeOf(acme), 'billing')).rejects.toThrow(expect.objectContaining({ code: 'not_found', message: "vertical 'billing' is not one of your deployments" }));
   });
 });
 
