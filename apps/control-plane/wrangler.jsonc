@@ -522,6 +522,10 @@
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
+				// K-68, TEST only: a tenant's object projects its summary into the registry, the staff team list, at most
+				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
+				// has proven it. Off again: remove the line.
+				"DIRECTORY_TENANT_SUMMARY": "on", // differs
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
 				"PASS_APPLICATION_RESTORE": "on",
