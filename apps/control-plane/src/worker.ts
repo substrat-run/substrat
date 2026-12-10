@@ -1331,7 +1331,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the nudge did not reach, and its coverage line names those.
    */
   TENANT_DUE_INDEX_NOTES?: string;
-  /** One tenant ID for the note-before-arm pilot, with index notes enabled. Unset is arm-first. */
+  /**
+   * K-69's order, the index note before the arm (#3540), with index notes enabled: one exact tenant ID
+   * for the pilot, or `all` for every tenant. Unset is arm-first. Clearing it rolls back to arm-first
+   * and keeps each object's stamp floor, as it does for the one tenant.
+   */
   TENANT_DUE_INDEX_NOTE_FIRST_TENANT?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
@@ -4139,6 +4143,16 @@ async function handOverSelectedCopies(env: Env): Promise<ReadonlySet<string>> {
   return left;
 }
 
+/**
+ * K-69's order (#3540): whether `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` selects this tenant, the one ID
+ * it names or every tenant under `all`. The per-tenant path, never the adapter's deployment-wide
+ * `indexOrder`, so each arm still needs a fresh note and clearing the setting keeps the stamp floor.
+ */
+export function noteFirstSelected(setting: string | undefined, tenant: string): boolean {
+  const selected = setting?.trim();
+  return !!selected && (selected === 'all' || selected === tenant);
+}
+
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
@@ -4150,7 +4164,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
   // #3540's copy probe: a named tenant's object acknowledges each copy handoff with a receipt.
   onEnsured: recordCopyHandoffReceipt,
   index: tenantDueIndexFor,
-  noteFirstFor: (env, tenant) => env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT?.trim() === tenant,
+  noteFirstFor: (env, tenant) => noteFirstSelected(env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT, tenant),
   async run(env, tenant, row) {
     const t = tenantId.parse(tenant);
     const host = hostFor(env);
