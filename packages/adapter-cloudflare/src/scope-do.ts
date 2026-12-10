@@ -455,6 +455,7 @@ import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, 
 import {
   actorOf,
   admitPeer,
+  boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
   collectPeers,
@@ -2485,7 +2486,8 @@ function scopeClass(
       this.checker = boundToPeerDeclarations(
         createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
         () => this.peers,
-        () => this.offers,
+        // App contracts step 5: a bound install holds the keys its live markers open here.
+        (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
       );
     }
 

@@ -192,6 +192,7 @@ import {
 import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
+  gateAllowanceCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   type ScopeCopyObserver,
@@ -1735,6 +1736,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * control-plane-api). Unset, only its dry run answers.
    */
   VERSION_REWRAP?: string;
+  /**
+   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' serving uploads values of their own
+   * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
+   * `off`, every upload carries the shared ones.
+   */
+  WIRE_CREDENTIAL_WITHDRAW?: string;
   /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
@@ -3508,6 +3515,14 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
  * object (the reason this worker otherwise caches nothing, see `hostFor`), only parsed rows.
  */
 const VERSION_IMPORTS = new Map<string, ManifestImports>();
+
+/**
+ * D-88's gate (#3186): each team's month, kept by this isolate for `GATE_ALLOWANCE_TTL_MS` so a team's
+ * changes do not each read it. Settled figures only, never a read in flight and no I/O object, so it is
+ * safe across requests as `VERSION_IMPORTS` is. A stale month is a lower one, so it can only let a change
+ * through; the card is read on every change.
+ */
+const BILLING_GATE_CACHE = gateAllowanceCache();
 
 /**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
@@ -7468,12 +7483,13 @@ export default {
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
-        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
+        ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),

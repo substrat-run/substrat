@@ -311,6 +311,7 @@ import {
   type RouteReadModelFlush,
   type RouteReadModelStatus,
 } from './route-read-model-publisher.js';
+import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
@@ -7715,7 +7716,7 @@ export class ControlPlaneDO extends DurableObject {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
   ): {
     topology: string | null;
     memberships: {
@@ -7724,40 +7725,9 @@ export class ControlPlaneDO extends DurableObject {
       scope: { id: string; vertical: string | null; status: string } | null;
     }[];
   } {
-    const topology = this.readPool(provider)?.topology ?? null;
+    // One read, shared with the read model's login entry (K-68), so KV and this answer cannot differ.
+    const { topology, memberships } = readIdentityMemberships(this.sql, provider, externalId);
     if (topology !== 'central') return { topology, memberships: [] };
-    const rows = this.sql
-      .exec(
-        `SELECT i.tenant_id, i.principal_id, s.scope_id, s.vertical, s.status AS scope_status
-           FROM _substrat_identities i
-           LEFT JOIN scopes s ON s.scope_id = i.scope_id AND s.tenant_id = i.tenant_id
-          WHERE i.provider = ? AND i.external_id = ?
-          ORDER BY i.tenant_id`,
-        provider,
-        externalId,
-      )
-      .toArray() as unknown as {
-      tenant_id: string;
-      principal_id: string;
-      scope_id: string | null;
-      vertical: string | null;
-      scope_status: string | null;
-    }[];
-    const memberships = rows.flatMap((r) => {
-      // A link whose tenant row is gone names nothing a caller could land in.
-      const tenant = this.readTenant(r.tenant_id);
-      if (!tenant) return [];
-      return [
-        {
-          tenant,
-          principal: r.principal_id,
-          scope:
-            r.scope_id === null
-              ? null
-              : { id: r.scope_id, vertical: r.vertical, status: r.scope_status ?? 'active' },
-        },
-      ];
-    });
     this.recordAccess({
       id: access.id,
       actor: access.actor,
@@ -7769,6 +7739,16 @@ export class ControlPlaneDO extends DurableObject {
       onBehalfOf: access.onBehalfOf,
       at: access.at,
     });
+    // K-68: a caller that reads this login's teams from KV next time asks for them to be published.
+    // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded,
+    // and the next read asks again.
+    if (access.publish === true) {
+      try {
+        this.routePublisher?.requestLoginPublish(provider, externalId);
+      } catch (err) {
+        console.error('route read model: could not queue a login for publishing', err);
+      }
+    }
     return { topology, memberships };
   }
 

@@ -126,12 +126,6 @@ export interface Env extends OidcEnv, StaffEnv {
 	 */
 	STUDIO_ASYNC_BUILD?: string;
 	/**
-	 * `on` lists the files this deploy's image holds (`GET /internal/held-files`, #4196), so a push
-	 * names them by content instead of sending them. Off by default; turned on once the image with
-	 * the store has rolled out.
-	 */
-	SOURCE_HELD_FILES?: string;
-	/**
 	 * D-94: `on` lets a person sign in to the studio at the issuer a scope of an app signs in at
 	 * (`/api/auth/tenant/:tenantId/scope/:scopeId/login`, tenant-sign-in.ts). Unset, or anything else, that route is
 	 * a 404. Turned on only with the control plane's `STUDIO_TENANT_SIGN_IN`, which answers the issuer.
@@ -399,8 +393,9 @@ app.get('/api/auth/callback', async (c, next) => {
 		setCookie(c, TENANT_PERSON_COOKIE, person, flowCookie(origin, TENANT_PERSON_MAXAGE));
 		return c.redirect(safePath(returnTo) ?? '/');
 	} catch (error) {
-		// The issuer refused the held secret (another ask ended it, or the client went with a reap):
-		// the next sign-in asks for a new one.
+		// The issuer refused the held secret (another ask ended it, or the client went with a reap
+		// during this round): the next sign-in asks for a new one. A client gone before the round
+		// began never gets here; its held answer ends with its age (`HELD_SIGN_IN_TTL_MS`).
 		if (held && clientRefused(error)) {
 			await c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(target.tenantId)).fetch(
 				new Request('https://agent/internal/studio-sign-in', {
