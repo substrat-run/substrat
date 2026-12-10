@@ -140,6 +140,32 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(theirs.entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
   });
 
+  it('a plugin installed from the studio joins the list of the team that holds its store, once, and stays deleted (D-94, D-80)', async () => {
+    const install = async (slug: string, builtForScope?: string) => {
+      const at = scopeId.parse(ulid());
+      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
+      await host.admin.activateScope(staff, tenant, at);
+      return at;
+    };
+    const plugin = await install('first/stickers', apps[0]);
+    const other = await install('first/desk');
+    await host.admin.bindHostname(staff, { hostname: 'first-stickers.global.test', tenantId: tenant, scopeId: plugin, surface: 'app', region: null, canonical: true });
+    await host.admin.setHostnameStatus(staff, 'first-stickers.global.test', 'active');
+    const row = { app_scope_id: plugin, vertical_slug: 'first/stickers', name: 'Stickers', status: 'active', hostname: 'first-stickers.global.test', created_by: 'studio' };
+    for (let load = 0; load < 2; load++) {
+      const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
+      expect(entries.filter((a) => a.app_scope_id === plugin)).toEqual([expect.objectContaining(row)]);
+      // An install nobody made here, of an app built for no scope, is not the dashboard's to list.
+      expect(entries.some((a) => a.app_scope_id === other)).toBe(false);
+    }
+    expect((await json(await get(`/api/teams/${second}/apps`))).entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
+
+    // Deleted here, its scope not archived yet: the list does not bring it back.
+    await dash.invoke('dashboard/delete-app', { appScopeId: plugin });
+    expect((await json(await get(`/api/teams/${tenant}/apps`))).entries.some((a) => a.app_scope_id === plugin)).toBe(false);
+  });
+
   it('the remaining app reads use the path team when another tab has moved the cookie', async () => {
     const appScope = apps[0]!;
     const response = await get(`/api/teams/${tenant}/apps/${appScope}/field-coverage`, second);
