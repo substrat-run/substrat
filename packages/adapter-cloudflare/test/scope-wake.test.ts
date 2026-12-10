@@ -214,6 +214,31 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(await modeOf()).toBeNull();
   });
 
+  it.each(['off', 'shadow'] as const)('K-74: a scope told it is live (from %s) asks once for the intents it told no broker of, so they are not held', async (before) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: before };
+    await fireWake(s, ['intents']);
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    await fireWake(s, ['intents']);
+    const own = { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true };
+    // The kick that hears it is live, then the ask for what is pending; later ones are ordinary again.
+    expect(kicks.map((k) => k.body)).toEqual([own, own, { ...own, broker: true }]);
+    await fireWake(s, ['intents']);
+    expect(kicks.slice(3).map((k) => k.body)).toEqual([own]);
+  });
+
+  it('K-74: a scope told it is live with nothing pending asks for nothing more', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    await fireWake(s);
+    expect(kicks.map((k) => k.body.broker)).toEqual([undefined]);
+  });
+
   it('a control plane whose pass owns both phases gets the one kick and no retries', async () => {
     answer = { platformRequests: 'pass', events: 'pass' };
     const s = scopeId.parse(ulid());
