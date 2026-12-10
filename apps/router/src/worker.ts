@@ -1297,12 +1297,12 @@ export async function handlePeerCall(
   // which is why the last resort is a structured `unavailable` rather than a throw.
   let response: Response;
   try {
-    response = await sendRouterCall(target, invocation);
+    response = await sendRouterCall(decision.deploymentRef, target, invocation);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await sendRouterCall(target, invocation);
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
@@ -1555,10 +1555,10 @@ export async function carryRelay(
   let response: Response;
   try {
     try {
-      response = await sendRouterCall(target, invocation);
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (e) {
       if (!isTransientDispatchFailure(e)) throw e;
-      response = await sendRouterCall(target, invocation);
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     }
   } catch (e) {
     // Not sent at all: the sending broker retries, and meets the same setting until it changes.
@@ -1696,12 +1696,12 @@ export async function handleConnectorCall(
   // that reached the vertical may have landed rows.
   let response: Response;
   try {
-    response = await sendRouterCall(deployment, call);
+    response = await sendRouterCall(target.deploymentRef, deployment, call);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await sendRouterCall(deployment, call);
+      response = await sendRouterCall(target.deploymentRef, deployment, call);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;

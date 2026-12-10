@@ -573,8 +573,11 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
             },
           }),
         });
-        captured();
+        const log = captured();
         expect(await call(d)).toBe(failures === 1);
+        expect(log.lines.filter((l) => l['router'] === 'wire-fault')).toEqual(
+          [1, 2].slice(0, failures).map((attempt) => ({ router: 'wire-fault', kind: 'call', aud: PEER_REF, attempt })),
+        );
         expect(d.handed).toHaveLength(failures === 1 ? 1 : 0);
         expect(d.lines.map((l) => l.fault ?? l.outcome)).toEqual(['nonce-store', failures === 1 ? 'signed-accepted' : 'nonce-store']);
         expect(new Set(d.seen().map((s) => claimsOf(s.request).nonce)).size).toBe(2);
@@ -584,9 +587,10 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
 
   it('a 503 of the target’s own is its answer, never resent', async () => {
     const d = namespace(() => Response.json({ status: 503, detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }));
-    captured();
+    const log = captured();
     expect(await peer(peerEnv(d, ON()))).toMatchObject({ ok: false, status: 503 });
     expect(d.seen()).toHaveLength(1);
+    expect(log.lines.map((l) => l['router'])).not.toContain('wire-fault');
   });
 
   it('rotation: a deployment listing the active and the standby key accepts the router signing with either', async () => {

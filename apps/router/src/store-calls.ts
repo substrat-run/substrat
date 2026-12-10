@@ -256,7 +256,7 @@ async function confirmProof(
   try {
     const { signCall } = env;
     const claims = { aud: deploymentRef, tenantId: caller.tenantId, scopeId: request.scopeId, vertical: caller.vertical };
-    response = await sendRouterCall(dispatch.get(deploymentRef), () => (signCall ? signCall(unsigned, claims) : unsigned()));
+    response = await sendRouterCall(deploymentRef, dispatch.get(deploymentRef), () => (signCall ? signCall(unsigned, claims) : unsigned()));
   } catch (error) {
     console.warn(`scope store proof confirm at ${deploymentRef} failed: ${dispatchFailure(error)}`);
     return unavailable("the scope could not be asked whether this store call's proof is live");
