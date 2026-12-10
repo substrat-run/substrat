@@ -17,12 +17,20 @@
  *   off its blockers;
  * - a walk that read no script at all.
  *
+ * Asked about the MCP line's caller row (`gate: 'mcpLineCaller'`, the router's `MCP_LINE_CALLER`,
+ * #4159), it folds that gate's blockers instead, which hold every `version2` blocker and every entry
+ * built before the amendment (K-66 amended, #4149). A page saved before the report listed them is a
+ * page it could not read.
+ *
  * It reads nothing, calls nothing and writes nothing: it judges the pages it is handed, which a person
  * fetched from `POST /wire-auth/readiness` (`pnpm wire-keys version2-preflight`). It does not switch
  * anything on. Its answer is as of the records, like the report's (`asOf`): read the pages right
  * after a confirming pass. Neither signer consults it; each one's `WIRE_SIGN_VERSION` is a person's setting.
  */
 import type { WireReadinessReport } from './wire-readiness.js';
+
+/** The two switches the fold answers for: the signers' version 2, and the MCP line's caller row (#4159). */
+export type WirePreflightGate = 'version2' | 'mcpLineCaller';
 
 /** A page the caller could not read: why, in its own words (never a credential). */
 export interface WirePageFailure {
@@ -63,7 +71,7 @@ const isCursor = (v: unknown) => v === null || (typeof v === 'string' && v.lengt
  * list and the `version2` blockers, each of the shape the report answers. Anything else (an error
  * body, a truncated file, a page from before `version2` existed) is a page that could not be read.
  */
-export function wireReadinessPageOf(value: unknown): WireReadinessReport | WirePageFailure {
+export function wireReadinessPageOf(value: unknown, gate: WirePreflightGate = 'version2'): WireReadinessReport | WirePageFailure {
   const refused = (why: string): WirePageFailure => ({ failed: `not a readiness report page: ${why}` });
   if (!isObject(value)) return refused('not an object');
   if (!('from' in value) || !isCursor(value.from) || !('next' in value) || !isCursor(value.next)) return refused('no cursor pair');
@@ -78,11 +86,18 @@ export function wireReadinessPageOf(value: unknown): WireReadinessReport | WireP
   }
   const v2 = isObject(value.blockers) ? value.blockers.version2 : undefined;
   if (!Array.isArray(v2) || v2.some((b) => !isObject(b) || typeof b.reason !== 'string')) return refused('no version2 blockers');
+  if (gate === 'mcpLineCaller') {
+    const line = isObject(value.blockers) ? value.blockers.mcpLineCaller : undefined;
+    if (!Array.isArray(line) || line.some((b) => !isObject(b) || typeof b.reason !== 'string')) return refused('no mcpLineCaller blockers');
+  }
   return value as unknown as WireReadinessReport;
 }
 
 /** Fold one whole readiness walk, its pages in the order they were read, into one recommendation. */
-export function wireVersion2Preflight(pages: readonly (WireReadinessReport | WirePageFailure)[]): WireVersion2Preflight {
+export function wireVersion2Preflight(
+  pages: readonly (WireReadinessReport | WirePageFailure)[],
+  gate: WirePreflightGate = 'version2',
+): WireVersion2Preflight {
   const H = WIRE_VERSION2_HOLDS;
   const reasons: string[] = [];
   const hold = (reason: string) => {
@@ -104,7 +119,7 @@ export function wireVersion2Preflight(pages: readonly (WireReadinessReport | Wir
   if (started.size > 1) hold(H.confirmationMoved);
   let scripts = 0;
   for (const page of read) {
-    for (const b of page.blockers.version2) hold(b.vertical ? `${b.vertical} (${b.deploymentRef}): ${b.reason}` : b.reason);
+    for (const b of page.blockers[gate]) hold(b.vertical ? `${b.vertical} (${b.deploymentRef}): ${b.reason}` : b.reason);
     for (const s of page.scripts) {
       scripts++;
       if (s.status === 'unknown') hold(`${s.vertical} (${s.deploymentRef}): ${H.scriptUnknown}`);

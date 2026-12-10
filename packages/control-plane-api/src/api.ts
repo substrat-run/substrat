@@ -328,9 +328,10 @@ import {
   type DirectoryLakeReads,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
-import { signInReadinessPage, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX } from './sign-in-readiness.js';
+import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -533,7 +534,7 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -546,7 +547,7 @@ import {
   type WireWalkPass,
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
@@ -1057,6 +1058,13 @@ export interface ControlPlaneApiOptions {
    * ⇒ nothing is refused (the default), and the standing route answers every team open.
    */
   billingGate?: 'on';
+  /**
+   * D-80 (#3439): a manager's list of the tenants it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
+   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
+   * route answers 501.
+   */
+  managedTenantList?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -2453,6 +2461,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
   // pin, and the handler judges the second against `provisionedByTenant`.
+  // D-80: the tenants a manager provisioned, read by the manager: the path's tenant is the pin and the
+  // filter, so the list is its own provisioned tenants and nothing else.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
@@ -3945,6 +3956,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): the tenants a manager provisioned, the directory read by `provisionedByTenant`, so
+  // a manager can find the tenants whose usage it pays for. Path-pinned to the MANAGER
+  // (TENANT_ROUTES); the path's tenant is also the filter, so no credential lists another's. Each row
+  // is what the manager already named when it provisioned the tenant, plus its status: no scope, app
+  // or person. Paged like the registry. Behind `managedTenantList`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants', async (c) => {
+    if (options.managedTenantList !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const page = pageParams(c);
+    const entries = await c.var.admin.listTenants(c.get('actor'), { ...page, provisionedByTenant: manager });
+    return c.json(pageOf(
+      entries.map((t) => ({ id: t.id, slug: t.slug, name: t.name, status: t.status, createdAt: t.createdAt })),
+      page.limit,
+      (t) => t.id,
+    ));
   });
   // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
   // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
@@ -11928,6 +11956,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // -- directory lake census (K-70, #3481) --------------------------------------------------
+  // Read-only: one page of the keys a prune of a data set to its window would delete, each checked
+  // against the lake (`directory-lake-census.ts`). A walk from `after=0` to `done` with nothing
+  // `missing` is what the owner's 2026-12-08 decision asks for before anything is pruned. Staff only,
+  // by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
+  const directoryLakeCensusQuery = z.object({
+    dataset: z.enum(DIRECTORY_LAKE_DATASET_NAMES),
+    before: z.string().datetime().optional(),
+    after: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(DIRECTORY_LAKE_CENSUS_PAGE_MAX).default(DIRECTORY_LAKE_CENSUS_PAGE_MAX),
+  }).strict();
+  app.get('/directory-lake/census', async (c) => {
+    const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    try {
+      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+    } catch (err) {
+      if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      return refuse(c, 'validation_failed', err.message);
+    }
+  });
+
   // -- instances (K-31) -------------------------------------------------------
   // The one place this surface calls OUT rather than sitting over `HostAdmin`, and
   // it is unavoidable: only the vertical can create a usable scope DO, because the
@@ -19478,6 +19529,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     );
   });
 
+  // K-67 (W5b): record, for each of a page of an app's scopes with none, the sign-in its instance
+  // already holds, read from the instance; nothing is delivered. Dry by default: `apply: true` writes.
+  // Refused while recording is off, where a record would be a clear. A staff sign-in, never a token.
+  app.post('/sign-in-records/adopt', async (c) => {
+    const actor = await byAPerson(c, { write: 'adopting an instance’s sign-in', person: 'an instance’s sign-in is adopted by a person' });
+    const admin = c.var.admin;
+    if (!admin.scopeSignIn || !admin.recordScopeSignIn || !admin.beginScopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    if (options.recordSignIns !== true) throw new ControlPlaneError(409, 'SCOPE_SIGN_IN_RECORD is not on: a sign-in adopted now would be recorded as none');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_ADOPT_LIMIT_MAX).optional(),
+        apply: z.boolean().optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    const limit = body.limit ?? SIGN_IN_ADOPT_LIMIT_MAX;
+    const apply = body.apply === true;
+    const page = await admin.listScopes(actor, { vertical: body.vertical, status: ['active', 'suspended'], limit, ...(body.cursor ? { cursor: body.cursor } : {}) });
+    const scopes: SignInAdoptScope[] = [];
+    for (const scope of page) {
+      const client = await verticalForScope(c, scope).catch(() => undefined);
+      const outcome = await adoptScopeSignIn(
+        { admin, actor },
+        // The version the deployment read was chosen for: a scope rebound since records nothing.
+        { tenantId: scope.tenantId, scopeId: scope.id, ...(scope.verticalVersionId ? { versionId: scope.verticalVersionId } : {}) },
+        client ? (keys) => client.readPreviewConfig({ tenantId: scope.tenantId, scopeId: scope.id, keys: [...keys] }) : undefined,
+        apply,
+      );
+      scopes.push({ tenantId: scope.tenantId, scopeId: scope.id, kind: scope.kind, status: scope.status, outcome });
+    }
+    return c.json({ vertical: body.vertical, apply, scopes, next: page.length < limit ? null : page.at(-1)!.id });
+  });
+
   app.post('/wire-auth/readiness', async (c) => {
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');
@@ -19501,7 +19587,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       keyDrop = { issuer: body.keyDrop.issuer, kid: body.keyDrop.kid, since };
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
-    const counts = await readWireCounts(wireCountsOf(options).counts, new Date());
+    const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
+    const counts = await readWireCounts(wireCountsOf(options).counts, new Date(), hours);
     return c.json(
       await wireReadinessReport(
         {
@@ -19511,7 +19598,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }, { judgeCounts: true }),
           counts,
           // #3373: the page's scripts, compared with the router's dispatches to them.
-          traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date()),
+          traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
+          // K-58 step 7 (W3): the up-calls that arrived on the shared credential for the page's scripts.
+          upCalls: (refs) => readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
         },
         { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
       ),

@@ -283,6 +283,7 @@ import {
   connectorDispatchKind,
   type ConnectorDispatchPayload,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestId,
   type PlatformRequestStatus,
@@ -368,6 +369,7 @@ import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
+  DirectoryLakeCensusPage,
   DirectoryLakeCaptureResult,
   DirectoryLakeCaptureState,
   DirectoryLakeDataset,
@@ -572,6 +574,7 @@ import {
   deadlineFetch,
   assertRedrainWindow,
   platformRequestOf,
+  type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   undrainedEventsOf,
   type UndrainedEvents,
@@ -907,7 +910,7 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
-  listTenants(page?: ListPage): Promise<Tenant[]>;
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
   getTenantStore(
     tenantId: string,
     vertical: string,
@@ -1279,7 +1282,7 @@ export interface ControlPlaneStub {
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
   recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
-  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
+  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string, unrecorded?: boolean): Promise<{ hold: string } | { refused: 'busy' | 'not_found' | 'recorded' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -1586,6 +1589,7 @@ export interface ControlPlaneStub {
   directoryOutbox(limit: number): Promise<DirectoryLakeRow[]>;
   ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntry): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
@@ -1798,6 +1802,8 @@ interface ScopeStubRpc {
   executorAttempts(eventId: string, deliveryId: string): Promise<number>;
   executorDeadLetters(): Promise<ExecutorDeadLetter[]>;
   pendingPlatformRequests(): Promise<PlatformRequestRawRow[]>;
+  pendingPlatformRequestPage(after: string | null): Promise<PendingPlatformRequestRawPage>;
+  pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null>;
   /** #618: the intent JOURNAL (every status, newest first), where the read above is pending-only. */
   platformRequestHistory(filter?: PlatformRequestFilter): Promise<PlatformRequestRawRow[]>;
   settlePlatformRequest(
@@ -4804,6 +4810,20 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.migrateAndRecord(scopeId);
     // Tolerant (#1588, #1637): an undecodable row comes back naming why, never throws for the list.
     return (await this.scopeStub(scopeId).pendingPlatformRequests()).map(platformRequestOf);
+  }
+
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
+    await this.migrateAndRecord(scopeId);
+    const page = await this.scopeStub(scopeId).pendingPlatformRequestPage(after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
+    await this.migrateAndRecord(scopeId);
+    const row = await this.scopeStub(scopeId).pendingPlatformRequestById(id);
+    return row ? platformRequestOf(row) : null;
   }
 
   /**
@@ -11081,13 +11101,13 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold, versionId);
         if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
-      beginScopeSignIn: async (actor, tenantId, scopeId, signIn, versionId) => {
+      beginScopeSignIn: async (actor, tenantId, scopeId, signIn, versionId, options) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
         // A delivery that changes the record clears it first (the directory's before replaces this one).
         const begun = await this.cp.beginScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }), versionId);
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }), versionId, options?.unrecorded === true);
         if ('hold' in begun) return begun.hold;
-        if (begun.refused === 'busy') return null;
+        if (begun.refused === 'busy' || begun.refused === 'recorded') return null;
         throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
@@ -11272,10 +11292,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('reapTenant', tenantId,
           this.adminEntry(actor, 'reapTenant', { tenantId }, null, { status: 'reaped' }), opts?.deletingBy);
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
-        const tenants = (await this.cp.listTenants(page)).map((t) => tenantSchema.parse(t));
-        // Enumerating every tenant on the platform is the read this log exists for.
-        await this.recordAccess(actor, 'listTenants', {}, page ?? null, tenants.length);
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
+        const tenants = (await this.cp.listTenants(filter)).map((t) => tenantSchema.parse(t));
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list (D-80) is recorded against the manager.
+        await this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, tenants.length);
         return tenants;
       },
       getTenant: async (actor, tenantId): Promise<Tenant | undefined> => {
@@ -12906,6 +12927,11 @@ export class CloudflareScopeHost implements ScopeHost {
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
         const page = await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit));
         await this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+        return page;
+      },
+      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
+        const page = await this.cp.directoryLakeCensus(dataset, before, after, assertRowLimit('limit', limit));
+        await this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) =>

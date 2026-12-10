@@ -220,7 +220,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       const records = await recordsOf(verticalSlug);
       for (const script of scripts) {
         expect(records[script]?.record, `${name} ${script}`).toEqual({
-          envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [],
+          envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [],
         });
       }
     }

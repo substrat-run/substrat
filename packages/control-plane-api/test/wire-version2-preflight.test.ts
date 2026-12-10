@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { wireCallerShapesOf } from '@substrat-run/contracts/wire-signing';
+import { PLATFORM_ENTRY_SOURCE } from '../src/platform-entry.generated.js';
+import { WIRE_MCP_LINE_ROUTE, wireEntryMcpLineCallerOf } from '../src/wire-upload.js';
 import type { WireReadinessReport, WireReadinessScript } from '../src/wire-readiness.js';
 import { WIRE_VERSION2_HOLDS as H, wireReadinessPageOf, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 
@@ -29,7 +32,7 @@ const page = (from: string | null, next: string | null, scripts: WireReadinessSc
   next,
   confirmation: { status: 'confirmed', startedAt: W0, passes: 1 },
   scripts,
-  blockers: { signedOnly: [], credentialWithdrawal: [], version2: [] },
+  blockers: { signedOnly: [], credentialWithdrawal: [], version2: [], mcpLineCaller: [] },
   ...over,
 });
 
@@ -51,7 +54,7 @@ describe('the version 2 preflight holds unless it is shown a whole, current walk
     ['a script not confirmed that no blocker lists', () => [page(null, null, [script('crm-a', { confirmed: false })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
     ['a script whose confirmation is not stated, on a confirmed page', () => [page(null, null, [script('crm-a', { confirmed: null })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
     ['a walk that read no script', () => [page(null, null, [])], [H.noScripts]],
-    ['a fleet-wide blocker', () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [{ kind: 'confirmation', reason: 'the last confirming walk is unknown: x' }] } })], ['the last confirming walk is unknown: x']],
+    ['a fleet-wide blocker', () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [{ kind: 'confirmation', reason: 'the last confirming walk is unknown: x' }], mcpLineCaller: [] } })], ['the last confirming walk is unknown: x']],
   ] as const)('%s', (_, pages, reasons) => {
     expect(wireVersion2Preflight(pages())).toEqual({ recommend: 'hold', reasons });
   });
@@ -71,5 +74,30 @@ describe('a saved page is read for the shape the fold judges, or it is a page th
     ['a page from before version 2 was reported', { ...whole()[0]!, blockers: { signedOnly: [], credentialWithdrawal: [] } }, 'no version2 blockers'],
   ])('%s', (_, value, why) => {
     expect(wireReadinessPageOf(value)).toEqual({ failed: `not a readiness report page: ${why}` });
+  });
+});
+
+describe('asked about the MCP line caller row (#4159), it folds that gate\'s blockers and reads only a page that lists them', () => {
+  const older = { kind: 'script', vertical: 'crm', deploymentRef: 'crm-a', reason: 'built before the row' } as const;
+  const withLine = () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [], mcpLineCaller: [older] } })];
+
+  it('an entry built before the row holds the caller row and not version 2', () => {
+    expect(wireVersion2Preflight(withLine())).toMatchObject({ recommend: 'activate' });
+    expect(wireVersion2Preflight(withLine(), 'mcpLineCaller')).toEqual({ recommend: 'hold', reasons: ['crm (crm-a): built before the row'] });
+  });
+
+  it('a page saved before the report listed the row is a page it could not read', () => {
+    const { mcpLineCaller: _, ...blockers } = whole()[0]!.blockers;
+    const saved = { ...whole()[0]!, blockers };
+    expect(wireReadinessPageOf(saved)).toEqual(saved);
+    expect(wireReadinessPageOf(saved, 'mcpLineCaller')).toEqual({ failed: 'not a readiness report page: no mcpLineCaller blockers' });
+  });
+});
+
+describe('what an upload records of the entry it ships, and what a walk reads off an older one', () => {
+  it('the route read for is the one the contract names the caller at, and the entry that ships carries it', () => {
+    expect(wireCallerShapesOf('router', 'route', WIRE_MCP_LINE_ROUTE)).toContain('peer');
+    expect(wireEntryMcpLineCallerOf(new TextEncoder().encode(PLATFORM_ENTRY_SOURCE))).toBe(1);
+    expect(wireEntryMcpLineCallerOf(new TextEncoder().encode('const tags = ["substrat-wire/2"];'))).toBeUndefined();
   });
 });

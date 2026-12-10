@@ -223,7 +223,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     const id = await ask({ provider: 'acme-files', fields: FIELDS });
     const sent: boolean[] = [];
     const flaky = {
-      listPlatformRequests: (t: typeof t1, s: typeof s1) => client.listPlatformRequests(t, s),
+      getPendingPlatformRequest: (t: typeof t1, s: typeof s1, id: string) => client.getPendingPlatformRequest(t, s, id),
       settlePlatformRequest: async (...args: Parameters<VerticalClient['settlePlatformRequest']>) => {
         sent.push(args[3].event !== undefined);
         if (sent.length === 1) throw error;

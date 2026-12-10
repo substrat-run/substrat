@@ -175,6 +175,7 @@ import {
   type PlatformRequestInput,
   type PlatformRequestId,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestStatus,
   type PlatformRequestFailure,
@@ -490,6 +491,7 @@ import {
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
@@ -583,6 +585,8 @@ import {
   backoffAt,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
   PLATFORM_REQUEST_REDACTION_SQL,
@@ -9487,6 +9491,22 @@ export class SqliteScopeHost implements ScopeHost {
     return rows.map(platformRequestOf);
   }
 
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const page = readPendingPlatformRequestPage((sql, ...params) => db.prepare(sql).all(...params), after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const row = readPendingPlatformRequest((sql, ...params) => db.prepare(sql).all(...params), id);
+    return row ? platformRequestOf(row) : null;
+  }
+
   async listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -13915,15 +13935,21 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
-        const tail = keysetTail(where, params, 'tenant_id', page);
+        // D-80: one manager's tenants only.
+        if (filter?.provisionedByTenant) {
+          where.push('provisioned_by_tenant = ?');
+          params.push(filter.provisionedByTenant);
+        }
+        const tail = keysetTail(where, params, 'tenant_id', filter);
         const sql =
           'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
         const rows = (this.directory.prepare(sql).all(...params) as TenantRow[]).map(mapTenant);
-        // Enumerating every tenant on the platform is the read this log exists for.
-        this.recordAccess(actor, 'listTenants', {}, page ?? null, rows.length);
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list is recorded against the manager.
+        this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, rows.length);
         return rows;
       },
       getTenant: async (actor, tenantId: TenantId): Promise<Tenant | undefined> => {
@@ -15846,6 +15872,11 @@ export class SqliteScopeHost implements ScopeHost {
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
         const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit);
         this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+        return page;
+      },
+      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {

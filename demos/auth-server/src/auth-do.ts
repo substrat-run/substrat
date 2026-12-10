@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
   ISSUER_MAIL_BROKER_BINDING,
+  type IssuerDeliveryModeState,
   SEND_EMAIL_KIND,
   PLATFORM_REQUEST_HEADER,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -450,6 +451,25 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (next !== prior) await storage.putMode(next);
     if (next) await this.armHandoff();
     return next?.liveAfter;
+  }
+
+  /**
+   * K-74 (#3695): the delivery mode this issuer holds, read without telling it anything, for the
+   * platform's retirement readiness. Mail is acknowledged live only while the stored mode carries the
+   * live fence and both bindings it needs are still bound, as `learnDeliveryMode` judges them; a
+   * re-upload that dropped one is not live, whatever the last told mode left stored. `null` for a
+   * `(tenant, scope)` that is not this issuer's instance.
+   */
+  async deliveryModeState(tenantId: string, scopeId: string): Promise<IssuerDeliveryModeState | null> {
+    const owns = this.ownsScope(tenantId, scopeId);
+    if (owns === false) return null;
+    const mode = owns === null ? null : await this.handoffStorage().getMode();
+    const bound = !!this.env[ISSUER_MAIL_BROKER_BINDING] && !!this.env.SUBSTRAT_DELIVERY_BROKER;
+    return {
+      on: mode !== null,
+      ...(mode?.environment ? { environment: mode.environment } : {}),
+      issuerMailLive: mode?.liveAfter !== undefined && bound,
+    };
   }
 
   /** Read just the state of this scope's mail, never the address, message or sign-in material. */
