@@ -49,6 +49,10 @@ export const WIRE_CUTOVER_WINDOW_DAYS = Math.min(7, OBSERVABILITY_RETENTION_DAYS
 export interface WireCountRow {
   readonly outcome: string | null;
   readonly reason: string | null;
+  /**
+   * Not read by the tally, which counts a fault by its outcome. The hosted reader leaves it null:
+   * grouping by a field that is null on most lines drops those lines (`wireCounts` in cf-observability).
+   */
   readonly fault: string | null;
   readonly legacy: string | null;
   readonly count: number;
