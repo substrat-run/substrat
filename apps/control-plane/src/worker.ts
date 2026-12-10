@@ -1848,6 +1848,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_DOWN_CHANNEL?: string;
   /**
+   * How many hours of clean cutover counts the flip's gate reads (K-58), a whole number from 1 to the
+   * week. Unset is the week; anything else holds the flip and reads as the week, so a mistake only makes
+   * the gate stricter.
+   */
+  WIRE_CUTOVER_WINDOW_HOURS?: string;
+  /**
    * The public halves a store script verifies with (#2287): raw Ed25519 keys, base64url,
    * comma-separated, one list per audience, read through `scopeStorePublicKeysFrom`. Not secret. The
    * store upload writes them into each store script; a list so a key can rotate.
@@ -7092,6 +7098,7 @@ export default {
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
           envelopeMin: env.WIRE_ENVELOPE_MIN,
           downChannel: env.WIRE_DOWN_CHANNEL,
+          cutoverWindowHours: env.WIRE_CUTOVER_WINDOW_HOURS,
         },
         ...(wireSettings ? { wireSettings } : {}),
         ensureScopeStores: ensureScopeStoresFor(env),

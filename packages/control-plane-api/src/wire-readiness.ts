@@ -39,7 +39,7 @@
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCutoverHolds, wireCutoverTally, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCutoverHolds, wireCutoverTally, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -128,15 +128,16 @@ export interface WireDeploymentCounts {
 /** Reads the per-deployment counts of the scripts named, over a window. */
 export type WireDeploymentCountsReader = (input: { readonly since: string; readonly until: string; readonly deploymentRefs: readonly string[] }) => Promise<WireDeploymentCounts>;
 
-/** The per-deployment counts of the scripts named, over the cutover window ending at `now`, or why they could not be read. Never throws. */
+/** The per-deployment counts of the scripts named, over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
 export async function readWireDeploymentCounts(
   reader: WireDeploymentCountsReader | undefined,
   deploymentRefs: readonly string[],
   now: Date,
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
 ): Promise<WireDeploymentCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_READINESS_REASONS.trafficNoReader };
   const until = now.toISOString();
-  const since = new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString();
+  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until, deploymentRefs });
   } catch {
@@ -342,7 +343,10 @@ export async function wireReadinessReport(
   ];
   // RFC §8: the cutover criterion, judged as the flip's gate judges it, until a walk admitted the flip.
   const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
-  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
+  // The window the counts were read over (`WIRE_CUTOVER_WINDOW_HOURS`); a refused setting holds the flip.
+  const cutover = wireCutoverWindowOf(settings?.cutoverWindowHours);
+  if (cutover.refused && !deps.downChannel?.admitted) signedOnly.push({ kind: 'settings', reason: cutover.refused });
+  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts, cutover.hours)) signedOnly.push({ kind: 'counters', reason });
   /**
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
    * a walk flipped it, each script still `dual`, by name.
@@ -491,7 +495,7 @@ export async function wireReadinessReport(
               kind: 'script',
               deploymentRef: script.deploymentRef,
               vertical: script.vertical,
-              reason: `${R.unjudged} (${routed} routed in the last ${WIRE_CUTOVER_WINDOW_DAYS} days)`,
+              reason: `${R.unjudged} (${routed} routed in the last ${wireCutoverWindowText(cutover.hours)})`,
             });
           }
         }
