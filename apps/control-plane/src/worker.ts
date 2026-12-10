@@ -1612,12 +1612,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONTAINER_PASS_LEDGER?: string;
   /**
-   * #4107 (D-85): `on` has a preview create make sure the script it binds has its pass-box container
-   * application, making it again if the operator's cleanup reaped it. Unset in every environment: a
-   * create checks nothing, as before.
-   */
-  PASS_APPLICATION_RESTORE?: string;
-  /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
    * whole and starts none. Starts only: a job a pair started is continued, finished and read after
@@ -1658,11 +1652,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
-  /**
-   * D-80: `on` lets a manager read the usage of a tenant it provisioned, amounts only
-   * (`managedTenantUsage` in control-plane-api). Unset, that route answers 501.
-   */
-  MANAGED_TENANT_USAGE?: string;
   /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
@@ -1710,12 +1699,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * origin. Unset ⇒ the uploader binds none and no scope object counts anything.
    */
   SCOPE_WORK_DATASET?: string;
-  /**
-   * #3540: `event` makes every pushed vertical's purge schedules due by their trashed rows, run from
-   * each scope's own alarm (`SUBSTRAT_PURGE_DUE`, bound at upload). Unset ⇒ the sweeper's pass runs
-   * them on their cadence, as before. Takes effect for a script at its next upload or serve.
-   */
-  VERTICAL_PURGE_DUE?: string;
   /**
    * D-85: `on` makes every pushed vertical's scopes record each container pass
    * (`SUBSTRAT_PASS_RECORDS`, bound at upload), read back per scope with `jobPasses`. Unset ⇒ no pass
@@ -2006,7 +1989,10 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     brokerTelemetryDataset: brokerDatasetOf(env),
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
-    ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    // #3540 (K-69): every pushed vertical's purge and `due: 'event'` schedules run from its scope's own
+    // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
+    // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
+    purgeDue: PURGE_DUE_BY_EVENT,
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
@@ -2365,9 +2351,8 @@ function fetchVerticalModulesFor(env: Env) {
   });
 }
 
-/** #4107: the preview create's pass-box application restore, when `PASS_APPLICATION_RESTORE` is on. */
+/** #4107: the preview create's pass-box application restore, wherever the platform's CF credential is held. */
 function restorePassApplicationFor(env: Env): ((script: string) => Promise<'created' | 'present' | 'none'>) | undefined {
-  if (env.PASS_APPLICATION_RESTORE?.trim() !== 'on') return undefined;
   const options = wfpUploaderOptionsFor(env);
   return options ? (script) => restorePassBoxApplication(options, script) : undefined;
 }
@@ -7328,12 +7313,12 @@ export default {
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
-        // #4107: off unless the environment turns it on, and only with the platform's CF credential.
+        // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
-        ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
+        managedTenantUsage: 'on' as const,
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
