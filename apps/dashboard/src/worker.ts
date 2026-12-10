@@ -27,7 +27,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
-import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
+import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
@@ -103,7 +103,7 @@ import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prRea
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
-import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveMemoFor, resolveNode, teamsOf } from './account.js';
+import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveAccountView, resolveMemoFor, type PublishedTeams } from './account.js';
 import { TeamLimitRefused, teamLimitRefusal } from './team-limit.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
@@ -185,6 +185,21 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * tenant snapshot, so there is no window where a scope is flipped but unprojected.
    */
   SCOPE_LOCAL_PERMISSIONS?: string;
+  /**
+   * K-68: the switcher's team list from the directory's published read model instead of its
+   * cross-tenant read. `'on'` with `ROUTES` bound makes the dashboard's directory publish each
+   * login's teams there (the route read model's `m:` keys) and the resolve read them back; the
+   * team a request lands in is still confirmed by that tenant's own reads (`resolveAccountView`
+   * in src/account.ts). Anything else, or no namespace bound, is today's behaviour exactly.
+   */
+  LOGIN_TEAMS_FROM_KV?: string;
+  /**
+   * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
+   * which the control plane's directory writes: one namespace has one writer. Unbound by default;
+   * binding it switches the dashboard directory's route read model on (`ControlPlaneDO` reads
+   * `ROUTES` from its env), and only `LOGIN_TEAMS_FROM_KV` makes anything read it.
+   */
+  ROUTES?: KVNamespace;
   /**
    * The credential `GET /api/internal/directory-inventory` asks for (#1343), a secret set
    * per environment by the operator running the retirement's inventory. Unset ⇒ the route
@@ -694,11 +709,23 @@ function hostFor(env: Env, opts: { membership?: boolean } = {}): CloudflareScope
     // projected. New scopes project at provision; existing ones convert on their
     // tenant's next tenant-level write, or on a deliberate back-fill.
     scopeLocalPermissions: env.SCOPE_LOCAL_PERMISSIONS === '1',
+    // K-68: a login's teams read from the directory are published for the next resolve.
+    publishLoginTeams: publishedTeamsOn(env),
     permissions,
   });
   for (const m of MODULES) host.registerModule(m);
   if (opts.membership) registerDashboardMembership(host);
   return host;
+}
+
+/** `LOGIN_TEAMS_FROM_KV` is on and has a namespace to work with. */
+const publishedTeamsOn = (env: Env): boolean => env.LOGIN_TEAMS_FROM_KV === 'on' && env.ROUTES !== undefined;
+
+/** The login's published teams (`PublishedTeams`), where `LOGIN_TEAMS_FROM_KV` is on. */
+function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined {
+  const kv = env.ROUTES;
+  if (!publishedTeamsOn(env) || !kv) return undefined;
+  return () => readLoginTeams(kv, PROVIDER, userId);
 }
 
 /**
@@ -826,7 +853,7 @@ async function resolveAccountFor(
   // One directory read: which teams, who this login is in each, and where they land
   // (src/account.ts — it used to be ~3 reads + 2 per team, on every request).
   // A node resolved in the last 30 s is reused (`NODE_TTL_MS` says what that window means).
-  const node = await resolveAccountNode(host, STAFF, resolveMemoFor(env.CONTROL_PLANE), user.id, selectedTeamId, Date.now());
+  const node = await resolveAccountNode(host, STAFF, resolveMemoFor(env.CONTROL_PLANE), user.id, selectedTeamId, Date.now(), publishedTeamsFor(env, user.id));
   // Pre-roster teams (#191) get their empty roster seeded here — the email is only
   // in hand at this layer (the session), which is why the heal lives on this path.
   // A session with no usable address — none at all, or one the gate refuses (#1359) —
@@ -1159,14 +1186,12 @@ async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionCon
 async function me({ c, user }: SessionContext) {
   const host = hostFor(c.env);
   const memo = resolveMemoFor(c.env.CONTROL_PLANE);
-  const memberships = await loginMemberships(host, STAFF, memo, user.id);
-  const tenants = memberships.map((m) => m.tenant.id);
-  if (tenants.length === 0) {
+  // Always resolved here, never from the node cache — this is the call that draws the team
+  // switcher — and the answer is left behind for the handlers the page fires next.
+  const { teams, node, linked } = await resolveAccountView(host, STAFF, memo, user.id, getCookie(c, TEAM_COOKIE), publishedTeamsFor(c.env, user.id));
+  if (linked.length === 0) {
     return { needsOnboarding: true as const, email: user.email ?? null, name: user.name ?? null };
   }
-  // Always read fresh here — this is the call that draws the team switcher — and leave
-  // the answer behind for the handlers the page fires next.
-  const node = await resolveNode(host, STAFF, memo, memberships, getCookie(c, TEAM_COOKIE));
   rememberNode(memo, user.id, getCookie(c, TEAM_COOKIE), node, Date.now());
   if (!node) throw new HTTPException(401, { message: 'unauthorized' });
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -1183,7 +1208,7 @@ async function me({ c, user }: SessionContext) {
   // Re-mirror this login's links into the shared plane's directory off the hot
   // path — the backfill for teams created before the mirror existed, and the
   // self-heal when a best-effort mirror was missed (see mirrorBuilderIdentity).
-  c.executionCtx.waitUntil(Promise.all(tenants.map((t) => mirrorBuilderIdentity(c.env, host, user.id, t))));
+  c.executionCtx.waitUntil(Promise.all(linked.map((t) => mirrorBuilderIdentity(c.env, host, user.id, t))));
   // The dashboard scope carries no display identity — the shell shows the signed-in
   // email/name, which live on the OIDC session, so surface them alongside the teams.
   return {
@@ -1192,7 +1217,7 @@ async function me({ c, user }: SessionContext) {
     dashboardScope: node.scopeId,
     email: user.email ?? null,
     name: user.name ?? null,
-    teams: teamsOf(memberships),
+    teams,
     currentTeamId: node.tenantId,
     roleKey,
   };

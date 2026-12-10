@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   errorCodeOf,
   moduleManifest,
+  offerSpec,
   peerSpec,
   scopeId as scopeIdOf,
   tenantId as tenantIdOf,
@@ -11,6 +12,8 @@ import {
 import {
   actorOf,
   admitPeer,
+  boundMarker,
+  collectOffers,
   collectPeers,
   peerGrantsStatus,
   peerSeats,
@@ -185,6 +188,55 @@ describe('peerSeats + admitPeer (#1706)', () => {
     const b = idempotencySubject({ kind: 'vertical', id: CALLER, scope: scopeIdOf.parse(ulid()) });
     expect(a).not.toBe(b);
     expect(a.startsWith(`vertical:${CALLER}@`)).toBe(true);
+  });
+});
+
+describe('a bound install is admitted to the contract it is bound for (app contracts step 5)', () => {
+  const CONTRACT = '@acme/directory.person@1';
+  const offers = collectOffers([
+    { offers: [offerSpec.parse({ contract: CONTRACT, operations: ['person/list'], permissions: ['person:read'] })] },
+  ]);
+  const peers = collectPeers([
+    { peers: [peerSpec.parse({ vertical: CALLER, operations: ['doc/list'], permissions: ['doc:read'] })] },
+  ]);
+  const NOTES = 'acme/notes';
+  const notes = { vertical: NOTES, scope: callerScope };
+  const bind = (db: DatabaseSync, contract = CONTRACT, vertical = NOTES) => {
+    const m = boundMarker({ vertical, contract, callerScopeId: callerScope });
+    const st = seatScopeTuple(m.subject, m.relation, m.object, null);
+    db.prepare(st.sql).run(...st.params);
+  };
+
+  it('admits the bound install to the offer’s operations only; unbound, another install, or an unoffered contract, nothing', () => {
+    const { db, sql } = fresh();
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/nor is this install of it bound/);
+    bind(db);
+    expect(admitPeer(sql, new Map(), notes, 'person/list', offers)).toEqual({ kind: 'vertical', id: NOTES, scope: callerScope });
+    expect(admitPeer(sql, new Map(), notes, null, offers)).toMatchObject({ kind: 'vertical' });
+    expect(() => admitPeer(sql, new Map(), notes, 'doc/list', offers)).toThrow(/bound to here \(@acme\/directory\.person@1\)/);
+    // The marker names the caller's install: a second install of the same app is not bound.
+    expect(() => admitPeer(sql, new Map(), { vertical: NOTES, scope: S }, 'person/list', offers)).toThrow(/not a declared peer/);
+    // A marker for a contract the running code no longer offers admits nothing.
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', new Map())).toThrow(/not a declared peer/);
+    // A declared peer that is also bound gets both allowlists.
+    bind(db, CONTRACT, CALLER);
+    const board = { vertical: CALLER, scope: callerScope };
+    expect(admitPeer(sql, peers, board, 'doc/list', offers)).toMatchObject({ kind: 'vertical' });
+    expect(admitPeer(sql, peers, board, 'person/list', offers)).toMatchObject({ kind: 'vertical' });
+  });
+
+  it('an unbound marker (tombstoned) admits nothing, and the switch still refuses a bound app', () => {
+    const { db, sql } = fresh();
+    bind(db);
+    db.prepare('UPDATE _substrat_tuples SET revoked_at = ? WHERE relation = ?').run('2026-12-11T00:00:00.000Z', `bound:${CONTRACT}`);
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/not a declared peer/);
+    db.prepare('DELETE FROM _substrat_tuples').run();
+    bind(db);
+    // OFF moves only an app holding something here, so seat its offered key as the binding will.
+    const st = seatScopeTuple(`vertical:${NOTES}`, 'granted:person:read', `scope:${S}`, null);
+    db.prepare(st.sql).run(...st.params);
+    switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-11T00:00:00.000Z' });
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/switched off/);
   });
 });
 

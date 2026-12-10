@@ -212,7 +212,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
   turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
   its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
-  through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  through. The card is read on every change; the month is kept for 60 seconds per team, so a team that
+  crosses its allowance can still make changes for up to a minute, while a card it adds counts at once.
+  Behind the control plane's `BILLING_GATE=on`; unset, nothing is
   refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,

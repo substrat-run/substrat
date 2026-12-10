@@ -38,6 +38,7 @@ const otherIssuer = scopeId.parse(ulid());
 type Call =
   | { at: string; verb: 'configure'; tenantId: string; entries: Array<{ key: string; value: string }> }
   | { at: string; verb: 'remove'; tenantId: string; appTenantId: string; appScopeId: string }
+  | { at: string; verb: 'remove-studio'; tenantId: string; appTenantId: string }
   | { at: string; verb: 'wipe' };
 let calls: Call[];
 let issuerMode: 'ok' | 'down' | 'legacy';
@@ -59,6 +60,10 @@ const issuerClient = {
     }
     calls.push({ at: input.scopeId, verb: 'remove', tenantId: input.tenantId, appTenantId: input.appTenantId, appScopeId: input.appScopeId });
     return { removed: `client-of-${input.appScopeId}`, unlisted: true };
+  },
+  removeStudioClient: async (input: { tenantId: string; scopeId: string; appTenantId: string }) => {
+    calls.push({ at: input.scopeId, verb: 'remove-studio', tenantId: input.tenantId, appTenantId: input.appTenantId });
+    return { removed: `studio-of-${input.appTenantId}` };
   },
   deleteScope: async (input: { scopeId: string }) => {
     calls.push({ at: input.scopeId, verb: 'wipe' });
@@ -167,12 +172,13 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     expect(calls.map((c) => c.verb)).toEqual(['configure']);
   });
 
-  it("the tenant's reap removes its client, place and record, keyed by its scope, before anything is wiped", async () => {
+  it("the tenant's reap removes its client, place and record, keyed by its scope, and the studio's client (D-94), before anything is wiped", async () => {
     const { t, s } = await business();
     await host.admin.setTenantStatus(staff, t, 'deleting');
     expect((await reapTenant(t)).status).toBe(200);
     expect(calls).toEqual([
       { at: managerIssuer, verb: 'remove', tenantId: manager, appTenantId: t, appScopeId: s },
+      { at: managerIssuer, verb: 'remove-studio', tenantId: manager, appTenantId: t },
       { at: s, verb: 'wipe' },
     ]);
     expect((await host.admin.getTenant(staff, t))?.status).toBe('reaped');
@@ -196,7 +202,7 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
 
     issuerMode = 'ok';
     expect((await reapTenant(t)).status).toBe(200);
-    expect(calls.map((c) => c.verb)).toEqual(['remove', 'wipe']);
+    expect(calls.map((c) => c.verb)).toEqual(['remove', 'remove-studio', 'wipe']);
   });
 
   it('a reap refused before its wipe keeps the client the scope still signs in with', async () => {
@@ -270,6 +276,7 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     expect((await reapScope(t, s)).status).toBe(200);
     expect(calls).toEqual([
       { at: managerIssuer, verb: 'remove', tenantId: manager, appTenantId: t, appScopeId: s },
+      { at: managerIssuer, verb: 'remove-studio', tenantId: manager, appTenantId: t },
       { at: s, verb: 'wipe' },
     ]);
   });
