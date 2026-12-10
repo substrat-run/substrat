@@ -253,6 +253,25 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
     },
   },
 
+  'start/rakna-anrop': {
+    summary: 'Count a priced model call that produced no answer toward the day’s cost, before the dialog goes guided',
+    permission: 'dialog:assistera',
+    input: z.object({
+      dialogId: z.string().min(1),
+      /** The list price the model host put on the call, in USD. Required, as for `start/assistent-svar`. */
+      kostnadUsd: z.string().regex(/^\d+(\.\d+)?$/),
+    }),
+    output: z.object({ dialog_id: z.string(), kostnad_usd: z.string() }),
+    emits: {
+      entity: 'dialog',
+      entityIdFrom: 'dialog_id',
+      type: 'start.anrop-utan-svar',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: ['dialog_id', 'kostnad_usd'],
+    },
+  },
+
   'start/dygnstak': {
     summary: 'Today’s model cost against the daily cap: what the model host’s guard asks',
     permission: 'dialog:assistera',

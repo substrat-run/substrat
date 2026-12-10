@@ -206,6 +206,19 @@ function dygnskostnadSek(ctx: OperationContext, dag: string): string {
     ?.kostnad_sek ?? '0';
 }
 
+/** One priced model call toward the day's cost, in USD as priced and in kronor against the cap. */
+function raknaAnrop(ctx: OperationContext, usd: string, usdTillSek: string): void {
+  const dag = dagOf(ctx.now());
+  const foreUsd =
+    ctx.sql.query<{ kostnad_usd: string }>('SELECT kostnad_usd FROM start_dygnskostnad WHERE dag = ?', [dag])[0]
+      ?.kostnad_usd ?? '0';
+  ctx.sql.exec(
+    `INSERT INTO start_dygnskostnad (dag, kostnad_usd, kostnad_sek, anrop) VALUES (?, ?, ?, 1)
+     ON CONFLICT (dag) DO UPDATE SET kostnad_usd = excluded.kostnad_usd, kostnad_sek = excluded.kostnad_sek, anrop = anrop + 1`,
+    [dag, addDecimal(foreUsd, usd), addDecimal(dygnskostnadSek(ctx, dag), mulDecimal(usd, usdTillSek))],
+  );
+}
+
 /** The day's salt, made on the day's first dialog. A visitor's hash is not comparable across days. */
 function dygnssalt(ctx: OperationContext, dag: string): string {
   const salt = ctx.sql.query<{ salt: string }>('SELECT salt FROM start_dygnssalt WHERE dag = ?', [dag])[0]?.salt;
@@ -448,20 +461,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
 
     // What the call cost, toward the day's cap. The input requires a price: a call without one is
     // refused before it gets here, never counted as 0 kr.
-    const dag = dagOf(ctx.now());
-    const usd = input.kostnadUsd;
-    const foreUsd =
-      ctx.sql.query<{ kostnad_usd: string }>('SELECT kostnad_usd FROM start_dygnskostnad WHERE dag = ?', [dag])[0]
-        ?.kostnad_usd ?? '0';
-    ctx.sql.exec(
-      `INSERT INTO start_dygnskostnad (dag, kostnad_usd, kostnad_sek, anrop) VALUES (?, ?, ?, 1)
-       ON CONFLICT (dag) DO UPDATE SET kostnad_usd = excluded.kostnad_usd, kostnad_sek = excluded.kostnad_sek, anrop = anrop + 1`,
-      [
-        dag,
-        addDecimal(foreUsd, usd),
-        addDecimal(dygnskostnadSek(ctx, dag), mulDecimal(usd, limits.usdTillSek)),
-      ],
-    );
+    raknaAnrop(ctx, input.kostnadUsd, limits.usdTillSek);
 
     ctx.emit({
       type: 'start.assistent-svarade',
@@ -497,6 +497,23 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
       payload: { dialog_id: row.id, guidat_skal: input.skal, status },
     });
     return { dialog_id: row.id, guidat_skal: input.skal, status, nasta: tur };
+  };
+
+  // A call that was made and priced but gave no answer to write: a reply that did not parse, or an
+  // `assistent-svar` that was refused and so rolled back the cost it would have counted. The money
+  // was spent either way, so it counts toward the day's cap here, in its own transaction, which no
+  // later change to the dialog can roll back.
+  const raknaAnropOp: Op<'start/rakna-anrop'> = async (ctx, input) => {
+    assertAllowed(await ctx.check(START_PERM.assistera));
+    raknaAnrop(ctx, input.kostnadUsd, limits.usdTillSek);
+    ctx.emit({
+      type: 'start.anrop-utan-svar',
+      schemaVersion: 1,
+      entity: dialogRef(input.dialogId),
+      piiClass: 'none',
+      payload: { dialog_id: input.dialogId, kostnad_usd: input.kostnadUsd },
+    });
+    return { dialog_id: input.dialogId, kostnad_usd: input.kostnadUsd };
   };
 
   const dygnstak: Op<'start/dygnstak'> = async (ctx) => {
@@ -663,6 +680,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
     'start/forbered-svar': forberedSvar,
     'start/assistent-svar': assistentSvar,
     'start/ga-over-till-guidat': gaOverTillGuidat,
+    'start/rakna-anrop': raknaAnropOp,
     'start/dygnstak': dygnstak,
     'start/ta-over': taOver,
     'start/mina-utkast': minaUtkast,

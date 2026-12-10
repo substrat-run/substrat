@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { addDecimal, mulDecimal } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
 import { buildStartHost, seedStart } from '../src/seed.js';
 import { assistentTur, DygnstakNatt, harPris, MODEL_SPEC, tolka } from '../src/assistent.js';
 import { fragaFor } from '../src/guide.js';
+import { DEFAULT_LIMITS } from '../src/limits.js';
 
 // ============================================================================
 // The assistant's turn against a fake model host: what the model answered is
@@ -85,7 +87,6 @@ describe('the assistant turn', () => {
   const giltigt = '{"svar":"Vilka jobbar hos er?","utkast":{"titel":"Altanbygget"},"klar":false}';
 
   it.each([
-    ['an answer that is not the JSON asked for', [{ text: 'Jag förstår inte.', listUsd: '0.001' }], true, true, 'modellfel'],
     ['a model call that fails', [new Error('upstream 503')], true, true, 'modellfel'],
     ['the cap guard refusing the call', [new DygnstakNatt('cap')], true, true, 'dygnstak'],
     ['no model configured', [], false, true, 'modellfel'],
@@ -101,12 +102,39 @@ describe('the assistant turn', () => {
     expect(fake.calls).toBe(configured && prissatt ? 1 : 0);
     const efter = await d.las();
     expect(efter.dialog).toMatchObject({ lage: 'guidad', guidat_skal: skal });
-    // Nothing the model said was written, and nothing was counted as free.
+    // Nothing the model said was written, and no call was counted: none was priced.
     expect(efter.utkast.titel).not.toBe('Altanbygget');
     expect(await assistent.invoke('start/dygnstak', {})).toMatchObject({ kostnad_sek: fore.kostnad_sek });
     // The waiting answer filled `arbetssatt`, so the visitor is asked the next part, not the same one.
     expect(efter.utkast.arbetssatt).toBe('Vi bygger altaner.');
     expect(efter.turer.at(-1)).toEqual(expect.objectContaining({ sida: 'guide', text: fragaFor('sv', 'roller') }));
+  });
+
+  // A call that was made and priced costs money whether or not its answer is used. Both ways it can
+  // go unused count it toward the day's cap before the dialog goes guided.
+  it.each([
+    ['an answer that is not the JSON asked for', false],
+    // Another turn answered the waiting visitor first, so this one's `assistent-svar` is refused and
+    // its transaction rolls back the cost it would have counted.
+    ['an answer the dialog no longer takes', true],
+  ] as const)('%s still counts its price, and sends the dialog guided', async (namn, forst) => {
+    const d = await vantande(`192.0.2.${namn.length}`);
+    const fore = await assistent.invoke<{ kostnad_sek: string }>('start/dygnstak', {});
+    const fake = fakeHost([{ text: forst ? giltigt : 'Jag förstår inte.', listUsd: '0.001' }]);
+    if (forst) {
+      const run = fake.run.bind(fake);
+      fake.run = async (...args: Parameters<ModelHost['run']>) => {
+        await assistent.invoke('start/assistent-svar', { dialogId: d.id, text: 'Hann före', kostnadUsd: '0.002' });
+        return run(...args);
+      };
+    }
+    expect(await assistentTur({ assistent, host: fake, dialogId: d.id, attribution, prissatt: () => true })).toBe('guidat');
+    const efter = await d.las();
+    expect(efter.dialog).toMatchObject({ lage: 'guidad', guidat_skal: 'modellfel' });
+    expect(efter.utkast.titel).not.toBe('Altanbygget');
+    const sek = (usd: string) => mulDecimal(usd, DEFAULT_LIMITS.usdTillSek);
+    const vantat = forst ? addDecimal(addDecimal(fore.kostnad_sek, sek('0.002')), sek('0.001')) : addDecimal(fore.kostnad_sek, sek('0.001'));
+    expect(await assistent.invoke('start/dygnstak', {})).toMatchObject({ kostnad_sek: vantat });
   });
 
   it('asks the real rate card: the chosen model is priced, an unknown one is not', () => {

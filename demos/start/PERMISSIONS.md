@@ -104,6 +104,7 @@ shapes.
 | `start/las-delat` | `utkast:las-delat` | the scope | `@substrat-run/demo-start` |
 | `start/mina-utkast` | `utkast:las` | each row, by a proof walk: a person holds utkast:las on the drafts they claimed and nothing at the node | `@substrat-run/demo-start` |
 | `start/radera-dialog` | `start:rensa` | one `dialog`, id from `dialogId` | `@substrat-run/demo-start` |
+| `start/rakna-anrop` | `dialog:assistera` | the scope | `@substrat-run/demo-start` |
 | `start/raknare` | `start:raknare` | the scope | `@substrat-run/demo-start` |
 | `start/redigera-utkast` | `utkast:redigera` | the scope | `@substrat-run/demo-start` |
 | `start/starta` | `dialog:starta` | the scope | `@substrat-run/demo-start` |

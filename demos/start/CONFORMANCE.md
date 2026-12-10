@@ -5,7 +5,7 @@
 
 # Conformance receipt — @substrat-run/demo-start
 
-17 operations · 3 narrowed checks · 3 conformance pairs driven
+18 operations · 3 narrowed checks · 3 conformance pairs driven
 
 ## 1. Kernel-enforced properties
 
@@ -63,7 +63,7 @@ as an assessment rather than as silence.
 
 | Kind | Count | Operations |
 | --- | --- | --- |
-| Node-level check | 13 | `start/assistent-svar`, `start/dela`, `start/dialog`, `start/dygnstak`, `start/forbered-svar`, `start/ga-over-till-guidat`, `start/las-delat`, `start/raknare`, `start/redigera-utkast`, `start/starta`, `start/svara`, `start/ta-over`, `start/utga` |
+| Node-level check | 14 | `start/assistent-svar`, `start/dela`, `start/dialog`, `start/dygnstak`, `start/forbered-svar`, `start/ga-over-till-guidat`, `start/las-delat`, `start/rakna-anrop`, `start/raknare`, `start/redigera-utkast`, `start/starta`, `start/svara`, `start/ta-over`, `start/utga` |
 | Per-entity proof walk (`narrows`) | 1 | `start/mina-utkast` |
 
 ## 5. Not covered by this artifact

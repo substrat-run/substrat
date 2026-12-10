@@ -7,6 +7,32 @@
   },
   "defaultContentType": "application/json",
   "channels": {
+    "start.anrop-utan-svar": {
+      "address": "start.anrop-utan-svar",
+      "messages": {
+        "start.anrop-utan-svar.v1": {
+          "name": "start.anrop-utan-svar",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "dialog_id": {
+                "type": "string"
+              },
+              "kostnad_usd": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "dialog_id",
+              "kostnad_usd"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "start.assistent-svarade": {
       "address": "start.assistent-svarade",
       "messages": {
@@ -318,6 +344,23 @@
     }
   },
   "operations": {
+    "substrat-run.demo-start.send.start.anrop-utan-svar": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/start.anrop-utan-svar"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/start.anrop-utan-svar/messages/start.anrop-utan-svar.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-start",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
     "substrat-run.demo-start.send.start.assistent-svarade": {
       "action": "send",
       "channel": {

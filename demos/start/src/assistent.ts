@@ -161,13 +161,24 @@ export async function assistentTur(opts: {
   }
   // Fail closed: an answer whose cost is unknown is not used, and the dialog asks no model again.
   if (kostnadUsd === null) return guidat('modellfel');
-  if (!svar) return guidat('modellfel');
-  await assistent.invoke('start/assistent-svar', {
-    dialogId,
-    text: svar.svar,
-    utkast: svar.utkast,
-    klar: svar.klar,
-    kostnadUsd,
-  });
+  // From here the call was made and priced, so its cost counts whatever happens to the answer.
+  const pris = kostnadUsd;
+  const utanSvar = async (): Promise<Utfall> => {
+    await assistent.invoke('start/rakna-anrop', { dialogId, kostnadUsd: pris });
+    return guidat('modellfel');
+  };
+  if (!svar) return utanSvar();
+  try {
+    await assistent.invoke('start/assistent-svar', {
+      dialogId,
+      text: svar.svar,
+      utkast: svar.utkast,
+      klar: svar.klar,
+      kostnadUsd,
+    });
+  } catch {
+    // Refused (the dialog changed while the model ran): its transaction rolled back the cost with it.
+    return utanSvar();
+  }
   return 'svarat';
 }
