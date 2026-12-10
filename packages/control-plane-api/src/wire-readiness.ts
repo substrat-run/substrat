@@ -189,6 +189,14 @@ export interface WireReadinessReport {
      * the control plane's), which nothing here sets.
      */
     readonly version2: readonly WireBlocker[];
+    /**
+     * What blocks the router naming the caller on a route the internal MCP line delivers (K-66 amended,
+     * #4149; the router's `MCP_LINE_CALLER`, #4159): everything that blocks version 2, since the row is a
+     * version 2 row, and every script whose record does not say its entry admits the row. An entry built
+     * before the amendment verifies version 2 and refuses that row as `caller`, which fails the delivery.
+     * Every script is listed, not only those an MCP line reaches, since no record says which are.
+     */
+    readonly mcpLineCaller: readonly WireBlocker[];
   };
 }
 
@@ -217,6 +225,8 @@ export const WIRE_READINESS_REASONS = {
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
   versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
+  noMcpLineCaller:
+    'its record does not say its entry admits the caller row of a route the MCP line delivers, so it refuses that delivery as caller once the router names it: push it again, since a fleet walk changes no code and records the same entry',
   noStreamMarker:
     'its record does not say its entry verifies the stream marker, so it refuses the signed streamed attachment upload as malformed, which in signed-only fails every streamed connector upload into it: push it again, since a fleet walk changes no code and records the same entry',
   unjudged:
@@ -342,6 +352,8 @@ export async function wireReadinessReport(
   const drop: WireBlocker[] | undefined = input.keyDrop ? [] : undefined;
   /** What blocks version 2: only what the records say about each entry, and whether they are current. */
   const version2: WireBlocker[] = [];
+  /** What blocks the MCP line's caller row beyond version 2 itself: each entry built before it. */
+  const mcpLineOnly: WireBlocker[] = [];
   const settingsBlocker: WireBlocker | null = refused ? { kind: 'settings', reason: `the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}` } : null;
   if (settingsBlocker) {
     signedOnly.push(settingsBlocker);
@@ -402,6 +414,8 @@ export async function wireReadinessReport(
       else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
     }
     if (record.envelope === 1) version2.push(named(R.versionOneOnly));
+    // #4159: the MCP line's caller row, which only an entry built after the amendment admits.
+    if (record.envelope === 2 && record.mcpLineCaller === undefined) mcpLineOnly.push(named(R.noMcpLineCaller));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));
     } else if (record.withheld !== null) {
@@ -504,6 +518,6 @@ export async function wireReadinessReport(
     ...(traffic ? { traffic } : {}),
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
-    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2 },
+    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2, mcpLineCaller: [...version2, ...mcpLineOnly] },
   };
 }

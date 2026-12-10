@@ -316,8 +316,21 @@ describe('the readiness report', () => {
     expect(wireVersion2Preflight([r.pages[0]!, { failed: 'HTTP 502' }])).toEqual({ recommend: 'hold', reasons: [H.failed] });
     // An entry that verifies version 1 only holds it, by name, with the report's own sentence.
     const [, served] = v.scripts as [string, string];
-    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     expect(wireVersion2Preflight((await report(app)).pages)).toEqual({ recommend: 'hold', reasons: [`${v.slug} (${served}): ${R.versionOneOnly}`] });
+  });
+
+  it('the MCP line caller row (#4159): an upload records that its entry admits it; one recorded before the row holds that switch and not version 2', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-mcp-line');
+    await confirmWalk(app);
+    const r = await report(app);
+    expect(wireVersion2Preflight(r.pages, 'mcpLineCaller')).toMatchObject({ recommend: 'activate', scripts: 3 });
+    const [, served] = v.scripts as [string, string];
+    await rewrite(await recordOf(v.slug, served), { mcpLineCaller: undefined });
+    const after = await report(app);
+    expect(wireVersion2Preflight(after.pages)).toMatchObject({ recommend: 'activate' });
+    expect(wireVersion2Preflight(after.pages, 'mcpLineCaller')).toEqual({ recommend: 'hold', reasons: [`${v.slug} (${served}): ${R.noMcpLineCaller}`] });
   });
 
   it('a script the walk holds, one it could not verify, and one with no record are unknown, and block every gate', async () => {
@@ -447,7 +460,7 @@ describe('the readiness report', () => {
     const r = await report(app);
     for (const s of v.scripts) expect(reasonsFor(r.signedOnly, s), s).toEqual([R.noRouterStandby, R.noPlatformStandby]);
     const [serving] = v.scripts as [string];
-    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined });
+    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined, mcpLineCaller: undefined });
     const unwrapped = await report(app);
     expect(unwrapped.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'not-verifying' });
     expect(reasonsFor(unwrapped.signedOnly, serving)).toEqual([R.noEntry]);
@@ -456,7 +469,7 @@ describe('the readiness report', () => {
     expect(reasonsFor(unwrapped.version2, serving)).toEqual([]);
     // One uploaded before version 2 existed still verifies version 1, so only the switch waits on it.
     const [, served] = v.scripts as [string, string];
-    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     const older = await report(app);
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
@@ -651,7 +664,7 @@ describe('the readiness report', () => {
     expect(r.pages.flatMap((p) => p.blockers.signedOnly.filter((b) => b.kind === 'counters').map((b) => b.reason))).toEqual([F.noReader, F.noReader]);
     expectNothingSecret(r.pages);
     // A script that verifies nothing writes no line by design: it is not asked about.
-    await rewrite(await recordOf(v.slug, served), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined });
+    await rewrite(await recordOf(v.slug, served), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined, mcpLineCaller: undefined });
     asked.length = 0;
     const unwrapped = await report(app);
     expect(asked).toEqual([[serving], [preview]]);
