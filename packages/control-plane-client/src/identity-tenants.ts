@@ -83,7 +83,6 @@ export const studioInstallResponse = z.discriminatedUnion('outcome', [
     review: shownReview,
     replaces: shownReview.nullable(),
     confirm: studioInstallReview,
-    entitlements: z.array(z.string()),
   }),
   z.object({
     outcome: z.literal('installed'),
