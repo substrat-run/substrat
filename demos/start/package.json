@@ -43,6 +43,7 @@
   "substrat": {
     "slug": "start",
     "name": "Start",
+    "tenant": "substrat-9yjbbn",
     "usesModels": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
