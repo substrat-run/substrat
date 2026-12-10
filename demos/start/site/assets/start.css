@@ -1,40 +1,68 @@
-/* The start dialog: a conversation beside a draft that grows from it. Same tokens as the page. */
-.dlg-sec{padding:112px 0;background:var(--paper-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-.dlg-head{max-width:760px;margin-bottom:44px}
-.dlg-head p{margin-top:18px;font-size:19px;color:var(--ink-2)}
-.dlg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:28px;align-items:start}
-.dlg[data-state="intro"]{grid-template-columns:minmax(0,1fr)}
+/* The start dialog: a conversation beside a draft that grows from it. Same tokens as the page.
+   Written for a phone first; the wide layout is the media query at the end. */
+.dlg-sec{padding:72px 0;background:var(--paper-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.dlg-head{max-width:760px;margin-bottom:28px}
+.dlg-head p{margin-top:14px;font-size:18px;color:var(--ink-2)}
+.dlg{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
+.dlg[data-state="intro"]{max-width:760px}
 .dlg[data-state="intro"] .draft{display:none}
 
 .chat,.draft{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
-.chat{display:flex;flex-direction:column;min-height:420px;max-height:640px}
-.turns{flex:1;overflow-y:auto;padding:26px 26px 8px;display:flex;flex-direction:column;gap:14px}
-.turn{max-width:86%;padding:12px 16px;border-radius:16px;font-size:16px;line-height:1.5;white-space:pre-wrap}
-.turn.guide,.turn.assistent{align-self:flex-start;background:var(--paper);border:1px solid var(--line);border-bottom-left-radius:4px}
-.turn.besokare{align-self:flex-end;background:var(--green);color:#fff;border-bottom-right-radius:4px}
-.turn.typing{color:var(--ink-3);font-style:italic}
-.ask{border-top:1px solid var(--line);padding:16px 18px 18px}
-.ask textarea{width:100%;min-height:76px;resize:vertical;border:1px solid var(--line);border-radius:12px;padding:12px 14px;font:16px/1.5 var(--sans);color:var(--ink);background:var(--paper)}
-.ask textarea:focus{outline:2px solid var(--green);outline-offset:1px}
-.ask-row{display:flex;align-items:center;gap:14px;margin-top:12px;flex-wrap:wrap}
-.ask-row .btn{padding:12px 20px;font-size:15px}
-.ask-row .btn[disabled]{opacity:.55;cursor:default;transform:none}
-.honest{font-size:13px;color:var(--ink-3);line-height:1.45;flex:1;min-width:200px}
-.dlg-err{font-size:14px;color:#9A3B26;margin-top:10px}
-.dlg-err:empty{display:none}
-.mode-note{font-size:13px;color:var(--ink-3);padding:0 26px 10px}
+.chat{display:flex;flex-direction:column;min-width:0}
+
+/* The conversation: the assistant's words read as text, the visitor's sit in a soft bubble. */
+.turns{padding:26px 20px 10px;display:flex;flex-direction:column;gap:20px}
+.turn{font-size:17px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.turn.guide,.turn.assistent{align-self:flex-start;color:var(--ink)}
+.turn.opening{font:500 22px/1.3 var(--serif);letter-spacing:-.01em}
+.turn.besokare{align-self:flex-end;max-width:88%;background:var(--green-soft);color:var(--ink);padding:12px 16px;border-radius:18px 18px 6px 18px}
+.turn.typing{display:flex;gap:5px;padding:8px 0}
+.turn.typing i{width:7px;height:7px;border-radius:50%;background:var(--ink-3);opacity:.35;animation:dlg-dot 1.2s infinite ease-in-out}
+.turn.typing i:nth-child(2){animation-delay:.15s}
+.turn.typing i:nth-child(3){animation-delay:.3s}
+@keyframes dlg-dot{0%,80%,100%{opacity:.25;transform:none}40%{opacity:.9;transform:translateY(-3px)}}
+.mode-note{font-size:14px;color:var(--ink-3);padding:0 20px 12px}
 .mode-note:empty{display:none}
 
-.intro{padding:34px}
-.intro h3{font-size:clamp(26px,2.6vw,34px)}
-.intro p{margin-top:12px;color:var(--ink-2)}
-.intro textarea{margin-top:22px}
+/* The composer: one field as wide as the column, growing with what is written, the button inside it. */
+.ask{padding:12px 16px 18px}
+.dlg[data-state="open"] .ask{border-top:1px solid var(--line);padding-top:16px}
+.composer{display:flex;align-items:flex-end;gap:8px;background:var(--paper);border:1px solid var(--wood);border-radius:22px;padding:6px 6px 6px 18px;transition:border-color .15s, box-shadow .15s}
+.composer:focus-within{border-color:var(--green);box-shadow:0 0 0 4px var(--green-soft)}
+.composer textarea{flex:1;min-width:0;border:0;background:none;resize:none;outline:none;font:17px/1.55 var(--sans);color:var(--ink);padding:9px 0;min-height:calc(1.55em + 18px);max-height:40vh;overflow-y:auto;field-sizing:content}
+.composer textarea::placeholder{color:var(--ink-3)}
+.composer textarea:focus-visible{outline:none}
+.composer .btn{flex-shrink:0;padding:12px 20px;font-size:15px}
+.composer .btn[disabled]{opacity:.55;cursor:default;transform:none}
+.composer .btn .arrow{display:none}
+.intro + .ask .composer textarea{min-height:calc(3 * 1.55em + 18px)}
+/* A phone keeps the width for the text: the button is a round arrow. */
+@media (max-width:519px){
+  .composer{padding-left:16px}
+  .composer .btn{width:44px;height:44px;padding:0;justify-content:center}
+  .composer .btn .lbl{display:none}
+  .composer .btn .arrow{display:block}
+  .draft .draft-title{font-size:24px}
+}
+.ask-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 18px;margin-top:10px;padding:0 6px;font-size:13px;line-height:1.45;color:var(--ink-3)}
+.ask-foot .keys{white-space:nowrap}
+@media (hover:none){.ask-foot .keys{display:none}}
+.ask-ts:empty{display:none}
+.ask-ts{margin-top:12px}
+.dlg-err{font-size:14px;color:#9A3B26;margin-top:10px}
+.dlg-err:empty{display:none}
 
-.draft{padding:28px 30px}
+.intro{padding:28px 20px 4px}
+.intro h3{font-size:clamp(26px,2.6vw,34px)}
+.intro p{margin-top:10px;color:var(--ink-2)}
+.intro + .ask{padding-top:18px}
+
+.draft{padding:24px 20px}
 .draft-top{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:6px}
 .draft-kicker{font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--green)}
 .draft-ver{font-size:12px;color:var(--ink-3)}
-.draft-title{width:100%;border:0;border-bottom:1px dashed transparent;background:none;font:500 30px/1.15 var(--serif);color:var(--ink);padding:2px 0;margin-bottom:14px}
+.draft-title{display:block;width:100%;border:0;border-bottom:1px dashed transparent;background:none;font:500 30px/1.15 var(--serif);color:var(--ink);padding:2px 0;margin-bottom:14px;overflow-wrap:anywhere}
+textarea.draft-title{resize:none;overflow:hidden;field-sizing:content}
 .draft-title:hover,.draft-title:focus{border-bottom-color:var(--wood);outline:none}
 .draft-title::placeholder{color:var(--ink-3)}
 .part{padding:14px 0;border-top:1px solid var(--line)}
@@ -49,6 +77,10 @@
 .sk-flow input{font:500 14px/1 var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 12px;width:auto;min-width:4ch}
 .sk-flow input:focus{outline:2px solid var(--green);outline-offset:1px}
 .sk-flow .ar{color:var(--ink-3)}
+/* A chip and the arrow after it wrap together; a chip longer than the line wraps inside itself. */
+.sk-step{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0}
+.sk-flow input{max-width:100%;min-width:0;field-sizing:content}
+.sk-flow .st{font:500 14px/1.3 var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 12px;overflow-wrap:anywhere}
 .sk-roles{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .sk-roles span{font-size:13px;font-weight:600;color:var(--green);background:var(--green-soft);border-radius:999px;padding:5px 11px}
 .sk-empty{font-size:14px;color:var(--ink-3);font-style:italic}
@@ -70,8 +102,20 @@
 .page-draft .lead{max-width:820px;margin:0 auto}
 .page-draft .lead p{margin-top:12px;color:var(--ink-2)}
 
-@media (max-width:900px){
-  .dlg{grid-template-columns:minmax(0,1fr)}
-  .dlg-sec{padding:80px 0}
-  .chat{max-height:none}
+@media (min-width:720px){
+  .dlg-sec{padding:112px 0}
+  .dlg-head{margin-bottom:40px}
+  .dlg-head p{font-size:19px}
+  .turns{padding:34px 34px 12px;gap:22px}
+  .mode-note{padding:0 34px 12px}
+  .ask{padding:14px 26px 24px}
+  .intro{padding:40px 40px 4px}
+  .draft{padding:28px 30px}
 }
+/* Wide: the draft beside the conversation, which stays in view and scrolls on its own. */
+@media (min-width:1000px){
+  .dlg[data-state="open"]{grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:28px}
+  .dlg[data-state="open"] .chat{position:sticky;top:96px;max-height:calc(100vh - 128px)}
+  .dlg[data-state="open"] .turns{flex:1;overflow-y:auto}
+}
+@media (prefers-reduced-motion:reduce){.turn.typing i{animation:none}}

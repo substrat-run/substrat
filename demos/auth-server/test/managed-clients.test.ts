@@ -13,7 +13,7 @@ import type { RegisterClientFn } from '../src/preview-clients.js';
 import { PreviewClientRefusal } from '../src/preview-clients.js';
 import { syncPlaceRegistrations } from '../src/places.js';
 import { syncClientRedirects } from '../src/client-redirects.js';
-import { ensureManagedClient, removeManagedClient } from '../src/managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, removeManagedClient, removeStudioClient } from '../src/managed-clients.js';
 
 /**
  * A managed tenant's sign-in client at its manager's team auth-server (#3202, D-72, #3261), on
@@ -200,5 +200,54 @@ describe("a managed tenant's sign-in client (#3261)", () => {
     expect(places()).toEqual([{ app_scope_id: ACME_SCOPE, tenant_id: ACME }]);
     expect(redirectRecords()).toEqual([{ app_scope_id: ACME_SCOPE }]);
     expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(true);
+  });
+});
+
+describe("the studio's sign-in client for a tenant (D-94)", () => {
+  const STUDIO = 'builder.substrat.test';
+  const ensureStudio = (appTenant = ACME) =>
+    ensureStudioClient(sql, register, { tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant, hostname: STUDIO, clientName: 'Substrat studio' } as never, transaction);
+  const removeStudio = (appTenant = ACME) =>
+    transaction(() => removeStudioClient(sql, { tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant } as never));
+  const studioRecorded = () => db.prepare('SELECT app_tenant_id, client_id FROM studio_client ORDER BY app_tenant_id').all();
+
+  it("registers one client per tenant with the studio's URIs and no place, and a retry reuses it with a new secret", async () => {
+    const first = await ensureStudio();
+    expect(first).toEqual({ clientId: expect.any(String), clientSecret: expect.any(String), registered: true });
+    expect(clientRow(first.clientId)).toMatchObject({
+      name: 'Substrat studio',
+      redirect_uris: JSON.stringify([`https://${STUDIO}/api/auth/callback`]),
+      token_endpoint_auth_method: 'client_secret_post',
+    });
+    expect(studioRecorded()).toEqual([{ app_tenant_id: ACME, client_id: first.clientId }]);
+    expect(places()).toEqual([]);
+    expect(redirectRecords()).toEqual([]);
+
+    const retried = await ensureStudio();
+    expect(retried).toEqual({ clientId: first.clientId, clientSecret: expect.any(String), registered: false });
+    expect(clientIds()).toEqual([first.clientId]);
+    expect(await authenticates(first.clientId, retried.clientSecret)).toBe(true);
+    expect(await authenticates(first.clientId, first.clientSecret)).toBe(false);
+  });
+
+  it("removes only that tenant's studio client, and neither kind of verb reaches the other kind's client", async () => {
+    const app = await ensure();
+    const acme = await ensureStudio();
+    const beta = await ensureStudio(BETA);
+
+    expect(removeStudio()).toEqual({ removed: acme.clientId });
+    expect(studioRecorded()).toEqual([{ app_tenant_id: BETA, client_id: beta.clientId }]);
+    expect(clientIds()).toEqual([app.clientId, beta.clientId].sort());
+    expect(await authenticates(app.clientId, app.clientSecret)).toBe(true);
+    expect(removeStudio()).toEqual({ removed: null });
+
+    // The managed app's removal leaves the studio's client for its tenant where it is.
+    const again = await ensureStudio();
+    expect(remove()).toMatchObject({ removed: app.clientId });
+    expect(studioRecorded()).toEqual([
+      { app_tenant_id: ACME, client_id: again.clientId },
+      { app_tenant_id: BETA, client_id: beta.clientId },
+    ].sort((a, b) => a.app_tenant_id.localeCompare(b.app_tenant_id)));
+    expect(await authenticates(again.clientId, again.clientSecret)).toBe(true);
   });
 });
