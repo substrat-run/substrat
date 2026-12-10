@@ -121,6 +121,11 @@ export interface FirstPartyConnectionIo {
    * recorder, so a refused call is recorded as a failed use. Absent, the egress is handed on as it was.
    */
   guard?: CredentialGuard;
+  /**
+   * The connection's tenant, for a door whose caller has its row (a sweep, a relay): the door's state calls
+   * name it (K-68). Absent on a provider's callback, whose URL names the connection alone.
+   */
+  of?: ConnectionOfTenant;
 }
 
 /**
@@ -187,7 +192,7 @@ export function firstPartyConnectionDoor(
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,
-    state: connectionStateOf(host.admin, connectionId),
+    state: connectionStateOf(host.admin, connectionId, io.of),
     open: (at) => openFirstPartyConnection(host, { ...at, provider, connectionId }, io),
   };
 }
@@ -323,10 +328,11 @@ export function registerFirstPartyConnector(
 export function connectionBindingDoor(
   host: Pick<ScopeHost, 'admin' | 'connectionGrantsInScope'>,
   id: string,
+  of?: ConnectionOfTenant,
 ): { state: ConnectionContext['state']; holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean> } {
   const connectionId = connectionIdSchema.parse(id);
   return {
-    state: connectionStateOf(host.admin, connectionId),
+    state: connectionStateOf(host.admin, connectionId, of),
     holds: async ({ tenantId, scopeId, permission }) =>
       (await host.connectionGrantsInScope(tenantIdSchema.parse(tenantId), scopeIdSchema.parse(scopeId))).some(
         (g) => g.connectionId === connectionId && g.permission === permission,

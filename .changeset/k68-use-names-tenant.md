@@ -5,4 +5,4 @@
 "@substrat-run/control-plane-api": patch
 ---
 
-`recordConnectionUse` takes the connection's tenant as an optional last argument, as the connector-state calls do, and a vertical connector's state, lease, binding and use calls name it (K-68).
+`recordConnectionUse` takes the connection's tenant as an optional last argument, as the connector-state calls do, and the platform's pass hands each connector sweeper the tenant of the connection it sweeps (`of`). A vertical connector's calls and every sweep name it (K-68).

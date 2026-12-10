@@ -169,9 +169,9 @@ export interface KeyedBindings {
   /** Land this connection's records in one scope. Refuses another scope for a scope's own, and a missing key. */
   bind(host: ScopeHost, row: Pick<Connection, 'id' | 'tenantId' | 'externalAccountRef' | 'ownerScopeId'>, target: KeyedBindTarget): Promise<KeyedBinding>;
   /** Every scope this connection lands in. Tombstones are left out. */
-  list(host: ScopeHost, connectionId: ConnectionId): Promise<KeyedBinding[]>;
+  list(host: ScopeHost, connectionId: ConnectionId, of?: ConnectionOfTenant): Promise<KeyedBinding[]>;
   /** Stop landing in one scope: a tombstone, as for every connector-state row. */
-  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
+  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<void>;
   /** The binding to one scope, or null. `of`: the connection's tenant, for a caller that opened it (K-68). */
   read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<KeyedBinding | null>;
 }
@@ -218,12 +218,12 @@ export function keyedBindings(provider: string): KeyedBindings {
       await host.admin.putConnectorState(row.id, bindingKey(provider, input.scopeId), binding, { tenantId: row.tenantId });
       return binding;
     },
-    async list(host, connectionId) {
-      const rows = await host.admin.listConnectorState(connectionId, bindingPrefix(provider));
+    async list(host, connectionId, of) {
+      const rows = await host.admin.listConnectorState(connectionId, bindingPrefix(provider), of);
       return rows.map((r) => r.value).filter(isBinding);
     },
-    async unbind(host, connectionId, scopeId) {
-      await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null);
+    async unbind(host, connectionId, scopeId, of) {
+      await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null, of);
     },
     async read(admin, connectionId, scopeId, of) {
       const stored = await admin.getConnectorState(connectionId, bindingKey(provider, scopeId), of);
@@ -405,7 +405,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
   const bindings = keyedBindings(spec.provider);
   return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
     const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-    for (const binding of await bindings.list(host, connectionId)) {
+    for (const binding of await bindings.list(host, connectionId, opts.of)) {
       result.found += 1;
       try {
         // A scope's own connection lands in that scope alone, whatever wrote the binding (#3201).
