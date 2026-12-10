@@ -9,9 +9,9 @@
  * registered name. A plugin's uses all bind to one install, so they are one row. An app's uses may be
  * offered by several apps, one row each; uses that would need two installs of ONE app cannot be held
  * by one row, so they are refused (`two_installs_of_one_app`) rather than one overwriting the other.
- * A row already held is never replaced. The retire guard reads the same row (`installsBoundTo`).
+ * A row already held for another install is never replaced. The retire guard reads the same row (`installsBoundTo`).
  *
- * A use names a contract, never an app. Its candidates are every live install in the tenant whose
+ * A use names a contract, never an app. Its candidates are every active install in the tenant whose
  * running version OFFERS that contract (guard 1: only a declared offer can match), and a candidate
  * fits when the offer's shape fits the use's, by the one comparison push and install share
  * (`contractOperationFits`, `contractEventFits`).
@@ -34,7 +34,7 @@ import {
   type EmittedContractOffer,
 } from '@substrat-run/contracts';
 
-/** A live install of the tenant, as far as contracts go: what its running version offers. */
+/** An active install of the tenant, as far as contracts go: what its running version offers. */
 export interface OfferingInstall {
   readonly scopeId: string;
   readonly app: string;
@@ -166,7 +166,7 @@ export type ContractBindingDecision =
 export function refusalText(r: ContractBindingRefusal): string {
   switch (r.code) {
     case 'contract_not_offered':
-      return `no live install in this tenant offers ${r.contract} with a shape that fits its use`;
+      return `no active install in this tenant offers ${r.contract} with a shape that fits its use`;
     case 'plugin_host_is_plugin':
       return `${r.contract} is offered with a fitting shape only by installs of plugins (${r.scopeIds.join(', ')}), and a plugin's host is not a plugin`;
     case 'plugin_host_split':

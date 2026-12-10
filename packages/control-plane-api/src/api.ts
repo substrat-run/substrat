@@ -310,7 +310,7 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { contractInstallsOf, installBoundRefusal, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
+import { BINDABLE_INSTALL_STATUSES, contractInstallsOf, installBoundRefusal, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets } from './contract-binding.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -18918,7 +18918,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId);
+    // The plan counts only installs a row can be written for, and the caller is one end of the row.
+    if (!BINDABLE_INSTALL_STATUSES.includes(scope.status)) {
+      return refuse(c, 'conflict', `app_not_active: this app is ${scope.status}; its contracts are bound while it is active`);
+    }
+    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES);
     const own = installs.find((i) => i.scope.id === scopeId)?.declared;
     if (!own || (own.plugin !== true && Object.keys(own.uses ?? {}).length === 0)) return c.json({ outcome: 'no-uses', bindings: [] });
     const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)));
@@ -18931,12 +18935,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (held && held.targetScopeId !== target.targetScopeId) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
       }
-      if (!held) toWrite.push(target);
+      // The same install, but the row stopped working when that install was archived: written again.
+      if (!held || held.invalidated) toWrite.push(target);
     }
     const written: { app: string; operationId: string; auditWarning?: string }[] = [];
     for (const target of toWrite) {
       const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId));
-      if ('error' in done) return auditedAnswer(c, done, 'the contract binding', () => c.body(null));
+      if ('error' in done) {
+        // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
+        // plane that predates the route. What was written before it is kept by the next call.
+        const error = done.error instanceof ControlPlaneError && done.error.status === 404
+          ? new ControlPlaneError(409, `binding_unavailable: ${target.app} (${target.targetScopeId}): ${done.error.message}`)
+          : done.error;
+        return auditedAnswer(c, { ...done, error }, 'the contract binding', () => c.body(null));
+      }
       written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
     }
     return c.json({
