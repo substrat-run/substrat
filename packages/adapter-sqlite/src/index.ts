@@ -6770,12 +6770,13 @@ export class SqliteScopeHost implements ScopeHost {
   private peerCandidates(tenant: PeerTenant, vertical: string): VerticalInstanceCandidate[] {
     const rows = this.directory
       .prepare(
-        `SELECT scope_id, tenant_id, vertical, status, kind, forked_from FROM scopes
+        `SELECT scope_id, tenant_id, vertical, status, kind, forked_from, parent_scope_id, scope_type, created_at FROM scopes
           WHERE tenant_id = ? AND vertical IN (SELECT value FROM json_each(?))`,
       )
       .all(tenant.id, JSON.stringify(peerVerticalSpellings(vertical, tenant.slug))) as {
       scope_id: string; tenant_id: string; vertical: string | null; status: string;
       kind: string | null; forked_from: string | null;
+      parent_scope_id: string | null; scope_type: string | null; created_at: string;
     }[];
     return rows.map((r) => ({
       id: r.scope_id as ScopeId,
@@ -6784,6 +6785,9 @@ export class SqliteScopeHost implements ScopeHost {
       status: r.status as ScopeStatus,
       kind: r.kind ?? '',
       forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+      createdAt: r.created_at,
     }));
   }
 

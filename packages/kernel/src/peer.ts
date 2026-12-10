@@ -48,6 +48,7 @@ import {
   type VerticalResolution,
 } from '@substrat-run/contracts';
 import { isPrimaryScope } from './scope-identity.js';
+import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
 import { inheritTupleTrust } from './permission-eval.js';
 import {
@@ -372,18 +373,27 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
   return { vertical, scope: caller.scope };
 }
 
-/** A directory row, as much of it as the resolution reads. */
-export type VerticalInstanceCandidate = Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'status' | 'kind' | 'forkedFrom'>;
+/**
+ * A directory row, as much of it as the resolution reads. The parent, the type and the creation
+ * time decide which of several installs is the home scope (#3625), so every directory hands them in.
+ */
+export type VerticalInstanceCandidate =
+  Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'status' | 'kind' | 'forkedFrom' | 'parentScopeId' | 'scopeType'> & {
+    /** ISO 8601, as the directory stores it: compared as text, as `homeScopeIn` orders the rows. */
+    readonly createdAt: string;
+  };
 
 /**
  * A live instance of the peer name `vertical` in `tenant`: of THAT tenant, registered under a
  * spelling of THAT vertical, primary (`isPrimaryScope`: not a fork, not a preview — a preview
- * must never receive another app's production calls), and `active` (a suspended or archived
- * instance answers nothing). What a call, a binding and the dashboard's picker all count.
+ * must never receive another app's production calls), `active` (a suspended or archived
+ * instance answers nothing), and parentless: a child scope (K-64) is reached through its parent's
+ * door only, never as the app another app calls. What a call, a binding and the dashboard's picker
+ * all count.
  */
 export function isPeerInstanceOf(scope: VerticalInstanceCandidate, tenant: PeerTenant, vertical: string): boolean {
   return scope.tenantId === tenant.id && samePeerVertical(scope.vertical, vertical, tenant.slug) &&
-    scope.status === 'active' && isPrimaryScope(scope);
+    scope.status === 'active' && isPrimaryScope(scope) && scope.parentScopeId == null;
 }
 
 /**
@@ -392,8 +402,10 @@ export function isPeerInstanceOf(scope: VerticalInstanceCandidate, tenant: PeerT
  * A candidate is a live instance of that vertical in that tenant (`isPeerInstanceOf`). An exact
  * spelling wins over the
  * tenant-pinned one, so a tenant running both `crm` and `<tenant>/crm` still resolves.
- * Exactly one → `resolved`; none → `not-installed`; more than one → `ambiguous`, refused
- * rather than guessed.
+ * Exactly one → `resolved`; none → `not-installed`. More than one → the app's home scope in the
+ * tenant (K-64, D-75, #3625: the earliest live install, `homeScopeAmong`, the rule `homeScopeIn`
+ * applies to the directory) when it is one of them; otherwise `ambiguous`, refused rather than
+ * guessed. A home scope that is not active (suspended) is not substituted by another install.
  *
  * The tenant is a parameter, and it is the ONLY tenant searched: nothing in a caller's request
  * names a tenant, so a cross-tenant answer is not reachable from here.
@@ -404,7 +416,8 @@ export function resolveVerticalInstanceFrom(
   vertical: string,
 ): VerticalResolution {
   const tenantId = tenant.id;
-  const matches = [...scopes].filter((scope) => isPeerInstanceOf(scope, tenant, vertical));
+  const all = [...scopes];
+  const matches = all.filter((scope) => isPeerInstanceOf(scope, tenant, vertical));
   const exact = matches.filter((scope) => scope.vertical === vertical);
   const chosen = exact.length > 0 ? exact : matches;
   const [only] = chosen;
@@ -412,6 +425,13 @@ export function resolveVerticalInstanceFrom(
     return { outcome: 'resolved', instance: { tenantId: only.tenantId, scopeId: only.id, vertical } };
   }
   if (chosen.length === 0) return { outcome: 'not-installed', tenantId, vertical };
+  // The home scope is judged among every scope of the chosen spelling, suspended ones included, so a
+  // suspended home keeps the role and a later install never stands in for it.
+  const spelling = only!.vertical;
+  const home = homeScopeAmong(all.filter((s) => s.tenantId === tenantId && s.vertical === spelling));
+  if (home && chosen.some((s) => s.id === home.id)) {
+    return { outcome: 'resolved', instance: { tenantId: home.tenantId, scopeId: home.id, vertical }, among: chosen.length };
+  }
   return { outcome: 'ambiguous', tenantId, vertical, count: chosen.length };
 }
 
