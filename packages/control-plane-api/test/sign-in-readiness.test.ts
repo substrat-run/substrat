@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { adoptScopeSignIn } from '../src/sign-in-readiness.js';
+import { adoptScopeSignIn, signInReadinessPage } from '../src/sign-in-readiness.js';
 
 /**
  * K-67 (W5b): which of an app's instances have a recorded sign-in, read by a person, a page at a time.
@@ -91,6 +91,20 @@ describe('POST /sign-in-records/readiness (K-67, W5b)', () => {
       delete (host.admin as { scopeSignIn?: unknown }).scopeSignIn;
     }
   });
+});
+
+it('names a child scope with no sign-in of its own apart from those missing one: its store calls go under its parent’s (K-64)', async () => {
+  const [parent, child, recordedChild] = [1, 2, 3].map(() => scopeId.parse(ulid()));
+  const scope = (id: typeof parent, parentScopeId: typeof parent | null) => ({ tenantId: 't', id, kind: 'install', status: 'active', parentScopeId });
+  const page = await signInReadinessPage(
+    {
+      listScopes: async () => [scope(parent, null), scope(child, parent!), scope(recordedChild, parent!)],
+      scopeSignIn: async (_a: unknown, _t: unknown, s: unknown) => (s === recordedChild ? { issuer: 'https://auth.acme.test', clientId: 'c' } : null),
+    } as unknown as Parameters<typeof signInReadinessPage>[0],
+    platformActorId.parse(ulid()),
+    { vertical: 'demo-vert', limit: 5 },
+  );
+  expect(page).toMatchObject({ recorded: 1, missing: [{ scopeId: parent }], children: [{ scopeId: child }], unread: [] });
 });
 
 describe('adopting an instance’s own sign-in (K-67, W5b)', () => {
