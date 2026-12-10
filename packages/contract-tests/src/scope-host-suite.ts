@@ -703,12 +703,16 @@ export function scopeHostContractSuite(
       const page = await host.listPlatformRequestPage(t1, s1, null);
       expect(page).toEqual({ requests: expect.arrayContaining(pending), next: null, pending: pending.length });
       expect(page.requests).toHaveLength(pending.length);
+      // One request by id, as a connect door reads it; an id nothing is pending under is null.
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toEqual(mine);
+      expect(await host.getPendingPlatformRequest(t1, s1, ulid())).toBeNull();
 
       await host.settlePlatformRequest(t1, s1, mine.id, { status: 'done', result: { scopeId: 'NEWSITE' } });
 
-      // A settled intent drops out of the pending list, on both reads…
+      // A settled intent drops out of the pending list, on every read…
       expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(false);
       expect((await host.listPlatformRequestPage(t1, s1, null)).requests.some((r) => r.id === id)).toBe(false);
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toBeNull();
       // …and the row now reads done with its handler result recorded.
       const rows = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
       const settled = rows.find((r) => r.id === id)!;

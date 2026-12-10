@@ -131,6 +131,19 @@ export function readPendingPlatformRequestPage(
   return { rows, next: sizes.length > taken ? String(last) : null, pending };
 }
 
+/**
+ * One pending intent by id, or null when there is none pending under it: what a caller looking for
+ * one request reads (the control plane's connect doors), so it never carries the rest of a backlog.
+ * One statement, one bound parameter, through the primary key.
+ */
+export function readPendingPlatformRequest(
+  all: (sql: string, ...params: (string | number)[]) => unknown[],
+  id: string,
+): PlatformRequestRawRow | null {
+  const [row] = all(`SELECT ${PLATFORM_REQUEST_COLUMNS} FROM _substrat_platform_requests WHERE id = ? AND status = 'pending'`, id);
+  return (row as PlatformRequestRawRow | undefined) ?? null;
+}
+
 /** A page cursor back to the rowid it stands at; anything else is refused, never read as the start. */
 function pendingPageCursor(after: string | null): number {
   if (after === null) return 0;

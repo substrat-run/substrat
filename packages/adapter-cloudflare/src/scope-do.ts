@@ -102,6 +102,7 @@ import {
   type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
+  readPendingPlatformRequest,
   readPendingPlatformRequestPage,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
@@ -9772,6 +9773,11 @@ function scopeClass(
         (query, ...params) => this.sql.exec(query, ...params).toArray(),
         after,
       );
+    }
+
+    /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
+    pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
     }
 
     /**
