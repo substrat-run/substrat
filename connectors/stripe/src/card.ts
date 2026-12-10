@@ -313,6 +313,32 @@ export interface StripeOverageRow {
 const OVERAGE_PREFIX = 'stripe:overage:';
 const overageKey = (scopeId: string, holder: string, period: string) => `${OVERAGE_PREFIX}${scopeId}:${holder}:${period}`;
 
+/** One team-month's charge as this connection recorded it, under whichever install charged it. */
+export interface StripeOverageRecord {
+  scopeId: string;
+  invoiceId: string;
+  amountMinor: number;
+  /** Finalized: Stripe was asked to charge the card, so the month is charged. */
+  finalized: boolean;
+  live: boolean;
+}
+
+/**
+ * Every charge of `holder`'s `period` this connection recorded, read from its state alone: no call to
+ * Stripe and no credential, so a connection that is no longer bound to the install still answers. The
+ * control plane asks every other Stripe connection of the billing app before it charges a month through
+ * the current one (D-88): a month charged through a connection staff have since moved off is charged.
+ */
+export async function stripeOverageRecords(state: StripeState, holder: string, period: string): Promise<StripeOverageRecord[]> {
+  const records: StripeOverageRecord[] = [];
+  for (const { key, value } of await state.list(OVERAGE_PREFIX)) {
+    if (!isOverageRow(value) || value.holder !== holder || value.period !== period) continue;
+    const scopeId = key.slice(OVERAGE_PREFIX.length).split(':')[0] ?? '';
+    records.push({ scopeId, invoiceId: value.invoiceId, amountMinor: value.amountMinor, finalized: value.finalized, live: !value.account.endsWith(':test') });
+  }
+  return records;
+}
+
 /**
  * Charge `holder` for one month's usage past its free allowance (D-88): a draft invoice on the holder's
  * customer, one line on it, then finalized so Stripe charges the default card. The draft excludes any
@@ -348,6 +374,21 @@ export async function chargeStripeOverage(
     throw new StripeCheckoutRefusal(`${charge.period} was charged at ${row.amountMinor} cents already, not ${amountMinor}`, 409);
   }
   if (row?.finalized) return { invoiceId: row.invoiceId, amountMinor, status: null, already: true, live: !row.account.endsWith(':test') };
+  if (!row) {
+    // The month is the team's, not the install's: one charged under an earlier install of the billing
+    // app, on this connection, is charged.
+    const earlier = (await stripeOverageRecords(door.state, charge.holder, charge.period)).find((r) => r.scopeId !== scopeId);
+    if (earlier && earlier.amountMinor !== amountMinor) {
+      throw new StripeCheckoutRefusal(`${charge.period} was charged at ${earlier.amountMinor} cents already, not ${amountMinor}`, 409);
+    }
+    if (earlier?.finalized) return { invoiceId: earlier.invoiceId, amountMinor, status: null, already: true, live: earlier.live };
+    if (earlier) {
+      throw new StripeCheckoutRefusal(
+        `${charge.period} was started under install ${earlier.scopeId} (invoice ${earlier.invoiceId}); finish it there, or void the draft in Stripe`,
+        409,
+      );
+    }
+  }
 
   const conn = await door.open();
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });

@@ -38,6 +38,18 @@ export interface BillingCardDoors {
     scopeId: ScopeId,
     request: { holder: string; period: string; amountUsd: string; description: string },
   ): Promise<{ invoiceId: string; already: boolean; live: boolean }>;
+  /**
+   * Every charge of `holder`'s `period` that `connection` recorded, read without calling Stripe. The
+   * overage run asks each of the billing app's other Stripe connections before it charges through the
+   * current one, so a month charged through a connection staff have since moved off is not charged
+   * again (D-88). A plane whose doors cannot answer refuses to charge while another connection exists.
+   */
+  chargeRecords?(
+    host: ScopeHost,
+    connection: Connection,
+    holder: string,
+    period: string,
+  ): Promise<{ scopeId: string; invoiceId: string; amountMinor: number; finalized: boolean; live: boolean }[]>;
 }
 
 /** A decimal dollar amount cut down to whole cents: what is charged never exceeds what was used. */

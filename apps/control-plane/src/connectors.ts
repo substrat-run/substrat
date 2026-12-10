@@ -189,6 +189,7 @@ import {
   sweepStripe,
   type StripeConnectionDoor,
   type StripeConnectorOptions,
+  stripeOverageRecords,
 } from '@substrat-run/connector-stripe';
 import {
   MAIL_IN_CONNECTION_GRANTS,
@@ -1286,6 +1287,10 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
         const charged = await chargeStripeOverage(door, scopeId, request, stripeOptions(env));
         return { invoiceId: charged.invoiceId, already: charged.already, live: charged.live };
       }),
+    // The connection's own record, read from its state: nothing is opened, so a connection the billing
+    // app has moved off still answers.
+    chargeRecords: (h, row, holder, period) =>
+      stripeOverageRecords(firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') }).state, holder, period),
   };
 }
 
