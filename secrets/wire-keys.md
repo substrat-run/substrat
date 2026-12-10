@@ -354,7 +354,7 @@ Version 1, and the three settings that switched between them, are gone: the rout
 
 **Before a W9 router or control plane is deployed**, all of these, read right after a confirming pass:
 
-1. Both signers have sent only version 2 for at least 24 hours: no `envelope: 1` across the fleet's wire
+1. Both signers have sent only version 2 for a week (K-66): no `envelope: 1` across the fleet's wire
    lines, and no `reason: version`.
 2. Every script verifies version 2. Save every page of the readiness report, in order, one file each
    (the `curl` above, `> page-1.json`, then the same with each page's `next` as the `cursor`), then:
