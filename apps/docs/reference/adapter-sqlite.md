@@ -134,7 +134,9 @@ and every check is the module's own `system:` grants there. A type that does not
 the app. A child whose type accepts `parent` only refuses a direct `getScope` and a direct
 `getScopeStore`. Its store is reached through `getChildScopeStore`, which judges the link as
 `getChildScope` does and then spends a proof the same person minted in the child, as every store
-call does. The store door takes a person only.
+call does. Where the child's type accepts `app`, the app reaches the store as itself too: its call
+spends a proof the module's system door minted in the child, under the module's own `system:` grants
+there. No person's door spends that proof, and a direct `getScopeStore` refuses the app.
 
 As a platform directory with no modules of an app's own, the host judges a provision of that
 app's typed scope by the types its deployed version declares (the serving version, else
