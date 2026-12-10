@@ -758,19 +758,35 @@ export const isInstallBound = (e: unknown): boolean =>
 /**
  * Deprovision every app of a team that is being deleted, best-effort per app: one stuck app must
  * not leave the rest running. An app another one is bound to is tried again once that one is gone,
- * so a host goes after its plugins whatever order the list has. Ends when a pass removes nothing.
+ * so a host goes after its plugins whatever order the list has. When a pass removes nothing, the
+ * apps left hold each other, or are held by one that could not be removed: every install here is
+ * going away, so `release` clears the bindings on each of them, once, and they are tried again. An
+ * app still left after that is logged, because it keeps serving a team that no longer exists.
  */
 export async function deprovisionAll(
   appScopeIds: readonly string[],
   deprovision: (appScopeId: string) => Promise<void>,
+  release: (appScopeId: string) => Promise<void>,
 ): Promise<void> {
+  let released = false;
   for (let left = appScopeIds; left.length > 0; ) {
     const bound: string[] = [];
     for (const id of left) {
       // Any other failure is recorded on the app's own trail; the team's delete proceeds.
       await deprovision(id).catch((e: unknown) => void (isInstallBound(e) && bound.push(id)));
     }
-    if (bound.length === left.length) return;
+    if (bound.length === left.length) {
+      if (released) {
+        console.error('dashboard: team delete left apps running, each still bound to', { appScopeIds: bound });
+        return;
+      }
+      released = true;
+      for (const id of bound) {
+        await release(id).catch((e: unknown) =>
+          console.error('dashboard: contract binding release failed', { appScopeId: id, reason: e instanceof Error ? e.message : String(e) }),
+        );
+      }
+    }
     left = bound;
   }
 }
