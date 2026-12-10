@@ -307,7 +307,8 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { installPreflightOf } from './install-preflight.js';
+import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
+import { contractBindingPlan, contractBindingTargets } from './contract-binding.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -2543,6 +2544,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
+  // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9190,6 +9193,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             c.set('failureRecorded', true);
             return refuse(c, 'unavailable', error);
           }
+        }
+      }
+      // App-contracts §6, the retire guard: an install another live install's contract binding names
+      // is not archived from under it. The binding is the caller's to move first.
+      if (action === 'archive') {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        const bound = rec && isPrimaryScope(rec) ? await installsBoundTo({ admin: c.var.admin, actor: c.get('actor') }, rec) : [];
+        if (bound.length > 0) {
+          return refuse(c, 'conflict', `install_bound: ${bound.join(', ')} ${bound.length === 1 ? 'is' : 'are'} bound to this install by a contract it uses; bind ${bound.length === 1 ? 'it' : 'them'} elsewhere first`);
         }
       }
       await run(c.var.admin, c.get('actor'), tenantId, scopeId);
@@ -18700,6 +18712,50 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
+  });
+
+  // D-84, D-89, app-contracts §6: the install binding each contract the app USES to one live install
+  // that offers it with a fitting shape, written as the scope's peer binding for that install's app
+  // (`contract-binding.ts` says what the row means). The tenant's alone, as people-master. The body
+  // names the admin's choice: a plugin's `host`, or the install per use (`uses`); without one, only a
+  // single fitting candidate is bound. Anything the plan refuses, a choice it does not offer, two
+  // installs of one app, or a binding already held to another install is a 409 and writes nothing.
+  const contractBindingBody = z
+    .object({ host: scopeIdSchema.optional(), uses: z.record(z.string(), scopeIdSchema).optional() })
+    .strict();
+  app.post('/tenants/:tenantId/scopes/:scopeId/contract-bindings', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const body = await readJsonBody(c, contractBindingBody);
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId);
+    const own = installs.find((i) => i.scope.id === scopeId)?.declared;
+    if (!own || (own.plugin !== true && Object.keys(own.uses ?? {}).length === 0)) return c.json({ outcome: 'no-uses', bindings: [] });
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)));
+    const decision = contractBindingTargets(plan, body);
+    if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
+    // Every row is judged before any is written, so a refusal leaves the scope as it was.
+    const toWrite = [];
+    for (const target of decision.bind) {
+      const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
+      if (held && held.targetScopeId !== target.targetScopeId) {
+        return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
+      }
+      if (!held) toWrite.push(target);
+    }
+    const written: { app: string; operationId: string; auditWarning?: string }[] = [];
+    for (const target of toWrite) {
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId));
+      if ('error' in done) return auditedAnswer(c, done, 'the contract binding', () => c.body(null));
+      written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
+    }
+    return c.json({
+      outcome: 'bound',
+      bindings: decision.bind.map((t) => ({ ...t, written: written.find((w) => w.app === t.app) ?? null })),
+    });
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —

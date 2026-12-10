@@ -190,6 +190,21 @@ other:
 Both kinds of declaration keep working until every app has moved. Nothing in this proposal removes
 one.
 
+**How the binding is recorded** (build step 3, 2026-12-10): as the caller
+install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
+The row is keyed by (tenant, caller install, app) and names one target install; for a contract, the
+app is the registered name of the install that offers it.
+
+- A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
+- An app holds one row per app whose install it binds a use to. Uses that would need two different
+  installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
+  the contracts, rather than one row overwriting the other. The admin picks one install of that app
+  for every contract it offers.
+- A row the install already holds is never replaced by a binding: a different choice is refused, and
+  the binding is moved on the app's peers panel, as a peer binding is today.
+- The retire guard reads the same row: an install is not archived while a live install whose running
+  version uses a contract the first one offers holds a row naming it that is not invalidated.
+
 **What the platform refuses:**
 
 | When | Refused |
