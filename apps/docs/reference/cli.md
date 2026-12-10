@@ -40,6 +40,7 @@ whatever the setting says.
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
+| `substrat client [dir]` | Emit the typed browser client `substrat.client` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in file has drifted or is missing. Offline. |
 | `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. One login per control plane: `--list` shows them, `--use <url>` picks the one used without `--cp`. [Several environments](#login). |
@@ -202,6 +203,55 @@ build makes it again on the revision it builds, with the model-emit your project
 the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
 entry, and none of them judges it.
 
+### `client`
+
+```bash
+substrat client                  # write the browser client substrat.client declares
+substrat client ./apps/helpdesk  # a project in another directory
+substrat client --check          # write nothing; exit 1 if the file has drifted or is missing
+```
+
+Your app's pages call its API through a client generated from the model: one typed method for each
+operation that declares an `http` binding, the entities as interfaces, and `follow` for a paged
+read. A path, a parameter or an answer's type is then never written by hand. Declare where the model
+is and where the file goes:
+
+```json
+"substrat": {
+  "client": {
+    "model": "spec/model.ts",
+    "entities": "deskEntities",
+    "operations": "deskOperations",
+    "out": "app/src/api.generated.ts",
+    "name": "Desk"
+  }
+}
+```
+
+| Field | What it names |
+|---|---|
+| `model` | the module or modules the model is declared in. An entry that is not a file is a package, which is how a composed engine's published schemas are reached |
+| `entities` | the export, or exports, holding the entities. Optional: without it, a row's type is spelled out where it is used |
+| `operations` | the export, or exports, holding the operations. The first one's prefix is dropped from the method names |
+| `schemas` | other exported schemas to name, as `"InterfaceName": "exportName"` |
+| `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
+| `out` | the file to write, a `*.generated.ts` inside the project |
+| `name` | the interface becomes `<name>Client` |
+
+`substrat.client` may also be a list, one entry for each base URL the app serves.
+
+```ts
+import { createClient } from './api.generated';
+
+const api = createClient();
+const page = await api.listTickets({ status: 'open' });   // page.entries, page.next
+```
+
+The file imports nothing, so your web app needs no Substrat package for it. Like the entry, it is
+rendered by the `@substrat-run/model-emit` your project depends on, 0.25 or later, and it is part of your source:
+commit it, and run `substrat client --check` in CI. A schema it cannot spell is refused by name
+(exit 2), never printed as `any`.
+
 ### `surface`
 
 ```bash
@@ -213,6 +263,9 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 `spec/model.ts`, `src/model.ts` or `src/entities.ts`), `openapi.json` (the `API_DOCUMENT` of
 `src/api.ts`) and `PERMISSIONS.md` (the permission surface `substrat.permissions` names). Nothing
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
+
+A project that declares [`substrat.client`](#client) has that file written and checked by this command
+too. The platform's build does not judge it.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
 before the build assembles anything it re-emits each of the three files your source declares and
