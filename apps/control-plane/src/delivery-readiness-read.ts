@@ -55,6 +55,7 @@ import {
   PROVISION_TENANT_KIND,
   SEND_EMAIL_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   SWEEP_RUNS_KIND,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -91,7 +92,7 @@ export const READINESS_KIND_ROWS = 50;
  * model host's recorded usage line (`model-usage`), a delivered peer call (`peer-invoke`), and the
  * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
  * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
- * `set-entitlements`), and the relay writes a vertical asks for by writing (`connection-bind`,
+ * `set-entitlements`), a team's card on file (`set-payment-standing`), and the relay writes a vertical asks for by writing (`connection-bind`,
  * `connection-unbind`, `connect-link-revoke`, `mail-in-address`), and a mailed connect link
  * (`connect-link-send`, #3374 (b)). Every connector delivery records
  * it too (#3834), matched by prefix.
@@ -107,6 +108,7 @@ export const PATH_RECORDING_KINDS = [
   ARCHIVE_SCOPE_KIND,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,

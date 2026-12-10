@@ -112,6 +112,7 @@ export {
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
+export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
@@ -686,11 +687,15 @@ export {
   type ConnectLinkKeyRow,
 } from './connect-links.js';
 export {
+  PENDING_PAGE_BYTES,
+  PENDING_PAGE_ROWS,
   PLATFORM_REQUEST_COLUMNS,
+  PLATFORM_REQUEST_ROW_BYTES_SQL,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequestPage,
 } from './platform-request-query.js';
-export type { PlatformRequestRawRow } from './platform-request-query.js';
+export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
   assertBrokerLiveRoom,
   assertPlatformRequestRoom,
