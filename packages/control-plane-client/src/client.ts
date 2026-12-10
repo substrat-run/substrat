@@ -165,15 +165,16 @@ export class ControlPlaneClient extends ControlPlaneTransport {
   }
 
   /**
-   * The studio's sign-in for one tenant at the issuer its people sign in at (D-94): the issuer, the
-   * client the platform registered there for the studio, and a NEW secret for it, which ends the one
-   * before it. Service-token gated, and answered only where the plane's setting names the studio.
-   * Parsed for the same reason `identityTenants` is; a refusal is a `ControlPlaneError`.
+   * The studio's sign-in for one scope at the issuer that scope signs in at (D-94): the issuer, the
+   * client the platform registered there for the studio (one per tenant), and a NEW secret for it,
+   * which ends the one before it. Service-token gated, and answered only where the plane's setting
+   * names the studio. Parsed for the same reason `identityTenants` is; a refusal is a
+   * `ControlPlaneError`.
    */
-  async studioSignIn(tenantId: TenantId): Promise<StudioSignInResponse> {
+  async studioSignIn(tenantId: TenantId, scopeId: ScopeId): Promise<StudioSignInResponse> {
     const res = await this.send('/internal/builder/studio-sign-in', {
       method: 'POST',
-      body: JSON.stringify({ tenantId }),
+      body: JSON.stringify({ tenantId, scopeId }),
     });
     const parsed = studioSignInResponse.safeParse(await res.json().catch(() => null));
     if (!parsed.success) {

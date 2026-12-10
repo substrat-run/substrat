@@ -32,7 +32,7 @@ export const identityTenantsResponse = z.object({ tenants: z.array(identityTenan
 export type IdentityTenant = z.infer<typeof identityTenant>;
 
 /**
- * The studio's sign-in for one tenant at the issuer its people sign in at (D-94), as the control
+ * The studio's sign-in for one scope at the issuer that scope signs in at (D-94), as the control
  * plane answers it (`POST /internal/builder/studio-sign-in`). The secret is a new one on every
  * answer, which ends the one before it, so a studio keeps it and asks again only when the issuer
  * refuses the one it holds.
