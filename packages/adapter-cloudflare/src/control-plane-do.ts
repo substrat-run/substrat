@@ -7733,7 +7733,15 @@ export class ControlPlaneDO extends DurableObject {
       at: access.at,
     });
     // K-68: a caller that reads this login's teams from KV next time asks for them to be published.
-    if (access.publish === true) this.routePublisher?.requestLoginPublish(provider, externalId);
+    // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded,
+    // and the next read asks again.
+    if (access.publish === true) {
+      try {
+        this.routePublisher?.requestLoginPublish(provider, externalId);
+      } catch (err) {
+        console.error('route read model: could not queue a login for publishing', err);
+      }
+    }
     return { topology, memberships };
   }
 
