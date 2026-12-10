@@ -228,7 +228,7 @@ import type {
 import {
   defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
-import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
+import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
@@ -307,7 +307,16 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
+import {
+  boundUseBreakRefusal,
+  boundUseBreaksOf,
+  contractInstallsOf,
+  installPreflightOf,
+  installsBoundTo,
+  offeringInstallsIn,
+  runningContractsOf,
+  usesContracts,
+} from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets, type ContractBindingAnswer } from './contract-binding.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -1716,6 +1725,24 @@ function narrowToCaller<T extends { tenantId: string }>(
     visible: rows.filter((r) => r.tenantId === pin),
     otherTenants: new Set(rows.filter((r) => r.tenantId !== pin).map((r) => r.tenantId)).size,
   };
+}
+
+/**
+ * App-contracts §6 (build step 4): a push of a version of `slug` whose offers no longer fit a use
+ * bound to an install of it, in any tenant, refused before anything is uploaded or published, with
+ * the breaks narrowed to the caller as the export-break listing is. Null when nothing breaks.
+ */
+async function boundUseRefusal(
+  c: Context<{ Variables: Vars }>,
+  slug: string,
+  manifestJson: string,
+): Promise<Response | null> {
+  const breaks = await boundUseBreaksOf({ admin: c.var.admin, actor: c.get('actor') }, slug, appContractsOfManifestJson(manifestJson)?.offers);
+  if (breaks.length === 0) return null;
+  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')));
+  return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+    contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
+  });
 }
 
 /**
@@ -12882,6 +12909,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
       scopeStores = checked.data.scopeStores;
+      const broken = await boundUseRefusal(c, slug, input.manifestJson);
+      if (broken) return broken;
     }
     // #2210: publishing records the version's store bindings for the whole vertical's lifecycle
     // (backup, wipe, erasure, the meter), so its store scripts are put in place first, as a push
@@ -15167,6 +15196,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         );
       }
     }
+
+    // App-contracts §6 (build step 4): a version that breaks a contract use bound to an install of
+    // this app is refused here, before the upload, so a refused push leaves no script behind.
+    const broken = await boundUseRefusal(c, slug, raw);
+    if (broken) return broken;
 
     // Two kinds of part in one body (#340): worker MODULES (unprefixed) and static ASSETS
     // (`asset:<served path>`). Splitting on the prefix — rather than on content type or on
