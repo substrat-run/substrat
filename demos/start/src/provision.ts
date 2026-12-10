@@ -35,7 +35,7 @@ export const ROLES: RoleDefinition[] = [
   { key: 'start-personal', permissions: [START_PERM.raknare], source: 'vertical' },
   {
     key: 'besokare',
-    permissions: [START_PERM.starta, START_PERM.svara, START_PERM.redigera, START_PERM.dela],
+    permissions: [START_PERM.starta, START_PERM.svara, START_PERM.glomma, START_PERM.redigera, START_PERM.dela],
     source: 'vertical',
   },
   { key: 'lanklasare', permissions: [START_PERM.lasDelat], source: 'vertical' },
