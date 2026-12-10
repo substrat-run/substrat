@@ -3,7 +3,7 @@ id: D-89
 date: 2026-12-09
 layer: plan
 title: "Between two apps there is one dependency, which names the contracts used and how, and an install binds it"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3535", "#3611", "#3977", "#4170"]
@@ -11,12 +11,13 @@ tracking: ["#3535", "#3611", "#3977", "#4170"]
 
 # D-89 — Between two apps there is one dependency, which names the contracts used and how, and an install binds it
 
-> **Proposed 2026-12-09**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
-> §5.4 and phase 2 of §8, with its contract half from [rfc/app-contracts.md](../rfc/app-contracts.md).
-> It waits for the owner. It records two owner decisions already taken on 2026-12-08: the one
+> **Proposed 2026-12-09, ratified 2026-12-10**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
+> §5.4 and phase 2 of §8, with its contract half from [rfc/app-contracts.md](../rfc/app-contracts.md). It records two owner decisions already taken on 2026-12-08: the one
 > `dependencies` declaration comes before the contracts, and it is additive while the old spellings
 > keep working. What is built is in [target-architecture.md](../target-architecture.md) §3, and only
-> there. The questions at the end are the owner's to answer.
+> there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **Between two apps of a tenant there is one dependency, and nothing else.** An app that uses another
 declares one entry for it, in place of `calls`, consumed events with `from`, `delegations` and where it
@@ -99,9 +100,11 @@ shape, a push that keeps every bound use's shape breaks nobody, whatever else ch
 - The install review row the admin confirms (#3613).
 - A stated release from which the old spellings are refused at push.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Does the serving app declare its side as offers only, never naming a consumer? | Yes. The host declares offers; the consumer's entry declares uses; the tenant's binding joins them. It is the only reading of "both sides declare it" that lets a plugin be written without the host's push |
 | Q2 | Is the dependency keyed by app or by contract? An entry today names an app (`{ app, people? }`) | Keep the entry per app for now, with uses inside it. A plugin's uses must all bind to one host anyway (D-84), and an entry per app is what is built. An entry naming only contracts, bound to whichever app offers them, can follow when a second offering app exists |

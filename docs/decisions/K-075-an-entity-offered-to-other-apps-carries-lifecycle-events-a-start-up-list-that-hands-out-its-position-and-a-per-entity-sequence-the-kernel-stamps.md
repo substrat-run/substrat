@@ -3,7 +3,7 @@ id: K-75
 date: 2026-12-09
 layer: kernel
 title: "An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#4168"]
@@ -11,10 +11,12 @@ tracking: ["#4168"]
 
 # K-75 — An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps
 
-> **Proposed 2026-12-09**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
+> **Proposed 2026-12-09, ratified 2026-12-10**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
 > §5.7 and phase 3 of §8, on the evidence of [spikes/entity-contracts](../../spikes/entity-contracts/README.md)
-> (#4168). It waits for the owner. Nothing of it is on `main`; what is built is in
+> (#4168). Nothing of it is on `main`; what is built is in
 > [target-architecture.md](../target-architecture.md) §3, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **An entity contract is a member of an offer (D-89).** An app that lets other apps hold copies of an
 entity offers its contract, and the contract has three parts.
@@ -85,9 +87,11 @@ point where the platform can say no before the copy exists.
 - The broker's ordering key per entity for a contract's events (K-74).
 - A shared suite, from the spike's four scenarios.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Is merge required in every entity contract? | Only where the entity declares merging. Erasure is required always, since any entity may carry personal data later |
 | Q2 | Does the kernel stamp the sequence at emit, as a spine column? | Yes. One indexed count per event, no module code, and it survives erasure. Its migration goes through the migration checkpoint in its own pull request |

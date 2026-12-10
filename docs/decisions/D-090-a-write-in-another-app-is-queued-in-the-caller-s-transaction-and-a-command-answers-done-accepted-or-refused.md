@@ -3,7 +3,7 @@ id: D-90
 date: 2026-12-09
 layer: plan
 title: "A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#4025", "#3475"]
@@ -11,10 +11,12 @@ tracking: ["#4025", "#3475"]
 
 # D-90 — A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused
 
-> **Proposed 2026-12-09**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
-> §3 and §5.11. It waits for the owner. It rests on K-74 (the broker owns a message after commit) and
+> **Proposed 2026-12-09, ratified 2026-12-10**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
+> §3 and §5.11. It rests on K-74 (the broker owns a message after commit) and
 > on the owner decision of 2026-12-08 recorded on D-85: only an operation declared to wait answers 202.
 > What is built is in [target-architecture.md](../target-architecture.md) §3, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **A write in another app is always queued.** Module code asks for it in its own transaction, as a
 request on the scope's outbox, so a rollback leaves no request. The platform delivers it at least once,
@@ -87,9 +89,11 @@ in the calling scope react to a refusal in its own transaction, the same way it 
   message id, so duplicates are dropped at every hop.
 - A generated client that turns accepted into a wait on the status address, so a screen need not.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Is a command reached through the synchronous peer call refused, so a write across apps is always queued? | Yes, behind a switch that is off until the in-repository callers have moved, then on. A read stays synchronous |
 | Q2 | Does an ordinary operation's HTTP body change to a `{ outcome, … }` envelope? | No. Over HTTP the status code carries the outcome and the body stays as it is. The envelope is the shape of the queued path and of a peer contract, where there is no status code |
