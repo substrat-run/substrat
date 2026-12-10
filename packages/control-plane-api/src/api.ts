@@ -551,7 +551,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -4736,6 +4736,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // `managedMax` (`OVERAGE_MANAGED_MAX` by default), a safety ceiling on one request's reads, the team
   // reads `too-many-managed` rather than `not-settled`, since no later run would settle it: staff
   // charge it by hand.
+  // A month is charged once per team, whichever Stripe connection the billing app is on: before charging
+  // through the current one, the run reads what every other Stripe connection of the app recorded for
+  // the team-month. Charged there, it reads `already`; started there and not finished, `failed`, until
+  // staff choose that connection again or void the draft. A connection deleted outright takes its
+  // record with it, so a billing connection is moved off, never deleted, while it holds a month.
   // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
   // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
   // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
@@ -4753,8 +4758,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const page = pageParams(c);
     const tenants = await admin.listTenants(actor, page);
-    const description = `Usage past the free allowance, ${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`))}`;
+    const label = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`));
+    const description = `Usage past the free allowance, ${label}`;
     let target: BillingCardTarget | null = null;
+    // The billing app's other Stripe connections: a month is the team's, so one charged through a
+    // connection staff have since moved off is charged, and is never charged again through this one.
+    let others: Connection[] | null = null;
     const results: { tenantId: TenantId; outcome: string; amountUsd?: string; invoiceId?: string; live?: boolean; detail?: string }[] = [];
     for (const tenant of tenants) {
       if (tenant.provisionedByTenant) {
@@ -4789,7 +4798,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return cardRefusal(c, err, { month: month.data, results });
       }
       try {
-        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
+        const current = target;
+        others ??= (await admin.listConnections(actor, { tenantId: current.ownerTenant, vertical: card.app, provider: 'stripe' })).filter((o) => o.id !== current.connection.id);
+        if (others.length > 0 && !card.doors.chargeRecords) {
+          results.push({ tenantId: tenant.id, outcome: 'failed', amountUsd, detail: 'the billing app has more than one Stripe connection, and this plane cannot read what the others charged; charge it by hand' });
+          continue;
+        }
+        const earlier: { connectionId: string; invoiceId: string; amountMinor: number; finalized: boolean; live: boolean }[] = [];
+        for (const other of others) {
+          for (const r of (await card.doors.chargeRecords?.(c.var.host, other, tenant.id, month.data)) ?? []) earlier.push({ connectionId: other.id, ...r });
+        }
+        const prior = earlier.find((r) => r.finalized) ?? earlier[0];
+        if (prior) {
+          const sameAmount = prior.amountMinor === Number(amountUsd.replace('.', ''));
+          if (prior.finalized && sameAmount) {
+            results.push({ tenantId: tenant.id, outcome: 'already', amountUsd, invoiceId: prior.invoiceId, live: prior.live });
+          } else {
+            results.push({
+              tenantId: tenant.id,
+              outcome: 'failed',
+              amountUsd,
+              detail: prior.finalized
+                ? `${month.data} was charged through connection ${prior.connectionId} at ${prior.amountMinor} cents, not ${amountUsd}; check invoice ${prior.invoiceId} in Stripe`
+                : `${month.data} was started through connection ${prior.connectionId} (invoice ${prior.invoiceId}) and not finished; choose that connection for the billing app again to finish it, or void the draft in Stripe`,
+            });
+          }
+          continue;
+        }
+        // D-80: a team that pays for managed tenants reads each one's share on its invoice.
+        const lines = overageLines(allowance, amountUsd, label);
+        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description, ...(lines ? { lines } : {}) });
         console.log(JSON.stringify({ event: 'billing-overage.charged', tenantId: tenant.id, month: month.data, amountUsd, invoiceId: charged.invoiceId, already: charged.already, live: charged.live }));
         results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
       } catch (err) {

@@ -60,11 +60,15 @@ export {
   openStripeCardPortal,
   reconcileStripeCard,
   refreshStripeCard,
+  stripeOverageRecords,
   type StripeCardSetup,
   type StripeCardSetupRequest,
   type StripeCustomerRow,
   type StripeOverageCharge,
   type StripeOverageCharged,
+  type StripeOverageRecord,
+  type StripeOverageLine,
+  STRIPE_OVERAGE_LINES_MAX,
   type StripeOverageRow,
 } from './card.js';
 export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
