@@ -38,7 +38,8 @@ tracking: ["#3325", "#3326", "#1343"]
 >   a team that keeps a scope in a pinned jurisdiction, and under a digest of the login. Built: the
 >   publication, its reader (`readLoginTeams`), and the dashboard reading the switcher's list from it
 >   behind `LOGIN_TEAMS_FROM_KV`, off, with the team it lands in confirmed by that tenant's own reads
->   (`apps/dashboard/src/account.ts`). Not built: a namespace bound to the dashboard's directory.
+>   (`apps/dashboard/src/account.ts`), and a namespace of the dashboard's own directory bound to it
+>   (`substrat-dashboard-routes`, inert until that switch).
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

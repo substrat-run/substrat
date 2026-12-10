@@ -80,8 +80,8 @@
     "test": "vitest run",
     "build:web": "pnpm --filter @substrat-run/dashboard-web build",
     "cf:dev": "wrangler dev --var STANDALONE:true --port 8890",
-    "cf:deploy": "pnpm run build:web && node ../../tools/preflight-migrations.mjs && wrangler deploy",
-    "cf:deploy:test": "pnpm run build:web && node ../../tools/preflight-migrations.mjs --env test && wrangler deploy --env test"
+    "cf:deploy": "pnpm run build:web && node ../../tools/wrangler-config.mjs --app dashboard && node ../../tools/preflight-migrations.mjs --config wrangler.generated.jsonc && wrangler deploy -c wrangler.generated.jsonc",
+    "cf:deploy:test": "pnpm run build:web && node ../../tools/wrangler-config.mjs --app dashboard --env test && node ../../tools/preflight-migrations.mjs --config wrangler.generated.jsonc --env test && wrangler deploy -c wrangler.generated.jsonc --env test"
   },
   "dependencies": {
     "@noble/hashes": "^1.5.0",
