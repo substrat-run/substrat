@@ -714,6 +714,13 @@ export interface DashboardClient {
   appTraceSampling(input: { scopeId: string }): Promise<{ slug: string; asked: { serving: number; previews: number }; defaults: { serving: number; previews: number }; effective: { serving: number; previews: number } }>;
 
   /**
+   * Add the entitlements a plugin built in the studio needs, as they were shown (owner; 409 when they changed). Installs nothing
+   *
+   * `POST /studio-approvals` — `dashboard/approve-studio-plugin`
+   */
+  approveStudioPlugin(input: { vertical: string; entitlements: string[] }): Promise<{ approved: true }>;
+
+  /**
    * Ask the dashboard assistant a question about this team, read-only, as the assistant stream protocol
    *
    * `POST /assistant/ask` — `dashboard/ask`
@@ -1335,6 +1342,13 @@ export interface DashboardClient {
    * `GET /deployments/{slug}/previews` — `dashboard/list-previews`
    */
   listPreviews(input: { slug: string }): Promise<PreviewRow[]>;
+
+  /**
+   * The plugins built in the studio for this team's apps that need an entitlement the team does not have (owner)
+   *
+   * `GET /studio-approvals` — `dashboard/list-studio-approvals`
+   */
+  listStudioApprovals(): Promise<{ slug: string; name: string; entitlements: string[] }[]>;
 
   /**
    * One page of this team's whole admin log, or one app's with `scopeId`, newest first
@@ -2149,6 +2163,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/scopes`, "GET", undefined, omit(input, ["scopeId"])),
     appTraceSampling: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/trace-sampling`, "GET", undefined, omit(input, ["scopeId"])),
+    approveStudioPlugin: (input: Args) =>
+      send("/studio-approvals", "POST", input, undefined),
     ask: (input: Args) =>
       send("/assistant/ask", "POST", input, undefined),
     bindInstalledApp: (input: Args) =>
@@ -2327,6 +2343,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/members", "GET", undefined, input),
     listPreviews: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/previews`, "GET", undefined, omit(input, ["slug"])),
+    listStudioApprovals: () =>
+      send("/studio-approvals", "GET", undefined, undefined),
     listTeamAudit: (input: Args) =>
       send("/audit", "GET", undefined, input),
     listTeamIntegrations: () =>

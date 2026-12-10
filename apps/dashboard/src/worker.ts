@@ -77,7 +77,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
-import { adoptStudioInstalls } from './studio-installs.js';
+import { adoptStudioInstalls, approveStudioPlugin, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
@@ -6400,6 +6400,12 @@ async function assertMayReadBilling(ctx: TeamContext): Promise<void> {
   }
 }
 
+/** D-94: only the team's owner gives the team an entitlement a plugin built in the studio asks for. */
+async function assertMayApproveStudio(ctx: TeamContext): Promise<void> {
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  if (role !== 'owner') throw new HTTPException(403, { message: 'Only the team owner may approve a plugin built in the studio.' });
+}
+
 /** Keep the projection literal and turn unexpected structured status data into unknown. */
 function projectPlaneScalar(value: unknown): string | number | boolean | null | undefined {
   if (value === undefined || value === null) return value;
@@ -6415,6 +6421,17 @@ const routeHandlers = {
       ...(grant.quota === null ? {} : { quota: grant.quota }),
       ...(grant.expiresAt === null ? {} : { expiresAt: grant.expiresAt }),
     }));
+  },
+  'dashboard/list-studio-approvals': async (ctx) => {
+    await assertMayApproveStudio(ctx);
+    return studioApprovals(teamPlane(ctx));
+  },
+  'dashboard/approve-studio-plugin': async (ctx, { vertical, entitlements }) => {
+    await assertMayApproveStudio(ctx);
+    const answer = await approveStudioPlugin(teamPlane(ctx), vertical, entitlements);
+    if (answer === 'not-waiting') throw new HTTPException(404, { message: `'${vertical}' is not waiting for an approval` });
+    if (answer === 'changed') throw new HTTPException(409, { message: `'${vertical}' needs something else than what you were shown. Look again before approving.` });
+    return { approved: true as const };
   },
   'dashboard/read-metered-usage': async (ctx) => {
     await assertMayReadBilling(ctx);

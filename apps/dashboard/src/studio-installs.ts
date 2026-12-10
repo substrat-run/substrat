@@ -1,6 +1,7 @@
 import { scopeId as scopeIdSchema } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
+import { installEntitlements } from './provision.js';
 import { appByScopeId } from './walk-all.js';
 
 /**
@@ -41,4 +42,48 @@ export async function adoptStudioInstalls(
     if (row.deleted_at === null) adopted++;
   }
   return adopted;
+}
+
+/** A plugin built in the studio that this team has to allow first, and the entitlements it would add. */
+export interface StudioApproval {
+  slug: string;
+  name: string;
+  entitlements: string[];
+}
+
+/**
+ * The plugins built for one of the team's running apps that need an entitlement the team does not
+ * have (D-94). The studio refuses to install one: who runs a store may not give the team an
+ * entitlement, only the team's owner may, and this is the list they answer. The keys are the ones the
+ * studio's install asks for.
+ */
+export async function studioApprovals(
+  cp: Pick<TenantNarrowedControlPlane, 'listVerticals' | 'listLiveScopes' | 'listEntitlements'>,
+): Promise<StudioApproval[]> {
+  const built = (await cp.listVerticals()).filter((v) => v.builtForScope);
+  if (built.length === 0) return [];
+  const [live, grants] = await Promise.all([cp.listLiveScopes(), cp.listEntitlements()]);
+  const scopes = new Set<string>(live.map((s) => s.id));
+  const held = new Set(grants.map((g) => g.entitlementKey));
+  return built
+    .filter((v) => scopes.has(v.builtForScope!))
+    .map((v) => ({ slug: v.slug, name: v.name, entitlements: installEntitlements(v.slug, v.entitlements).filter((key) => !held.has(key)).sort() }))
+    .filter((v) => v.entitlements.length > 0);
+}
+
+/**
+ * The owner's yes: give the team what the plugin needs, and nothing else. `shown` is what the owner
+ * was shown, so a push that asks for more in between is not approved unseen. Installs nothing: the
+ * store's person confirms that in the studio.
+ */
+export async function approveStudioPlugin(
+  cp: Pick<TenantNarrowedControlPlane, 'listVerticals' | 'listLiveScopes' | 'listEntitlements' | 'grantEntitlement'>,
+  slug: string,
+  shown: readonly string[],
+): Promise<'approved' | 'not-waiting' | 'changed'> {
+  const waiting = (await studioApprovals(cp)).find((v) => v.slug === slug);
+  if (!waiting) return 'not-waiting';
+  if (waiting.entitlements.length !== shown.length || !waiting.entitlements.every((key) => shown.includes(key))) return 'changed';
+  for (const key of waiting.entitlements) await cp.grantEntitlement(key);
+  return 'approved';
 }

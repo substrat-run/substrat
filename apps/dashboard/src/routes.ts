@@ -1165,6 +1165,8 @@ const dashboardTraceView = traceView.extend({
   sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource, deliveries: openTraceSource.optional() }),
 });
 
+const studioApproval = z.object({ slug: z.string(), name: z.string(), entitlements: z.array(z.string()) });
+
 export const dashboardRoutes = defineRoutes({
   'dashboard/list-entitlements': {
     summary: "Read this team's entitlement grants (owner or admin)",
@@ -1512,6 +1514,19 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1) }),
     output: z.array(z.object({ scopeId: z.string(), name: z.string(), status: z.string(), isDefault: z.boolean() })),
     http: { method: 'GET', path: '/apps/{scopeId}/scopes' },
+  },
+
+  // -- plugins built in the studio that wait for this team's owner (D-94) -----
+  'dashboard/list-studio-approvals': {
+    summary: "The plugins built in the studio for this team's apps that need an entitlement the team does not have (owner)",
+    output: z.array(studioApproval),
+    http: { method: 'GET', path: '/studio-approvals' },
+  },
+  'dashboard/approve-studio-plugin': {
+    summary: 'Add the entitlements a plugin built in the studio needs, as they were shown (owner; 409 when they changed). Installs nothing',
+    input: z.object({ vertical: z.string().min(1), entitlements: z.array(z.string().min(1)).min(1) }),
+    output: z.object({ approved: z.literal(true) }),
+    http: { method: 'POST', path: '/studio-approvals' },
   },
 
   // -- apps: the lifecycle writes (#2170) -------------------------------------
