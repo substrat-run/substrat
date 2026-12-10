@@ -20,7 +20,7 @@ import { createControlPlaneApi, mintScopeBuilderToken, scopeBuilderTokenAuth, UN
 /**
  * D-94: a person the app holding a scope let build pushes with a scope-builder credential, and the
  * control plane holds the bounds: only a plugin, only uses the app serving the scope offers, only
- * an app recorded as built for that scope, and only the deploy routes. The first push records the
+ * an app recorded as built for that scope, no other app named, and only the deploy routes. The first push records the
  * scope on the app. The source build is a fake whose manifest carries the model's contracts.
  */
 const CONTRACT = '@acme/shop.hooks@1';
@@ -45,6 +45,8 @@ describe('a scope builder’s push (D-94)', () => {
   const secret = 'scope-builder-test';
   const deploy = vi.fn(async () => {});
   let model: EmittedAppContracts | null;
+  let calls: string[];
+  let imports: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[];
   let now: number;
 
   const build = vi.fn<SourceBuildService['build']>(async (_tenant, _slug, input) => {
@@ -52,7 +54,8 @@ describe('a scope builder’s push (D-94)', () => {
     form.set('manifest', JSON.stringify({
       version: input.version, entry: 'worker.js', compatibilityDate: '2026-06-01',
       doClasses: [], bindings: [], migrations: [],
-      registry: { permissions: [], roles: [], entityGrants: [] },
+      calls,
+      registry: { permissions: [], roles: [], entityGrants: [], imports },
       digests: { manifest: 'manifest', permission: 'permission', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
       ...(model ? { model: { entities: {}, ...model } } : {}),
     }));
@@ -74,6 +77,8 @@ describe('a scope builder’s push (D-94)', () => {
     host = new SqliteScopeHost({ dir: root });
     now = Date.now();
     model = pluginModel();
+    calls = ['acme/shop'];
+    imports = [];
     build.mockClear(); deploy.mockClear();
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'acme/shop', name: 'Shop', source: 'cli', ownerTenant: tenant });
@@ -113,6 +118,8 @@ describe('a scope builder’s push (D-94)', () => {
   it.each([
     ['an app that is not a plugin', () => { model = null; return push('board', '1.0.0'); }, 403],
     ['a use the app serving the scope does not offer', () => { model = pluginModel('@acme/other.hooks@1'); return push('board', '1.0.0'); }, 403],
+    ['a call to another app of the tenant', () => { calls = ['acme/shop', 'crm']; return push('board', '1.0.0'); }, 403],
+    ['an event taken by name, from the host app too', () => { imports = [{ from: 'acme/shop', type: 'shop.ordered', schemaVersion: 1, declaredBy: ['@acme/board'] }]; return push('board', '1.0.0'); }, 403],
     ['the host app itself', () => push('shop', '1.0.0'), 403],
     ['a plugin recorded for another scope', async () => {
       const other = scopeId.parse(ulid());
