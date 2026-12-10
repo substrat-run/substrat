@@ -165,7 +165,7 @@ uses could bind to several apps, and a plugin's use could bind to another plugin
 
 **Guard 1: only a declared offer can match.** Shape alone is not evidence of meaning: `{ id, name }`
 fits a customer and a project alike. So an operation or an event that happens to have a fitting
-shape is never a match. It matches only through an offer that names the contract. Whether an offer
+shape is never a match. It matches only through an offer that names the contract. An offer
 under one name never satisfies a use under another (C2).
 
 **Guard 2: the tenant's admin confirms the match at install.** The install review of
