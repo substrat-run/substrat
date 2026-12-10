@@ -833,6 +833,46 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await askedFor(s)).toEqual([`asked:${s}=events,intents`, `asked:${s}=events`]);
   });
 
+  it.each(['leaves work', 'throws'])('K-74: a pass that %s is come back for by the object itself, later each time, until nothing is left', async (how) => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    const note = (l: string) => (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(l);
+    const later = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ later?: { at: number; returns: number } }>('state'))?.later);
+    const reach = (n: number) => vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(n));
+    if (how === 'throws') await note(`throws:${s}`);
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(1);
+    const first = (await later())!;
+    expect(first.returns).toBe(0);
+    // The window's end runs nothing: it arms the alarm for the return.
+    await windowOver(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await passesFor(s)).toHaveLength(1);
+    expect((await storageOf(stub)).alarm).toBe(first.at);
+
+    const returnNow = async () => {
+      await runInDurableObject(stub, async (_i, state) => {
+        const now = (await state.storage.get<{ later: { at: number } }>('state'))!;
+        await state.storage.put('state', { ...now, lastStartedAt: 0, later: { ...now.later, at: Date.now() - 1 } });
+      });
+      await runDurableObjectAlarm(stub);
+    };
+    const before = Date.now();
+    await returnNow();
+    const second = (await later())!;
+    expect(second.returns).toBe(1);
+    expect(second.at).toBeGreaterThanOrEqual(before + 900_000);
+
+    await note(`settled:${s}`);
+    await returnNow();
+    expect(await askedFor(s)).toEqual(Array.from({ length: 3 }, () => `asked:${s}=waiting`));
+    await windowOver(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
+  });
+
   it('two producers do not coalesce with each other', async () => {
     const t = ulid();
     const [a, b] = [ulid(), ulid()];

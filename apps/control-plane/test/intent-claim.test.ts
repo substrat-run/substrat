@@ -91,7 +91,12 @@ describe('one mail, two drains at once', () => {
     await h.admin.createTenant(actor, { id: t, slug: `mail-${t.toLowerCase()}`, name: 'Mail' });
     await h.admin.registerVertical(actor, { slug: vertical, name: 'Mailer', source: 'cli' });
     await h.admin.setVerticalEmailSender(actor, vertical, true);
-    await h.admin.setVerticalServing(actor, vertical, { versionId: ulid(), ref, doClasses: [], migrationTag: 'v1' });
+    const versionId = ulid();
+    await h.admin.publishVersion(actor, {
+      id: versionId, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: ref, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true }),
+    });
+    await h.admin.setVerticalServing(actor, vertical, { versionId, ref, doClasses: [], migrationTag: 'v1' });
     await h.provisionScope(actor, { tenantId: t, scopeId: s, vertical });
     await h.admin.activateScope(actor, t, s);
 
@@ -104,7 +109,8 @@ describe('one mail, two drains at once', () => {
     const journal = { pending: true, reads: 0, settles: [] as { status: string; result?: unknown }[], loseSettle: false };
     const sends: string[] = [];
     let answerSend = async () => {};
-    const bindings = {
+    const switches: Record<string, unknown> = {};
+    const bindings = () => ({
       ...env, PLATFORM_SECRET: 'test-secret',
       EMAIL: { send: async (m: { subject: string }) => { sends.push(m.subject); await answerSend(); return { delivered: [], messageId: `m-${sends.length}` }; } },
       DISPATCH: {
@@ -115,8 +121,9 @@ describe('one mail, two drains at once', () => {
             if (script !== ref) return new Response('not here', { status: 404 });
             if (pathname === '/internal/platform-requests/settle') {
               if (journal.loseSettle) return new Response('gone', { status: 503 });
-              journal.settles.push(await request.json());
-              journal.pending = false;
+              const settled = (await request.json()) as { status: string; result?: unknown };
+              journal.settles.push(settled);
+              if (settled.status !== 'pending') journal.pending = false;
               return Response.json({ ok: true });
             }
             if (pathname !== '/internal/platform-requests') return new Response('not here', { status: 404 });
@@ -125,17 +132,25 @@ describe('one mail, two drains at once', () => {
           },
         }),
       },
-    };
+      ...switches,
+    });
     return {
-      journal, sends, holdSend: (wait: () => Promise<void>) => (answerSend = wait),
-      pass: () => worker.scheduled({} as ScheduledController, bindings as never),
+      t, s, vertical, switches, journal, sends, holdSend: (wait: () => Promise<void>) => (answerSend = wait),
+      pass: () => worker.scheduled({} as ScheduledController, bindings() as never),
       /** The drain a router kick, a scope wake or a broker asks for, run from the scope's own object. */
-      kicked: () => runInDurableObject(objectOf(t, s), async (_i, state) => {
-        const drain = new PlatformDrainKickDO(state, bindings as never);
+      kicked: (wants = ['intents']) => runInDurableObject(objectOf(t, s), async (_i, state) => {
+        const drain = new PlatformDrainKickDO(state, bindings() as never);
         await state.storage.delete('state');
-        await drain.kick(t, s, ['intents']);
+        await drain.kick(t, s, wants);
         await state.storage.setAlarm(Date.now() + 60_000);
         await drain.alarm!();
+      }),
+      /** The return the object keeps for what its drain left pending, and that return run now. */
+      kept: () => runInDurableObject(objectOf(t, s), async (_i, state) => (await state.storage.get<{ later?: { at: number; wants: string[] } }>('state'))?.later),
+      returns: () => runInDurableObject(objectOf(t, s), async (_i, state) => {
+        const now = (await state.storage.get<{ later: { at: number } }>('state'))!;
+        await state.storage.put('state', { ...now, lastStartedAt: 0, dirty: false, later: { ...now.later, at: Date.now() - 1 } });
+        await new PlatformDrainKickDO(state, bindings() as never).alarm!();
       }),
     };
   };
@@ -157,6 +172,68 @@ describe('one mail, two drains at once', () => {
     await pass;
     expect(w.sends).toHaveLength(1);
     expect(w.journal.settles).toEqual([expect.objectContaining({ status: 'done', result: expect.objectContaining({ messageId: 'm-1' }) })]);
+  });
+
+  it('K-74: a pending intent of a quiet, retired scope outlives the broker’s eight attempts, and the scope’s own object still runs it', async () => {
+    const w = await world();
+    Object.assign(w.switches, { DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}`, DELIVERY_DRAIN_RETIRED: 'all' });
+    let up = false;
+    w.holdSend(async () => { if (!up) throw new Error('the mail service is down'); });
+    // The broker asks once. Nobody does after that: the scope raises nothing more, and the pass leaves it alone.
+    await w.kicked(['intents', 'broker']);
+    const attempts = 8; // the default delivery policy's, after which a broker gives up
+    for (let tries = 1; tries <= attempts; tries++) {
+      expect(w.journal.settles.map((s) => s.status)).toEqual(Array.from({ length: tries }, () => 'pending'));
+      expect(await w.kept()).toMatchObject({ wants: ['intents', 'broker'] });
+      await w.returns();
+    }
+    const sends = w.sends.length;
+    await w.pass();
+    expect(w.sends).toHaveLength(sends);
+
+    up = true;
+    await w.returns();
+    expect(w.journal.settles.at(-1)).toMatchObject({ status: 'done' });
+    expect(await w.kept()).toBeUndefined();
+  });
+
+  it('K-74: a retired pass hands an overdue intent on, to an object that takes it once', async () => {
+    const w = await world();
+    const handed: string[][] = [];
+    Object.assign(w.switches, {
+      DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}`, DELIVERY_DRAIN_RETIRED: 'all',
+      PLATFORM_DRAIN_KICK: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          claimScheduledPass: async () => 'claimed', releaseScheduledPass: async () => {}, scopeWokeAt: async () => null,
+          keepIntents: async (...ids: string[]) => { handed.push(ids); return true; },
+        }),
+      },
+    });
+    await w.pass();
+    expect([w.sends, w.journal.settles, handed]).toEqual([[], [], [[w.t, w.s]]]);
+
+    const asked = await runInDurableObject(objectOf(w.t, w.s), async (_i, state) => {
+      const drain = new PlatformDrainKickDO(state, env as never);
+      const kicks = vi.spyOn(drain, 'kick').mockResolvedValue('deferred');
+      const first = await drain.keepIntents(w.t, w.s);
+      await state.storage.put('state', { later: { at: 1, wants: [], returns: 0 } });
+      const second = await drain.keepIntents(w.t, w.s);
+      await state.storage.delete('state');
+      return { first, second, kicks: kicks.mock.calls.map((c) => c[2]) };
+    });
+    expect(asked).toEqual({ first: true, second: false, kicks: [['intents', 'broker']] });
+  });
+
+  it('K-74: a drain no broker asked for leaves its pending intents to the pass', async () => {
+    const w = await world();
+    w.holdSend(async () => { throw new Error('the mail service is down'); });
+    await w.kicked();
+    expect(w.journal.settles).toEqual([expect.objectContaining({ status: 'pending' })]);
+    expect(await w.kept()).toBeUndefined();
+    // Nor does one asked for by the broker of an app that is not live any more.
+    await w.kicked(['intents', 'broker']);
+    expect(await w.kept()).toBeUndefined();
   });
 
   it('a send whose settle was lost is settled by the next drain, not sent again', async () => {
