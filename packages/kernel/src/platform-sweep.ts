@@ -1529,6 +1529,13 @@ export interface CrossVerticalOptions {
   maxConsumers?: number;
   /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test fairness. */
   rng?: () => number;
+  /**
+   * K-64 (#3625): an edge's ends are the app's home scope where the tenant has several live installs,
+   * as a peer call's target is. Off by default (the control plane's `EVENT_EDGE_HOME_SCOPE`): an end
+   * with several installs is then `ambiguous` and the edge runs nothing. The replay lever reads the
+   * same setting through its host's own option, so the two cannot disagree.
+   */
+  homeScopeEnds?: boolean;
 }
 
 /**
@@ -2698,7 +2705,7 @@ async function sweepCrossVertical(
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical, cv.homeScopeEnds === true) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2824,7 +2831,7 @@ async function sweepCrossVertical(
     // Sequential per consumer: its edges share the consumer's serialization queue anyway,
     // and one consumer with many sources must not hold more than one slot of the pass.
     for (const [from, wants] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      record(await sweepEdge(reach, scopes, consumer, from, wants, state, budget));
+      record(await sweepEdge(reach, scopes, consumer, from, wants, state, budget, cv.homeScopeEnds === true));
     }
   });
   return out;
@@ -2912,9 +2919,9 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
-/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
-function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
-  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
+/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge unless `home` lets the home scope stand (#3625). */
+function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string, home: boolean): VerticalResolution {
+  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical), { homeScope: home });
 }
 
 /**
@@ -2933,16 +2940,21 @@ function edgeEnds(
   scopes: readonly Scope[],
   consumer: Scope,
   from: string,
+  /** `CrossVerticalOptions.homeScopeEnds`: the home scope stands for an app with several installs. */
+  home: boolean,
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
+  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical, home);
+  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id && home) {
+    return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
+  }
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
     return {
       reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
     };
   }
-  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
+  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from, home);
   if (producer.outcome !== 'resolved') {
     return {
       reason:
@@ -2974,6 +2986,8 @@ async function sweepEdge(
   wants: WantedEvent[],
   state: ImportState,
   budget: number,
+  /** `CrossVerticalOptions.homeScopeEnds`. */
+  home: boolean,
 ): Promise<CrossVerticalEdge> {
   const vertical = consumer.vertical!;
   const edge = (
@@ -2988,7 +3002,7 @@ async function sweepEdge(
     duplicates: 0,
     ...rest,
   });
-  const ends = edgeEnds(scopes, consumer, from);
+  const ends = edgeEnds(scopes, consumer, from, home);
   if ('reason' in ends) return edge({ state: 'unresolved', reason: ends.reason });
   const { source } = ends;
   const at = { producer: source };
@@ -3239,7 +3253,7 @@ export async function crossVerticalHealth(
     });
 
     async function edgeHealthOf(from: string, wants: WantedEvent[]): Promise<EdgeHealth> {
-      const ends = edgeEnds(scopes, consumer, from);
+      const ends = edgeEnds(scopes, consumer, from, options.crossVertical?.homeScopeEnds === true);
       if ('reason' in ends) return edge(from, { state: 'unresolved', reason: ends.reason });
       const { source } = ends;
       const cursor = state.cursors.find((c) => c.source === source.scopeId) ?? null;

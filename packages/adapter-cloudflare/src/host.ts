@@ -3431,6 +3431,12 @@ export interface CloudflareScopeHostOptions {
    * #1705 PR 3: route the replay lever (`moveImportCursor`) to the deployment actually serving
    * the consumer scope. Set only on the shared control plane's host, like the switches.
    */
+  /**
+   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the app's
+   * home scope stands for several live installs. Set with the same control-plane setting
+   * (`EVENT_EDGE_HOME_SCOPE`), so a move is never recorded on an edge no pass runs. Default off.
+   */
+  eventEdgeHomeScope?: boolean;
   importCursorDelegation?: ImportCursorDelegation;
   /**
    * #1686: route the operator's capability revoke (`HostAdmin.revokeCapability`) to the
@@ -4063,6 +4069,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly peerSwitchDelegation?: PeerSwitchDelegation;
   /** #1705 PR 3: the replay lever's reach into the deployment serving a consumer scope. */
   private readonly importCursorDelegation?: ImportCursorDelegation;
+  private readonly eventEdgeHomeScope: boolean;
   private readonly capabilityDelegation?: CapabilityDelegation;
   /**
    * #1819: the last read of the rewind hold, and when it was taken (before the read went out).
@@ -4143,6 +4150,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.lifecycleRetryOwner = options.lifecycleRetryOwner;
     this.peerSwitchDelegation = options.peerSwitchDelegation;
     this.importCursorDelegation = options.importCursorDelegation;
+    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.capabilityDelegation = options.capabilityDelegation;
     this.admin = this.buildAdmin();
   }
@@ -16090,6 +16098,7 @@ export class CloudflareScopeHost implements ScopeHost {
       (t, v) => this.admin.resolveVerticalInstance(t, v),
       { tenantId, scopeId, vertical: rec.vertical },
       move.from,
+      { homeScope: this.eventEdgeHomeScope },
     );
     // Where the write lands is the peer switch's rule: a scope bound to a vertical is served by
     // that vertical's deployment, and its watermark lives there. Without a delegation that

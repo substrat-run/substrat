@@ -504,7 +504,8 @@ export function verticalEventsContractSuite(
     const board = async (t: TenantId, s: ScopeId): Promise<BoardView> =>
       (await (await fx.consumer.getScope(reader, t, s)).invoke('board/read', undefined)) as BoardView;
 
-    const sweep = async (): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
+    /** `homeScopeEnds`: the K-64 setting (#3625), off unless a case turns it on. */
+    const sweep = async (opts: { homeScopeEnds?: boolean } = {}): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
       const runs: SweepRunInput[] = [];
       const report = await runPlatformSweep(fx.consumer, {
         actor: staff,
@@ -517,7 +518,7 @@ export function verticalEventsContractSuite(
         reconcileMigrations: false,
         runSchedules: false,
         recordSweepRun: (e) => runs.push(e),
-        crossVertical: { reach },
+        crossVertical: { reach, ...opts },
       });
       return { report, runs };
     };
@@ -1924,6 +1925,24 @@ export function verticalEventsContractSuite(
         reason: expect.stringContaining(`more than one primary instance of '${CRM_VERTICAL}'`),
       });
       expect((await board(t, c)).associations).toHaveLength(1);
+    });
+
+    it("with homeScopeEnds, an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
+      const t = await newTenant();
+      // The earliest live install of each app is its home scope.
+      const homeCrm = await install(t, CRM_VERTICAL);
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const secondCrm = await install(t, CRM_VERTICAL);
+      const secondBoard = await install(t, BOARD_VERTICAL);
+      await create(t, homeCrm, 'From the home crm');
+      await create(t, secondCrm, 'From the second crm');
+
+      const { report } = await sweep({ homeScopeEnds: true });
+      expect(into(report, homeBoard)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: homeCrm } });
+      expect((await board(t, homeBoard)).associations.map((r) => r.name)).toEqual(['From the home crm']);
+      // The second install is no end: the producer's grant names the app, whose home scope takes its events.
+      expect(into(report, secondBoard)).toMatchObject({ state: 'unresolved', reason: expect.stringContaining(`home scope of '${BOARD_VERTICAL}'`) });
+      expect((await board(t, secondBoard)).associations).toEqual([]);
     });
   });
 }
