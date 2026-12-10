@@ -345,7 +345,7 @@ describe('on: a peer invocation is a router call', () => {
     // The legacy credential and the informational headers stay beside it.
     expect(request.headers.get('x-substrat-platform')).toBe(CALL_SECRET);
     expect(request.headers.get('x-substrat-parent-request-id')).toBe('01JZ0000000000000000PAR001');
-    expect(log.lines).toContainEqual({ router: 'wire-sign', kind: 'call', aud: PEER_REF, outcome: 'signed' });
+    expect(log.lines).toContainEqual({ router: 'wire-sign', kind: 'call', aud: PEER_REF, v: 2, outcome: 'signed' });
   });
 
   it('re-signs the retry, and the retried body is the whole body again', async () => {
@@ -360,36 +360,6 @@ describe('on: a peer invocation is a router call', () => {
     const [first, second] = d.seen();
     expect(claimsOf(first!.request).nonce).not.toBe(claimsOf(second!.request).nonce);
     expect(claimsOf(second!.request).bodyDigest).toBe(await wireDigest(await second!.request.text()));
-  });
-
-  it('claims the encoder refuses, after the body was read to be signed: the invocation goes with its whole body', async () => {
-    const d = namespace(PEER_ANSWER);
-    const log = captured();
-    const env = { ...peerEnv(d, ON()), CONTROL_PLANE: peerDirectory('r'.repeat(256)) } as unknown as Env;
-    expect(await peer(env)).toMatchObject({ ok: true });
-    const sent = d.seen()[0]!.request;
-    expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(JSON.parse(await sent.text())).toMatchObject({ operation: 'customer/list', scopeId: TARGET_SCOPE });
-    expect(JSON.parse(log.errors[0]!)).toMatchObject({ router: 'wire-sign-failed', kind: 'call', reason: 'claims' });
-    expect(log.lines.filter((l) => l['router'] === 'wire-sign')).toEqual([
-      { router: 'wire-sign', kind: 'call', aud: 'r'.repeat(256), outcome: 'failed', reason: 'claims' },
-    ]);
-  });
-
-  it('a key that will not import: the invocation goes with its legacy credential and its whole body', async () => {
-    const d = namespace(PEER_ANSWER);
-    const log = captured();
-    expect(await peer(peerEnv(d, { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: 'AAAA' }))).toMatchObject({ ok: true });
-    const sent = d.seen()[0]!.request;
-    expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(sent.headers.get('x-substrat-platform')).toBe(CALL_SECRET);
-    expect(JSON.parse(await sent.text())).toMatchObject({ operation: 'customer/list', scopeId: TARGET_SCOPE });
-    // The alarm, naming why, and the count beside it (RFC §8): a peer invocation's line is written
-    // whatever the outcome, so a report counting by outcome sees the failure too.
-    expect(log.errors.map((e) => JSON.parse(e) as unknown)).toEqual([{ router: 'wire-sign-failed', kind: 'call', aud: PEER_REF, reason: 'not-pkcs8-v1' }]);
-    expect(log.lines.filter((l) => l['router'] === 'wire-sign')).toEqual([
-      { router: 'wire-sign', kind: 'call', aud: PEER_REF, outcome: 'failed', reason: 'not-pkcs8-v1' },
-    ]);
   });
 });
 

@@ -305,6 +305,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
   const ROUTE = 'https://acme.example/api/things?page=2';
   const routeEnvelope = async (over: Partial<WireEnvelopeInput> = {}) => {
     const issued = await signWireEnvelope(router, {
+      v: 2,
       iss: 'router',
       kind: 'route',
       aud: AUD,
@@ -382,7 +383,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     const d = checked({ ...lists, [WIRE_STATE_VAR]: 'dual' });
     const url = 'https://vertical/internal/query';
     const body = JSON.stringify({ note: 'é'.repeat(70_000) });
-    const issued = await signWireEnvelope(platform, { iss: 'platform', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'POST', url }), body });
+    const issued = await signWireEnvelope(platform, { v: 2, actor: 'platform', iss: 'platform', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'POST', url }), body });
     const res = await d.mf.dispatchFetch(url, {
       method: 'POST',
       headers: { 'x-substrat-platform': CALL_VALUE, [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature },
@@ -393,7 +394,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     await expect.poll(() => d.wire()).toEqual([expect.objectContaining({ kind: 'call', outcome: 'signed-accepted', legacy: 'valid' })]);
   });
 
-  it('K-66: a version 2 call the entry verified hands its caller to the vertical’s own copy of contracts; version 1 hands none', async () => {
+  it('K-66: a version 2 call the entry verified hands its caller to the vertical’s own copy of contracts; version 1 is refused, served on the legacy credential in dual, and hands none', async () => {
     const d = checked({ ...lists, [WIRE_STATE_VAR]: 'dual' });
     // A peer invocation that reads (GET keeps no nonce), so it verifies in full with no store.
     const url = 'https://vertical/internal/vertical-invoke';
@@ -410,7 +411,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     };
     expect(await call(2)).toEqual({ iss: 'router', callerApp: 'acme/notes', callerScope, actor: 'app' });
     expect(await call(1)).toBeNull();
-    await expect.poll(() => d.wire().map((l) => [l['outcome'], l['envelope']])).toEqual([['signed-accepted', 2], ['signed-accepted', 1]]);
+    await expect.poll(() => d.wire().map((l) => [l['outcome'], l['reason'], l['envelope']])).toEqual([['signed-accepted', null, 2], ['legacy-accepted', 'version', null]]);
   });
 
   it('signed-only: a refusal is the fixed answer, the vertical never runs, and no credential is in any output', async () => {
@@ -492,6 +493,8 @@ describe('the nonce store the entry claims in, on workerd (RFC wire-signing §4)
   const body = JSON.stringify({ tenantId: TENANT, scopeId: SCOPE });
   const envelope = async () => {
     const issued = await signWireEnvelope(platform, {
+      v: 2,
+      actor: 'platform',
       iss: 'platform',
       kind: 'call',
       aud: AUD,

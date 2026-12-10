@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { wireSignerOf } from '@substrat-run/contracts/wire-signing';
 import { handleStoreCall, type StoreCallCaller, type StoreCallOutcome } from './store-calls.js';
-import { routerCall, routerWireVersionOf } from './wire-version.js';
+import { routerCall } from './wire-version.js';
 import type { Env } from './worker.js';
 
 /**
@@ -28,7 +28,6 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
         signCall: (unsigned, claims) =>
           routerCall({
             signer: wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY }),
-            version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
             unsigned,
             claims: { iss: 'router', kind: 'call', ...claims },
             identity: { row: 'platform' },

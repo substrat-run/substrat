@@ -23,15 +23,15 @@
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
  * `WireVerificationLine`), beside the invocation line and sharing its request id.
  *
- * **Both envelope versions (K-66).** The verifier accepts `substrat-wire/1` and `substrat-wire/2`.
- * When a version 2 call verifies in full, the caller app, caller scope and actor it signs are
+ * **Version 2 only (K-66, W9).** The verifier accepts `substrat-wire/2` and refuses a validly signed
+ * `substrat-wire/1` as `version`, whatever `SUBSTRAT_WIRE_ENVELOPE_MIN` says (an older entry read it).
+ * When a call verifies in full, the caller app, caller scope and actor it signs are
  * recorded on the very request handed to the vertical (contracts' `recordWireVerifiedCaller`), in
  * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
- * (`wireVerifiedCallerOf`). A version 1 envelope, the legacy credential alone, a refused envelope and
- * `legacy-only` record nothing, so a check that needs the caller or the actor refuses those calls.
- * With `SUBSTRAT_WIRE_ENVELOPE_MIN` set to `2`, a validly signed version 1 envelope is refused as
- * `version`: in `dual` a valid legacy credential beside it still serves the request, as every refusal
- * there does, and in `signed-only` it is answered with the one refusal.
+ * (`wireVerifiedCallerOf`). The legacy credential alone, a refused envelope and `legacy-only` record
+ * nothing, so a check that needs the caller or the actor refuses those calls. In `dual` a valid legacy
+ * credential beside a refused envelope still serves the request, as every refusal there does, and in
+ * `signed-only` it is answered with the one refusal.
  *
  * **A streamed call (RFC §3.6, Q5).** On a route contracts' `WIRE_STREAM_CALLS` names, the body is the
  * file, sent as it is read, and the envelope carries a stream marker instead of its digest. The gate
@@ -47,12 +47,10 @@ import {
   verifyWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
-  WIRE_ENVELOPE_MIN_VAR,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   wireEndpoint,
-  wireEnvelopeMinOf,
   wireReplayOf,
   wireRequestBinding,
   wireStateOf,
@@ -344,8 +342,6 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // only once the verifier has held the signed bytes to the decoded ones.
     const store =
       pinned !== undefined && reach ? claimedThrough(() => reach(env, pinned, claimed?.tenantId ?? null), timeoutMs) : undefined;
-    // Version 1 refused only when the deployment's setting says so (K-66); absent, both are admitted.
-    const minVersion = wireEnvelopeMinOf(e[WIRE_ENVELOPE_MIN_VAR]);
     const expected: WireExpectation = call
       ? {
           iss: issuer,
@@ -358,9 +354,9 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
             : { body: readBody }),
           replay: store ?? 'none',
           scopeId: store ? pinned : undefined,
-          minVersion,
+          minVersion: 2,
         }
-      : { iss: 'router', kind: 'route', aud, method, target, minVersion };
+      : { iss: 'router', kind: 'route', aud, method, target, minVersion: 2 };
 
     let reason: WireRefusalReason | null = null;
     /** The seam answered, at the claim, that this version has no store. */

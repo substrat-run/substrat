@@ -17,15 +17,16 @@
  *   off its blockers;
  * - a walk that read no script at all.
  *
- * Asked about the MCP line's caller row (`gate: 'mcpLineCaller'`, the router's `MCP_LINE_CALLER`,
- * #4159), it folds that gate's blockers instead, which hold every `version2` blocker and every entry
+ * Asked about the MCP line's caller row (`gate: 'mcpLineCaller'`, #4159), which a router built since
+ * W9 names on every line delivery, it folds that gate's blockers instead, which hold every `version2` blocker and every entry
  * built before the amendment (K-66 amended, #4149). A page saved before the report listed them is a
  * page it could not read.
  *
  * It reads nothing, calls nothing and writes nothing: it judges the pages it is handed, which a person
  * fetched from `POST /wire-auth/readiness` (`pnpm wire-keys version2-preflight`). It does not switch
  * anything on. Its answer is as of the records, like the report's (`asOf`): read the pages right
- * after a confirming pass. Neither signer consults it; each one's `WIRE_SIGN_VERSION` is a person's setting.
+ * after a confirming pass. Neither signer consults it: since W9 both sign only version 2, so its answer
+ * is the person's evidence for deploying such a build.
  */
 import type { WireReadinessReport } from './wire-readiness.js';
 

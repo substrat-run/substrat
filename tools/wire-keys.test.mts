@@ -323,6 +323,6 @@ test('version2-preflight: a whole walk saved page by page activates (0); a missi
   const line = recorder();
   assert.equal(version2Preflight(['--mcp-line', lineFirst, lineLast], line), 0);
   assert.match(line.out, /every one admitting the MCP line's caller row/);
-  assert.match(line.out, /set MCP_LINE_CALLER on the router/);
+  assert.match(line.out, /deploy a router that names the MCP line caller/);
   assert.equal(version2Preflight(['--mcp-line'], recorder()), 2);
 });

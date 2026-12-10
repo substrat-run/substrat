@@ -434,10 +434,11 @@ which a cache would have to bound without letting a route outlive a move.
   `SUBSTRAT_DELIVERY_BROKER` for the (tenant, app) the supervisor serves: the platform-supplied one,
   never a deployment's own `deliveryBroker`. The facet is not called. A signed envelope naming
   another instance is refused, finally (`forbidden`). A relay with no signature, or only a version
-  1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
+  1 one, says the router does not sign version 2 for this deployment (its `WIRE_SIGN` off, or a router
+  from before W9), so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
-  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them.
+  signs holds messages back rather than dropping them.
 
   The other is a peer call: one app's call to an operation of another's in the same tenant, which
   the router signs for the target scope with the caller it took from its dispatch

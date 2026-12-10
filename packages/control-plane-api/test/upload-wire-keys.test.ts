@@ -188,6 +188,8 @@ describe('the uploader gives the deployments the rollout names their lists, audi
         [WIRE_PLATFORM_KEYS_VAR]: { type: 'plain_text', name: WIRE_PLATFORM_KEYS_VAR, text: platformKeys },
         [WIRE_AUDIENCE_VAR]: { type: 'plain_text', name: WIRE_AUDIENCE_VAR, text: script },
         [WIRE_STATE_VAR]: { type: 'plain_text', name: WIRE_STATE_VAR, text: 'dual' },
+        // For an entry that predates W9; a newer one refuses version 1 whatever it says.
+        [WIRE_ENVELOPE_MIN_VAR]: { type: 'plain_text', name: WIRE_ENVELOPE_MIN_VAR, text: '2' },
       });
       // The entry reads them as given: lists present, so `dual`.
       const env = Object.fromEntries(Object.values(wireOf(script)).map((b) => [b.name, b.text]));
@@ -197,7 +199,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       expect(records[script], script).toMatchObject({
         verticalSlug,
         versionId: id,
-        record: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: script, routerKids: kids.router, platformKids: kids.platform, withheld: null },
+        record: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: script, routerKids: kids.router, platformKids: kids.platform, withheld: null, envelopeMin: 2 },
       });
     }
   });
@@ -254,6 +256,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
         [WIRE_PLATFORM_KEYS_VAR, platformKeys],
         [WIRE_AUDIENCE_VAR, serving],
         [WIRE_STATE_VAR, 'dual'],
+        [WIRE_ENVELOPE_MIN_VAR, '2'],
       ]);
       expect((await recordsOf(second.verticalSlug))[serving], kind).toMatchObject({
         versionId: second.id,
@@ -436,16 +439,15 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
     }
   });
 
-  it('`WIRE_ENVELOPE_MIN` of exactly `2` adds the refusal of version 1 beside the lists, and only where lists are given', async () => {
+  it('the refusal of version 1 goes beside the lists, and only where lists are given', async () => {
     const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
     const bundle = { entry: 'worker.js', modules: [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }] };
     const lists = { routerKeys: r.publicKey, platformKeys: p.publicKey };
     const minOf = async (settings: WireUploadSettings, vertical = 'todo') =>
       (await wireUploadFor(settings, { vertical, deploymentRef: 'todo-serving', bundle })).bindings.find((b) => b.name === WIRE_ENVELOPE_MIN_VAR)?.text;
-    expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin: ' 2 ' })).toBe('2');
-    for (const envelopeMin of [undefined, '', '1', 'on']) expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin }), `${envelopeMin}`).toBeUndefined();
-    expect(await minOf({ rollout: 'canary:todo', ...lists, envelopeMin: '2' }, 'other')).toBeUndefined();
-    expect(await minOf({ rollout: 'off', ...lists, envelopeMin: '2' })).toBeUndefined();
+    expect(await minOf({ rollout: 'fleet', ...lists })).toBe('2');
+    expect(await minOf({ rollout: 'canary:todo', ...lists }, 'other')).toBeUndefined();
+    expect(await minOf({ rollout: 'off', ...lists })).toBeUndefined();
   });
 });
 

@@ -14,8 +14,8 @@
  * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
  * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
  * `signed-only` (`wireSignedOnlyHolds`) is given it, and any other is given `dual`, with why. Beside the
- * lists, and only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to
- * refuse version 1 (K-66).
+ * lists a deployment is also told to refuse version 1 (K-66), for an entry that predates W9; a newer
+ * entry refuses it anyway.
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
@@ -23,7 +23,6 @@
  */
 import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
-  wireEnvelopeMinOf,
   wireEnvelopeTag,
   wireUploadSettings,
   wireVerificationKeys,
@@ -44,12 +43,6 @@ export interface WireUploadSettings {
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
-  /**
-   * `WIRE_ENVELOPE_MIN`: exactly `2` refuses version 1 (K-66), by giving every deployment the rollout
-   * gives lists to the setting its entry reads (`SUBSTRAT_WIRE_ENVELOPE_MIN`). Unset or anything else
-   * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
-   */
-  readonly envelopeMin?: string;
   /**
    * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
    * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
@@ -297,7 +290,6 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
-  const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
   // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve.
   const signedOnlyHeld = downChannel?.give === 'signed-only' ? wireSignedOnlyHolds(entry) : [];
   const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
@@ -306,7 +298,6 @@ export async function wireUploadGiven(
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
-      envelopeMin,
       state,
     });
     return {
@@ -321,8 +312,8 @@ export async function wireUploadGiven(
         routerKids: given.routerKids,
         platformKids: given.platformKids,
         withheld: null,
-        // Recorded, so the walk's shortcut and the readiness report see a change of the setting (K-66).
-        ...(envelopeMin === 2 ? { envelopeMin } : {}),
+        // Recorded, so the walk's shortcut reads a record from before W9 as stale and gives it (K-66).
+        envelopeMin: 2,
       },
       refusal: null,
       ...(signedOnlyHeld.length > 0 ? { signedOnlyHeld } : {}),

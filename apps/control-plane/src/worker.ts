@@ -1876,13 +1876,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_SIGN?: string;
   /**
-   * The envelope version the control plane signs (K-66): exactly `2` signs `substrat-wire/2`, naming
-   * the actor `platform`, and refuses a call it cannot sign that way rather than send it as version 1.
-   * Anything else, unset included, is version 1. Set no sooner than `pnpm wire-keys
-   * version2-preflight` says every script verifies version 2.
-   */
-  WIRE_SIGN_VERSION?: string;
-  /**
    * PKCS8 Ed25519 private key, base64url, for wire issuer `platform` (RFC wire-signing §6): its
    * own pair, not the store key. A deployment holds only the public half. Read only while
    * `WIRE_SIGN` is on; unset or unusable then, calls go unsigned and each says so in its line.
@@ -1902,13 +1895,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * else gives none and says why in the error log. Each deployment is given them at its next upload.
    */
   WIRE_KEYS_ROLLOUT?: string;
-  /**
-   * The oldest envelope version a deployment admits (K-66): exactly `2` has every upload, and the
-   * fleet walk, give the deployments `WIRE_KEYS_ROLLOUT` names the setting that refuses version 1.
-   * Anything else, unset included, gives nothing more, and the walk takes it back. Set only once every
-   * signer has sent only version 2 for a week.
-   */
-  WIRE_ENVELOPE_MIN?: string;
   /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
    * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, a week
@@ -2645,7 +2631,7 @@ function resolveVerticalFor(
  */
 function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY, version: env.WIRE_SIGN_VERSION }, ref, fetcher.fetch.bind(fetcher));
+  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher));
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 
@@ -7324,7 +7310,6 @@ export default {
           rollout: env.WIRE_KEYS_ROLLOUT,
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
-          envelopeMin: env.WIRE_ENVELOPE_MIN,
           downChannel: env.WIRE_DOWN_CHANNEL,
           cutoverWindowHours: env.WIRE_CUTOVER_WINDOW_HOURS,
         },

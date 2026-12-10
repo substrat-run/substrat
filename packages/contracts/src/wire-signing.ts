@@ -760,7 +760,8 @@ interface WireExpectationOf<K extends WireKind> {
   readonly scopeId?: string;
   /**
    * The oldest envelope version admitted (K-66): `2` refuses a validly signed version 1 envelope as
-   * `version`. Absent is `1`, so both versions are admitted, as before version 1 could be refused.
+   * `version`. Absent is `1`, so both versions are admitted. The platform's entry always passes `2`
+   * (W9): neither platform signer sends version 1 any more.
    */
   readonly minVersion?: WireEnvelopeVersion;
 }
@@ -1053,20 +1054,12 @@ export const WIRE_AUDIENCE_VAR = 'SUBSTRAT_WIRE_AUDIENCE';
 export const WIRE_STATE_VAR = 'SUBSTRAT_WIRE_STATE';
 
 /**
- * The oldest envelope version the deployment admits (K-66): `2` once version 1 is refused. Given at
- * upload and by the fleet walk only while the control plane's own setting asks for it, and only beside
- * the key lists. Read by {@link wireEnvelopeMinOf}.
+ * The setting that told an older platform entry to refuse version 1 (K-66). The entry built since W9
+ * refuses version 1 whatever it says and reads it no more; it is still given, `2`, beside the key
+ * lists at every upload and by the fleet walk, so a deployment whose entry predates W9 keeps refusing
+ * version 1 until its next upload replaces the entry.
  */
 export const WIRE_ENVELOPE_MIN_VAR = 'SUBSTRAT_WIRE_ENVELOPE_MIN';
-
-/**
- * The oldest envelope version a setting admits: 2 for exactly `2` (around whitespace), 1 for anything
- * else, absent included. A wrong value fails toward admitting both versions, as {@link wireStateOf}
- * fails toward `dual`.
- */
-export function wireEnvelopeMinOf(value: unknown): WireEnvelopeVersion {
-  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
-}
 
 /** What a deployment accepts on a call down (RFC §5). */
 export const WIRE_STATES = ['legacy-only', 'dual', 'signed-only'] as const;
@@ -1100,7 +1093,7 @@ export type WireGivenState = Exclude<WireState, 'legacy-only'>;
 /**
  * What one upload gives the deployment it uploads as `audience` (RFC §5, §6, step 2), as the settings
  * the entry reads: both key lists, its own name for the audience check, and the state
- * {@link WIRE_UPLOAD_STATE}, and {@link WIRE_ENVELOPE_MIN_VAR} only when version 1 is refused. The uploader
+ * {@link WIRE_UPLOAD_STATE}, and {@link WIRE_ENVELOPE_MIN_VAR} for an entry that predates W9. The uploader
  * writes them as plain configuration. The lists are judged first
  * by {@link wireVerificationKeys}, the very function the entry loads them with, so an upload never gives
  * a deployment lists its verifier would refuse: it throws instead, and the caller gives nothing. Each
@@ -1111,11 +1104,6 @@ export async function wireUploadSettings(input: {
   readonly routerKeys: string;
   readonly platformKeys: string;
   readonly audience: string;
-  /**
-   * The oldest envelope version to admit (K-66). `2` adds {@link WIRE_ENVELOPE_MIN_VAR}; absent or `1`
-   * adds nothing, so the settings are the four they were before version 1 could be refused.
-   */
-  readonly envelopeMin?: WireEnvelopeVersion;
   /**
    * The state to give (RFC §5): {@link WIRE_UPLOAD_STATE} when absent. `signed-only` only when the
    * caller has judged the flip's gate and the deployment's own bundle; nothing here judges either.
@@ -1137,7 +1125,7 @@ export async function wireUploadSettings(input: {
       { name: WIRE_PLATFORM_KEYS_VAR, text: input.platformKeys.trim() },
       { name: WIRE_AUDIENCE_VAR, text: input.audience },
       { name: WIRE_STATE_VAR, text: input.state ?? WIRE_UPLOAD_STATE },
-      ...(input.envelopeMin === 2 ? [{ name: WIRE_ENVELOPE_MIN_VAR, text: '2' }] : []),
+      { name: WIRE_ENVELOPE_MIN_VAR, text: '2' },
     ],
     routerKids,
     platformKids,

@@ -270,7 +270,7 @@ describe('the fleet walk', () => {
 
     const dry = await walkAll(appWith(fleet()), { limit: 10 });
     expect(dry.map((s) => [s.deploymentRef, s.action])).toEqual(v.scripts.map((s) => [s, 'would-change']));
-    expect(dry[0]!.changes).toEqual([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR]);
+    expect(dry[0]!.changes).toEqual([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR, WIRE_ENVELOPE_MIN_VAR]);
     expect(calls.every((c) => c.kind === 'read')).toBe(true);
     for (const s of v.scripts) expect(wireOf(s), s).toEqual({});
     expect(Object.values(await recordsOf(v.slug)).map((r) => r.record.state)).toEqual(['legacy-only', 'legacy-only', 'legacy-only']);
@@ -280,9 +280,9 @@ describe('the fleet walk', () => {
     expect(applied.map((s) => [s.deploymentRef, s.action])).toEqual(v.scripts.map((s) => [s, 'updated']));
     const records = await recordsOf(v.slug);
     for (const s of v.scripts) {
-      expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
+      expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual', [WIRE_ENVELOPE_MIN_VAR]: '2' });
       // The up-calls the upload read are carried: a walk changes no code.
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, envelopeMin: 2, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -309,23 +309,19 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, back, await walkRows(), records])).not.toContain(SECRET_VALUE);
   });
 
-  it('`WIRE_ENVELOPE_MIN` reaches every recorded script on an ordinary pass, is recorded, and its revert is taken back the same way', async () => {
-    const tenant = await tenantOf('walk-envelope-min');
-    const v = await vertical(appWith(fleet()), tenant);
-    const refusing = (): WireUploadSettings => ({ ...fleet(), envelopeMin: '2' });
-    // Not a confirming pass: every record was current before the setting moved, and is stale after.
-    const on = await walkAll(appWith(refusing()), { apply: true, limit: 10 });
-    expect(on.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
-    const records = await recordsOf(v.slug);
-    for (const s of v.scripts) {
-      expect(wireOf(s)[WIRE_ENVELOPE_MIN_VAR], s).toBe('2');
-      expect(records[s]?.record.envelopeMin, s).toBe(2);
-    }
-    expect((await walkAll(appWith(refusing()), { apply: true, limit: 10 })).map((s) => s.action)).toEqual(['current', 'current', 'current']);
-    const back = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
-    expect(back.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
-    for (const s of v.scripts) expect(wireOf(s), s).not.toHaveProperty(WIRE_ENVELOPE_MIN_VAR);
-    expect(Object.values(await recordsOf(v.slug)).map((r) => r.record.envelopeMin)).toEqual([undefined, undefined, undefined]);
+  it('a script uploaded before W9 is given the refusal of version 1 on an ordinary pass, and recorded with it', async () => {
+    const v = await vertical(appWith(fleet()), await tenantOf('walk-envelope-min'));
+    const old = v.scripts[1]!;
+    const before = (await recordsOf(v.slug))[old]!;
+    expect(before.record.envelopeMin).toBe(2);
+    // The script and its record as an upload before W9 left them: no setting, no field.
+    const { envelopeMin: _, ...unset } = before.record;
+    await host.admin.recordWireAuth!(person, { deploymentRef: old, verticalSlug: v.slug, versionId: before.versionId, record: unset, recordedAt: new Date().toISOString() });
+    scripts.set(old, (scripts.get(old) ?? []).filter((b) => b.name !== WIRE_ENVELOPE_MIN_VAR));
+    const pass = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect(pass.map((s) => [s.action, s.changes])).toEqual(v.scripts.map((s) => (s === old ? ['updated', [WIRE_ENVELOPE_MIN_VAR]] : ['current', undefined])));
+    expect(wireOf(old)[WIRE_ENVELOPE_MIN_VAR]).toBe('2');
+    expect((await recordsOf(v.slug))[old]?.record.envelopeMin).toBe(2);
   });
 
   it('one script’s failure is that script’s: recorded, and the pass goes on to the rest', async () => {

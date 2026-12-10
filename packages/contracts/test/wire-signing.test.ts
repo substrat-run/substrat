@@ -50,7 +50,6 @@ import {
   wireRequestBinding,
   wireStateOf,
   wireUploadSettings,
-  wireEnvelopeMinOf,
   WIRE_ENVELOPE_MIN_VAR,
   wireVerificationKeys,
   WIRE_UPLOAD_STATE,
@@ -935,13 +934,15 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
   const router = fixture.keys.router.publicKey;
   const platform = fixture.keys.platform.publicKey;
 
-  it('both lists as given, trimmed, the deployment’s own name and `dual`, with each list’s kids', async () => {
+  it('both lists as given, trimmed, the deployment’s own name, `dual` and the refusal of version 1, with each list’s kids', async () => {
     const given = await wireUploadSettings({ routerKeys: ` ${router} `, platformKeys: platform, audience: 'acme-serving' });
     expect(given.settings).toEqual([
       { name: WIRE_ROUTER_KEYS_VAR, text: router },
       { name: WIRE_PLATFORM_KEYS_VAR, text: platform },
       { name: WIRE_AUDIENCE_VAR, text: 'acme-serving' },
       { name: WIRE_STATE_VAR, text: 'dual' },
+      // For an entry that predates W9, which reads it; a newer one refuses version 1 regardless.
+      { name: WIRE_ENVELOPE_MIN_VAR, text: '2' },
     ]);
     expect(WIRE_UPLOAD_STATE).toBe('dual');
     expect(given.routerKids).toEqual([fixture.keys.router.kid]);
@@ -951,15 +952,9 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     const keys = await wireVerificationKeys({ router: env[WIRE_ROUTER_KEYS_VAR], platform: env[WIRE_PLATFORM_KEYS_VAR] });
     expect([...keys.router.keys()]).toEqual(given.routerKids);
     expect(wireStateOf({ routerKeys: env[WIRE_ROUTER_KEYS_VAR], platformKeys: env[WIRE_PLATFORM_KEYS_VAR], state: env[WIRE_STATE_VAR] })).toBe('dual');
-    // Version 1 refused: a fifth setting the entry reads as `2`; told `1`, the same four as untold.
-    const refusing = await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 2 });
-    expect(refusing.settings.slice(0, 4)).toEqual(given.settings);
-    expect(refusing.settings[4]).toEqual({ name: WIRE_ENVELOPE_MIN_VAR, text: '2' });
-    expect(wireEnvelopeMinOf(refusing.settings[4]!.text)).toBe(2);
-    expect((await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', envelopeMin: 1 })).settings).toEqual(given.settings);
     // The flip (follow-on 7): told `signed-only`, the state the entry reads is that, and nothing else moves.
     const flipped = await wireUploadSettings({ routerKeys: router, platformKeys: platform, audience: 'acme-serving', state: 'signed-only' });
-    expect(flipped.settings).toEqual([...given.settings.slice(0, 3), { name: WIRE_STATE_VAR, text: 'signed-only' }]);
+    expect(flipped.settings).toEqual([...given.settings.slice(0, 3), { name: WIRE_STATE_VAR, text: 'signed-only' }, given.settings[4]]);
     expect(wireStateOf({ routerKeys: router, platformKeys: platform, state: 'signed-only' })).toBe('signed-only');
   });
 
@@ -1351,11 +1346,10 @@ describe('wire envelope: version 2, the caller and the actor (K-66)', () => {
     expect((await check({ vector: ROUTE_V2 })).verdict).toMatchObject({ ok: true, claims: { v: 2, actor: null } });
   });
 
-  it('a deployment set to refuse version 1 still admits version 2, and only exactly `2` sets it', async () => {
+  it('a verifier refusing version 1 still admits version 2', async () => {
     for (const vector of [ROUTE_V2, PEER, PLATFORM_V2]) {
       expect((await check({ vector, expected: { minVersion: 2 } })).verdict, vector.name).toMatchObject({ ok: true, claims: { v: 2 } });
     }
-    expect([' 2 ', undefined, '', '1', 'on', 2].map(wireEnvelopeMinOf)).toEqual([2, 1, 1, 1, 1, 1]);
   });
 
   it('a person actor is the SHA-256 of the exact token, as node computes it', async () => {

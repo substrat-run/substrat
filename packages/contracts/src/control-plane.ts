@@ -2944,8 +2944,9 @@ export const wireAuthRecord = z
      * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
      * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
      * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
-     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
-     * (#4159). Only beside an entry that verifies version 2.
+     * was read: the readiness report names each such script as blocking the MCP line's caller row,
+     * which a router built since W9 names on every delivery (#4159). Only beside an entry that verifies
+     * version 2.
      */
     mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
@@ -2995,10 +2996,9 @@ export const wireAuthRecord = z
       .optional(),
     /**
      * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
-     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
-     * which every record written before version 1 could be refused is. Only beside lists given. The walk
-     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
-     * makes every script's record stale until the script is given the new value.
+     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which an entry predating W9 reads to refuse version 1.
+     * Every upload and walk since W9 gives it beside the lists; absent is a record written before, which
+     * the walk reads as stale until the script is given it. Only beside lists given.
      */
     envelopeMin: z.literal(2).optional(),
     /**
