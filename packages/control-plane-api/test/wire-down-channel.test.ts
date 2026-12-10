@@ -17,6 +17,7 @@ import {
   type WireCountRow,
   type WireCounts,
 } from '../src/wire-down-channel.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
@@ -85,6 +86,18 @@ describe('the cutover counts (RFC §8)', () => {
     }, new Date());
     expect(failing).toEqual({ unread: H.unread });
     expect(wireCutoverHolds(failing)).toEqual([H.unread]);
+    // The log store client's failures say their kind, and never the store's own text.
+    const kinds: [ControlPlaneError, string][] = [
+      [new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window'), `${H.unread}: the log store timed out`],
+      [new ControlPlaneError(503, 'the log store is busy — try again shortly'), `${H.unread}: the log store was busy`],
+      [new ControlPlaneError(502, 'the log store refused the query (HTTP 400): filter key deploymentRef echoed'), `${H.unread}: the log store refused the query (HTTP 400)`],
+    ];
+    for (const [error, reason] of kinds) {
+      const read = await readWireCounts(async () => {
+        throw error;
+      }, new Date());
+      expect(read).toEqual({ unread: reason });
+    }
   });
 
   it('are read over the window ending now', async () => {
