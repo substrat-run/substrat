@@ -299,6 +299,12 @@ interface OutboundPolicy {
    * change them, which is the entire reason a peer needs no credential of its own.
    */
   scope: string;
+  /**
+   * #3476: the one connection a connection-level connector call (`probe`, `sweep-connection`) is made
+   * for, set beside an empty `scope`. The egress worker injects that connection's credential for the
+   * call and no other's. Absent on every other dispatch.
+   */
+  connection?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -1644,6 +1650,9 @@ export async function handleConnectorCall(
     // policy, and egress reads an empty one as "no identity": a peer call or a store call from it is
     // refused, and a relay call carries no caller. Nothing it could name would be truer.
     scope: target.scopeId ?? '',
+    // #3476: which connection that call is for, the one identity it has. `incoherenceOf` held it to
+    // the target's tenant and app. A probe-candidate has none: nothing is stored yet.
+    ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
