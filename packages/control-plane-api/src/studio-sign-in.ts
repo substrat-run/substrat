@@ -62,6 +62,32 @@ export const STUDIO_SIGN_IN_ANCESTORS_MAX = 8;
 const CLIENT_NAME = 'Substrat studio';
 
 export async function studioSignInFor(deps: StudioSignInDeps, tenantId: TenantId, scopeId: ScopeId): Promise<StudioSignIn> {
+  const at = await scopeIssuerOf(deps, tenantId, scopeId);
+  const ensured = await at.client.ensureStudioClient({
+    tenantId: at.tenantId,
+    scopeId: at.scopeId,
+    appTenantId: tenantId,
+    hostname: deps.studioHostname,
+    clientName: CLIENT_NAME,
+  });
+  return { issuer: at.issuer, clientId: ensured.clientId, clientSecret: ensured.clientSecret };
+}
+
+/** The auth-server a scope signs in at, as the platform may register a client there. */
+export interface ScopeIssuer {
+  /** The issuer, `https://<its hostname>`, as the scope was delivered it. */
+  issuer: string;
+  /** The auth-server instance behind it. */
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  client: VerticalClient;
+}
+
+/**
+ * The auth-server an active scope signs in at (see "Which issuer" above): the studio is a client there,
+ * and so is a plugin the studio installs for the scope. A 404 for anything else.
+ */
+export async function scopeIssuerOf(deps: Omit<StudioSignInDeps, 'studioHostname'>, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeIssuer> {
   const { admin, actor } = deps;
   if (!admin.scopeSignIn) throw new ControlPlaneError(501, 'this platform records no sign-in per scope, so it cannot find the issuer a scope signs in at');
   const tenant = await admin.getTenant(actor, tenantId);
@@ -81,14 +107,7 @@ export async function studioSignInFor(deps: StudioSignInDeps, tenantId: TenantId
   }
   const client = await deps.resolveVerticalForScope(issuerScope);
   if (!client) throw new ControlPlaneError(503, `the auth-server scope ${scopeId} signs in at has no deployment bound`);
-  const ensured = await client.ensureStudioClient({
-    tenantId: issuerScope.tenantId,
-    scopeId: issuerScope.id,
-    appTenantId: tenantId,
-    hostname: deps.studioHostname,
-    clientName: CLIENT_NAME,
-  });
-  return { issuer: `https://${hostname}`, clientId: ensured.clientId, clientSecret: ensured.clientSecret };
+  return { issuer: `https://${hostname}`, tenantId: issuerScope.tenantId, scopeId: issuerScope.id, client };
 }
 
 /**
