@@ -397,8 +397,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
   // -- an install another app is bound to (app-contracts §6) --------------------
 
   describe('an install a live plugin is bound to', () => {
-    /** A host app and a plugin bound to it, in a team whose dashboard lists both. */
-    async function boundPair() {
+    /** A host app and a plugin bound to it, in a team whose dashboard lists both. `mutual` binds the host to the plugin as well. */
+    async function boundPair(mutual = false) {
       for (const m of MODULES) host.registerModule(m);
       const node = await provisionDashboard(host, {
         tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), owner: principalId.parse(ulid()), slug: 'bound', name: 'Bound',
@@ -407,9 +407,19 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const person = '@substrat/identity.person@1';
       const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
       const resolve = { input: shape, output: shape };
+      const tag = '@acme/label.tag@1';
       const models = {
-        'bound/shelf': { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } } },
-        'bound/label': { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } },
+        'bound/shelf': {
+          entities: {},
+          offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } },
+          ...(mutual ? { uses: { [tag]: { operations: { resolve } } } } : {}),
+        },
+        'bound/label': {
+          entities: {},
+          plugin: true,
+          uses: { [person]: { operations: { resolve } } },
+          ...(mutual ? { offers: { [tag]: { operations: { resolve: { operation: 'label/resolve', ...resolve } } } } } : {}),
+        },
       };
       const dash = await host.getScope(node.principal, T, node.scopeId);
       const ids: ScopeId[] = [];
@@ -429,12 +439,16 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       }
       const [shelf, label] = ids as [ScopeId, ScopeId];
       await host.admin.setPeerBinding(staff, T, label, 'bound/shelf', shelf);
+      if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label);
       const listed = async () =>
         (await dash.invoke<{ entries: { app_scope_id: string }[] }>('dashboard/list-apps', {})).entries.map((a) => a.app_scope_id).sort();
       const names = async () => (await host.admin.listHostnames(staff, { tenantId: T })).map((h) => h.hostname).sort();
       return { node, T, shelf, label, listed, names, cp: planeFor(T) };
     }
     const refusal = (label: ScopeId) => expect.stringContaining(`install_bound: ${label}`);
+    type Pair = Awaited<ReturnType<typeof boundPair>>;
+    const takeDown = (node: Pair['node'], cp: Pair['cp']) => (id: string) =>
+      deprovisionApp(host, { node, appScopeId: scopeId.parse(id), controlPlane: cp });
 
     it('Delete is refused before it changes anything, and goes through once the plugin is gone', async () => {
       const { node, T, shelf, label, listed, names, cp } = await boundPair();
@@ -467,8 +481,23 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
 
     it("deleting the team takes the plugin down first, whatever order its apps are listed in", async () => {
       const { node, T, shelf, label, names, cp } = await boundPair();
-      await deprovisionAll([shelf, label], (id) => deprovisionApp(host, { node, appScopeId: scopeId.parse(id), controlPlane: cp }));
+      calls.length = 0;
+      await deprovisionAll([shelf, label], takeDown(node, cp), (id) => cp.releaseBoundTo(scopeId.parse(id)));
       expect([await statusOf(T, shelf), await statusOf(T, label), await names()]).toEqual(['archived', 'archived', []]);
+      expect(calls.filter((c) => c.startsWith('PUT '))).toEqual([]);
+    });
+
+    it('deleting the team takes down two apps bound to each other', async () => {
+      const { node, T, shelf, label, names, cp } = await boundPair(true);
+      await deprovisionAll([shelf, label], takeDown(node, cp), (id) => cp.releaseBoundTo(scopeId.parse(id)));
+      expect([await statusOf(T, shelf), await statusOf(T, label), await names()]).toEqual(['archived', 'archived', []]);
+    });
+
+    it('deleting the team takes a host down although its plugin could not be removed', async () => {
+      const { node, T, shelf, label, cp } = await boundPair();
+      const stuck = (id: string) => (id === label ? Promise.reject(new ControlPlaneError(503, 'down')) : takeDown(node, cp)(id));
+      await deprovisionAll([shelf, label], stuck, (id) => cp.releaseBoundTo(scopeId.parse(id)));
+      expect([await statusOf(T, shelf), await statusOf(T, label)]).toEqual(['archived', 'active']);
     });
   });
 

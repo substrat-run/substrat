@@ -74,6 +74,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
+import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
@@ -1229,7 +1230,8 @@ export interface ArchiveScopeDeps {
  * The `archive-scope` platform-request handler — archives a sibling scope named in the intent.
  * The scope being drained proves the tenant; the target must be under that same tenant and run the
  * same vertical (checked against the directory), so a vertical can only ever archive its own
- * tenant's scopes. Idempotent: an already-archived/reaped/absent target is a no-op success, so a
+ * tenant's scopes. One another install is bound to by a contract is refused, as the archive route
+ * refuses it (app-contracts §6). Idempotent: an already-archived/reaped/absent target is a no-op success, so a
  * retry never wedges.
  */
 export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHandler {
@@ -1243,6 +1245,8 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
+    if (bound) return { status: 'failed', error: bound };
     await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };

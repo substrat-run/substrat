@@ -317,8 +317,8 @@ import {
   contractInstallsOf,
   installBoundRefusal,
   installPreflightOf,
-  installsBoundTo,
   offeringInstallsIn,
+  retireBlockersOf,
   runningContractsOf,
   usesContracts,
 } from './install-preflight.js';
@@ -6801,6 +6801,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to rebind');
     }
+    // App-contracts §6: a binding names the app its target runs, so moving a bound install onto
+    // another app leaves the install bound to it with nothing, as archiving it would.
+    if (scope.vertical !== target) {
+      const refusal = installBoundRefusal(await retireBlockersOf({ admin: c.var.admin, actor }, scope));
+      if (refusal) throw new ControlPlaneError(409, refusal);
+    }
     const serving = await c.var.admin.verticalServing(actor, target);
     if (!serving) {
       throw new ControlPlaneError(
@@ -9297,8 +9303,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
   const REACTIVATIONS: ReadonlySet<string> = new Set(['activate', 'unsuspend', 'unarchive']);
   /** App-contracts §6: the live installs a contract binding points at `scope`. A copy, or a scope already taken down, has none. */
-  const retireBlockersOf = async (c: ReqCtx, scope: Scope): Promise<string[]> =>
-    isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo({ admin: c.var.admin, actor: c.get('actor') }, scope) : [];
+  const boundToThis = (c: ReqCtx, scope: Scope): Promise<string[]> => retireBlockersOf({ admin: c.var.admin, actor: c.get('actor') }, scope);
 
   // What an archive of this install would be refused for, read before anything is taken down: a
   // removal clears more than the scope (hostnames, the dashboard's row), and the archive's own 409
@@ -9308,7 +9313,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const installs = await retireBlockersOf(c, scope);
+    const installs = await boundToThis(c, scope);
     return c.json({ installs, refusal: installBoundRefusal(installs) });
   });
 
@@ -9360,7 +9365,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // is not archived from under it. The binding is the caller's to move first.
       if (action === 'archive') {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-        const refusal = installBoundRefusal(rec ? await retireBlockersOf(c, rec) : []);
+        const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
       }
       await run(c.var.admin, c.get('actor'), tenantId, scopeId);

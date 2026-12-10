@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
+import { ARCHIVE_SCOPE_KIND, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { boundUseBreakRefusal } from '../src/install-preflight.js';
 import {
+  archiveScopeHandler,
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   stableDeploymentRefFor,
@@ -197,6 +198,19 @@ describe('the install preflight (#3611)', () => {
     expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    // Nor by the app's own request to archive an install of itself, nor moved onto another app.
+    const asked = { id: ulid(), kind: ARCHIVE_SCOPE_KIND, payload: { scopeId: shelf } } as PendingPlatformRequest;
+    expect(await archiveScopeHandler({ host, actor: staff })({ tenantId: installer, scopeId: other, vertical: 'shelf' }, asked)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining(`install_bound: ${label}`),
+    });
+    const moved = await app.request(`/tenants/${installer}/scopes/${shelf}/rebind-vertical`, {
+      method: 'POST',
+      headers: { ...asStaff, 'content-type': 'application/json' },
+      body: JSON.stringify({ vertical: 'todo' }),
+    });
+    expect([moved.status, JSON.stringify(await moved.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    expect((await host.admin.getScopeRecord(staff, installer, shelf))!).toMatchObject({ status: 'active', vertical: 'shelf' });
     expect((await archive(other)).status).toBe(200);
 
     // Only an active install takes a row, so a suspended one is no candidate here or in the preflight,
@@ -208,6 +222,12 @@ describe('the install preflight (#3611)', () => {
     await host.admin.unsuspendScope(staff, installer, shelf);
     await host.admin.suspendScope(staff, installer, label);
     expect(await refusal(await bind())).toEqual([409, expect.stringContaining('app_not_active: this app is suspended')]);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // An archived plugin holds its host no longer, and holds it again when it comes back.
+    await archive(label);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([]);
+    await host.admin.unarchiveScope(staff, installer, label);
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
 
     // Archived with its plugin gone first, the host leaves the row naming it but not working. With both
