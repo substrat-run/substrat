@@ -127,10 +127,14 @@ type's operation `not_found`. A host given no types has one, `home`, running eve
 A child scope is provisioned with `parentScopeId`, which only the `provision-child` platform
 intent sets. The host refuses a parent in another tenant or app, one that is not active, a copy,
 a child of a child, and a type the parent's type does not declare as a child. Host code reaches a
-child through `getChildScope`, as a person whose own grants in the child are checked. A child
-whose type accepts `parent` only refuses a direct `getScope` and a direct `getScopeStore`. Its
-store is reached through `getChildScopeStore`, which judges the link as `getChildScope` does and
-then spends a proof the same person minted in the child, as every store call does.
+child through `getChildScope`, as a person whose own grants in the child are checked. Where the
+child's type declares `accepts: ['app']`, host code may also call it as the app itself
+(`actor: { kind: 'app', moduleId }`): the call runs through that module's system door in the child,
+and every check is the module's own `system:` grants there. A type that does not declare it refuses
+the app. A child whose type accepts `parent` only refuses a direct `getScope` and a direct
+`getScopeStore`. Its store is reached through `getChildScopeStore`, which judges the link as
+`getChildScope` does and then spends a proof the same person minted in the child, as every store
+call does. The store door takes a person only.
 
 As a platform directory with no modules of an app's own, the host judges a provision of that
 app's typed scope by the types its deployed version declares (the serving version, else

@@ -69,8 +69,9 @@ type that names no parent, and is not a copy, becomes a child of its app's home 
 If there is no home scope, the provision is refused. The host refuses a parent in another tenant or app, a parent that is not
 active, a copy, a child of a child, and a type the parent's type does not name as a child. A child
 keeps its own database and its own serialization. Host code reaches it through its parent
-(`getChildScope`), as a person whose own grants in the child are checked. A child scope whose type
-accepts only its parent refuses a direct request, and its store is reached through the parent's door
+(`getChildScope`), as a person whose own grants in the child are checked, or as the app itself
+where the child's type declares `accepts: ['app']`, with only the grants the child gives the app's
+module. A child scope whose type accepts only its parent refuses a direct request, and its store is reached through the parent's door
 too. That refusal follows the parent link, not the type: a copy keeps its source's type but has no
 parent, so it takes direct requests.
 See [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes).

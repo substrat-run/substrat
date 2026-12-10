@@ -15,7 +15,9 @@ tracking: ["#3324", "#3331", "#3376", "#3388", "#3367", "#3369", "#1653"]
 > (§7.4, §7.5). It builds on Design B of
 > [architecture/scheduler.md](../architecture/scheduler.md) (§4). Nothing in it is built.
 >
-> **Owner decision 2026-12-08: how a fixed cadence shows on a tenant's bill ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** As a visible "scheduled wakes" line per app, counted from the cadence's share of scope work (#3908), priced at cost × (1 + percent / 100) at the markup schedule's default percent, as `priceOf` applies it (twice cost at today's 100 %). Not built.
+> **Owner decision 2026-12-08: how a fixed cadence shows on a tenant's bill ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** As a visible "scheduled wakes" line per app, counted from the cadence's share of scope work (#3908), priced at cost × (1 + percent / 100) at the markup schedule's default percent, as `priceOf` applies it (twice cost at today's 100 %). Built as the carve-out of 2026-12-10, below.
+>
+> **Owner decision 2026-12-10: the line is a carve-out of the rows, not an extra charge ([#3316](https://github.com/substrat-run/substrat/issues/3316)).** The scheduled wakes are broken out of the row cost with the same total: an app's fixed-cadence rows move out of its rows-written and rows-read figures into the "scheduled wakes" line, and nothing is charged on top of them. Each carved part keeps the price of the rows it came from, so a tenant's total does not change; on today's schedule that price is the default percent of the 2026-12-08 decision.
 >
 > **Ratified 2026-12-09 by the owner.**
 
