@@ -204,6 +204,15 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       if (!record.success) throw new ControlPlaneError(502, 'the build service answered a record in a shape this control plane does not know');
       return record.data;
     },
+    async removeWorkspace(tenantId, scopeId) {
+      // Nothing was ever built through a service this control plane was not given.
+      if (!service || !token) return;
+      const response = await request(tenantId, 'workspace', { method: 'DELETE' }, scopeId);
+      // A builder from before D-94's workspaces has no such route, and no such workspace.
+      if (response.ok || response.status === 404) return;
+      const problem = await response.json().catch(() => null) as { detail?: string } | null;
+      throw new ControlPlaneError(response.status >= 500 ? 502 : response.status, problem?.detail ?? 'the build service refused the removal');
+    },
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);
       if (!response.ok) {

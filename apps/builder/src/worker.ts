@@ -264,11 +264,15 @@ app.all('/internal/*', async (c) => {
 	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// D-94: the scope a workspace was for is reaped, so everything in it goes.
+	const workspaceRemoval = c.req.method === 'DELETE' && path === '/internal/workspace';
+	if (path !== '/internal/build' && path !== '/internal/projects' && !workspaceRemoval && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
 	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
 	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	// Never a tenant's own: that one is named by leaving the scope out.
+	if (workspaceRemoval && !builtFor) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} is required`);
 	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';

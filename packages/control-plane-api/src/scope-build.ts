@@ -1,5 +1,6 @@
-import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type ScopeId, type TenantId, type Vertical } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type Scope, type ScopeId, type SourceBuildService, type TenantId, type Vertical } from '@substrat-run/contracts';
+import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { useMisfits } from './contract-binding.js';
 import { namedAppsOf } from './install-preflight.js';
 import { runningVersionOf } from './platform-scope-stores.js';
@@ -63,4 +64,30 @@ export async function scopeBuildRefusal(
     }
   }
   return null;
+}
+
+/**
+ * The last step of a scope's reap before the directory ends it (D-94): delete the studio workspace
+ * kept for the people its app let build there, with their source and chats. Last, because it cannot
+ * be undone and everything before it may still refuse; a failure leaves the scope archived and its
+ * reap to be repeated. A copy of a scope has no workspace, and is not asked about. `commit` is the
+ * reap's mark (`markScopeStoresFenced`, D-71), which refuses a scope restored meanwhile, so its
+ * workspace is kept.
+ */
+export async function removeScopeWorkspace(
+  builds: Pick<SourceBuildService, 'removeWorkspace'> | undefined,
+  scope: Scope,
+  commit: () => Promise<void>,
+): Promise<void> {
+  if (!builds?.removeWorkspace || !isPrimaryScope(scope)) return;
+  await commit();
+  try {
+    await builds.removeWorkspace(scope.tenantId, scope.id);
+  } catch (e) {
+    throw new ControlPlaneError(
+      e instanceof ControlPlaneError ? e.status : 502,
+      `scope ${scope.id} is not reaped yet: its data is wiped, but its studio workspace could not be removed ` +
+        `(${e instanceof Error ? e.message : String(e)}) — reap it again, without a new backup`,
+    );
+  }
 }

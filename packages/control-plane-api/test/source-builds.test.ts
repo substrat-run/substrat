@@ -144,6 +144,25 @@ describe('platform source releases', () => {
     expect(sent).toEqual([scope, scope, scope, null]);
   });
 
+  it('removes the workspace of the scope it is given, and reads a builder without one as holding none (D-94)', async () => {
+    const sent: Array<[string, string, string | null]> = [];
+    let answer = 204;
+    const service = sourceBuildService({
+      async fetch(request) {
+        sent.push([request.method, request.url, request.headers.get(BUILT_FOR_SCOPE_HEADER)]);
+        return answer === 204 ? new Response(null, { status: 204 }) : Response.json({ detail: 'a turn is running' }, { status: answer });
+      },
+    }, 'token');
+    const scope = ulid();
+    await service.removeWorkspace!(tenant, scope);
+    expect(sent).toEqual([['DELETE', 'https://builder/internal/workspace', scope]]);
+    answer = 404;
+    await service.removeWorkspace!(tenant, scope);
+    answer = 409;
+    await expect(service.removeWorkspace!(tenant, scope)).rejects.toMatchObject({ status: 409, message: 'a turn is running' });
+    await sourceBuildService(undefined, undefined).removeWorkspace!(tenant, scope);
+  });
+
   it('forwards a received request as it came, inside the envelope, rather than serialising the parsed one again', async () => {
     const bodies: string[] = [];
     const service = sourceBuildService({

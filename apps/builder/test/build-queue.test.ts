@@ -50,6 +50,24 @@ describe('the build queue', () => {
 		await expect(a).resolves.toBe('crm');
 	});
 
+	it('says whether any build runs or waits, which the removal of a whole workspace asks (D-94)', async () => {
+		const queue = new BuildQueue({ waitMs: 1_000, pollMs: 1 });
+		expect(queue.any()).toBeNull();
+		let finish!: () => void;
+		const held = queue.run('acme/crm', () => false, () => new Promise<void>((resolve) => { finish = resolve; }));
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(queue.any()?.what).toBe('a build of acme/crm');
+		finish();
+		await held;
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(queue.any()).toBeNull();
+		let blocked = true;
+		const waiting = queue.run('acme/shop', () => blocked, async () => undefined);
+		expect(queue.any()?.what).toBe('a build of acme/shop');
+		blocked = false;
+		await waiting;
+	});
+
 	it('a build waits while a studio operation holds its project, then runs', async () => {
 		const q = fast();
 		let studio = true;

@@ -128,6 +128,12 @@ export class BuildQueue {
 		return since === undefined ? null : { what: `a build of ${key}`, since };
 	}
 
+	/** Any build running or waiting, as an occupant a refusal names; null when the queue is empty. */
+	any(): Occupant | null {
+		const key = this.#building.keys().next().value ?? this.#tails.keys().next().value;
+		return key === undefined ? null : this.occupant(key) ?? { what: `a build of ${key}` };
+	}
+
 	/**
 	 * Run `fn` once every earlier build of `key` has ended and `blocked()` is false — a
 	 * studio operation on the same project, which is not a build and so is not queued here.
