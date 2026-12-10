@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { boundUseBreakRefusal } from '../src/install-preflight.js';
 import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -233,6 +234,50 @@ describe('the install preflight (#3611)', () => {
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: { app: 'shelf' } }] });
     expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: false });
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // Step 4: a new version of the host is held to the use bound to it. A narrowed shape or a dropped
+    // offer is refused, naming the bound install and the field; one that still fits is published.
+    const push = (offers: Record<string, unknown> | undefined) => {
+      const id = ulid();
+      return app.request('/verticals/shelf/versions', {
+        method: 'POST',
+        headers: { ...asStaff, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id, verticalSlug: 'shelf', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm-shelf', permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `shelf-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: `1.0.${id.toLowerCase()}`, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [],
+            digests: { manifest: 'm-shelf', permission: 'p', migration: 'g' }, calls: [],
+            model: { entities: {}, ...(offers ? { offers } : {}) },
+          }),
+        }),
+      });
+    };
+    const loose = { type: 'object', properties: { sub: { type: 'string' } } };
+    const narrowed = await push({ [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: loose } } } });
+    expect([narrowed.status, await narrowed.json()]).toEqual([409, expect.objectContaining({
+      detail: expect.stringContaining(`${label} uses ${person}, bound to ${shelf} (resolve.`),
+      contractBreaks: { affected: [expect.objectContaining({ tenantId: installer, scopeId: label, targetScopeId: shelf, contract: person })] },
+    })]);
+    const dropped = await push(undefined);
+    expect([dropped.status, JSON.stringify(await dropped.json())]).toEqual([409, expect.stringContaining('the new version no longer offers it')]);
+    const unchanged = { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } };
+    expect((await push(unchanged)).status).toBe(201);
+
+    // The plugin moves to a version whose use needs what the host never offered. That is not the
+    // host's doing, so the host's next push goes through, and no plugin can hold up another's pushes.
+    const wants = { ...shape, properties: { sub: { type: 'string' }, email: { type: 'string' } }, required: ['sub', 'email'] };
+    const misfit = await served('label', '1.1.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: wants } } } } } });
+    await host.admin.bindScopeVersion(staff, installer, label, misfit);
+    expect((await push(unchanged)).status).toBe(201);
+  });
+
+  it("names another workspace's bound uses to a confined pusher only as a count", () => {
+    const own = { tenantId: publisher, scopeId: 'S1', targetScopeId: 'T1', contract: '@x/c@1', misfits: ['op.out: gone'] };
+    expect(boundUseBreakRefusal('shelf', [own], 2)).toBe(
+      "this version of 'shelf' breaks contract uses bound to its installs: S1 uses @x/c@1, bound to T1 (op.out: gone); " +
+        'bound uses in 2 other workspaces. Offer each contract with a shape every bound use fits, or offer the change under the next major of the contract',
+    );
   });
 
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
