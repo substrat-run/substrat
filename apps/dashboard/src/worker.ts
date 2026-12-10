@@ -40,7 +40,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -5715,25 +5715,20 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
     members: Array<{ principal: string; roleKey: string }>;
   };
   // Deprovision every app — the same per-app path as deleting one by hand, so
-  // shared-plane scopes archive and hostnames stop resolving. Best-effort per app:
-  // one stuck app must not leave the rest running.
+  // shared-plane scopes archive and hostnames stop resolving (`deprovisionAll`: best-effort per app).
   const apps = await allApps(dash);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Every app's issuer, resolved while the auth-servers are still among the apps (#1619).
   const issuers = await teamIssuersFor(host, cp, apps);
-  for (const a of apps) {
-    try {
-      const mcpIssuerScopeId = await mcpIssuerOf(dash, a.app_scope_id, issuers);
-      await deprovisionApp(host, {
-        node,
-        appScopeId: scopeId.parse(a.app_scope_id),
-        controlPlane: cp,
-        ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
-      });
-    } catch {
-      // recorded on the app's own trail; the org delete proceeds
-    }
-  }
+  await deprovisionAll(apps.map((a) => a.app_scope_id), async (id) => {
+    const mcpIssuerScopeId = await mcpIssuerOf(dash, id, issuers);
+    await deprovisionApp(host, {
+      node,
+      appScopeId: scopeId.parse(id),
+      controlPlane: cp,
+      ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
+    });
+  });
   await host.admin.setTenantStatus(STAFF, node.tenantId, 'deleting');
   for (const m of members) {
     const principal = principalId.parse(m.principal);

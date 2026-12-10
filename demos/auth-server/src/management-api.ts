@@ -63,9 +63,6 @@ export function ensureManagementResource(sql: SqlExec, issuer: string, machineSc
 
 /* ---- the token endpoint, Auth0's way (`POST /oauth/token`) ---- */
 
-/** The path Auth0 serves its token endpoint at, and that Auth0's SDKs post to. */
-export const AUTH0_TOKEN_PATH = '/oauth/token';
-
 /**
  * Turn an Auth0-style token request into the form this issuer's own endpoint reads.
  *
