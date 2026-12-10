@@ -789,6 +789,8 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'off' }, issuer)).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, issuer)).toEqual({ mode: 'shadow' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t }, issuer)).toEqual({ mode: 'shadow' });
+    // With every tenant live, the issuer is still named by its own pair, beside `all`.
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: `all,${t}:${app}` }, issuer)).toEqual({ mode: 'live', issuerMail: true });
     const otherTenant = tenantId.parse(ulid());
     const withBroaderTenant = { ...wired, DELIVERY_BROKER_LIVE: `${t}:${app},${otherTenant}` };
     expect(deliveryOfScope(withBroaderTenant, issuer)).toEqual({ mode: 'live', issuerMail: true });
