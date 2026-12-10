@@ -106,13 +106,7 @@ code, pre, .mono { font-family: var(--font-mono, 'Geist Mono', ui-monospace, Men
 }
 .prompt-input::placeholder { color: var(--text-placeholder); }
 .prompt-input:focus { outline: none; border-color: var(--border-brand); box-shadow: var(--focus-ring); }
-.install-dialog { width: min(560px, 94vw); }
-.install-review { max-height: 52vh; overflow: auto; font-size: 13px; }
-.install-review h3 { margin: 12px 0 4px; font-size: 12.5px; font-weight: 600; }
-.install-review ul { margin: 0; padding-left: 18px; color: var(--text-secondary); }
-.install-review li.gone { text-decoration: line-through; }
-.install-review li.warn { color: var(--status-danger-fg); }
-.install-change { display: inline-block; margin-right: 6px; font-size: 11px; font-weight: 600; color: var(--text-primary); }
+.install-error { color: var(--status-danger-fg); }
 .prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .prompt-actions .primary {
 	height: 28px; border: 0; border-radius: 6px; padding: 0 12px;
