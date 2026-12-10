@@ -78,7 +78,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
+import { scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -92,6 +92,7 @@ import {
 	TENANT_PERSON_MAXAGE,
 	verifyTenantPerson,
 	type HeldSignIn,
+	type SignInScope,
 } from './tenant-sign-in.js';
 import { deniedDetail, staffAccessOf, type StaffEnv } from './staff.js';
 
@@ -127,8 +128,8 @@ export interface Env extends OidcEnv, StaffEnv {
 	 */
 	SOURCE_HELD_FILES?: string;
 	/**
-	 * D-94: `on` lets a person sign in to the studio at the issuer a tenant's people sign in at
-	 * (`/api/auth/tenant/:tenantId/login`, tenant-sign-in.ts). Unset, or anything else, that route is
+	 * D-94: `on` lets a person sign in to the studio at the issuer a scope of an app signs in at
+	 * (`/api/auth/tenant/:tenantId/scope/:scopeId/login`, tenant-sign-in.ts). Unset, or anything else, that route is
 	 * a 404. Turned on only with the control plane's `STUDIO_TENANT_SIGN_IN`, which answers the issuer.
 	 */
 	STUDIO_TENANT_SIGN_IN?: string;
@@ -306,61 +307,63 @@ app.all('/internal/*', async (c) => {
 // text/plain default.
 app.onError(unhandledResponse);
 
-// D-94: a tenant's sign-in for the studio, held by the tenant's own BuilderAgent (tenant-sign-in.ts).
-async function heldSignInOf(env: Env, tenant: TenantId): Promise<HeldSignIn> {
-	const res = await env.BUILDER_AGENT.get(env.BUILDER_AGENT.idFromName(tenant)).fetch(
-		new Request('https://agent/internal/studio-sign-in', { headers: { [TENANT_HEADER]: tenant } }),
+// D-94: the studio's sign-in for a scope, held by its tenant's own BuilderAgent (tenant-sign-in.ts).
+async function heldSignInOf(env: Env, { tenantId, scopeId }: SignInScope): Promise<HeldSignIn> {
+	const res = await env.BUILDER_AGENT.get(env.BUILDER_AGENT.idFromName(tenantId)).fetch(
+		new Request(`https://agent/internal/studio-sign-in?scope=${scopeId}`, { headers: { [TENANT_HEADER]: tenantId } }),
 	);
-	if (!res.ok) throw new Error(`the studio holds no sign-in for this tenant (${res.status})`);
+	if (!res.ok) throw new Error(`the studio holds no sign-in for this scope (${res.status})`);
 	return (await res.json()) as HeldSignIn;
 }
 
 const flowCookie = (origin: string, maxAge: number) => ({ httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'Lax' as const, path: '/', maxAge });
 
 /**
- * D-94: sign in at the issuer a tenant's people sign in at. Anonymous, like `/api/auth/login`: it
- * names a tenant and sends the browser to that tenant's issuer, with the client the platform
- * registered there for the studio. Who may build is not decided here.
+ * D-94: sign in at the issuer a scope of an app signs in at, to build for that scope. Anonymous, like
+ * `/api/auth/login`: it names a tenant and a scope and sends the browser to that scope's issuer, with
+ * the client the platform registered there for the studio. Who may build is not decided here.
  */
-app.get('/api/auth/tenant/:tenantId/login', async (c) => {
+app.get('/api/auth/tenant/:tenantId/scope/:scopeId/login', async (c) => {
 	if (c.env.STUDIO_TENANT_SIGN_IN !== 'on') return refuse(404, 'not found');
 	const tenant = tenantIdSchema.safeParse(c.req.param('tenantId'));
-	if (!tenant.success) return refuse(400, 'a tenant id is required');
+	const scope = scopeIdSchema.safeParse(c.req.param('scopeId'));
+	if (!tenant.success || !scope.success) return refuse(400, 'a tenant id and a scope id are required');
+	const target: SignInScope = { tenantId: tenant.data, scopeId: scope.data };
 	const origin = new URL(c.req.url).origin;
 	let held: HeldSignIn;
 	try {
-		held = await heldSignInOf(c.env, tenant.data);
+		held = await heldSignInOf(c.env, target);
 	} catch (error) {
-		console.error('studio.tenant_sign_in.unavailable', { tenant: tenant.data, reason: reasonOf(error) });
-		return c.html(deniedPage('This team cannot sign in to the studio with its own sign-in.'), 404);
+		console.error('studio.tenant_sign_in.unavailable', { ...target, reason: reasonOf(error) });
+		return c.html(deniedPage('This place cannot sign in to the studio with its own sign-in.'), 404);
 	}
 	const { location, flow } = await beginLogin(tenantOidcEnv(c.env, held), origin, { returnTo: safePath(c.req.query('returnTo')) });
 	setCookie(c, FLOW_COOKIE, flow, flowCookie(origin, FLOW_MAXAGE));
-	setCookie(c, TENANT_FLOW_COOKIE, await mintTenantFlow(c.env, tenant.data, flow), flowCookie(origin, TENANT_FLOW_MAXAGE));
+	setCookie(c, TENANT_FLOW_COOKIE, await mintTenantFlow(c.env, target, flow), flowCookie(origin, TENANT_FLOW_MAXAGE));
 	return c.redirect(location);
 });
 
 /**
- * D-94: the issuer sends a tenant round back to the same callback a platform sign-in uses. A round
- * is the tenant's only when its own cookie names the `state` the issuer sent back; anything else
+ * D-94: the issuer sends a scope's round back to the same callback a platform sign-in uses. A round
+ * is the scope's only when its own cookie names the `state` the issuer sent back; anything else
  * goes on to the platform's callback below. The round ends in a person cookie, never a platform
  * session.
  */
 app.get('/api/auth/callback', async (c, next) => {
 	if (c.env.STUDIO_TENANT_SIGN_IN !== 'on') return next();
 	const url = new URL(c.req.url);
-	const tenant = await readTenantFlow(c.env, getCookie(c, TENANT_FLOW_COOKIE), url.searchParams.get('state'));
-	if (!tenant) return next();
+	const target = await readTenantFlow(c.env, getCookie(c, TENANT_FLOW_COOKIE), url.searchParams.get('state'));
+	if (!target) return next();
 	const origin = url.origin;
 	const flow = getCookie(c, FLOW_COOKIE);
 	deleteCookie(c, FLOW_COOKIE, { path: '/' });
 	deleteCookie(c, TENANT_FLOW_COOKIE, { path: '/' });
 	let held: HeldSignIn | undefined;
 	try {
-		held = await heldSignInOf(c.env, tenant);
+		held = await heldSignInOf(c.env, target);
 		const { user, returnTo } = await completeLogin(tenantOidcEnv(c.env, held), origin, url, flow);
 		const person = await mintTenantPerson(c.env, {
-			tenantId: tenant,
+			...target,
 			issuer: held.issuer,
 			sub: user.id,
 			...(user.email ? { email: user.email } : {}),
@@ -372,15 +375,15 @@ app.get('/api/auth/callback', async (c, next) => {
 		// The issuer refused the held secret (another ask ended it, or the client went with a reap):
 		// the next sign-in asks for a new one.
 		if (held && clientRefused(error)) {
-			await c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant)).fetch(
+			await c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(target.tenantId)).fetch(
 				new Request('https://agent/internal/studio-sign-in', {
 					method: 'POST',
-					headers: { [TENANT_HEADER]: tenant, 'content-type': 'application/json' },
-					body: JSON.stringify({ clientSecret: held.clientSecret }),
+					headers: { [TENANT_HEADER]: target.tenantId, 'content-type': 'application/json' },
+					body: JSON.stringify({ issuer: held.issuer, clientSecret: held.clientSecret }),
 				}),
 			);
 		}
-		console.error('studio.tenant_sign_in.failed', { tenant, reason: reasonOf(error) });
+		console.error('studio.tenant_sign_in.failed', { ...target, reason: reasonOf(error) });
 		return c.redirect('/api/auth/denied');
 	}
 });
@@ -412,8 +415,9 @@ app.use('*', async (c, next) => {
 	const token = readCookie(c.req.header('cookie') ?? null, SESSION_COOKIE);
 	const user: SessionUser | null = await verifySession(c.env, token);
 	if (!user) {
-		// D-94: a person signed in at a tenant's issuer is no platform login. Who of them may build is
-		// the tenant's people app's answer, which the studio does not ask yet, so nobody is let in.
+		// D-94: a person signed in at a scope's issuer is no platform login. Whether they may build for
+		// the scope is the app's answer to `@substrat/studio.builder@1`, which the studio does not ask
+		// yet, so nobody is let in.
 		const person = c.env.STUDIO_TENANT_SIGN_IN === 'on'
 			? await verifyTenantPerson(c.env, readCookie(c.req.header('cookie') ?? null, TENANT_PERSON_COOKIE))
 			: null;

@@ -1,21 +1,24 @@
 /**
- * The studio's sign-in at the issuer a tenant's people sign in at (D-94).
+ * The studio's sign-in at the issuer a scope of an app signs in at (D-94).
  *
- * A person with only a sign-in at a tenant's app signs in to the studio with it. The platform
- * registered the studio as a client at that issuer, keyed by the tenant, and hands the studio the
- * issuer, the client and a secret (`POST /internal/builder/studio-sign-in`, `studioSignInFor` in
- * control-plane-api). This file is the studio's half of that round:
+ * A person with only a sign-in at an app signs in to the studio with it, for one scope of it (in the
+ * case D-94 decided, their own store). The platform registered the studio as a client at that
+ * issuer, keyed by the tenant, and hands the studio the issuer, the client and a secret for a scope
+ * (`POST /internal/builder/studio-sign-in`, `studioSignInFor` in control-plane-api). This file is
+ * the studio's half of that round:
  *
  * - **The held sign-in** (`HeldSignIns`): every answer from the control plane carries a NEW secret,
- *   which ends the one before it. So the tenant's one `BuilderAgent` keeps the answer and asks
- *   again only when it holds none or the issuer refused the one it held, and two sign-ins that
- *   start together share one ask. Otherwise the second would end the secret the first is about to
- *   use.
+ *   which ends the one before it. So the tenant's one `BuilderAgent` keeps the answer, per issuer,
+ *   with which issuer each scope signs in at, and asks again only when it holds none for the scope
+ *   or the issuer refused the one it held. Asks run one at a time, and each first reads again what
+ *   the one before it kept, so two sign-ins for one scope share an ask. Scopes at one issuer share
+ *   its one secret. Two first sign-ins for two scopes at once still ask twice, and the first of them
+ *   then fails once and is asked again.
  * - **The flow** (`mintTenantFlow`/`readTenantFlow`): the issuer sends the browser back to the same
  *   `/api/auth/callback` a platform sign-in uses (the issuer registers that one path for the
  *   studio's hostname). Beside oidc-rp's own flow cookie, a tenant sign-in sets a second one naming
- *   the tenant and the round's `state`, and the callback takes the round as the tenant's only when
- *   the `state` the issuer sent back matches. Signed, so a browser cannot name another tenant, and
+ *   the tenant, the scope and the round's `state`, and the callback takes the round as the scope's
+ *   only when the `state` the issuer sent back matches. Signed, so a browser cannot name another, and
  *   bound to the state, so one left over from an abandoned round never takes over a platform
  *   sign-in.
  * - **The person** (`mintTenantPerson`/`verifyTenantPerson`): who signed in, as a cookie of its
@@ -25,15 +28,15 @@
  *   be read as one. With a separate key neither token verifies as the other, whatever claims it
  *   carries.
  *
- * Signing in admits nobody yet. Who may build is the tenant's people app's answer (K-63's person
- * contract) and its authors' role, which come next; until then the studio tells such a person
- * that building with this sign-in is not open. Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
+ * Signing in admits nobody yet. Who may build for the scope is the app's answer to
+ * `@substrat/studio.builder@1`, which comes next; until then the studio tells such a person that
+ * building with this sign-in is not open. Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
  * environment, with the control plane's setting of the same name.
  */
 import { signEphemeral, verifyEphemeral, type OidcEnv } from '@substrat-run/oidc-rp';
-import { tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
+import { scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ScopeId, type TenantId } from '@substrat-run/contracts';
 
-/** What the control plane answers for a tenant: the issuer, the studio's client there and its secret. */
+/** What the control plane answers for a scope: the issuer, the studio's client there and its secret. */
 export interface HeldSignIn {
 	issuer: string;
 	clientId: string;
@@ -52,7 +55,7 @@ export const TENANT_PERSON_MAXAGE = 12 * 3600;
 const PERSON_KEY_LABEL = 'substrat studio: a person signed in at a tenant issuer (D-94) v1';
 
 /**
- * The env a tenant round runs against: the platform's own, with the issuer and the studio's client
+ * The env a scope's round runs against: the platform's own, with the issuer and the studio's client
  * at it in place of the platform's, and no alternate issuer. The issuer registers the client for
  * `client_secret_post`, oidc-rp's default.
  */
@@ -66,24 +69,32 @@ export function tenantOidcEnv(env: OidcEnv, held: HeldSignIn): OidcEnv {
 	};
 }
 
-export async function mintTenantFlow(env: OidcEnv, tenant: TenantId, oidcFlow: string): Promise<string> {
-	const state = (await verifyEphemeral(env, oidcFlow))?.s;
-	if (typeof state !== 'string') throw new Error('the login flow carries no state');
-	return signEphemeral(env, { tf: tenant, s: state }, TENANT_FLOW_MAXAGE);
+/** The scope a sign-in is for: a scope of an app of the tenant. */
+export interface SignInScope {
+	tenantId: TenantId;
+	scopeId: ScopeId;
 }
 
-/** The tenant a callback's round belongs to, or null when it is not a tenant round: no cookie, a bad one, or another round's. */
-export async function readTenantFlow(env: OidcEnv, cookie: string | undefined, state: string | null): Promise<TenantId | null> {
+export async function mintTenantFlow(env: OidcEnv, scope: SignInScope, oidcFlow: string): Promise<string> {
+	const state = (await verifyEphemeral(env, oidcFlow))?.s;
+	if (typeof state !== 'string') throw new Error('the login flow carries no state');
+	return signEphemeral(env, { tf: scope.tenantId, sc: scope.scopeId, s: state }, TENANT_FLOW_MAXAGE);
+}
+
+/** The scope a callback's round is for, or null when it is not such a round: no cookie, a bad one, or another round's. */
+export async function readTenantFlow(env: OidcEnv, cookie: string | undefined, state: string | null): Promise<SignInScope | null> {
 	if (!cookie || !state) return null;
 	const claims = await verifyEphemeral(env, cookie);
 	if (!claims || claims.s !== state) return null;
-	const parsed = tenantIdSchema.safeParse(claims.tf);
-	return parsed.success ? parsed.data : null;
+	const tenant = tenantIdSchema.safeParse(claims.tf);
+	const scope = scopeIdSchema.safeParse(claims.sc);
+	return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data } : null;
 }
 
-/** Who signed in at a tenant's issuer: the tenant, the issuer and the login there. Not a platform login. */
+/** Who signed in at a scope's issuer: the tenant, the scope, the issuer and the login there. Not a platform login. */
 export interface TenantPerson {
 	tenantId: TenantId;
+	scopeId: ScopeId;
 	issuer: string;
 	sub: string;
 	email?: string;
@@ -101,6 +112,7 @@ export async function mintTenantPerson(env: OidcEnv, person: TenantPerson): Prom
 		await personKeyEnv(env),
 		{
 			tp: person.tenantId,
+			sp: person.scopeId,
 			iss_: person.issuer,
 			ps: person.sub,
 			...(person.email ? { email: person.email } : {}),
@@ -115,9 +127,11 @@ export async function verifyTenantPerson(env: OidcEnv, token: string | undefined
 	const claims = await verifyEphemeral(await personKeyEnv(env), token);
 	if (!claims || typeof claims.exp !== 'number') return null;
 	const tenant = tenantIdSchema.safeParse(claims.tp);
-	if (!tenant.success || typeof claims.iss_ !== 'string' || typeof claims.ps !== 'string' || claims.ps === '') return null;
+	const scope = scopeIdSchema.safeParse(claims.sp);
+	if (!tenant.success || !scope.success || typeof claims.iss_ !== 'string' || typeof claims.ps !== 'string' || claims.ps === '') return null;
 	return {
 		tenantId: tenant.data,
+		scopeId: scope.data,
 		issuer: claims.iss_,
 		sub: claims.ps,
 		...(typeof claims.email === 'string' ? { email: claims.email } : {}),
@@ -132,36 +146,43 @@ export interface HeldSignInStorage {
 	delete(key: string): Promise<boolean>;
 }
 
-const HELD_KEY = 'studio-sign-in';
+const scopeKey = (scope: ScopeId) => `studio-sign-in:scope:${scope}`;
+const issuerKey = (issuer: string) => `studio-sign-in:issuer:${issuer}`;
 
 /**
- * One tenant's held sign-in, in that tenant's one object. `held` answers the kept one, or asks the
- * control plane when there is none; two callers that find none share the one ask. `refused` drops
- * the kept one only if it is still the secret the issuer refused, so a newer one is never dropped.
+ * One tenant's held sign-ins, in that tenant's one object: per issuer, with the issuer each scope
+ * signs in at. `held` answers the kept one for a scope, or asks the control plane; asks run one at a
+ * time, and each reads again first. `refused` drops an issuer's kept secret only if it is still the
+ * one the issuer refused, so a newer one is never dropped.
  */
 export class HeldSignIns {
-	#asking: Promise<HeldSignIn> | null = null;
+	#queue: Promise<unknown> = Promise.resolve();
 
 	constructor(private readonly storage: HeldSignInStorage) {}
 
-	async held(ask: () => Promise<HeldSignIn>): Promise<HeldSignIn> {
-		const kept = await this.storage.get<HeldSignIn>(HELD_KEY);
+	async held(scope: ScopeId, ask: () => Promise<HeldSignIn>): Promise<HeldSignIn> {
+		const kept = await this.#kept(scope);
 		if (kept) return kept;
-		this.#asking ??= (async () => {
-			try {
-				const fresh = await ask();
-				await this.storage.put(HELD_KEY, fresh);
-				return fresh;
-			} finally {
-				this.#asking = null;
-			}
-		})();
-		return this.#asking;
+		const run = this.#queue.then(async () => {
+			const again = await this.#kept(scope);
+			if (again) return again;
+			const fresh = await ask();
+			await this.storage.put(issuerKey(fresh.issuer), fresh);
+			await this.storage.put(scopeKey(scope), fresh.issuer);
+			return fresh;
+		});
+		this.#queue = run.catch(() => undefined);
+		return run;
 	}
 
-	async refused(clientSecret: string): Promise<void> {
-		const kept = await this.storage.get<HeldSignIn>(HELD_KEY);
-		if (kept?.clientSecret === clientSecret) await this.storage.delete(HELD_KEY);
+	async refused(issuer: string, clientSecret: string): Promise<void> {
+		const kept = await this.storage.get<HeldSignIn>(issuerKey(issuer));
+		if (kept?.clientSecret === clientSecret) await this.storage.delete(issuerKey(issuer));
+	}
+
+	async #kept(scope: ScopeId): Promise<HeldSignIn | undefined> {
+		const issuer = await this.storage.get<string>(scopeKey(scope));
+		return issuer ? await this.storage.get<HeldSignIn>(issuerKey(issuer)) : undefined;
 	}
 }
 

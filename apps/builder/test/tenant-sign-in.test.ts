@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mintSession, signEphemeral, verifySession, type OidcEnv } from '@substrat-run/oidc-rp';
-import { tenantId } from '@substrat-run/contracts';
+import { scopeId, tenantId } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	HeldSignIns,
@@ -20,32 +20,35 @@ import {
 const env = { SESSION_SECRET: 'test-session-secret-0123456789abcdef', OIDC_ISSUER: 'https://auth.test', OIDC_CLIENT_ID: 'studio', OIDC_CLIENT_SECRET: 's' } as OidcEnv;
 const tenant = tenantId.parse('01JZ0000000000000000000T01');
 const other = tenantId.parse('01JZ0000000000000000000T02');
+const store = scopeId.parse('01JZ0000000000000000000S01');
+const store2 = scopeId.parse('01JZ0000000000000000000S02');
 
 describe("the studio's sign-in at a tenant's issuer (D-94)", () => {
 	it('a person signed in at a tenant issuer is never a platform session, and a platform session is never a person', async () => {
-		const person = await mintTenantPerson(env, { tenantId: tenant, issuer: 'https://login.manager.test', sub: 'platform-login-sub', email: 'a@shop.test', emailVerified: true });
-		expect(await verifyTenantPerson(env, person)).toEqual({ tenantId: tenant, issuer: 'https://login.manager.test', sub: 'platform-login-sub', email: 'a@shop.test', emailVerified: true });
+		const signedIn = { tenantId: tenant, scopeId: store, issuer: 'https://login.manager.test', sub: 'platform-login-sub', email: 'a@shop.test', emailVerified: true };
+		const person = await mintTenantPerson(env, signedIn);
+		expect(await verifyTenantPerson(env, person)).toEqual(signedIn);
 		expect(await verifySession(env, person)).toBeNull();
 		// Even a token the session secret signs with every claim a person carries is no person.
-		const forged = await signEphemeral(env, { tp: tenant, iss_: 'https://login.manager.test', ps: 'x', sub: 'x' }, 600);
+		const forged = await signEphemeral(env, { tp: tenant, sp: store, iss_: 'https://login.manager.test', ps: 'x', sub: 'x' }, 600);
 		expect(await verifyTenantPerson(env, forged)).toBeNull();
 		expect(await verifyTenantPerson(env, await mintSession(env, { id: 'platform-login-sub' }))).toBeNull();
 		expect(await verifyTenantPerson({ ...env, SESSION_SECRET: 'another-secret-0123456789abcdef' }, person)).toBeNull();
 	});
 
-	it("a round is the tenant's only when its cookie names the state the issuer sent back", async () => {
+	it("a round is the scope's only when its cookie names the state the issuer sent back", async () => {
 		const oidcFlow = await signEphemeral(env, { v: 'verifier', s: 'state-1', n: 'nonce' }, 600);
-		const cookie = await mintTenantFlow(env, tenant, oidcFlow);
-		expect(await readTenantFlow(env, cookie, 'state-1')).toBe(tenant);
+		const cookie = await mintTenantFlow(env, { tenantId: tenant, scopeId: store }, oidcFlow);
+		expect(await readTenantFlow(env, cookie, 'state-1')).toEqual({ tenantId: tenant, scopeId: store });
 		// A cookie left from an abandoned round does not take over another round's callback.
 		expect(await readTenantFlow(env, cookie, 'state-2')).toBeNull();
 		expect(await readTenantFlow(env, undefined, 'state-1')).toBeNull();
 		// Nor does one the browser wrote itself.
-		const unsigned = await signEphemeral({ ...env, SESSION_SECRET: 'browser-made-0123456789abcdef' }, { tf: other, s: 'state-1' }, 600);
+		const unsigned = await signEphemeral({ ...env, SESSION_SECRET: 'browser-made-0123456789abcdef' }, { tf: other, sc: store, s: 'state-1' }, 600);
 		expect(await readTenantFlow(env, unsigned, 'state-1')).toBeNull();
 	});
 
-	it('two sign-ins with nothing held share one ask, and a refusal drops only the secret it was for', async () => {
+	it('two sign-ins for a scope with nothing held share one ask, scopes at one issuer share its secret, and a refusal drops only its own', async () => {
 		const kept = new Map<string, unknown>();
 		const storage = {
 			get: async <T>(k: string) => kept.get(k) as T | undefined,
@@ -59,15 +62,18 @@ describe("the studio's sign-in at a tenant's issuer (D-94)", () => {
 			await Promise.resolve();
 			return { issuer: 'https://login.manager.test', clientId: 'studio', clientSecret: `secret-${asks}` };
 		};
-		const [a, b] = await Promise.all([held.held(ask), held.held(ask)]);
+		const [a, b] = await Promise.all([held.held(store, ask), held.held(store, ask)]);
 		expect(asks).toBe(1);
 		expect(a).toEqual(b);
-		expect((await held.held(ask)).clientSecret).toBe('secret-1');
+		// Another store at the same issuer asks once, and its new secret is the one both now hold.
+		expect((await held.held(store2, ask)).clientSecret).toBe('secret-2');
+		expect((await held.held(store, ask)).clientSecret).toBe('secret-2');
 
-		await held.refused('secret-0');
-		expect((await held.held(ask)).clientSecret).toBe('secret-1');
-		await held.refused('secret-1');
-		expect((await held.held(ask)).clientSecret).toBe('secret-2');
+		await held.refused('https://login.manager.test', 'secret-1');
+		expect((await held.held(store, ask)).clientSecret).toBe('secret-2');
+		await held.refused('https://login.manager.test', 'secret-2');
+		expect((await held.held(store, ask)).clientSecret).toBe('secret-3');
+		expect((await held.held(store2, ask)).clientSecret).toBe('secret-3');
 	});
 
 	it('only an invalid_client answer from the token endpoint counts as the held client refused', () => {

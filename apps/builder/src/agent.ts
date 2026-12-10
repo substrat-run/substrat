@@ -91,7 +91,7 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
-import { containerLabels, githubCheckRunsAnswer, sourceBuildRequest, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { containerLabels, githubCheckRunsAnswer, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -459,7 +459,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	}
 
 	#tenant = '';
-	/** D-94: the studio's sign-in at this tenant's issuer (tenant-sign-in.ts). */
+	/** D-94: the studio's sign-ins at the issuers this tenant's scopes sign in at (tenant-sign-in.ts). */
 	#heldSignIns = new HeldSignIns(this.ctx.storage);
 	#tenantSlug = '';
 	#repoRoot(entry: ProjectEntry): string { return `${REPO}/${PROJECTS}/${entry.id}`; }
@@ -1152,17 +1152,20 @@ export class BuilderAgent extends DurableObject<Env> {
 		this.#tenantSlug = req.headers.get('x-substrat-tenant-slug') ?? '';
 		if (!this.#tenant) return refuse(400, 'tenant context is required');
 		const url = new URL(req.url);
-		// D-94: the studio's sign-in at this tenant's issuer, held here, one object per tenant, so one
-		// ask at a time ends the secret before it (tenant-sign-in.ts). The worker's own calls only.
+		// D-94: the studio's sign-in at the issuer a scope of this tenant signs in at, held here, one
+		// object per tenant, so one ask at a time ends the secret before it (tenant-sign-in.ts). The
+		// worker's own calls only.
 		if (url.pathname === '/internal/studio-sign-in') {
 			const tenant = tenantIdSchema.safeParse(this.#tenant);
 			if (!tenant.success) return refuse(400, 'tenant context is required');
 			if (req.method === 'GET') {
-				return json(200, await this.#heldSignIns.held(() => studioSignInClient(this.env).studioSignIn(tenant.data)));
+				const scope = scopeIdSchema.safeParse(url.searchParams.get('scope'));
+				if (!scope.success) return refuse(400, 'scope is required');
+				return json(200, await this.#heldSignIns.held(scope.data, () => studioSignInClient(this.env).studioSignIn(tenant.data, scope.data)));
 			}
 			if (req.method === 'POST') {
-				const { clientSecret } = await req.json() as { clientSecret?: unknown };
-				if (typeof clientSecret === 'string') await this.#heldSignIns.refused(clientSecret);
+				const { issuer, clientSecret } = await req.json() as { issuer?: unknown; clientSecret?: unknown };
+				if (typeof issuer === 'string' && typeof clientSecret === 'string') await this.#heldSignIns.refused(issuer, clientSecret);
 				return new Response(null, { status: 204 });
 			}
 		}
