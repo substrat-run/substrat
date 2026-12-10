@@ -65,6 +65,7 @@ shapes.
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
 | `dashboard/accept-invite` | — none — | nothing: Runs before the caller is a member, so there is no role to check: the invites engine verifies the identifier hash against the invitation, and that hash is the authority | `@substrat-run/dashboard` |
+| `dashboard/adopt-app` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/app-events` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-dead-letters` | `dashboard:manage-dead-letters` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-event-lake-read` | `dashboard:read-event-lake` | the scope | `@substrat-run/dashboard` |

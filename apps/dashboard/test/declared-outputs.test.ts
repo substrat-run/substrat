@@ -91,6 +91,7 @@ describe('the dashboard’s declared outputs (#2426)', () => {
     await call(own, 'dashboard/record-install-step', { appScopeId: app, step: 'directory', seq: 0, status: 'running' });
     await call(own, 'dashboard/install-steps', { appScopeId: app });
     await call(own, 'dashboard/mark-app-active', { appScopeId: app, hostname: 'one.example.test', provisionResult: { clientId: 'c1' } });
+    await call(own, 'dashboard/adopt-app', { appScopeId: scopeId.parse(ulid()), verticalSlug: 'acme/stickers', name: 'Stickers', hostname: null });
     await call(own, 'dashboard/update-app', { appScopeId: app, detail: '0.1 → 0.2' });
     await call(own, 'dashboard/reconcile-app-vertical', { appScopeId: app, verticalSlug: 'acme/protocol' });
     for (const name of [

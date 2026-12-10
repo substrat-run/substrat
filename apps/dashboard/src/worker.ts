@@ -77,6 +77,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
+import { adoptStudioInstalls } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
@@ -1486,7 +1487,14 @@ async function acceptTeamInvite({ c, user }: SessionContext, { token }: { token:
 /** The Apps list, healed and reconciled — behind the team-path list route (#2170). */
 async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, node: DashboardNode, page: ListPageQuery) {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
-  const listed = await dash.invoke<Page<DashboardAppRow>>('dashboard/list-apps', { limit: page.limit, cursor: page.cursor });
+  const list = () => dash.invoke<Page<DashboardAppRow>>('dashboard/list-apps', { limit: page.limit, cursor: page.cursor });
+  // A plugin somebody installed from the studio has no row here yet (D-94). Asked beside the list, on
+  // its first page only, and the list read again when one was joined. A failure joins nothing.
+  const [before, adopted] = await Promise.all([
+    list(),
+    page.cursor ? 0 : adoptStudioInstalls(dash, controlPlaneFor(c.env, node.tenantId, node.principal)).catch(() => 0),
+  ]);
+  const listed = adopted > 0 ? await list() : before;
   const apps = listed.entries;
   // Self-heal the URL from the live directory: the hostname column is a snapshot
   // taken at install time, and an install whose bind was recorded late (or repaired
@@ -2370,7 +2378,11 @@ async function signInSetupsFor(
       // A failed catalog read leaves only the verticals that needed it unjudged.
       remote ??= await cp.listCatalog().catch(() => null);
       if (!remote) continue;
-      spec = (remote.find((v) => v.slug === slug)?.envSpec as EnvVarSpec[] | undefined) ?? [];
+      const row = remote.find((v) => v.slug === slug);
+      // The platform gave a plugin built for a scope its sign-in (D-94), which is stored nowhere here,
+      // so reading it as unmet would be wrong.
+      if (row?.builtForScope) continue;
+      spec = (row?.envSpec as EnvVarSpec[] | undefined) ?? [];
     }
     specs.set(slug, spec);
   }
