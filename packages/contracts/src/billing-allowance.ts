@@ -12,11 +12,15 @@
  * - **A lower bound.** The cost rollup reads a UTC day only after it has closed, so today's platform
  *   usage is never in the figure, and a closed day it has not read yet counts nothing.
  *
+ * - **A team pays for its managed tenants (D-80).** A tenant a team provisioned has no allowance of its
+ *   own: its month counts in its manager's team's `usedUsd`, against that team's one allowance, and
+ *   its own read names the team it is billed through.
+ *
  * Every figure is a decimal string computed with the contracts helpers, never a float.
  */
 import { z } from 'zod';
 import { costQuantity, utcDay } from './control-plane.js';
-import { instant } from './ids.js';
+import { instant, slug, tenantId } from './ids.js';
 import { platformPrices, platformUsageState } from './platform-usage.js';
 
 /** A calendar month in UTC, `YYYY-MM`. */
@@ -84,5 +88,23 @@ export const teamBillingAllowance = z.object({
     /** The end of the window read: now for the current month, the month's end otherwise. */
     until: instant,
   }),
+  /**
+   * D-80: the tenants this team provisioned, each one's month at the platform's price, already in
+   * `usedUsd`. Amounts only: no app, model or scope. Absent from a plane that predates it, and from a
+   * managed tenant's own read.
+   */
+  managed: z
+    .object({
+      usedUsd: usd,
+      tenants: z.array(z.object({ id: tenantId, slug, name: z.string(), usedUsd: usd, lowerBound: z.boolean() })),
+      /** More tenants than one read folds: `usedUsd` counts the first ones only, a lower bound. */
+      truncated: z.boolean(),
+    })
+    .optional(),
+  /**
+   * D-80: set on a managed tenant's own read, the team that provisioned it and pays for its usage.
+   * The tenant then has no allowance of its own: `allowanceUsd`, `remainingUsd` and `overUsd` are null.
+   */
+  billedThrough: tenantId.nullable().optional(),
 });
 export type TeamBillingAllowance = z.infer<typeof teamBillingAllowance>;

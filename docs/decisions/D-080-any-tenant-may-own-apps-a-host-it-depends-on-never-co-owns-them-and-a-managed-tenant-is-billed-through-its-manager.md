@@ -17,6 +17,8 @@ tracking: ["#3439"]
 > team. This entry writes those down.
 >
 > **Ratified 2026-12-08 by the owner, after the spike** ([spikes/any-tenant-owns](../../spikes/any-tenant-owns/README.md)), as the owner decided that day. The spike drove the control-plane API with a managed tenant as owner. The registry, push, cost attribution and a private app's installs already take any tenant as owner, and a host already cannot co-own: its credential is refused on the managed tenant's apps and usage, and its own prefix makes the slug unparseable. Not built: a managed tenant's people acting as its builders and reaching an owner's screens, and billing through the manager. Both hinge on `provisionedByTenant`, which no billing, usage or builder code reads. The plugin's Q1 ([rfc/plugin-listing.md](../rfc/plugin-listing.md) §9) is answered through the one dependency declaration.
+>
+> **Billing through the manager, decided by the owner on 2026-12-09** with D-88 in place: the owner of a team pays for all usage within the team. A managed tenant's usage counts in its manager's team's month, against that team's one free allowance (D-88), not an allowance per managed tenant, and is charged to the manager's card, itemised per managed tenant where that is cheap. The team's change gate is the managed tenant's too. The platform sets no limit per managed tenant: that is the manager's business with its customer, so the limit named under "What it costs" is dropped.
 
 **Any tenant may own apps.** Owning an app is a property of a tenant, not of how the tenant came to
 exist. A team that signed up on the dashboard is a tenant ([dashboard-teams.md](../architecture/dashboard-teams.md)
@@ -84,8 +86,9 @@ becoming a way to read what a tenant built.
 
 **What it costs.**
 - The manager carries the credit risk of its tenants' use, including model use that one tenant can
-  drive up quickly. A manager therefore needs a limit per managed tenant that it sets. That limit
-  is not built and belongs to the platform billing app (#3186).
+  drive up quickly. The platform sets no limit per managed tenant (the owner, 2026-12-09): the
+  manager bounds its customers' use on its own terms, and the platform bounds the team as a whole
+  through D-88's allowance and gate.
 - The studio and the builder's metering are keyed on teams today. Both move to keys on tenants
   that are agnostic about how the tenant came to exist, and a tenant whose authors have no platform
   login needs the studio entry that this record leaves to a later decision.
