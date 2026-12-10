@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: accepted
 layer: plan
-description: "Contracts between apps: anyone may define one, it is named by its owner as @owner/name@major, an app offers and uses contracts, and a use is matched to an offer by shape, not by name alone. Two guards: only a declared offer can match, and the tenant's admin confirms the match at install. A plugin declares that it is one, and its uses all bind to one host app that is not a plugin. Replaces a plugin naming its host app (owner question Q1 of plugin-listing.md), and is the contract half of the one dependency between apps. Records the maintainer's direction of 2026-12-04; eight owner questions are open. Design only."
+description: "Contracts between apps: anyone may define one, it is named by its owner as @owner/name@major, an app offers and uses contracts, and a use is matched to an offer by shape, not by name alone. Two guards: only a declared offer can match, and the tenant's admin confirms the match at install. A plugin declares that it is one, and its uses all bind to one host app that is not a plugin. Replaces a plugin naming its host app (owner question Q1 of plugin-listing.md), and is the contract half of the one dependency between apps. Records the maintainer's direction of 2026-12-04; the owner answered its eight questions on 2026-12-10 with each recommendation, and the dependency it is the contract half of is D-89."
 ---
 
 # RFC: contracts between apps, named by their owner and matched by shape
@@ -12,7 +12,7 @@ description: "Contracts between apps: anyone may define one, it is named by its 
 > [target §1](../target-architecture.md#1-the-model-and-its-words). How much of either is built is
 > in [target-architecture.md](../target-architecture.md) and only there.
 
-**Status:** proposed. **Direction:** the maintainer's, given on 2026-12-04 while owner question Q1
+**Status:** accepted: the owner answered C1 to C8 and the bounds question of #3977 on 2026-12-10, each with the recommendation (§10), and [D-89](../decisions/D-089-between-two-apps-there-is-one-dependency-which-names-the-contracts-used-and-how-and-an-install-binds-it.md) ratified the dependency this is the contract half of. **Direction:** the maintainer's, given on 2026-12-04 while owner question Q1
 of [plugin-listing.md](plugin-listing.md) was being settled (#3611): anyone may define a contract,
 it is named `@owner/name`, it is matched by shape, and the two guards in §5 hold. **Builds on:**
 [D-84](../decisions/D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md)
@@ -82,7 +82,7 @@ what decides a match (§4).
 
 ## 4. Offer, use, and a match by shape
 
-An app declares two lists. The field names are owner question C1.
+An app declares two lists, `offers` and `uses`, in its model (C1).
 
 - **Offers**: the contracts it serves, each with its own shape for every member. An app may offer
   its own contract or somebody else's by name. A second CRM may offer `@t-abc/crm/customers@2`.
@@ -128,12 +128,13 @@ generated from real operations use them and splitting them apart would lose what
 
 A union whose branches carry no common tag stays outside the subset, since which branch a value is
 cannot then be decided. Bounds and formats (`minimum`, `maximum`, `minLength`, `maxLength`,
-`maxItems`, `pattern`, `format`) and `default` are not decided by this: #3977 proposes reading them
-as annotations that a match ignores, and the question stays open there, with whether a contract may
-share `$defs` across its operations. It is not hypothetical: of the nine schemas the one pair in the
-repository exchanges (Todo and Notes, `identity.person@1` among them), seven leave the subset, through
-nullable fields and `minLength` alone (spike #4165), so until bounds are settled the pair still
-cannot be written as contracts.
+`minItems`, `maxItems`, `pattern`, `format`) and `default` are annotations: a match ignores them and
+a push does not refuse them (owner decision 2026-12-10, #3977). It matters at once: of the nine
+schemas the one pair in the repository exchanges (Todo and Notes, `identity.person@1` among them),
+seven left the subset through nullable fields and `minLength` alone (spike #4165), and with both
+settled the pair can be written as contracts. Whether a contract may share `$defs` across its
+operations is still open in #3977; until it is answered, a `$ref` resolves within the one schema
+that carries it.
 
 The one `dependencies` declaration (one-model §5.4) comes before the contracts (owner decision
 2026-12-08).
@@ -149,8 +150,8 @@ D-84 says a plugin is installed into one app of one tenant, is attached to its h
 to nothing else, and does not depend on another plugin. Contracts alone do not say that: an app's
 uses could bind to several apps, and a plugin's use could bind to another plugin's offer. So:
 
-- **An app declares that it is a plugin.** One marker beside its offers and uses, versioned with the
-  code like them. Where it lives is owner question C8. Without it, an app is an app, and its uses
+- **An app declares that it is a plugin**, with `plugin: true` beside its offers and uses, versioned
+  with the code like them (C8). Without it, an app is an app, and its uses
   may bind to installs of any number of apps.
 - **A plugin's host is the app its uses bind to, and there is exactly one.** Every use of a plugin
   binds to an install of the same app, and that install's home scope is the plugin's parent in the
@@ -165,7 +166,7 @@ uses could bind to several apps, and a plugin's use could bind to another plugin
 **Guard 1: only a declared offer can match.** Shape alone is not evidence of meaning: `{ id, name }`
 fits a customer and a project alike. So an operation or an event that happens to have a fitting
 shape is never a match. It matches only through an offer that names the contract. Whether an offer
-under one name may satisfy a use under another is owner question C2, and the recommendation is no.
+under one name never satisfies a use under another (C2).
 
 **Guard 2: the tenant's admin confirms the match at install.** The install review of
 [plugin-listing.md](plugin-listing.md) §5 (#3613) already shows the admin the host contracts a
@@ -207,8 +208,10 @@ one.
 anyone. A private app's can be used only within its owner's workspace, and anyone else asking is
 told it is unknown, never that it is private.
 
-This also gives owner question Q2 of [plugin-listing.md](plugin-listing.md) a concrete answer: a
-third party can write a plugin against exactly what a listed host offers, and nothing else.
+This is also the answer to owner question Q2 of [plugin-listing.md](plugin-listing.md) (owner
+decision 2026-12-10): a third party can write a plugin against exactly what a listed host offers,
+and nothing else, and the host's publisher does not limit who does. The store's approval of the
+listing and the installing admin's confirmation are what protect a tenant.
 
 ## 7. What a shape cannot carry
 
@@ -245,7 +248,10 @@ that the app is a plugin, and its host is the one app its uses bind to, not a sl
 
 ## 10. Owner questions
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer on 2026-12-10, C8 with the marker spelled
+`plugin: true`.
+
+| | Question | Answer |
 |---|---|---|
 | C1 | Where offers and uses are declared, and what the fields are called | In the model (`spec/model.ts`), emitted into `model.json` and carried by the manifest, as `offers` and `uses`. The model is where operations and events are declared, so a contract's members are already in reach there |
 | C2 | Whether an offer under one name may satisfy a use under another, by shape alone | No. A match needs the same contract name (guard 1). An app that fits another's contract says so by offering it |
@@ -254,7 +260,7 @@ that the app is a plugin, and its host is the one app its uses bind to, not a sl
 | C5 | What the major means once matching is by shape | It names a line of the definition, and a breaking change to a definition is a new major. Two installs still match on shape within it |
 | C6 | How the platform's own contracts are spelled | `@substrat/…`, with `identity.person@1` accepted as `@substrat/identity.person@1` |
 | C7 | Who may use a private app's contract | Its owner's workspace only. Anyone else is told it is unknown |
-| C8 | Where an app declares that it is a plugin | Beside its offers and uses (C1), as one marker the manifest carries and the platform reads back from the stored manifest of the version an install binds. It says only that the app is a plugin; the host is whichever one app the plugin's uses bind to (§4) |
+| C8 | Where an app declares that it is a plugin | Beside its offers and uses (C1), as one marker, `plugin: true`, the manifest carries and the platform reads back from the stored manifest of the version an install binds. It says only that the app is a plugin; the host is whichever one app the plugin's uses bind to (§4) |
 
 ## 11. Build steps
 

@@ -18,6 +18,16 @@ tracking: ["#3535"]
 > by the home scope. The placement as an app of its own is what runs today, and it keeps running.
 > The placement inside the host app is not built: it needs scope types, which are not built, and
 > scopes as facets, which are spiked.
+>
+> **Owner decision 2026-12-10: the host link is contracts ([rfc/app-contracts.md](../rfc/app-contracts.md)).**
+> A plugin declares that it is one with a `plugin: true` marker beside the contracts it offers and
+> uses, declared as `offers` and `uses` in its model and carried by its manifest. It names no host:
+> its host is the one app its uses bind to at install, and that app is not a plugin. A use matches
+> only an offer of the same contract name (`@<owner>/<name>@<major>`, the owner being the registry slug
+> as written, and `@substrat/…` the platform's own), by shape, and bounds, formats and defaults are
+> ignored when shapes are compared. A private app's contract can be used only within its owner's
+> workspace. A host's publisher does not limit who builds on what it offers: the store's approval of
+> a listing and the installing admin's confirmation are what protect a tenant.
 
 **A plugin is a module, not an app.** Its owner publishes and releases it on its own. The owner
 is the app's owner, a tenant, or a third party. A plugin is installed into one app of one tenant.
