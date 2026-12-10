@@ -56,6 +56,7 @@ import {
   PEER_INVOKE_KIND,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
@@ -302,6 +303,7 @@ import {
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
   setEntitlementsHandler,
+  setPaymentStandingHandler,
   modelUsageHandler,
   sweepRunsHandler,
   provisionReconcileHandler,
@@ -1041,6 +1043,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   /**
+   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes owe
+   * their events to their app's relay as well (`wake.brokerRelay`), where the app is also live.
+   * Told to no scope while `SUPERVISOR_RELAY_SERVICE` is unset, since no broker has a relay then.
+   * Unset or `off` (the default): none, and events cross between apps only by #1705's sweep.
+   */
+  DELIVERY_BROKER_RELAY?: string;
+  /**
    * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
    * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
    * to its own Scrive account's key without a `substrat scope provision`. Unset or anything else (the
@@ -1401,6 +1410,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   REVIEW_MODEL?: string;
   /** The platform's own team tenant the reader half's usage lines are filed under. Unset: no line is written. */
   REVIEW_PLATFORM_TENANT?: string;
+  /**
+   * D-88 (#3186): the registry slug of the platform's billing app, the one vertical whose
+   * `set-payment-standing` requests (from an install in its own tenant) grant or revoke a team's
+   * `payment-method`. Unset: the kind is not handled, and no app can set a team's standing.
+   */
+  BILLING_APP?: string;
   /**
    * The gateway pair the review reader and `substrat dev`'s model access (#3420) call Workers AI
    * over. Secrets (scripts/secrets.mjs); absent, neither reaches a model.
@@ -4606,6 +4621,8 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'DELIVERY_BROKER_RELAY'
+    | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
     | 'PLATFORM_DRAIN_KICK'
@@ -4616,7 +4633,7 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
   switches = deliveryBrokerSwitchesOf(env),
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true; issuerMail?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; issuerMail?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
@@ -4631,7 +4648,12 @@ export function deliveryOfScope(
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
-  return switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { mode, ...named, lake: true } : { mode, ...named };
+  const lake = switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { lake: true as const } : {};
+  // K-74: the relay is owed this scope's events where its tenant and app are switched on and the
+  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). Production's scopes only.
+  const relay =
+    switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
+  return { mode, ...named, ...lake, ...relay };
 }
 
 type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
@@ -5035,6 +5057,8 @@ async function drainOneScope(
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
+      // D-88 (#3186): the billing app's word on a team's card, as one audited entitlement. Only while named.
+      ...(env.BILLING_APP ? { [SET_PAYMENT_STANDING_KIND]: setPaymentStandingHandler({ admin: host.admin, actor: SWEEP_ACTOR, billingApp: env.BILLING_APP }) } : {}),
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
       [MODEL_USAGE_KIND]: modelUsageHandler({ host }),
       // #1232: a CP-less pass's schedule outcomes, landed in _substrat_sweep_runs.
@@ -6190,6 +6214,8 @@ export default {
         ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
         // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
         ...(delivery.lake ? { brokerLake: true as const } : {}),
+        // K-74: and owed to the relay, which hands each event to the tenant's importing apps.
+        ...(delivery.relay ? { brokerRelay: true as const } : {}),
       };
       // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
       if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return c.json({ ...report, wake, broker: 'declined' });

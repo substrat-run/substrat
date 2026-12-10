@@ -36,6 +36,7 @@ import type {
   PermissionKey,
   PlatformActorId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestId,
   PlatformRequestStatus,
@@ -1212,6 +1213,48 @@ export class VerticalClient {
     const after = response.headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER);
     issuerMailBrokerAfter(after === ISSUER_MAIL_BROKER_START ? '' : platformRequestId.safeParse(after).data);
     return this.parseInternal<PlatformRequestEntry[]>('introspection', path, response);
+  }
+
+  /**
+   * One pending intent by id, or null when none is pending under it: what a door after one request
+   * reads (the connect pages), so it never carries the scope's whole backlog. The deployment answers
+   * the whole list's shape with that request alone; one from before ignores `id` and answers the
+   * whole list, which is searched here instead.
+   */
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const q = new URLSearchParams({ tenantId, scopeId, id });
+    const answer = await this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
+    if (!Array.isArray(answer)) throw new Error('the pending intent read did not answer a list');
+    return answer.find((e) => (e as { id?: unknown }).id === id) ?? null;
+  }
+
+  /**
+   * #4183: one bounded page of the pending read, oldest first, after `after` (the `next` of the page
+   * before, or null). A deployment from before pages ignores the ask and answers its whole list as
+   * a bare array, which is read as one page with no `next`, so the drain still drains it. `broker`
+   * rides the read as on {@link listPlatformRequests}.
+   */
+  async listPlatformRequestPage(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    after: string | null,
+    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+  ): Promise<PlatformRequestPage> {
+    const q = new URLSearchParams({
+      tenantId,
+      scopeId,
+      page: '1',
+      ...(after === null ? {} : { after }),
+      ...(broker ? { broker: broker.mode } : {}),
+      ...(broker?.environment ? { brokerEnvironment: broker.environment } : {}),
+    });
+    const answer = await this.getInternal<PlatformRequestEntry[] | PlatformRequestPage>(`/internal/platform-requests?${q}`);
+    if (Array.isArray(answer)) return { requests: answer, next: null, pending: answer.length };
+    if (!Array.isArray(answer?.requests) || !(answer.next === null || typeof answer.next === 'string') ||
+        typeof answer.pending !== 'number') {
+      throw new Error('the pending intents page did not have the shape of one');
+    }
+    return { requests: answer.requests, next: answer.next, pending: answer.pending };
   }
 
   /**

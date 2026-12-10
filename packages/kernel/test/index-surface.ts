@@ -311,14 +311,20 @@ export const INDEX_VALUE_EXPORTS = [
   // D-85: the pass-record switch — the uploader binds it, the scope object reads it.
   'PASS_RECORDS_BINDING',
   'PASS_RECORDS_ON',
+  // D-80: one definition of who pays for a tenant, the root of its provisioning chain, in TS and in SQL.
+  'PAYER_ANCESTORS_MAX',
   'PEER_BINDINGS_DDL',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
   // B18: a scope's pending rows and bytes, the one statement both adapters judge the budget by.
   'PENDING_INTENT_LOAD_SQL',
+  // #4183: the drain's pending read in bounded pages, one reader both adapters run.
+  'PENDING_PAGE_BYTES',
+  'PENDING_PAGE_ROWS',
   'PLATFORM_REQUEST_COLUMNS',
   'PLATFORM_REQUEST_REDACTION_SQL',
+  'PLATFORM_REQUEST_ROW_BYTES_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
   'PROCESS_APPROVAL_DENIED_NOTE',
@@ -1061,6 +1067,8 @@ export const INDEX_VALUE_EXPORTS = [
   'parseScopeDelegation',
   'parseValidationRecords',
   'passDoorRequestOf',
+  'payerOf',
+  'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerCallerAt',
   'peerGrantsStatus',
@@ -1105,6 +1113,7 @@ export const INDEX_VALUE_EXPORTS = [
   'provisionedParent',
   'provisionedScopeType',
   'provisionedVersionsParams',
+  'provisioningChain',
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
   'pruneDirectoryLakeWindow',
@@ -1148,6 +1157,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  'readPendingPlatformRequest',
+  'readPendingPlatformRequestPage',
   // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.
   'readPersonProfile',
   // #3540: the purge lap a scope's alarm reads to tell a run that made progress from one that did not.

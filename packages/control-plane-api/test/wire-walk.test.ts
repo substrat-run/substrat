@@ -51,6 +51,8 @@ describe('the fleet walk', () => {
   let unwrapped: Set<string>;
   /** Scripts whose entry, read back, is one built to verify version 2 (K-66): its text carries the tag. */
   let bothVersions: Set<string>;
+  /** Scripts whose entry also admits the MCP line's caller row (#4159). */
+  let mcpLine: Set<string>;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-wire-walk-'));
@@ -63,6 +65,7 @@ describe('the fleet walk', () => {
     readFails = new Set();
     unwrapped = new Set();
     bothVersions = new Set();
+    mcpLine = new Set();
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
     routerKeys = `${r1!.publicKey},${r2!.publicKey}`;
     platformKeys = `${p1!.publicKey},${p2!.publicKey}`;
@@ -120,7 +123,8 @@ describe('the fleet walk', () => {
         moduleFetches.push(ref);
         const kind = 'application/javascript+module';
         const own = { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind };
-        const entry = bothVersions.has(ref) ? 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";' : 'export default {}';
+        const v2 = 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";';
+        const entry = bothVersions.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
       },
       wireSettings: settingsApi,
@@ -278,7 +282,7 @@ describe('the fleet walk', () => {
     for (const s of v.scripts) {
       expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
       // The up-calls the upload read are carried: a walk changes no code.
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -474,6 +478,15 @@ describe('the fleet walk', () => {
     bothVersions.add(newerScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, streamMarker: 1, state: 'dual', audience: newerScript });
+    // Built before the MCP line's caller row (#4159), it is not recorded as admitting it; one built after is.
+    expect((await recordsOf(newer.verticalSlug))[newerScript]?.record.mcpLineCaller).toBeUndefined();
+    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
+    const newest = await push(appWith(off()), tenant);
+    const newestScript = deploymentRefFor(newest.verticalSlug, newest.id);
+    bothVersions.add(newestScript);
+    mcpLine.add(newestScript);
+    await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect((await recordsOf(newest.verticalSlug))[newestScript]?.record).toMatchObject({ envelope: 2, mcpLineCaller: 1 });
   });
 
   it('a script with no record that runs without the platform’s entry is skipped by name: no lists, no record saying it verifies', async () => {

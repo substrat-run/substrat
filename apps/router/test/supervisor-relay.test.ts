@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { handleSupervisorRelay } from '../src/supervisor-relay.js';
+import { handleSupervisorRelay, supervisorRelayAdmission } from '../src/supervisor-relay.js';
 import type { Env } from '../src/worker.js';
 
 /**
  * The broker relay over the supervisor's transport (#3491, Track B). The calling app is the
  * binding's `props`; the tenant and scope are the supervisor's claim, which the directory must hold
  * to a live primary instance of that app before the router writes them as the caller. The entrypoint
- * admits nothing (`held`) until the owner decides how it meets RFC §6.4; these tests pass `open` to
- * reach the gates behind it. Past them the relay is the egress path's, which `broker-relay.test.ts`
+ * admits only an app on the router's first-party list (`supervisorRelayAdmission`, RFC §6.4); these
+ * tests pass `open` to reach the gates behind it. Past them the relay is the egress path's, which `broker-relay.test.ts`
  * holds; the K-66 lines as a deployment's verifier reads them are `wire-sign-v2.test.ts`'s.
  */
 
@@ -118,5 +118,22 @@ describe('the broker relay over the supervisor transport (#3491)', () => {
       answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining(message) },
     });
     expect(d.sent()).toEqual([]);
+  });
+});
+
+/** #3491 (owner decision 2026-12-09): before RFC §6.4, only an app named exactly on the first-party list is admitted. */
+describe('supervisorRelayAdmission', () => {
+  it.each<[string, string | undefined, unknown, 'open' | 'held']>([
+    ['unset admits no app', undefined, { app: 'todo', calls: [] }, 'held'],
+    ['blank admits no app', '  ', { app: 'todo', calls: [] }, 'held'],
+    ['a listed app is admitted', 'ticket0, todo', { app: 'todo', calls: [] }, 'open'],
+    ['an owned app is admitted by its exact ID', 'acme/todo', { app: 'acme/todo', calls: [] }, 'open'],
+    ['another owner\'s app of the same name is not', 'todo', { app: 'acme/todo', calls: [] }, 'held'],
+    ['an app off the list is not', 'todo', { app: 'shop', calls: [] }, 'held'],
+    ['there is no fleet-wide value', 'all', { app: 'todo', calls: [] }, 'held'],
+    ['one malformed entry refuses the whole list', 'todo,Not An App', { app: 'todo', calls: [] }, 'held'],
+    ['props naming no app are held', 'todo', undefined, 'held'],
+  ])('%s', (_name, setting, props, expected) => {
+    expect(supervisorRelayAdmission(setting, props)).toBe(expected);
   });
 });

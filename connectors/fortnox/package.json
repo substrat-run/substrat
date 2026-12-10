@@ -39,7 +39,7 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@substrat-run/contracts": ">=0.213.0 <1.0.0",
+    "@substrat-run/contracts": ">=0.234.0 <1.0.0",
     "@substrat-run/kernel": ">=0.213.0 <1.0.0",
     "zod": "^4.4.0"
   }
