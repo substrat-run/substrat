@@ -3278,6 +3278,35 @@ export function eventPayloadSchemasOf(
  * compile error — and a runtime one too, because a cast can dodge the compiler and the
  * artifact of record must not carry a peer pointed at nothing.
  */
+/**
+ * A module manifest's `offers` (app-contracts §6, build step 5), from the contracts its model
+ * declares (`appContractsOf`): for each offered contract, the operations serving its members and
+ * the keys those operations check, read off their declarations as `peersDeclaredBy` reads a
+ * peer's. An offer serving only events admits no call and is left out.
+ *
+ * ```ts
+ * export const todoManifest = { …, ...peersDeclaredBy(…), ...offersDeclaredBy(todoOperations, todoContracts) };
+ * ```
+ */
+export function offersDeclaredBy(
+  operations: Readonly<Record<string, object>>,
+  contracts: Pick<EmittedAppContracts, 'offers'>,
+): { offers: { contract: string; operations: string[]; permissions: string[] }[] } {
+  const offers = Object.entries(contracts.offers ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([contract, offer]) => {
+      const named = [...new Set(Object.values(offer.operations ?? {}).map((o) => o.operation))].sort();
+      if (named.length === 0) return [];
+      const unknown = named.filter((op) => !(op in operations));
+      if (unknown.length > 0) {
+        throw new Error(`offersDeclaredBy: ${contract} is served by ${unknown.join(', ')}, which this module does not declare`);
+      }
+      const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
+      return [{ contract, operations: named, permissions }];
+    });
+  return { offers };
+}
+
 export function peersDeclaredBy<const Ops extends Record<string, object>>(
   operations: Ops,
   peers: Readonly<
