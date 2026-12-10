@@ -77,7 +77,7 @@ export const SCOPE_WORK_ORIGINS = {
   ],
   executor: [
     'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters',
-    'pendingPlatformRequests', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
+    'pendingPlatformRequests', 'pendingPlatformRequestPage', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
   'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],

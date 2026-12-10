@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest';
  * The supervisor's relay transport (#3491, Track B), in workerd: a Durable Object's alarm reaches
  * the router's `SupervisorRelayCalls` through a service binding, and the router names the calling
  * app from the binding's props, which the script cannot write. The sender the call carries claims
- * another app and is not what names it. The router admits no supervisor relay yet (#3491), so every
- * call is answered as a retry naming the app the props carried: that answer is the evidence. Nothing the
+ * another app and is not what names it. This router lists no first-party app the relay admits
+ * (`SUPERVISOR_RELAY_FIRST_PARTY_APPS`, #3491), so every call is answered as a retry naming the app
+ * the props carried: that answer is the evidence. Nothing the
  * object did went out through egress, which a Durable Object's call would bypass anyway (D-58).
  */
 
@@ -31,7 +32,7 @@ describe('the supervisor relay transport, from an alarm (#3491)', () => {
     expect(await alarmAnswer('propped', 'SUBSTRAT_BROKER_RELAY')).toEqual({
       ok: false,
       status: 503,
-      message: "this router admits no supervisor relay yet, so 'shop' relays nothing over this binding (#3491)",
+      message: "this router admits no supervisor relay for 'shop', so 'shop' relays nothing over this binding (#3491)",
     });
   });
 

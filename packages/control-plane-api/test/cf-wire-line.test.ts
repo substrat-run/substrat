@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
 import { readFieldCoverage } from '../src/field-coverage-read.js';
+import { wireCutoverTally } from '../src/wire-down-channel.js';
 
 // The real read, watched: what the field-coverage read hands its tally.
 vi.mock('../src/field-coverage-read.js', async (importOriginal) => {
@@ -479,5 +480,46 @@ describe('the per-deployment counts (K-58, #3373): the entry’s wire lines by s
     expect(r.filter((l) => l.key === '$metadata.service').map((l) => l.value)).toEqual(['substrat-router', 'substrat-router-test']);
     expect(r.filter((l) => l.key === 'deploymentRef').map((l) => l.value)).toEqual(['acme-a', 'acme-b', 'acme-c']);
     expect(r).toContainEqual(expect.objectContaining({ key: 'router', value: 'request' }));
+  });
+});
+
+describe('the cutover counts (RFC wire-signing §8): every line is counted, whatever its null fields', () => {
+  /** A week of `wire` lines as entries write them: an accepted line carries no reason and no fault. */
+  const LINES = [
+    ...Array.from({ length: 5 }, () => ({ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid' })),
+    ...Array.from({ length: 3 }, () => ({ outcome: 'legacy-accepted', reason: 'missing', fault: null, legacy: 'valid' })),
+    ...Array.from({ length: 2 }, () => ({ outcome: 'refused', reason: 'missing', fault: null, legacy: 'absent' })),
+    { outcome: 'refused', reason: 'signature', fault: null, legacy: 'invalid' },
+    { outcome: 'fault', reason: null, fault: 'no-nonce-store', legacy: 'valid' },
+  ];
+
+  // Production read no line of any kind in a week its entries wrote thousands, grouped by all four
+  // fields: a group-by over a field that is null on a line leaves the line out. Both behaviours a
+  // backend may have are held, so the count does not rest on which one Cloudflare's is.
+  it.each([
+    ['leaves out a line whose group-by field is null', true],
+    ['answers a null field as a group of its own', false],
+  ])('a backend that %s: the same tally', async (_, dropsNull) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const keys = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }> } }).parameters.groupBys.map((g) => g.value);
+        const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
+        for (const line of LINES) {
+          const values = keys.map((key) => ({ key, value: (line as Record<string, string | null>)[key] ?? null }));
+          if (dropsNull && values.some((v) => v.value === null)) continue;
+          const id = JSON.stringify(values);
+          groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
+        }
+        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
+      }),
+    );
+    const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).wireCounts!({
+      since: '2026-12-02T00:00:00.000Z',
+      until: '2026-12-09T00:00:00.000Z',
+    });
+    expect(wireCutoverTally(counts.rows)).toEqual({ signedAccepted: 5, legacyAccepted: 3, dualMismatch: 0, fault: 1, refused: 4, noise: 2, unknown: 0 });
+    expect(counts).toMatchObject({ sampled: false, complete: true });
   });
 });
