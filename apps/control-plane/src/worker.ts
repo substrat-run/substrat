@@ -451,6 +451,7 @@ import {
   GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
+  PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
@@ -1727,8 +1728,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at one ceiling of 256 pending rows or 4 MiB of them (`brokerLiveRoomRefusal`) instead
-   * of the pending-intent caps (`intentCapsLifted`). Unset ⇒ none; there is
+   * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
+   * drain reads its pending intents in pages (#4183). Unset ⇒ none; there is
    * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
    * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
@@ -5598,7 +5599,11 @@ export default {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
-        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
+        // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
+        const r = await drainOneScope(env, t, s, {
+          ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
+          deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+        });
         intentCheck?.add(r);
         retiredCheck?.add(r);
         return r;

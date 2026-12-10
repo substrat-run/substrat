@@ -19,9 +19,9 @@ export type PlatformRequestStatus = z.infer<typeof platformRequestStatus>;
 /**
  * B18: the longest `kind` `ctx.requestPlatform` accepts, in UTF-8 bytes. A kind names a handler
  * (`send-email`, `connector:<provider>`), so a real one is a few dozen bytes. Every pending row's
- * kind travels in the drain's one pending read, counted toward the kernel's
- * `MAX_PENDING_BROKER_LIVE_BYTES`, and JSON escaping can grow it sixfold on the way out; bounded
- * here, the one free-form column a module names stays small. 256 rows × 256 bytes is 64 KiB.
+ * kind travels in the drain's pending read, whose pages are bounded by stored bytes (#4183), and
+ * JSON escaping can grow it sixfold on the way out; bounded here, the one free-form column a
+ * module names stays small.
  */
 export const MAX_PLATFORM_REQUEST_KIND_BYTES = 256;
 
