@@ -266,6 +266,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
@@ -1202,6 +1203,18 @@ export interface ScopeStub {
    * Not counted as a check (#2387).
    */
   heldPermissions?(): Promise<PermissionKey[]>;
+  /**
+   * Many declared reads over one moment of the scope, each answered or refused on its own
+   * (`read-together.ts` holds the rules). Everything runs in one transaction that is rolled back, so
+   * a read that writes is not answered here: it is told to use `invoke`.
+   *
+   * The caller names which operations are reads. The host does not know, and needs not: what a
+   * write would leave behind is rolled back either way.
+   *
+   * Present only on a stub minted for a person, impersonated or delegated ones included. Absent on
+   * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
+   */
+  readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
 }
 
 /**

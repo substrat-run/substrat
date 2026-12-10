@@ -498,6 +498,10 @@ export {
 export type { DerivedPlans } from './derived-objects.js';
 export { createTrashedReads, searchStateWhere, uncheckedView } from './entity-state-reads.js';
 export type { TrashedReadDeps, TrashedReads } from './entity-state-reads.js';
+export { assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
+export type {
+  HeldCursors, ReadTogetherDoor, ReadTogetherLimits, ReadTogetherOptions, TogetherAnswer, TogetherFailure, TogetherRead,
+} from './read-together.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
