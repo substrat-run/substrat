@@ -70,6 +70,8 @@ const bound = operationsFor(billingOperations)({
       // The holder is the team's tenant id, as the platform named it when it opened the card setup.
       // The plane parses it again and refuses an unknown team; that settles the intent failed, where
       // staff see it, rather than failing the landing, which the provider would deliver again for days.
+      // Standings are raised in the order they were observed, and the plane applies them in that
+      // order: a newer one waits while an older one for the same team is still being retried.
       ctx.requestPlatform({
         kind: SET_PAYMENT_STANDING_KIND,
         payload: setPaymentStandingPayload.parse({ tenantId: input.holder, hasCard: input.hasCard }),
