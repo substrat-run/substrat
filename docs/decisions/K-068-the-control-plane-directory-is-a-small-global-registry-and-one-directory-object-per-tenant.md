@@ -15,6 +15,13 @@ tracking: ["#3325", "#3326", "#1343"]
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§7, §12). Nothing in it is built.
 >
 > **Ratified 2026-12-09 by the owner.**
+>
+> **Owner decision 2026-12-10: the cross-tenant index comes first, before the write cut-over (3f).** It is
+> one D1 database, created by the owner in each account, with its binding off until then. Its store, its
+> reads and the two staff routes are built (`packages/kernel/src/cross-tenant-index.ts`,
+> `GET /api/cross-tenant-index/tenants` and `GET /api/cross-tenant-index/hostnames/:hostname`), and with no
+> binding both reads answer 501. The tenant objects' projection into it, the per-(login, tenant) rows and
+> the binding are not built yet.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

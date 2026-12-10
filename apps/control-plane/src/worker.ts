@@ -881,6 +881,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
+  /**
+   * K-68: the cross-tenant index, the one D1 database the staff list and the hostname lookup read
+   * instead of walking tenants. Bound in no environment yet: unbound, both reads answer 501.
+   */
+  CROSS_TENANT_INDEX?: D1Database;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**
@@ -7341,6 +7346,8 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        // K-68: the cross-tenant index. Absent until the binding exists ⇒ its two staff reads 501.
+        ...(env.CROSS_TENANT_INDEX ? { crossTenantIndex: env.CROSS_TENANT_INDEX } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),

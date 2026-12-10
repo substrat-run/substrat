@@ -317,6 +317,14 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   refused with a validation error. The dashboard's team route checks `dashboard:read-event-lake`
   (held by owner and admin) before it makes that call. Builders are refused. The R2 SQL transport
   is implemented but remains unverified against the real lake; this is not yet a history browser.
+- **The cross-tenant index** (K-68) — `GET /cross-tenant-index/tenants` lists tenants for staff
+  from one D1 database the tenant objects project into, never by walking them: `?q=` matches a
+  slug prefix or any part of the name, `?status=` and `?provisionedByTenant=` narrow it, and
+  `?after=&limit=` pages it (at most 200). A removed tenant is left out unless `?status=deleted`
+  asks for it. `GET /cross-tenant-index/hostnames/:hostname` answers which tenant and scope a
+  hostname is bound to, or `404`. Both say when their rows were true (`asOf`, the oldest row's,
+  and `consistency: 'eventual'`), and a staff action still opens the tenant itself. Staff only;
+  both return `501` unless the host supplies `crossTenantIndex`, which no environment binds yet.
 - **Capabilities** — `/tenants/:t/scopes/:s/capabilities` (#1686): the operator's read of the
   directory behind link shares and claim links — what each may do (mode, entity, keys, operation
   allowlist, or the principal a claim link yields), who minted and revoked it, its expiry, use

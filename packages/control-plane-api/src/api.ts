@@ -294,6 +294,10 @@ import {
   withheldOpsFailure,
   foldModelUsage,
   type ConnectionLandingOptionsInput,
+  CROSS_TENANT_INDEX_PAGE_MAX,
+  lookupCrossTenantIndexHostname,
+  readCrossTenantIndex,
+  type CrossTenantIndexDb,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -1220,6 +1224,11 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * K-68's cross-tenant index (owner decision 2026-12-10): the D1 database the tenant objects project
+   * their rows into, which staff lists and search read. Absent ⇒ `GET /cross-tenant-index/…` 501s.
+   */
+  crossTenantIndex?: CrossTenantIndexDb;
   /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
@@ -12257,6 +12266,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'validation_failed', err.message);
     }
+  });
+
+  // -- cross-tenant index (K-68, owner decision 2026-12-10) ---------------------------------
+  // Read-only staff lists over the index the tenant objects project into (`cross-tenant-index.ts` in
+  // the kernel). Every answer says when its rows were true (`asOf`, `consistency: 'eventual'`), and
+  // decides nothing: a staff action opens the tenant's own record. Staff only, by default-deny.
+  const crossTenantIndexQuery = z.object({
+    q: z.string().trim().min(1).max(128).optional(),
+    status: z.string().min(1).max(32).optional(),
+    provisionedByTenant: tenantIdSchema.optional(),
+    after: tenantIdSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(CROSS_TENANT_INDEX_PAGE_MAX).default(50),
+  }).strict();
+  app.get('/cross-tenant-index/tenants', async (c) => {
+    if (!options.crossTenantIndex) return refuseStatus(c, 501, 'this control plane binds no cross-tenant index');
+    const parsed = crossTenantIndexQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const { q, ...rest } = parsed.data;
+    return c.json(await readCrossTenantIndex(options.crossTenantIndex, { ...rest, ...(q ? { search: q } : {}) }));
+  });
+  app.get('/cross-tenant-index/hostnames/:hostname', async (c) => {
+    if (!options.crossTenantIndex) return refuseStatus(c, 501, 'this control plane binds no cross-tenant index');
+    const hostname = z.string().min(1).max(253).parse(c.req.param('hostname'));
+    const found = await lookupCrossTenantIndexHostname(options.crossTenantIndex, hostname);
+    return found ? c.json(found) : refuse(c, 'not_found', `the index holds no tenant for ${hostname}`);
   });
 
   // -- instances (K-31) -------------------------------------------------------
