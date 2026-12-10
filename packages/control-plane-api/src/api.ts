@@ -11834,9 +11834,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
     const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
-    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's live installs.
+    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
     const binding = usesContracts(review.contracts)
-      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId)))
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)))
       : null;
     return c.json({ ...review, binding });
   });
