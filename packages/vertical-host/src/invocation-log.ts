@@ -81,6 +81,7 @@ import {
   STORE_CALL_SINK_KEY,
   tallyStoreCall,
   type OutputFieldsReport,
+  type ReadLine,
   type StoreCallSinkSlot,
   type StoreCallTally,
 } from '@substrat-run/kernel/invocation-line';
@@ -122,6 +123,8 @@ export interface InvocationRecord extends StoreCallTally, OutboundRecording, Aut
   principalKind?: string;
   /** What the operation itself emitted — `InvokeOptions.onEmitted`. */
   emitted?: EmittedReport;
+  /** #4361: what each read of a batch came to. Written by `POST <base>/reads` alone. */
+  reads?: readonly ReadLine[];
   /** #2762: the `ctx.log` lines the operation call wrote — `InvokeOptions.onLogLines`. */
   logLines?: number;
   /**
@@ -691,6 +694,7 @@ function writeLineOrThrow<Env>(stamp: InvocationStamp, done: Finished<Env>, opti
     ...(stamp.fieldCoverageId ? { fieldCoverageId: stamp.fieldCoverageId } : {}),
     ...(record.storeCalls && record.storeCalls.length > 0 ? { storeCalls: record.storeCalls } : {}),
     ...(record.storeCallsDropped ? { storeCallsDropped: record.storeCallsDropped } : {}),
+    ...(record.reads ? { reads: record.reads } : {}),
     ...(record.outboundCalls && record.outboundCalls.length > 0 ? { outboundCalls: record.outboundCalls } : {}),
     ...(record.outboundCallsDropped ? { outboundCallsDropped: record.outboundCallsDropped } : {}),
     ...(record.authChecks?.length ? { authChecks: record.authChecks } : {}),

@@ -49,6 +49,9 @@ export type ReadsAnswer =
   | { readonly id: string; readonly later: true }
   | { readonly id: string; readonly alone: true };
 
+const outcomeOf = (answer: ReadsAnswer): string =>
+  'problem' in answer ? answer.problem.code ?? String(answer.problem.status) : 'same' in answer ? 'same' : 'later' in answer ? 'later' : 'alone' in answer ? 'alone' : 'ok';
+
 const requestOf = (limits: ReadTogetherLimits) =>
   z.object({
     v: z.literal(READS_VERSION),
@@ -190,6 +193,12 @@ export function mountReads(
       for (const found of await stub.readTogether!(together, { limits, ...(invocationId === undefined ? {} : { invocationId }) })) {
         answers.set(found.id, 'error' in found ? await problem(found.id, names.get(found.id)!, found.error) : found);
       }
+    }
+    if (record) {
+      record.reads = asked.map(({ id, operation }) => ({
+        operation: reads.has(operation) ? operation : null,
+        outcome: outcomeOf(answers.get(id)!),
+      }));
     }
     const body = serializeWithoutRowCursors({ v: READS_VERSION, answers: asked.map((r) => answers.get(r.id)) });
     return c.body(body as string, 200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
