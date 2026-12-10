@@ -435,6 +435,42 @@ describe('model.json — handlers, exports, version', () => {
   });
 });
 
+describe('model.json — app contracts', () => {
+  const C = '@substrat/identity.person@1';
+  const served = (operation: string, required = ['sub']) => ({
+    operation,
+    input: { type: 'object', properties: { sub: { type: 'string' } }, required },
+    output: { type: 'object', properties: { id: { type: 'string' } } },
+  });
+  const offering = (m: Json) => (m.offers = { [C]: { operations: { resolve: served('todo/resolve') } } });
+  const offered = (mutate: (m: Json) => void): Classification => {
+    const base = clone(MODEL);
+    offering(base);
+    const head = clone(base);
+    mutate(head);
+    return classifyModel(JSON.stringify(base), JSON.stringify(head));
+  };
+
+  it('an offer or member added is minor; one removed, or an input narrowed, is major', () => {
+    expect(model(offering).bump).toBe('minor');
+    expect(offered((m) => (m.offers[C].operations.profile = served('todo/profile'))).bump).toBe('minor');
+    expect(offered((m) => delete m.offers[C]).bump).toBe('major');
+    expect(offered((m) => delete m.offers[C].operations.resolve).bump).toBe('major');
+    expect(offered((m) => m.offers[C].operations.resolve.input.properties.extra = { type: 'string' }).bump).toBe('minor');
+    expect(offered((m) => (m.offers[C].operations.resolve = served('todo/resolve', ['sub', 'extra']))).bump).toBe('major');
+  });
+
+  it('a use added, or the plugin marker set, is major; a use dropped or a definition changed is minor', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    expect(model((m) => (m.uses = { [C]: use })).bump).toBe('major');
+    expect(model((m) => (m.plugin = true)).bump).toBe('major');
+    const using = clone(MODEL);
+    using.uses = { [C]: use };
+    expect(classifyModel(JSON.stringify(using), JSON.stringify(MODEL)).bump).toBe('minor');
+    expect(model((m) => (m.contracts = { '@acme/board.notes@1': use })).bump).toBe('minor');
+  });
+});
+
 describe('openapi.json — operations', () => {
   it('an operation removed is major; one added is minor', () => {
     expect(oas((d) => delete d.paths['/api/lists'].get).bump).toBe('major');
