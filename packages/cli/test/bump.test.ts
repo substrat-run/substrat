@@ -460,6 +460,21 @@ describe('model.json — app contracts', () => {
     expect(offered((m) => (m.offers[C].operations.resolve = served('todo/resolve', ['sub', 'extra']))).bump).toBe('major');
   });
 
+  it('an enum value added is major where a bound use reads it, and minor where the use sends it', () => {
+    // The match refuses an offer that may send a value the use does not list.
+    const status = (...values: string[]) => ({ type: 'object', properties: { status: { type: 'string', enum: values } } });
+    const offer = (input: unknown, output: unknown, payload: unknown) => {
+      const m = clone(MODEL);
+      m.offers = { [C]: { operations: { resolve: { operation: 'todo/resolve', input, output } }, events: { changed: { type: 'todo.changed', payload } } } };
+      return JSON.stringify(m);
+    };
+    const [one, two] = [status('active'), status('active', 'blocked')];
+    const base = offer(one, one, one);
+    expect(classifyModel(base, offer(one, two, one)).bump).toBe('major');
+    expect(classifyModel(base, offer(one, one, two)).bump).toBe('major');
+    expect(classifyModel(base, offer(two, one, one)).bump).toBe('minor');
+  });
+
   it('a use added, or the plugin marker set, is major; a use dropped or a definition changed is minor', () => {
     const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
     expect(model((m) => (m.uses = { [C]: use })).bump).toBe('major');
