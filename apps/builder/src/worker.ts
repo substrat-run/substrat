@@ -99,12 +99,6 @@ export interface Env extends OidcEnv, StaffEnv {
 	 * D-66) instead of holding its request open for the whole build. Off by default.
 	 */
 	STUDIO_ASYNC_BUILD?: string;
-	/**
-	 * `on` lists the files this deploy's image holds (`GET /internal/held-files`, #4196), so a push
-	 * names them by content instead of sending them. Off by default; turned on once the image with
-	 * the store has rolled out.
-	 */
-	SOURCE_HELD_FILES?: string;
 }
 
 /**
