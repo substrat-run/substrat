@@ -3,7 +3,7 @@ id: D-93
 date: 2026-12-09
 layer: plan
 title: "A local run speaks the hosted contract: network parts go through the hosted call contract, held to the declared hosts, and answer from recordings"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3379", "#3420"]
@@ -11,11 +11,13 @@ tracking: ["#3379", "#3420"]
 
 # D-93 — A local run speaks the hosted contract: network parts go through the hosted call contract, held to the declared hosts, and answer from recordings
 
-> **Proposed 2026-12-09**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
+> **Proposed 2026-12-09, ratified 2026-12-10**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
 > §4.3, §5.12 and §7.10, with the mock profile of [rfc/connector-scripts.md](../rfc/connector-scripts.md)
-> §4. It waits for the owner. The local half for an app's own connectors, recordings and model calls is
+> §4. The local half for an app's own connectors, recordings and model calls is
 > on `main`; what is built is in [target-architecture.md](../target-architecture.md) §11, and only
 > there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **What runs on a developer's machine speaks the contract the hosted platform does.** `substrat dev` and
 `substrat serve` run an app's network parts through the same call contract a deployment serves, with
@@ -82,9 +84,11 @@ contract is what has to be the same; a gate per known difference covers the rest
 - The app's own `fetch` outside connectors held locally to `substrat.outbound` by the egress matcher.
 - Where a hosted recording is stored and who may upload one.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Is an app's own `fetch` outside a connector held locally to its declared hosts? | Yes, refused locally as the egress worker refuses it, with a flag to turn it off for a session. A call that works only locally is a bug found late |
 | Q2 | How does a local run reach a platform connector? | A mock profile first. The authenticated proxy of connector-scripts §4 later, for a signed-in member, against a preview's connection only, never production's |

@@ -3,7 +3,7 @@ id: D-92
 date: 2026-12-09
 layer: plan
 title: "One W3C trace id follows a call through every hop; it correlates and never authorises, and a trace is read within one tenant, without content"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3368", "#3628", "#3472"]
@@ -11,11 +11,12 @@ tracking: ["#3368", "#3628", "#3472"]
 
 # D-92 — One W3C trace id follows a call through every hop; it correlates and never authorises, and a trace is read within one tenant, without content
 
-> **Proposed 2026-12-09**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
+> **Proposed 2026-12-09, ratified 2026-12-10**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md)
 > §5.12 and phase 1 of §8, with who sees a trace from
-> [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) §9.1. It waits for the
-> owner. Most of it is on `main`; the lake half is behind a switch that is off. What is built is in
+> [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) §9.1. Most of it is on `main`; the lake half is behind a switch that is off. What is built is in
 > [target-architecture.md](../target-architecture.md) §11, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **One W3C trace id per call, carried through every hop.** The router starts a trace or continues the
 one a caller sent (`traceparent`), and every hop after it carries it under its own span: the dispatch
@@ -77,9 +78,11 @@ scope, and in the lake sealed per subject (K-74).
 - A step's writes stamped with the trace that started its process.
 - The developer's view under a support grant, which is not built.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Does the router continue a `traceparent` sent from the internet, or always start a new trace? | Continue it, as it does today. The id authorises nothing and reads stay within one tenant |
 | Q2 | How long is a trace readable? | As long as the lake keeps the events and delivery rows. The request lines stay at Workers Logs' retention; nothing extends it for tracing alone |
