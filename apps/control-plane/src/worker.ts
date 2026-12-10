@@ -973,7 +973,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * `DIRECTORY_LAKE_CAPTURE` is. Off by default. A data set is pruned only if its history readers
    * read the lake and `DIRECTORY_LAKE_READS` is `on`, or it is the access log, windowed on its lake
    * copy by the owner's decision of 2026-12-08 (`prunableDirectoryDatasets`); the others are logged
-   * and left alone. Read the census (`GET /directory-lake/census`) before naming one.
+   * and left alone. Read the census (`GET /directory-lake/census`) before naming one. `all` leaves
+   * the access log out: it is pruned only when named.
    */
   DIRECTORY_LAKE_PRUNE?: string;
   /**
@@ -3243,7 +3244,8 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
     console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
     return [];
   }
-  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env));
+  const spelledAll = env.DIRECTORY_LAKE_PRUNE?.trim() === 'all';
+  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll);
   for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed;
 }

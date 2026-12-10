@@ -133,5 +133,10 @@ describe('which data sets the prune may take (K-70)', () => {
       allowed: ['access_log'],
       refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off, not on' }],
     });
+    // `all` does not name the access log, so a switch set to it before this PR prunes no access row.
+    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'on', true)).toEqual({
+      allowed: ['sweep_runs'],
+      refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
+    });
   });
 });

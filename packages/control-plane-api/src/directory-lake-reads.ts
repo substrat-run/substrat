@@ -608,7 +608,9 @@ export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['op
  * drained to R2 or not. Such a row is then kept only in the lake, as its projection.
  *
  * The census (`directory-lake-census.ts`) is read before the switch names it: the verdict cannot
- * see which lake a backfill went into, or whether the stream committed what it confirmed.
+ * see which lake a backfill went into, or whether the stream committed what it confirmed. So the
+ * switch must name it: `DIRECTORY_LAKE_PRUNE=all`, which a setting made before this data set could
+ * be pruned may already say, does not include it.
  */
 export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = ['access_log'];
 
@@ -616,16 +618,22 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
  * its lake copy (`DIRECTORY_LAKE_WINDOWED_ON_COPY`), and those whose history is read from the lake
  * (`DIRECTORY_LAKE_HISTORY_READ`) while reads are `on`. The rest are refused with the reason, so a
- * switch set ahead of its reader prunes nothing a console still needs.
+ * switch set ahead of its reader prunes nothing a console still needs. `spelledAll` says the switch
+ * read `all` rather than a list: a data set windowed on its copy is then refused, since only a
+ * switch that names it says its census was read.
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
   reads: DirectoryLakeReads,
+  spelledAll = false,
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
-    if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) allowed.push(dataset);
+    if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
+      if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
+      else allowed.push(dataset);
+    }
     else if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
       refused.push({ dataset, reason: 'its lake row is a projection, so the directory keeps the whole record (#3481)' });
     } else if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
