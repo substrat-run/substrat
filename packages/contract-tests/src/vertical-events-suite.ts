@@ -1150,6 +1150,25 @@ export function verticalEventsContractSuite(
       await expect(lever(t, c, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL } });
     });
 
+    it('the lever moves no edge with two installs at either end, the home scope included: the sweep runs none (#3625)', async () => {
+      // A peer call reaches the home scope among several installs; an edge does not, and the lever
+      // reads the sweep's rule, so a move is never recorded on an edge no pass runs.
+      const t = await newTenant();
+      await install(t, CRM_VERTICAL);
+      await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      expect(String(await refusal(lever(t, c, skip('now'))))).toMatch(/more than one primary instance of/);
+      expect((await fx.consumer.admin.importState(staff, t, c)).cursors).toEqual([]);
+
+      const u = await newTenant();
+      await install(u, CRM_VERTICAL);
+      const consumers = [await install(u, BOARD_VERTICAL), await install(u, BOARD_VERTICAL)];
+      for (const cu of consumers) {
+        expect(String(await refusal(lever(u, cu, skip('now'))))).toMatch(/not its tenant's one primary instance/);
+        expect((await fx.consumer.admin.importState(staff, u, cu)).cursors).toEqual([]);
+      }
+    });
+
     it('a replay without its acknowledgement never reaches the store', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);

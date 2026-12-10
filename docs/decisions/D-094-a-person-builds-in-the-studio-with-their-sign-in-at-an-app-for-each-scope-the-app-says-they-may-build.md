@@ -43,8 +43,8 @@ already let a person sign in and say who owns which store: the app's owner, or, 
 that signs in at its manager's issuer through an app its manager pushes, the manager. A tenant chooses
 that when it chooses the app. This amends D-80, which gave a host and a manager no hand in deciding
 who may author a tenant's apps: one that runs the issuer or the app answering the contract has that
-hand. The rest of D-80 stands. A host or a manager never owns or co-owns the tenant's apps or its
-plugins, and never reads a plugin's data.
+hand. The rest of D-80 stands. The host app's publisher, where that is another tenant, and a manager
+never own or co-own the tenant's apps or its plugins, and never read a plugin's data.
 
 **What such a builder makes is a plugin for that scope.** They push only a plugin (`plugin: true`)
 whose uses bind to the host app. The push records the scope it was built for, from the studio
@@ -56,15 +56,23 @@ the studio.
 for: the host's home scope, or one of its child scopes
 ([K-64](./K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md)).
 Its binding points at that scope, and the keys the host's offer opens reach that scope only, since
-permissions are judged per scope. Such a plugin is admitted as
+permissions are judged per scope.
+
+**The plugin is owned by the tenant that holds the scope.** Owning an app stays a tenant's, as D-80
+has it. In the case decided, that is the tenant that installed the host app and holds the store
+scopes as its children, since K-64 keeps a child in its parent's tenant. The store owner, the person
+the app answers for that scope, acts for that tenant in admitting and confirming the plugin, for that
+scope only. The plugin is admitted as
 [D-84](./D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md)
-admits a plugin its tenant owns, by its owner, and its owner here is the store owner, the person the
-app answers for that scope, for that scope only. Staff do not review it, as the owner decided on
-2026-12-09 for an app a tenant owns. The same store owner confirms its install. The host admits
-nothing: its app only vouches for who the store owner is.
+admits a plugin its tenant owns. Staff do not review it, as the owner decided on 2026-12-09 for an
+app a tenant owns. The same store owner confirms its install. The host app's publisher admits nothing:
+its app only vouches for who the store owner is. That tenant's owner keeps D-80's owner's rights over
+the plugin beside the store owner, and may remove or disable it. The builds and the plugin's running
+are metered against that tenant's month under
+[D-88](./D-088-a-team-uses-five-dollars-a-month-free-past-it-changes-need-a-card-and-usage-over-it-is-charged-monthly-at-the-markup-schedule-s-price.md).
 
 **Every admission is written down.** Each time the platform lets a builder in for a scope, and each
-install made this way, is written to the tenant's admin log. That makes it traceable afterwards. It
+install made this way, is written to the admin log of the tenant that holds the scope. That makes it traceable afterwards. It
 is not a protection.
 
 **A platform login still works.** A person who signs in to the platform keeps building for the teams
@@ -103,6 +111,8 @@ down.
   this way. Its people can still be invited to a team and build with a platform login.
 - The studio becomes a client at each issuer whose apps' people build this way, registered and
   removed with the tenant as D-72's client is.
+- The tenant that holds the scope owns each plugin built for it and pays for its builds and its
+  running, though a store owner, not its own owner, decided to build it.
 - A person the app stops answering for keeps a session that is already open for up to 300 seconds.
 - D-84 needs what it did not have: an install into a child scope, a binding to it and a peer call
   into it.
