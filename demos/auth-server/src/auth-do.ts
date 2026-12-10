@@ -97,7 +97,7 @@ import {
   type RegisterClientFn,
 } from './preview-clients.js';
 import { ensureMachineClient, removeMachineClient } from './app-machine-clients.js';
-import { ensureManagedClient, removeManagedClient } from './managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, removeManagedClient, removeStudioClient } from './managed-clients.js';
 import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
   EnsuredMachineClient,
@@ -113,6 +113,9 @@ import type {
   PreviewClientRetire,
   RemovedMachineClient,
   RemovedManagedClient,
+  RemovedStudioClient,
+  StudioClientEnsure,
+  StudioClientRemove,
   RetiredPreviewClients,
 } from '@substrat-run/contracts';
 import { log, noteVersion } from './log.js';
@@ -694,6 +697,24 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
     return this.previewCall(input, () =>
       this.ctx.storage.transactionSync(() => removeManagedClient(this.ctx.storage.sql, input, Date.now())),
+    );
+  }
+
+  /**
+   * The studio's sign-in client for one tenant (D-94, `managed-clients.ts`): ensure it, or remove it.
+   * Addressed and refused like the managed tenant's client.
+   */
+  async ensureStudioClient(input: StudioClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
+    return this.previewCall(input, () =>
+      ensureStudioClient(this.ctx.storage.sql, this.registerClient("the studio's client"), input, (fn) =>
+        this.ctx.storage.transactionSync(fn),
+      ),
+    );
+  }
+
+  async removeStudioClient(input: StudioClientRemove): Promise<PreviewClientOutcome<RemovedStudioClient>> {
+    return this.previewCall(input, () =>
+      this.ctx.storage.transactionSync(() => removeStudioClient(this.ctx.storage.sql, input)),
     );
   }
 

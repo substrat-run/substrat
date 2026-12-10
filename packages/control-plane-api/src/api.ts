@@ -294,6 +294,9 @@ import {
   withheldOpsFailure,
   foldModelUsage,
   type ConnectionLandingOptionsInput,
+  REGISTRY_TENANTS_PAGE_MAX,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -684,6 +687,17 @@ const SEND_TEST_TEXT = 'This is a test message from a mail connection. It reache
 
 /** One open pull request as `githubChanges` reads it; the route adds its preview. */
 export type GithubChange = Omit<VerticalChange, 'preview'> & { number: number };
+
+/**
+ * K-68 (owner decision 2026-12-10): the reads of the directory registry that cross tenants. The staff
+ * team list is the summary each tenant object projects into the registry; which tenant holds a
+ * hostname is the registry's own claim, so it needs no projection.
+ */
+export interface DirectoryRegistryReads {
+  listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
+  /** The tenant and scope a hostname is claimed for, or null where no live claim holds it. */
+  hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
+}
 
 export interface ControlPlaneApiOptions {
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
@@ -1221,6 +1235,12 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * K-68 (owner decision 2026-12-10): the directory registry's two staff reads that cross tenants,
+   * the team list the tenant objects project into it and a hostname's claim. Absent (a host with no
+   * registry, adapter-sqlite's one database) ⇒ `GET /directory-registry/…` 501s.
+   */
+  directoryRegistry?: DirectoryRegistryReads;
   /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
@@ -12288,6 +12308,47 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'validation_failed', err.message);
     }
+  });
+
+  // -- directory registry reads (K-68, owner decision 2026-12-10) -----------------------------
+  // The staff team list (the summary each tenant object projects into the registry) and a hostname's
+  // claim. Every list says when its rows were true (`asOf`, `consistency: 'eventual'`) and decides
+  // nothing: a staff action opens the tenant's own record. Staff only, by default-deny. Neither goes
+  // through `HostAdmin`, so each records its own access row (K-24) after the read succeeds.
+  const registryTenantsQuery = z.object({
+    q: z.string().trim().min(1).max(128).optional(),
+    status: z.string().min(1).max(32).optional(),
+    provisionedByTenant: tenantIdSchema.optional(),
+    after: tenantIdSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(REGISTRY_TENANTS_PAGE_MAX).default(50),
+  }).strict();
+  app.get('/directory-registry/tenants', async (c) => {
+    if (!options.directoryRegistry) return refuseStatus(c, 501, 'this control plane has no directory registry');
+    const parsed = registryTenantsQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const { q, ...rest } = parsed.data;
+    const page = await options.directoryRegistry.listTenants({ ...rest, ...(q ? { search: q } : {}) });
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'listRegistryTenants',
+      tenantId: null,
+      scopeId: null,
+      params: { ...(q ? { q } : {}), ...rest },
+      resultCount: page.tenants.length,
+    });
+    return c.json(page);
+  });
+  app.get('/directory-registry/hostnames/:hostname', async (c) => {
+    if (!options.directoryRegistry) return refuseStatus(c, 501, 'this control plane has no directory registry');
+    const hostname = z.string().min(1).max(253).parse(c.req.param('hostname')).toLowerCase();
+    const found = await options.directoryRegistry.hostnameClaim(hostname);
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'readHostnameClaim',
+      tenantId: null,
+      scopeId: null,
+      params: { hostname },
+      resultCount: found ? 1 : 0,
+    });
+    return found ? c.json(found) : refuse(c, 'not_found', `the registry holds no claim on ${hostname}`);
   });
 
   // -- instances (K-31) -------------------------------------------------------

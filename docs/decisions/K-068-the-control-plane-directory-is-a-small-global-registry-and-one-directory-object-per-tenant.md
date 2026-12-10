@@ -15,6 +15,25 @@ tracking: ["#3325", "#3326", "#1343"]
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§7, §12). Nothing in it is built.
 >
 > **Ratified 2026-12-09 by the owner.**
+>
+> **Owner decision 2026-12-10: no separate database for the cross-tenant reads; they come before the write
+> cut-over (3f).** This replaces the D1 index in "Cross-tenant reads read a projection" and "D1 for the
+> index" below. Of the reads that cross tenants, a connection id or a scope id is always reached with its
+> tenant named (in the path, the route the router resolved, or the callback's own state), so 3f makes those
+> calls carry the tenant instead of looking it up. Three start from something that names no tenant:
+>
+> - **A hostname**'s tenant is the registry's claim already, and the router reads its route from the edge
+>   read model (K-72).
+> - **The staff team list and search** is read from the registry: each tenant object projects a summary
+>   row into it (slug, name, status, jurisdiction, provisioning tenant, scope and hostname counts), whole
+>   and versioned, at most every four minutes and only after a write. Built:
+>   `packages/kernel/src/directory-registry-tenants.ts`, the registry's `applyTenantSummary` and
+>   `listTenantSummaries`, `GET /api/directory-registry/tenants` and
+>   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log), and the
+>   tenant objects' projection (`packages/adapter-cloudflare/src/directory-object-summary.ts`) behind
+>   `DIRECTORY_TENANT_SUMMARY`, off.
+> - **Which teams a person is in** is published from the directory to KV, the way the route read model is.
+>   Not built.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
