@@ -210,6 +210,8 @@ export {
   type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
+export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
+export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   removeManagedSignIn,
   unlistManagedTenant,
@@ -287,6 +289,7 @@ export {
 } from './platform-scope-stores.js';
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
+export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
 export {
   assertSandboxContract,
   deployManifest,
@@ -412,6 +415,7 @@ export {
   platformEntrySkipReason,
   platformSweeperDecision,
   platformBrokerDecision,
+  platformBrokerSweepHandOffDecision,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
@@ -611,6 +615,7 @@ export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.j
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
+  DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,

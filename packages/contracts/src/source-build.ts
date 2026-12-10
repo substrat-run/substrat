@@ -245,6 +245,33 @@ export type SourceBuildPublished = z.infer<typeof sourceBuildPublished>;
 export const RESPOND_ASYNC = 'respond-async';
 
 /**
+ * The header a deploy client names itself in on `POST /verticals/:slug/deploy` (D-66): `cli/<version>`
+ * from `substrat push`, `studio` from the builder studio. The control plane records it beside whether
+ * the build was waited for or accepted, which is what tells when a waited-for build is still asked
+ * for and by which CLI: the CLI's default changes, and the waited-for path is retired, on that count.
+ * A CLI released before the header sends none, so a push without it is read as one of those. It is
+ * a label the client chooses, never an authority: nothing is decided on it.
+ */
+export const DEPLOY_CLIENT_HEADER = 'x-substrat-deploy-client';
+
+/** Who sent a deploy, as its header says; `unnamed` without one, `unrecognised` for any other value. */
+export type DeployClient =
+  | { client: 'cli'; version: string | null }
+  | { client: 'studio' | 'unnamed' | 'unrecognised'; version: null };
+
+/** The header's value for a deploy client. */
+export const deployClientHeader = (client: 'cli' | 'studio', version?: string): string =>
+  version ? `${client}/${version}` : client;
+
+/** Reads `DEPLOY_CLIENT_HEADER`. A version is kept only in a semver's characters, at most 64 of them. */
+export function deployClientOf(value: string | null | undefined): DeployClient {
+  if (value === null || value === undefined || value.trim() === '') return { client: 'unnamed', version: null };
+  const m = /^(cli|studio)(?:\/([0-9A-Za-z.+-]{1,64}))?$/.exec(value.trim());
+  if (!m) return { client: 'unrecognised', version: null };
+  return m[1] === 'cli' ? { client: 'cli', version: m[2] ?? null } : { client: 'studio', version: null };
+}
+
+/**
  * The deploy route's 202 when it accepted the build (#2951): the build's id, the registry id it
  * deploys as, and `status`, the path (from the API root) its progress is read at.
  */

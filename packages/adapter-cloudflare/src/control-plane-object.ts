@@ -86,7 +86,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'swapConnectorState', 'putConnectorStateFenced', 'getConnectorState', 'listConnectorState', 'linkIdentity',
   'unlinkIdentity', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
   'markAccessLogDrained', 'setDirectoryLakeCapture', 'directoryLakeCapture', 'directoryOutbox',
-  'ackDirectoryOutbox', 'directoryLakeBackfill', 'advanceDirectoryLakeBackfill', 'pruneDirectoryLakeWindow',
+  'ackDirectoryOutbox', 'directoryLakeBackfill', 'directoryLakeCensus', 'advanceDirectoryLakeBackfill', 'pruneDirectoryLakeWindow',
   'pruneAccessLog', 'readSubjectKey', 'readSubjectKeys', 'listShreddedSubjects', 'insertSubjectKey',
   'tombstoneSubjectKey', 'writeImpersonation', 'readImpersonation', 'endImpersonation', 'listImpersonations',
   'recordAdmin', 'auditLog', 'lifecycleTargets', 'raiseLifecycleEpoch', 'recordTenantAsks',

@@ -199,7 +199,10 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
   only once it has closed. The allowance starts with December 2026: an earlier month in the window
   still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
-  and nothing is charged yet. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  and nothing is charged yet. A team's month counts every tenant below it (D-80), the ones its
+  managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
+  managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
+  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
@@ -207,8 +210,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
   card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
-  turn, a preview, a release or a new project. A managed tenant is not judged, and a usage read that
-  fails lets the change through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
+  its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
+  through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
   refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
@@ -251,6 +255,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **The tenants a manager provisioned** — `GET /tenants/:tenantId/managed-tenants` lists, for the
+  manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
+  ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
+  and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
+  builder's credential is refused, and a tenant that provisioned none lists none. A control plane
+  run without it, which is the default everywhere, answers `501`.
 - **A managed tenant's usage, read by its manager** —
   `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
   path with the usage of one tenant it provisioned: the same window, sections and states as the

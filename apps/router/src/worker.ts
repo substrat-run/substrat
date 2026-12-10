@@ -138,6 +138,15 @@ export interface Env {
    */
   ENVIRONMENT_BROKER_RELAY?: string;
   /**
+   * #3491 (owner decision 2026-12-09): the apps whose supervisor relay this router admits before RFC §6.4
+   * holds, as exact registry app IDs (`todo`, `acme/todo`), comma-separated. Only code the platform
+   * writes belongs here (the demos, ticket0): app code shares the script's isolate with the supervisor
+   * and could name another tenant's scope of the same app, which is a known limit only for code we
+   * write. Unset (the default), blank, or anything that is not such a list admits no app
+   * (`supervisorRelayAdmission`). There is no fleet-wide value. Set it as a secret, which a deploy keeps.
+   */
+  SUPERVISOR_RELAY_FIRST_PARTY_APPS?: string;
+  /**
    * Shared secret presented to every vertical as `x-substrat-router`.
    *
    * The real trust boundary is that vertical workers have no public route (K-26).
@@ -188,7 +197,10 @@ export interface Env {
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
-  /** K-67: use envelope v2 with the app actor for this exact rebuilt store script. */
+  /**
+   * K-67: use envelope v2 with the app actor for this exact rebuilt store script, or for every one at
+   * `all`. Unset sends version 1 to every store.
+   */
   STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
@@ -1751,10 +1763,12 @@ export async function handleConnectorScriptCall(
   if (!parsedRequest.success) return refusedShape('request', parsedRequest.error.issues);
   const target = parsedTarget.data;
   const request = parsedRequest.data;
-  if (request.role !== 'probe' && request.role !== 'probe-candidate') {
+  // Connection-level roles only: a probe, and (phase 2, Planima's sweep) a whole connection's sweep,
+  // whose answer the control plane lands. A scoped role needs a door into a scope, which no hop carries.
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection') {
     return { status: 400, body: { error: `connector call refused: a connector script serves connection-level calls only, not ${request.role}` } };
   }
-  if (request.role === 'probe' && request.connection.tenantId !== target.tenantId) {
+  if ((request.role === 'probe' || request.role === 'sweep-connection') && request.connection.tenantId !== target.tenantId) {
     return { status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } };
   }
   // A candidate is probed before any connection exists, so it belongs to no tenant yet, and egress

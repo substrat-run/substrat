@@ -9,7 +9,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
-import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
+import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
   bindingOptionsRefusal,
@@ -30,7 +30,6 @@ import {
   SCRIVE_WITHDRAWAL_EVENTS,
   handleScriveCallback,
   runScriveCall,
-  scriveCallbackPath,
   scriveCallConfig,
   scriveCallState,
   scriveConnectionActivity,
@@ -39,11 +38,11 @@ import {
   scriveDeliveryOpens,
   scriveReturnCalls,
   sweepScriveReconciliations,
-  type ScriveConnectorOptions,
   type ScriveReconcileResult,
   type ScriveReturnDoor,
 } from '@substrat-run/connector-scrive';
 import {
+  ConnectorCallFailed,
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
@@ -86,8 +85,11 @@ import {
   planimaCredentialSummary,
   planimaCredentialHosts,
   planimaConnectionBindings,
+  planimaSyncOfPages,
   runPlanimaCall,
+  PLANIMA_SCRIPT_ROLES,
   type PlanimaConnectionSweepResult,
+  type PlanimaSyncResult,
   type PlanimaSweepResult,
 } from '@substrat-run/connector-planima';
 import {
@@ -170,9 +172,13 @@ import {
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
+  chargeStripeOverage,
+  createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
+  openStripeCardPortal,
   prepareStripeCandidate,
+  refreshStripeCard,
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
@@ -181,6 +187,7 @@ import {
   stripeReturnCalls,
   stripeSweepPass,
   sweepStripe,
+  type StripeConnectionDoor,
   type StripeConnectorOptions,
 } from '@substrat-run/connector-stripe';
 import {
@@ -196,6 +203,7 @@ import {
   opensDelivery,
   placedActivity,
   placedBind,
+  placedConnectionSweep,
   placedDispatch,
   placedProbes,
   placedSend,
@@ -529,16 +537,14 @@ function sentNowhere(raw: Readonly<Record<string, unknown>>): Record<string, { h
  * draining over one connector's missing var. Inside the call it fails only this dispatch, which then
  * settles pending and retries — recoverable by setting the var.
  */
-function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
-  return {
-    baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-    // The callback URL terminates on THIS worker's phase-2 ingress — minted only when
-    // the deployment knows its own public origin; without it the dispatch is poll-only.
-    ...(env.PLATFORM_CP_URL
-      ? { callbackUrl: (ref) => `${env.PLATFORM_CP_URL!.replace(/\/+$/, '')}${scriveCallbackPath(ref)}` }
-      : {}),
-  };
-}
+/**
+ * The configuration every Scrive call carries: the provider base, and the origin its callbacks
+ * terminate on (THIS worker's phase-2 ingress, `scriveCallbackPath` under it), only when the deployment
+ * knows its own public origin; without it a dispatch is poll-only. A missing provider base refuses the
+ * call that needs it, not every other.
+ */
+const scriveConfig = (env: ConnectorEnv): Record<string, string> =>
+  scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(env.PLATFORM_CP_URL ? { callbackBase: env.PLATFORM_CP_URL } : {}) });
 
 /**
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
@@ -556,11 +562,12 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     provider: 'scrive',
     events: SCRIVE_EVENTS,
     serve: async (request, io) => {
-      const answer = await runScriveCall(request, { ...io, ...(request.role === 'dispatch' ? { options: scriveOptions(env) } : {}) });
+      // Nothing beside the call that it carries: a dispatch reads its provider base and callback origin from `config`.
+      const answer = await runScriveCall(request, io);
       if (answer.status !== 200) throw new Error(answer.body.error);
       return answer.body;
     },
-    config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+    config: () => scriveConfig(env),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
     carriedState: scriveCallState,
@@ -578,6 +585,8 @@ function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandl
     // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
     ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
     quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    // #3377: the provider base and the callback origin ride in the call, as a probe's do.
+    config: true,
     ...(opts?.own ? { own: true as const } : {}),
     ...(carriesState(env, 'scrive') ? { carried: true as const } : {}),
   });
@@ -719,7 +728,8 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
   guard: guardFor(env, 'fortnox'),
   probeWrites: FORTNOX_PROBE_WRITES,
-  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
+  // A failed call answers its status and who refused (#3377), which `keyedInspection` rebuilds as the error.
+  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, options: fortnoxOptions(env) }),
 });
 
 /**
@@ -771,8 +781,8 @@ async function pollFortnox(env: ConnectorEnv, h: ScopeHost, connectionId: string
   );
   if (swept.outcome === 'not-bound') return { outcome: 'not-bound', pending: false, errors: [] };
   if (swept.outcome === 'unopened') return { outcome: 'failed', pending: false, errors: [swept.error] };
-  // In process the connector throws rather than answer a failure; an `ok: false` is still a failure.
-  if (!swept.response.ok) throw new Error(swept.response.error);
+  // A failure is answered, never thrown (#3377); the relay reads it by its message, as it read the throw.
+  if (!swept.response.ok) throw new ConnectorCallFailed(swept.response);
   return (swept.response.result as { poll: FortnoxScopePoll }).poll;
 }
 
@@ -825,8 +835,9 @@ const FORTNOX: ConnectorRegistration = {
  * the person pasting sees whose plan they just connected.
  */
 /** One Planima call of the contract, served in this process: a call the connector refuses to serve is the platform's failure. */
-async function servePlanima(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) {
-  const answer = await runPlanimaCall(request, io);
+async function servePlanima(request: unknown, io: { fetch: FetchLike }) {
+  // No `rethrow`: a failed call answers its status and who refused (#3377), which the probes rebuild as the error.
+  const answer = await runPlanimaCall(request, { fetch: io.fetch });
   if (answer.status !== 200) throw new Error(answer.body.error);
   return answer.body;
 }
@@ -836,11 +847,14 @@ const planimaConfig = (env: ConnectorEnv) => planimaCallConfig(env.PLANIMA_API_B
 
 /**
  * Planima over the one call contract (D-73, #3377): its probes and its sweep are `runPlanimaCall`
- * calls in this process. It has no dispatch and no script.
+ * calls. It has no dispatch. Its script serves the sweep (`PLANIMA_SCRIPT_ROLES`, phase 2): with
+ * `planima` in `REMOTE_CONNECTORS`, which no environment sets, a sweep's calls go there, one binding to
+ * a call; its probes stay in this process.
  */
 function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
     provider: 'planima',
+    script: { roles: PLANIMA_SCRIPT_ROLES },
     serve: servePlanima,
     config: () => planimaConfig(env),
     hosts: () => [new URL(env.PLANIMA_API_BASE ?? 'https://api.planima.se').hostname],
@@ -853,22 +867,41 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * whole connection (up to 100 bindings), carrying every binding, the rows that hold their cursors
  * and the provider host in its `config`, which answers what each scope lands; the platform lands it
  * through each binding's operation as the connection, and writes each scope's cursor only after all
- * of its pages landed. In process: one large plan pages past what the wire carries in one answer.
+ * of its pages landed. In process, one call answers any number of pages and Planima's own `report`.
+ *
+ * Placed on Planima's script (`placedConnectionSweep`, phase 2, test environment only), a call carries
+ * one binding and answers the wire's result, which has no `report`: a scope that landed is read back
+ * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
+ * scope whose read failed is its call's failure, which the platform already counts.
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
-  const swept = await sweepFirstPartyConnection<PlanimaConnectionSweepResult>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
+  const placed = placedConnectionSweep(env, planimaSpec(env), host);
+  type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
+  const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
     config: planimaConfig(env),
-    serve: servePlanima,
+    serve: placed.serve,
+    ...(placed.bindingsPerCall ? { bindingsPerCall: placed.bindingsPerCall } : {}),
   });
   const landed = new Set(swept.landed);
-  const reports = swept.results.map((r) => r.report);
-  return {
-    found: swept.found,
-    synced: reports.flatMap((r) => r.changed).filter((s) => landed.has(s.scopeId)),
-    unchanged: reports.reduce((n, r) => n + r.unchanged.length, 0),
-    failed: [...reports.flatMap((r) => r.failed), ...swept.failed],
-  };
+  const synced: PlanimaSyncResult[] = [];
+  const failed: { scopeId: string; error: string }[] = [];
+  let unchanged = 0;
+  for (const r of swept.results) {
+    if (r.report) {
+      synced.push(...r.report.changed);
+      unchanged += r.report.unchanged.length;
+      failed.push(...r.report.failed);
+      continue;
+    }
+    // Over the hop: one binding to a call, so an answer naming no scope is one unchanged plan.
+    if (r.scopes.length === 0) unchanged += 1;
+    for (const scope of r.scopes) {
+      const sync = planimaSyncOfPages(scope.scopeId, scope.land as Parameters<typeof planimaSyncOfPages>[1]);
+      if (sync) synced.push(sync);
+    }
+  }
+  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, failed: [...failed, ...swept.failed] };
 }
 
 const PLANIMA: ConnectorRegistration = {
@@ -1221,6 +1254,42 @@ const STRIPE: ConnectorRegistration = {
 };
 
 /**
+ * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
+ * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
+ * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ */
+export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
+  const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
+    try {
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+      const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      return await run({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) });
+    } catch (err) {
+      if (err instanceof ConnectionRelayError) throw err;
+      if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
+    }
+  };
+  return {
+    setup: (h, row, scopeId, request) =>
+      through('setup', h, row, scopeId, (door) => createStripeCardSetup(door, scopeId, request, stripeOptions(env))),
+    portal: (h, row, scopeId, request) => through('portal', h, row, scopeId, (door) => openStripeCardPortal(door, scopeId, request, stripeOptions(env))),
+    refresh: (h, row, scopeId, holder) =>
+      through('refresh', h, row, scopeId, async (door) => {
+        const change = await refreshStripeCard(door, scopeId, holder, stripeOptions(env));
+        return change ? { hasCard: change.hasCard } : null;
+      }),
+    charge: (h, row, scopeId, request) =>
+      through('charge', h, row, scopeId, async (door) => {
+        const charged = await chargeStripeOverage(door, scopeId, request, stripeOptions(env));
+        return { invoiceId: charged.invoiceId, already: charged.already, live: charged.live };
+      }),
+  };
+}
+
+/**
  * Bolagsverket (#2855): organisation-number validation over the free value-datasets API. The
  * credential is the tenant's own client id and secret, pasted into the dashboard's door, so
  * the provider's 60-a-minute limit is metered per tenant. No consent round and no callback. The
@@ -1376,7 +1445,8 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
         ...(io.recordUse ? { recordUse: io.recordUse } : {}),
         ...(io.mail ? { mailAttachments: io.mail.attachments } : {}),
-        ...(io.rethrow ? { rethrow: true } : {}),
+        // No `rethrow`: a failed call answers its status, who refused and a throttle's wait (#3377), which
+        // each caller rebuilds as the error it reads (`ConnectorCallFailed`).
       }),
     config: () => microsoft365CallConfig(microsoft365Options(env)),
     hosts: () => [

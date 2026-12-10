@@ -81,16 +81,50 @@ function zeroPrices(): PlatformPrices {
   return Object.fromEntries(PLATFORM_USAGE_DIMENSIONS.map((d) => [QUANTITY_KEY[d], '0'])) as PlatformPrices;
 }
 
+/**
+ * The most managed tenants one read of a team's month folds (D-80). Each is a reading of its own, so a
+ * team past it is counted for the first ones only and its figure marked a lower bound, which never
+ * refuses a change early.
+ */
+export const MANAGED_MONTHS_MAX = 50;
+
+/**
+ * The most managed tenants the overage charge folds for one team (D-88). A charged month is closed, so
+ * the charge reads every tenant below the team rather than the view's `MANAGED_MONTHS_MAX`; this is
+ * only a safety ceiling on one request's directory reads. A team past it reads `too-many-managed` and
+ * is charged by hand.
+ */
+export const OVERAGE_MANAGED_MAX = 500;
+
+/** How many of one manager's tenants one directory read lists while the team's month is walked. */
+export const MANAGED_LIST_PAGE = 50;
+
+/** One managed tenant's month, as the team that provisioned it is billed for it (D-80). */
+export interface ManagedMonth {
+  id: string;
+  slug: string;
+  name: string;
+  usedUsd: string;
+  lowerBound: boolean;
+}
+
 export interface AllowanceInputs {
   window: AllowanceWindow;
   readAt: string;
   /** The month's closed days, priced; null when it has none yet. */
   platform: TenantPlatformUsage | null;
   models: ModelUsageSummary['totals'];
+  /** D-80: the tenants this team provisioned, each one's month; counted in the team's `usedUsd`. */
+  managed?: { tenants: readonly ManagedMonth[]; truncated: boolean };
+  /** D-80: this tenant was provisioned by that team, which pays for it, so it has no allowance of its own. */
+  billedThrough?: string;
 }
 
+/** One tenant's own readings for a month, before any allowance is applied. */
+export type OwnMonth = Pick<AllowanceInputs, 'platform' | 'models'>;
+
 /** The team's month: what it used at the platform's price, against the allowance in force for it. */
-export function foldTeamAllowance({ window, readAt, platform, models }: AllowanceInputs): TeamBillingAllowance {
+export function foldTeamAllowance({ window, readAt, platform, models, managed, billedThrough }: AllowanceInputs): TeamBillingAllowance {
   const byDimension = zeroPrices();
   let through: string | null = null;
   for (const day of platform?.days ?? []) {
@@ -105,8 +139,10 @@ export function foldTeamAllowance({ window, readAt, platform, models }: Allowanc
   const readDays = platform?.readDays ?? 0;
   const truncated = platform?.truncated ?? false;
   const platformUsed = platform?.wouldCostUsd ?? '0';
-  const usedUsd = addDecimal(platformUsed, models.billedUsd);
-  const allowanceUsd = teamAllowanceFor(window.month);
+  const managedUsed = (managed?.tenants ?? []).reduce((total, t) => addDecimal(total, t.usedUsd), '0');
+  const usedUsd = addDecimal(addDecimal(platformUsed, models.billedUsd), managedUsed);
+  const allowanceUsd = billedThrough === undefined ? teamAllowanceFor(window.month) : null;
+  const managedLowerBound = managed !== undefined && (managed.truncated || managed.tenants.some((t) => t.lowerBound));
   return {
     month: window.month,
     readAt,
@@ -114,7 +150,7 @@ export function foldTeamAllowance({ window, readAt, platform, models }: Allowanc
     usedUsd,
     remainingUsd: allowanceUsd === null ? null : atLeastZero(sub(allowanceUsd, usedUsd)),
     overUsd: allowanceUsd === null ? null : atLeastZero(sub(usedUsd, allowanceUsd)),
-    lowerBound: window.current || readDays < closedDays || truncated,
+    lowerBound: window.current || readDays < closedDays || truncated || managedLowerBound,
     platform: {
       usedUsd: platformUsed,
       liveUsd: platform?.liveWouldCostUsd ?? '0',
@@ -133,6 +169,14 @@ export function foldTeamAllowance({ window, readAt, platform, models }: Allowanc
       zeroRatedCalls: models.zeroRatedCalls,
       until: window.modelsUntil,
     },
+    ...(managed === undefined ? {} : {
+      managed: {
+        usedUsd: managedUsed,
+        tenants: managed.tenants.map(({ id, slug, name, usedUsd: used, lowerBound }) => ({ id, slug, name, usedUsd: used, lowerBound })),
+        truncated: managed.truncated,
+      },
+    }),
+    ...(billedThrough === undefined ? {} : { billedThrough }),
   };
 }
 
@@ -151,11 +195,20 @@ function dollars(usd: string): string {
 /**
  * The gate's sentence for a team past its month's allowance, or null when it is not past it (or the
  * month has no allowance). It says what was used, that apps keep serving, and where to add a card.
+ * `managed` words it for a change made for a tenant the team provisioned (D-80).
  */
-export function paymentRequiredDetail(allowance: TeamBillingAllowance): string | null {
+export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed = false): string | null {
   if (allowance.allowanceUsd == null || allowance.overUsd == null) return null;
   if (compareDecimal(allowance.overUsd, '0') <= 0) return null;
   const used = `${allowance.lowerBound ? 'at least ' : ''}${dollars(allowance.usedUsd)}`;
+  // D-80: a managed tenant's change is judged by the team that provisioned it and pays for it.
+  if (managed) {
+    return (
+      `the team that manages this tenant has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ` +
+      `${allowance.month} and has no card on file, so changes are paused until that team adds a card in its Billing. ` +
+      'Apps already running keep serving.'
+    );
+  }
   return (
     `this team has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ${allowance.month} ` +
     'and has no card on file, so changes are paused: add a card in Billing to make changes again. ' +

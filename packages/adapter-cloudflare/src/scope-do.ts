@@ -99,8 +99,11 @@ import {
   refuseEntitlement,
   platformRequestHistoryQuery,
   platformRequestOf,
+  type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -557,12 +560,6 @@ import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
-  assertBrokerLiveRoom,
-  brokerLiveRoomRefusal,
-  brokerLiveRoutedRoomRefusal,
-  PENDING_INTENT_LOAD_SQL,
-  pendingIntentLoadOf,
-  type PendingIntentLoad,
   MAX_PENDING_CONNECTOR_DISPATCHES,
   purgeDueOf,
   purgeOnlyKeysOf,
@@ -5056,9 +5053,8 @@ function scopeClass(
     }
 
     /**
-     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps give way to
-     * the broker-live ceiling and byte budget over every pending row that bound the drain's read
-     * (`brokerLiveRoomRefusal`):
+     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps give way, so
+     * it refuses at nothing (the drain reads in pages, #4183):
      * the switch on (`SUBSTRAT_INTENT_CAPS`), the platform's broker bound, which the uploader binds only
      * for a version whose recorded `platformBroker` says so, and the control plane's last word to this
      * scope `live` for production's broker. Read from what this object holds, never from a new flag.
@@ -9128,7 +9124,7 @@ function scopeClass(
         this.migrationPromise = pass.then(async (applied) => {
           // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
           await this.loadDeliveryModeSeen();
-          if (this.askReconcileOnWake(upgrade)) await this.wakeForReconcileAsk();
+          if (this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
           return applied;
         });
       }
@@ -9170,15 +9166,15 @@ function scopeClass(
      * receipts, the one tenant its role rows name. Missing either, it arms nothing: the flag and the
      * pass remain. Never throws, as `noteScopeWake` does not.
      */
-    private async wakeForReconcileAsk(): Promise<void> {
+    private async wakeForPlatformIntent(what: string): Promise<void> {
       try {
         const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
         const scope = scopeIdOf.safeParse(this.ctx.id.name);
         if (tenant.success && scope.success) await this.noteScopeWake(tenant.data, scope.data);
       } catch (err) {
-        console.error('reconcile-on-wake: scope wake not armed; the router flag and the pass remain', err);
+        console.error(`${what}: scope wake not armed; the router flag and the pass remain`, err);
       }
-      await this.handOffReconcileAsk();
+      await this.handOffPlatformIntent(what);
     }
 
     /**
@@ -9192,7 +9188,7 @@ function scopeClass(
      * state has no mode on, and nothing to hand off. Never throws. The handoff reads storage and SQL
      * only, never the migration pass this runs at the end of.
      */
-    private async handOffReconcileAsk(): Promise<void> {
+    private async handOffPlatformIntent(what: string): Promise<void> {
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
         const tenant = tenantIdOf.safeParse(state?.tenantId);
@@ -9200,7 +9196,7 @@ function scopeClass(
         if (!tenant.success || !scope.success) return;
         await this.handOffCommitted(tenant.data, scope.data);
       } catch (err) {
-        console.error('reconcile-on-wake: the ask was not handed off; the next commit or the alarm hands it off', err);
+        console.error(`${what}: the intent was not handed off; the next commit or the alarm hands it off`, err);
       }
     }
 
@@ -9761,6 +9757,23 @@ function scopeClass(
     }
 
     /**
+     * #4183: one bounded page of `pendingPlatformRequests`, oldest first, after `after` (the `next`
+     * of the page before, or null). What the drain reads, so one RPC carries one page however many
+     * intents the scope holds. The kernel's reader, as the pure host runs it.
+     */
+    pendingPlatformRequestPage(after: string | null): PendingPlatformRequestRawPage {
+      return readPendingPlatformRequestPage(
+        (query, ...params) => this.sql.exec(query, ...params).toArray(),
+        after,
+      );
+    }
+
+    /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
+    pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
+    }
+
+    /**
      * The intent JOURNAL, newest first (#618) — every intent whatever became of it, where
      * `pendingPlatformRequests` deliberately returns only the drainable ones. A settled row keeps
      * its `last_error` verbatim, and this is the only RPC that hands that back: before it, the full
@@ -9908,14 +9921,10 @@ function scopeClass(
         const source = this.sql
           .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
           .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
-        // B18: while the scope's intents are its broker's, the ceiling and byte budget on every pending
-        // row, which bound the drain's unpaged read, make a delivery wait, short of the reserve kept for
-        // the module's own intents (`BROKER_LIVE_MODULE_RESERVE_*`), so a connector backlog still never
-        // refuses `ctx.requestPlatform` (#3365). The row's every growing column counts, the kind and the
-        // inherited stamp included.
-        const full = this.intentCapsLifted()
-          ? brokerLiveRoutedRoomRefusal(this.pendingIntentLoad(), kind + payload + requestedBy + (source?.impersonation ?? '')) !== null
-          : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
+        // B18: while the scope's intents are its broker's, a delivery never waits for room: the drain
+        // reads the scope's pending intents in pages (#4183), so no read grows with them, and a
+        // connector backlog takes no room from `ctx.requestPlatform`, which refuses at nothing either.
+        const full = !this.intentCapsLifted() && this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
         if (full) return null;
         const id = platformRequestId.parse(this.mintIntentId());
         this.sql.exec(
@@ -9962,11 +9971,6 @@ function scopeClass(
           )
           .toArray().length === 0
       );
-    }
-
-    /** B18: every pending row, of any kind, and its bytes: what the drain's pending read carries, and what its ceiling counts. */
-    private pendingIntentLoad(): PendingIntentLoad {
-      return pendingIntentLoadOf(this.sql.exec(PENDING_INTENT_LOAD_SQL).toArray()[0] as { c: unknown; b: unknown } | undefined);
     }
 
     /** #3365: the routed connector deliveries this scope holds pending — their own room. */
@@ -10031,7 +10035,7 @@ function scopeClass(
      * throwing: telemetry must never sink a pass, and must never starve the shared
      * 32-slot budget a provision-sibling needs. The next drained pass reports again.
      */
-    enqueueSweepRuns(payload: string, requestedBy: string): PlatformRequestId | null {
+    async enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null> {
       const counts = this.sql
         .exec(
           `SELECT COUNT(*) AS c, SUM(CASE WHEN kind = ? THEN 1 ELSE 0 END) AS k
@@ -10041,11 +10045,8 @@ function scopeClass(
           CONNECTOR_DISPATCH_REQUESTED_BY,
         )
         .toArray()[0] as { c: number; k: number | null };
-      // B18: lifted, the shared cap gives way to the ceiling and byte budget on every pending row; the
-      // report's own sub-cap stays.
-      const full = this.intentCapsLifted()
-        ? brokerLiveRoomRefusal(this.pendingIntentLoad(), SWEEP_RUNS_KIND + payload + requestedBy) !== null
-        : counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
+      // B18: lifted, the shared cap gives way (the drain pages, #4183); the report's own sub-cap stays.
+      const full = !this.intentCapsLifted() && counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
@@ -10060,6 +10061,10 @@ function scopeClass(
         requestedBy,
         instant.parse(new Date().toISOString()),
       );
+      // K-74: no commit follows this write, so nothing else arms the scope's wake or hands the intent
+      // off. A scope whose only traffic is its sweeper's report then never asked the control plane,
+      // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
+      await this.wakeForPlatformIntent('sweep-runs');
       return id;
     }
 
@@ -12290,7 +12295,7 @@ function scopeClass(
      * (#3639) the environment whose broker those handoffs reached, so a named environment's messages
      * are erased where they went, never looked for in production's broker. A
      * scope whose state is gone (a restore) falls back to its own identity, its `provisioned_for`
-     * receipt and its object name, as `wakeForReconcileAsk` reads them. So `redactSubject` takes no
+     * receipt and its object name, as `wakeForPlatformIntent` reads them. So `redactSubject` takes no
      * new argument, and a coordinator of any version reaches the broker. A scope that can name it by
      * neither refuses: fail closed, before the key.
      */
@@ -12361,7 +12366,7 @@ function scopeClass(
       const jobRuns = redactSubjectJobRuns(sql, subjectId, at);
       // D-85: a container pass working on a run that walk settled ends with it. While pass records are
       // on, its record closes as lost at its last stamp and is announced (`job.pass-ended`), stamped with
-      // the scope as `wakeForReconcileAsk` names it. A scope that cannot name itself leaves the record
+      // the scope as `wakeForPlatformIntent` names it. A scope that cannot name itself leaves the record
       // open, where it still reads as lost.
       const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
       const self = scopeIdOf.safeParse(this.ctx.id.name);
@@ -12964,17 +12969,13 @@ function scopeClass(
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
           // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
-          // refuses only at the ceiling and byte budget that bound the drain's unpaged read, over every
-          // pending row, this one's stored text included. Routed deliveries count there, but stop short
-          // of a reserve kept for this call (`brokerLiveRoutedRoomRefusal`), so a connector backlog
-          // still never refuses it.
+          // refuses at nothing: the drain reads its pending intents in pages (#4183), so no read grows
+          // with them.
           const payloadText = JSON.stringify(input.payload ?? null);
           const requestedBy = systemActor ?? derivedActor;
           const requestedByText = JSON.stringify(requestedBy);
           const stampText = stamp ? JSON.stringify(stamp) : null;
-          if (this.intentCapsLifted()) {
-            assertBrokerLiveRoom(this.pendingIntentLoad(), input.kind + payloadText + requestedByText + (stampText ?? ''));
-          } else {
+          if (!this.intentCapsLifted()) {
             const pending = Number(
               (
                 sql

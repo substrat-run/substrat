@@ -448,7 +448,8 @@ export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'qu
  *
  * What it cannot see, because the directory does not hold it: which lake a finished backfill went
  * into (a lake table recreated without the capture reset still reads as backfilled here), and
- * whether the stream committed what it confirmed into the lake's table.
+ * whether the stream committed what it confirmed into the lake's table. The census reads the keys
+ * that settle both (`readDirectoryLakeCensus`).
  */
 export interface DirectoryLakePruneVerdict {
   dataset: DirectoryLakeDataset;
@@ -477,6 +478,54 @@ export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryL
         ? 'queued-before-window'
         : null;
   return { dataset, cut, capturing: held !== undefined, backfilledAt: held?.backfilledAt ?? null, queuedBeforeCut, refused };
+}
+
+/**
+ * One page of the census (K-70, the owner's decision of 2026-12-08 on #3481): the keys of the rows a
+ * prune of `dataset` to `before` would delete, read without writing, in the prune's own order and
+ * under its own condition (`at` before the cut, by rowid), each spelled as the lake spells its
+ * `row_key`. Whoever holds the lake checks every key against it. That settles the two facts the
+ * prune verdict cannot see from the directory: a lake table recreated after its backfill finished
+ * holds none of the old keys, and a row the stream confirmed but never committed is missing.
+ *
+ * `verdict` is the prune's own, read in the same call, so a census page says both what the
+ * directory would refuse on and which keys the lake must hold.
+ */
+export interface DirectoryLakeCensusPage {
+  dataset: DirectoryLakeDataset;
+  verdict: DirectoryLakePruneVerdict;
+  /** Each row older than the cut after `after`: its key as the lake holds it, and its own time. */
+  rows: { rowKey: string; at: string }[];
+  /** The last source rowid read, to pass as `after` next; null when the page was empty. */
+  next: number | null;
+  /** Whether the walk reached the end of the rows older than the cut with this page. */
+  done: boolean;
+}
+
+export function readDirectoryLakeCensus(
+  sql: RedactionSql,
+  dataset: DirectoryLakeDataset,
+  before: string,
+  after: number,
+  limit: number,
+): DirectoryLakeCensusPage {
+  assertRowLimit('limit', limit);
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: after must be a whole number, got ${after}`);
+  const verdict = directoryLakePruneVerdict(sql, dataset, before);
+  const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
+  const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
+  const rows = sql(
+    `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at FROM ${quoteIdent(spec.table)} t
+      WHERE ${e.at} < ? AND t.rowid > ? ORDER BY t.rowid LIMIT ?`,
+    [verdict.cut, after, limit],
+  ) as { rid: number; row_key: string; at: string }[];
+  return {
+    dataset,
+    verdict,
+    rows: rows.map((r) => ({ rowKey: String(r.row_key), at: r.at })),
+    next: rows.length === 0 ? null : rows[rows.length - 1]!.rid,
+    done: rows.length < limit,
+  };
 }
 
 /**

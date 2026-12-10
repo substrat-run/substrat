@@ -1,4 +1,4 @@
-import { addDecimal, instant, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, instant, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -141,6 +141,7 @@ import {
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
   type TeamBillingAllowance,
+  type Tenant,
   tenantPlatformUsage,
   utcMonth,
   costAttribution,
@@ -189,6 +190,7 @@ import {
   isVerticalConnectorProvider,
   previewTag,
   buildPreviewTagPrefix,
+  admissionReview,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -230,7 +232,7 @@ import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@s
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, comparisonSince, holdDependents, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, comparisonSince, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -306,6 +308,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -326,8 +329,10 @@ import {
   type DirectoryLakeReads,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -520,7 +525,7 @@ import {
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
-import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
+import { deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -530,7 +535,7 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -543,7 +548,7 @@ import {
   type WireWalkPass,
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireDeploymentCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
 import {
@@ -555,7 +560,8 @@ import {
   type ServingCeilingCheck,
   type ServingNotice,
 } from './serving-ceiling.js';
-import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -1076,6 +1082,30 @@ export interface ControlPlaneApiOptions {
   billingServingCeilingUsd?: string;
   /** Tells a team's owners of a warning or a stop; absent ⇒ the check holds and tells nobody. */
   servingNotify?: (notice: ServingNotice) => Promise<void>;
+  /**
+   * D-88 (#3186): a team's card on file, saved through the billing app's own Stripe connection
+   * (`GET|POST /tenants/:tenantId/billing/card`, `POST …/card/portal`, `POST …/card/refresh`). See
+   * `billing-card.ts`. Absent ⇒ the routes answer 501 (the default), and Billing offers no card. The
+   * routes also need `connectionLandings`, which is how the billing app's connection is found.
+   */
+  billingCard?: BillingCardOptions;
+  /**
+   * D-80 (#3439): a manager's list of the tenants it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
+   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
+   * route answers 501.
+   */
+  managedTenantList?: 'on';
+  /**
+   * D-88 (#3186): whether staff may charge a closed month's overage (`POST /billing/overage/:month`):
+   * each card-holding team past its free allowance is charged the amount over, cut to whole cents,
+   * through `billingCard`'s connection, once per team-month. Needs `billingCard`. Absent ⇒ the route
+   * answers 501 (the default), and nothing is charged. `now` is the clock which months have ended by
+   * (default the wall clock); a suite sets it rather than waiting for a month to end. `managedMax` is
+   * the most managed tenants one team's charge reads (default `OVERAGE_MANAGED_MAX`): a closed month
+   * counts every tenant below the team, and a team past the ceiling reads `too-many-managed`.
+   */
+  billingOverage?: { now?: () => Date; managedMax?: number };
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -1955,6 +1985,9 @@ const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: t
 //   false     — the explicit "I accept an unrecoverable wipe"
 //   undefined — back up if a store is configured, proceed without one if not, which is
 //               what keeps every pre-#493 caller (and self-host) working unchanged
+/** #3613: what a staff admission may carry: the install review it was made on. */
+const admitVersionBody = z.object({ review: admissionReview.optional() }).strict();
+
 const reapScopeBody = z
   .object({
     backup: z.boolean().optional(),
@@ -2392,18 +2425,17 @@ export async function platformUsageInputsOf(
 export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage'>;
 
 /**
- * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it
- * (and the gate and the serving ceiling's check read it), or null when this plane keeps no cost rollup, request or storage history, or markup schedule
- * (every source or none, as platform usage asks: a host missing one would read as less usage).
+ * One tenant's own month at the platform's price: its closed days of platform usage and its model
+ * calls so far. Null when this plane keeps no cost rollup, request or storage history, or markup
+ * schedule (every source or none, as platform usage asks: a host missing one would read as less usage).
  */
-export async function readTeamAllowanceOf(
+async function readOwnMonthOf(
   options: AllowanceReadOptions,
   admin: HostAdmin,
   actor: PlatformActorId,
   tenantId: TenantId,
   window: AllowanceWindow,
-  now: Date,
-): Promise<TeamBillingAllowance | null> {
+): Promise<OwnMonth | null> {
   const markup = await markupScheduleFor(admin, actor, tenantId);
   if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
   let platform = null;
@@ -2417,7 +2449,71 @@ export async function readTeamAllowanceOf(
     platformModelMarginFor(markup, window.modelsUntil, options.modelMarginPercent ?? DEFAULT_MODEL_MARGIN_PERCENT),
     { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
   );
-  return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt: now.toISOString(), platform, models: models.totals }));
+  return { platform, models: models.totals };
+}
+
+/**
+ * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it
+ * (and the gate, the overage charge and the serving ceiling's check read it), or null when this plane
+ * keeps none of the sources (`readOwnMonthOf`). D-80: the team's month counts every tenant it
+ * provisioned, each read on its own and itemised, against the team's one allowance, so the gate, the
+ * overage charge and the serving ceiling bill the team for them; `managedMax` at most (the view's
+ * `MANAGED_MONTHS_MAX` unless a caller asks for more, as the overage charge does), past which the
+ * figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
+ * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
+ * names the team it is billed through and has no allowance of its own.
+ */
+export async function readTeamAllowanceOf(
+  options: AllowanceReadOptions,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  window: AllowanceWindow,
+  now: Date,
+  managedMax: number = MANAGED_MONTHS_MAX,
+): Promise<TeamBillingAllowance | null> {
+  const own = await readOwnMonthOf(options, admin, actor, tenantId, window);
+  if (!own) return null;
+  const readAt = now.toISOString();
+  const payer = await payerOf(admin, actor, tenantId);
+  if (payer !== null && payer !== tenantId) {
+    return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer }));
+  }
+  // Every tenant below the team, level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep.
+  // Each manager's tenants are paged, and the walk stops at `managedMax + 1`, which tells a team
+  // past the ceiling from one exactly at it.
+  const provisioned: Tenant[] = [];
+  let level: TenantId[] = [tenantId];
+  for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= managedMax; depth++) {
+    const next: Tenant[] = [];
+    for (const parent of level) {
+      let cursor: string | undefined;
+      while (provisioned.length + next.length <= managedMax) {
+        const limit = Math.min(MANAGED_LIST_PAGE, managedMax + 1 - provisioned.length - next.length);
+        const page = await admin.listTenants(actor, { provisionedByTenant: parent, limit, ...(cursor ? { cursor } : {}) });
+        next.push(...page);
+        const last = page.at(-1);
+        if (page.length < limit || !last) break;
+        cursor = last.id;
+      }
+      if (provisioned.length + next.length > managedMax) break;
+    }
+    provisioned.push(...next);
+    level = next.map((t) => t.id);
+  }
+  const tenants: ManagedMonth[] = [];
+  // A few at a time: each is several directory reads.
+  for (let i = 0; i < Math.min(provisioned.length, managedMax); i += 5) {
+    const batch = provisioned.slice(i, Math.min(i + 5, managedMax));
+    tenants.push(...(await Promise.all(batch.map(async (t) => {
+      const month = await readOwnMonthOf(options, admin, actor, t.id, window);
+      const folded = month ? foldTeamAllowance({ window, readAt, ...month }) : null;
+      return { id: t.id, slug: t.slug, name: t.name, usedUsd: folded?.usedUsd ?? '0', lowerBound: folded?.lowerBound ?? true };
+    }))));
+  }
+  return teamBillingAllowance.parse(foldTeamAllowance({
+    window, readAt, ...own, managed: { tenants, truncated: provisioned.length > managedMax },
+  }));
 }
 
 /** What the serving ceiling takes from the API's options. */
@@ -2545,12 +2641,19 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
   // pin, and the handler judges the second against `provisionedByTenant`.
+  // D-80: the tenants a manager provisioned, read by the manager: the path's tenant is the pin and the
+  // filter, so the list is its own provisioned tenants and nothing else.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
   // D-88: the team's month against its free allowance, at the platform's price. Prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/billing\/allowance$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/billing\/change-standing$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/billing\/card$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card\/portal$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/billing\/card\/refresh$/, pin: 'path' },
   // An install's entitlement. The handler narrows WHICH key a tenant credential may
   // grant (`tenantGrantableEntitlement`): the pin alone would let it grant itself any.
   { method: 'PUT', re: /\/tenants\/[^/]+\/entitlements\/[^/]+$/, pin: 'path' },
@@ -2630,6 +2733,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/release-notice$/, pin: 'path' },
   // #3611: before an install, the apps the version it would bind names, and which this tenant has.
   { method: 'GET', re: /\/tenants\/[^/]+\/install-preflight$/, pin: 'path' },
+  // #3613: before an install, what the version it would bind asks of the tenant, with a digest.
+  { method: 'GET', re: /\/tenants\/[^/]+\/install-review$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-vertical$/, pin: 'path' },
   // #2347: the review a rebind's migration acknowledgement answers; visible exactly as the rebind is.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-review$/, pin: 'path' },
@@ -2686,6 +2791,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/verticals\/[^/]+\/versions$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/registry$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/, pin: 'owner' },
+  // #3613: one version's install review, what a listing's approval reads; the owner's, like its migrations.
+  { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/concept$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/flow$/, pin: 'owner' },
@@ -3203,6 +3310,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The SQL migrations one version adds on top of another (#1677), owner-narrowed the same
     // way; the promote dialog and `substrat promote` read it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/ },
+    { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/ },
     // The emitted entity model of one version (#1214) — owner-narrowed the same way;
     // the dashboard's Model tab reads it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/ },
@@ -4033,6 +4141,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
   });
+  // D-80 (#3439): the tenants a manager provisioned, the directory read by `provisionedByTenant`, so
+  // a manager can find the tenants whose usage it pays for. Path-pinned to the MANAGER
+  // (TENANT_ROUTES); the path's tenant is also the filter, so no credential lists another's. Each row
+  // is what the manager already named when it provisioned the tenant, plus its status: no scope, app
+  // or person. Paged like the registry. Behind `managedTenantList`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants', async (c) => {
+    if (options.managedTenantList !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const page = pageParams(c);
+    const entries = await c.var.admin.listTenants(c.get('actor'), { ...page, provisionedByTenant: manager });
+    return c.json(pageOf(
+      entries.map((t) => ({ id: t.id, slug: t.slug, name: t.name, status: t.status, createdAt: t.createdAt })),
+      page.limit,
+      (t) => t.id,
+    ));
+  });
   // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
   // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
   // which model, so paying for a tenant reads nothing of what it built. Path-pinned to the MANAGER
@@ -4510,13 +4635,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
   });
 
+  /** D-88 (#3186): a team's month against its free allowance (`readTeamAllowanceOf`). */
   const readTeamAllowance = (
     admin: HostAdmin,
     actor: PlatformActorId,
     tenantId: TenantId,
     window: AllowanceWindow,
     now: Date,
-  ): Promise<TeamBillingAllowance | null> => readTeamAllowanceOf(options, admin, actor, tenantId, window, now);
+    managedMax: number = MANAGED_MONTHS_MAX,
+  ): Promise<TeamBillingAllowance | null> => readTeamAllowanceOf(options, admin, actor, tenantId, window, now, managedMax);
   /** D-88's serving ceiling check, or null while it is switched off. */
   const servingCeiling = servingCeilingOf(options);
 
@@ -4524,10 +4651,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
    * current month's free allowance with no card on file, or null to let it through. Null when the
    * switch is off, when no team is named (a staff call: the studio asks the standing route itself),
-   * for a managed tenant (D-80: billed through its manager, no allowance yet), for a team holding an
-   * unexpired `payment-method`, and when anything in the read fails: a team is never refused on a
-   * usage it may not have. The month is compared as a lower bound (closed days and calls so far), so a
-   * refusal is never early.
+   * for a team holding an unexpired `payment-method`, and when anything in the read fails: a team is
+   * never refused on a usage it may not have. The month is compared as a lower bound (closed days and
+   * calls so far), so a refusal is never early. D-80: a managed tenant is judged by the team that
+   * provisioned it, by that team's card and that team's month, which counts the managed tenant's usage.
    */
   const paymentRefusal = async (c: Context<{ Variables: Vars }>, tenantId: TenantId | null): Promise<Response | null> => {
     if (options.billingGate !== 'on' || tenantId === null) return null;
@@ -4536,15 +4663,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const admin = c.var.admin;
       const actor = c.get('actor');
       const tenant = await admin.getTenant(actor, tenantId);
-      if (!tenant || tenant.provisionedByTenant) return null;
+      if (!tenant) return null;
+      // D-80: the root of the provisioning chain pays, so its card and month decide.
+      const team = (await payerOf(admin, actor, tenantId)) ?? tenantId;
       const now = new Date();
       const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, tenantId);
+      const grants = await admin.listEntitlements(actor, team);
       if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
       const window = allowanceWindow(at.slice(0, 7), now);
       if (typeof window === 'string') return null;
-      const allowance = await readTeamAllowance(admin, actor, tenantId, window, now);
-      detail = allowance ? paymentRequiredDetail(allowance) : null;
+      const allowance = await readTeamAllowance(admin, actor, team, window, now);
+      detail = allowance ? paymentRequiredDetail(allowance, team !== tenantId) : null;
     } catch (e) {
       console.warn(JSON.stringify({ event: 'billing-gate.read-failed', tenantId, error: e instanceof Error ? e.message : String(e) }));
       return null;
@@ -4610,6 +4739,162 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return (await paymentRefusal(c, tenantId)) ?? c.json({ open: true });
+  });
+
+  // D-88 (#3186): a team's card on file. Billing's "Add a card" opens Stripe's setup Checkout, and
+  // "Manage card" the portal, through the billing app's own Stripe connection (`billing-card.ts`); the
+  // app keeps the webhooks, the record of each team's card and the standing it reports, which is the
+  // `payment-method` entitlement the GET reads. The team is the holder, so a team can only reach its
+  // own card. A managed tenant (D-80) is billed through its manager and is offered none. Behind
+  // `billingCard`.
+  const cardUrl = z
+    .string()
+    .url()
+    .max(2048)
+    .refine((u) => /^https?:$/.test(new URL(u).protocol), 'an http(s) URL');
+  const cardRefusal = (c: Context<{ Variables: Vars }>, err: unknown, carried?: Readonly<Record<string, unknown>>) => {
+    if (err instanceof ConnectionRelayError) return err.code ? refuse(c, err.code, err.message, carried) : refuseStatus(c, err.status, err.message, carried);
+    throw err;
+  };
+  const cardTeam = async (c: Context<{ Variables: Vars }>): Promise<{ tenantId: TenantId; card: BillingCardOptions } | Response> => {
+    const card = options.billingCard;
+    if (!card || !options.connectionLandings) return refuseStatus(c, 501, 'a team\u2019s card on file is not switched on');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    const tenant = await c.var.admin.getTenant(c.get('actor'), tenantId);
+    if (!tenant) return refuse(c, 'not_found', `tenant ${tenantId} not found`);
+    if (tenant.provisionedByTenant) return refuse(c, 'conflict', 'this team is billed through the team that manages it, so it keeps no card of its own');
+    return { tenantId, card };
+  };
+  const cardTarget = (c: Context<{ Variables: Vars }>, card: BillingCardOptions) =>
+    billingCardTarget(c.var.host, c.get('actor'), card.app, options.connectionLandings!);
+  app.get('/tenants/:tenantId/billing/card', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const at = new Date().toISOString();
+    const grants = await c.var.admin.listEntitlements(c.get('actor'), team.tenantId);
+    const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
+    return c.json({ hasCard: grant !== undefined });
+  });
+  app.post('/tenants/:tenantId/billing/card', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const body = z
+      .object({ successUrl: cardUrl, cancelUrl: cardUrl, email: z.string().email().max(320).optional() })
+      .strict()
+      .parse(await c.req.json());
+    try {
+      const target = await cardTarget(c, team.card);
+      const setup = await team.card.doors.setup(c.var.host, target.connection, target.scopeId, { holder: team.tenantId, ...body });
+      return c.json({ url: setup.url, live: setup.live });
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
+  });
+  app.post('/tenants/:tenantId/billing/card/portal', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    const body = z.object({ returnUrl: cardUrl }).strict().parse(await c.req.json());
+    try {
+      const target = await cardTarget(c, team.card);
+      return c.json(await team.card.doors.portal(c.var.host, target.connection, target.scopeId, { holder: team.tenantId, returnUrl: body.returnUrl }));
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
+  });
+  // The floor where no webhook arrives: read the team's card from Stripe now and land it in the app,
+  // which reports the standing in turn. `saved: false` before any card was set up.
+  app.post('/tenants/:tenantId/billing/card/refresh', async (c) => {
+    const team = await cardTeam(c);
+    if (team instanceof Response) return team;
+    try {
+      const target = await cardTarget(c, team.card);
+      const standing = await team.card.doors.refresh(c.var.host, target.connection, target.scopeId, team.tenantId);
+      return c.json(standing ? { saved: true, hasCard: standing.hasCard } : { saved: false, hasCard: false });
+    } catch (err) {
+      return cardRefusal(c, err);
+    }
+  });
+
+  // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
+  // tenant registry's page). A team is charged only when it holds a card now, its month is settled
+  // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
+  // nothing; a managed tenant (D-80) is its manager's. The connector keeps one charge per team-month,
+  // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
+  // Behind `billingOverage`.
+  //
+  // When to run it: once the month's last day has been read by the daily cost rollup, which reads a
+  // day after it ends, so from the second or third of the next month. Before that every team with a
+  // card reads `not-settled` and nothing is charged; a team's month is charged only when it is read in
+  // full, never on a lower bound, so running early is safe and running again later picks the rest up.
+  // A closed month counts every tenant below a team, not the view's first `MANAGED_MONTHS_MAX`. Past
+  // `managedMax` (`OVERAGE_MANAGED_MAX` by default), a safety ceiling on one request's reads, the team
+  // reads `too-many-managed` rather than `not-settled`, since no later run would settle it: staff
+  // charge it by hand.
+  // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
+  // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
+  // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
+  app.post('/billing/overage/:month', async (c) => {
+    const card = options.billingCard;
+    if (!options.billingOverage || !card || !options.connectionLandings) return refuseStatus(c, 501, 'the monthly overage charge is not switched on');
+    const month = utcMonth.safeParse(c.req.param('month'));
+    if (!month.success) return refuse(c, 'validation_failed', 'month is a UTC month, YYYY-MM');
+    const now = options.billingOverage.now?.() ?? new Date();
+    const managedMax = options.billingOverage.managedMax ?? OVERAGE_MANAGED_MAX;
+    if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
+    const window = allowanceWindow(month.data, now);
+    if (typeof window === 'string') return refuse(c, 'validation_failed', window);
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const page = pageParams(c);
+    const tenants = await admin.listTenants(actor, page);
+    const description = `Usage past the free allowance, ${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`))}`;
+    let target: BillingCardTarget | null = null;
+    const results: { tenantId: TenantId; outcome: string; amountUsd?: string; invoiceId?: string; live?: boolean; detail?: string }[] = [];
+    for (const tenant of tenants) {
+      if (tenant.provisionedByTenant) {
+        results.push({ tenantId: tenant.id, outcome: 'managed' });
+        continue;
+      }
+      const at = now.toISOString();
+      const grants = await admin.listEntitlements(actor, tenant.id);
+      if (!grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) {
+        results.push({ tenantId: tenant.id, outcome: 'no-card' });
+        continue;
+      }
+      const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
+      if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule', { month: month.data, results });
+      // Past the ceiling the month is read only in part, in every month: waiting would never settle it.
+      if (allowance.managed?.truncated) {
+        results.push({ tenantId: tenant.id, outcome: 'too-many-managed', detail: `the team pays for more than ${managedMax} managed tenants, past which one charge reads its month only in part; charge it by hand` });
+        continue;
+      }
+      if (allowance.lowerBound) {
+        results.push({ tenantId: tenant.id, outcome: 'not-settled' });
+        continue;
+      }
+      const amountUsd = centsDown(allowance.overUsd ?? '0');
+      if (/^0\.00$/.test(amountUsd)) {
+        results.push({ tenantId: tenant.id, outcome: 'within' });
+        continue;
+      }
+      try {
+        target ??= await billingCardTarget(c.var.host, actor, card.app, options.connectionLandings);
+      } catch (err) {
+        return cardRefusal(c, err, { month: month.data, results });
+      }
+      try {
+        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
+        console.log(JSON.stringify({ event: 'billing-overage.charged', tenantId: tenant.id, month: month.data, amountUsd, invoiceId: charged.invoiceId, already: charged.already, live: charged.live }));
+        results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        console.warn(JSON.stringify({ event: 'billing-overage.failed', tenantId: tenant.id, month: month.data, amountUsd, error: detail }));
+        results.push({ tenantId: tenant.id, outcome: 'failed', amountUsd, ...(err instanceof ConnectionRelayError ? { detail } : {}) });
+      }
+    }
+    const last = tenants.at(-1);
+    return c.json({ month: month.data, results, nextCursor: tenants.length === page.limit && last ? last.id : null });
   });
 
   // The daily meter snapshot (#2501): meters 1 and 2 as the first scheduled pass of each UTC day
@@ -11446,6 +11731,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await installPreflightOf({ admin: c.var.admin, actor, majorsServed: (app) => majorsServedOf(c, app) }, tenantId, vertical));
   });
 
+  // #3613 (plugin-listing.md §5), the read half: the install review of `vertical`, over the version a
+  // new install would bind. Its permission registry and owner grants, its migrations with what each
+  // declares, the apps it names and its dependency declaration, and the hosts it declares, with a
+  // digest (`review`) over all of it. It is what an installer may see; it refuses nothing, and no
+  // install is refused on it (owner decision 2026-12-09: a published app is approved by staff before
+  // it is listed, and an install of an approved listing is no consent step). Visible exactly as the
+  // preflight is: staff, and a tenant credential pinned to the path's tenant, for its own app or a
+  // listed one; anything else answers the same 404 as an unknown app. The SQL is withheld from a
+  // caller that does not own the app, as the rebind review withholds it (#2347), and stays in the
+  // digest. 409 when nothing serves yet.
+  app.get('/tenants/:tenantId/install-review', async (c) => {
+    tenantIdSchema.parse(c.req.param('tenantId'));
+    const vertical = z.string().min(1).parse(c.req.query('vertical'));
+    const p = c.get('principal');
+    const actor = c.get('actor');
+    if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
+    const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
+    if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
+    return c.json(review);
+  });
+
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
   // trigger for an install that predates the in-place serve. Owner or staff (owned-slug
   // checked by the confinement middleware). Idempotent: already-adopted scopes are skipped
@@ -11984,6 +12290,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!(err instanceof DirectoryLakeBackfillRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-sink') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'conflict', err.message);
+    }
+  });
+
+  // -- directory lake census (K-70, #3481) --------------------------------------------------
+  // Read-only: one page of the keys a prune of a data set to its window would delete, each checked
+  // against the lake (`directory-lake-census.ts`). A walk from `after=0` to `done` with nothing
+  // `missing` is what the owner's 2026-12-08 decision asks for before anything is pruned. Staff only,
+  // by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
+  const directoryLakeCensusQuery = z.object({
+    dataset: z.enum(DIRECTORY_LAKE_DATASET_NAMES),
+    before: z.string().datetime().optional(),
+    after: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(DIRECTORY_LAKE_CENSUS_PAGE_MAX).default(DIRECTORY_LAKE_CENSUS_PAGE_MAX),
+  }).strict();
+  app.get('/directory-lake/census', async (c) => {
+    const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    try {
+      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+    } catch (err) {
+      if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      return refuse(c, 'validation_failed', err.message);
     }
   });
 
@@ -12776,15 +13105,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ assets });
   });
 
+  // #3613: the install review of ONE version, a pending one included: what a listing's staff approval
+  // reads before it admits the version (owner decision 2026-12-09). Owner-narrowed like
+  // `/migrations`, since the SQL is shown in full: staff and the app's owner; anyone else, and a
+  // version of another app, answer the same 404.
+  app.get('/verticals/:slug/versions/:id/install-review', async (c) => {
+    const p = c.get('principal');
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    if (await notOwned(p, slug)) return refuse(c, 'not_found', 'not found');
+    const review = await installReviewOf({ admin: c.var.admin, actor: c.get('actor') }, slug, { withholdSql: false, versionId: c.req.param('id') }).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
+    if (!review) return refuse(c, 'not_found', 'not found');
+    return c.json(review);
+  });
+
+  // #3613: `review`, when sent, is the digest of the version's install review the admission was made
+  // on (owner decision 2026-12-09: a published app is reviewed and approved before it is listed). It
+  // is checked against the stored rows of the version, judged on the app the version belongs to, and
+  // recorded on the admission's admin-log row. Absent, the admission is judged as before.
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {
     const slug = c.req.param('slug');
     const id = c.req.param('id');
+    const body = await readJsonBody(c, admitVersionBody);
+    if (body.review) {
+      const of = await c.var.admin.getVersion(c.get('actor'), id);
+      if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
+      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
+    }
     // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
     // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
     const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
     const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
-    await c.var.admin.admitVersion(c.get('actor'), id);
+    await c.var.admin.admitVersion(c.get('actor'), id, body.review ? { review: body.review } : undefined);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
 
@@ -14927,6 +15282,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refuse' in sweeper) return refuseStatus(c, 422, sweeper.refuse);
     // K-74, A5 (#3471): the platform's delivery broker, decided and recorded the same way. Never a refusal.
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
+    // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
+    const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
@@ -15108,7 +15465,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
         // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply }),
+        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
+          platformBrokerSweepHandOff: sweepHandOff.supply }),
       });
       return { wire };
     });
@@ -15174,7 +15532,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // by counting as it is read when it declares none, so an older client's large push is refused
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
-      const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const acceptable = Boolean(sourceBuilds.accept) && asked;
+      // D-66: one line per build this route starts, accepted or waited for, naming the client that
+      // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
+      const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
+      const logDeployBuild = (build: 'accepted' | 'waited', vertical: string, tenantId: string | null) =>
+        console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
       const streams = sentLast && sourceBuilds.buildStream !== undefined &&
@@ -15234,6 +15598,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
           const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
           received = undefined;
+          logDeployBuild('accepted', sourceSlug, sourceTenant);
           const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
           const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
             (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
@@ -15241,6 +15606,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
           : sourceBuilds.build(buildTenant, sourceSlug, input, received);
@@ -19490,6 +19856,65 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Advisory and read-only: it reads the registry, the capability records and the walk's rows, and
   // nothing else; its record reads leave their access-log rows. A staff sign-in, never a service token.
   // Bounded and resumable like the walk: at most `limit` scripts, from `cursor`, answering `next`.
+  // K-67 (W5b): one page of an app's active and suspended scopes, and which have a recorded sign-in. An
+  // app is listed in VERTICAL_STORE_CALL_PERSON only once every page names none missing. Reads only;
+  // each record read leaves its access-log row. A staff sign-in, never a service token.
+  app.post('/sign-in-records/readiness', async (c) => {
+    const actor = await byAPerson(c, { write: 'a sign-in record read', person: 'which instances have a recorded sign-in is read by a person' });
+    const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
+    if (!scopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_READINESS_LIMIT_MAX).optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    return c.json(
+      await signInReadinessPage(
+        { listScopes: c.var.admin.listScopes.bind(c.var.admin), scopeSignIn },
+        actor,
+        { vertical: body.vertical, limit: body.limit ?? SIGN_IN_READINESS_LIMIT_DEFAULT, ...(body.cursor ? { cursor: body.cursor } : {}) },
+      ),
+    );
+  });
+
+  // K-67 (W5b): record, for each of a page of an app's scopes with none, the sign-in its instance
+  // already holds, read from the instance; nothing is delivered. Dry by default: `apply: true` writes.
+  // Refused while recording is off, where a record would be a clear. A staff sign-in, never a token.
+  app.post('/sign-in-records/adopt', async (c) => {
+    const actor = await byAPerson(c, { write: 'adopting an instance’s sign-in', person: 'an instance’s sign-in is adopted by a person' });
+    const admin = c.var.admin;
+    if (!admin.scopeSignIn || !admin.recordScopeSignIn || !admin.beginScopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    if (options.recordSignIns !== true) throw new ControlPlaneError(409, 'SCOPE_SIGN_IN_RECORD is not on: a sign-in adopted now would be recorded as none');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_ADOPT_LIMIT_MAX).optional(),
+        apply: z.boolean().optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    const limit = body.limit ?? SIGN_IN_ADOPT_LIMIT_MAX;
+    const apply = body.apply === true;
+    const page = await admin.listScopes(actor, { vertical: body.vertical, status: ['active', 'suspended'], limit, ...(body.cursor ? { cursor: body.cursor } : {}) });
+    const scopes: SignInAdoptScope[] = [];
+    for (const scope of page) {
+      const client = await verticalForScope(c, scope).catch(() => undefined);
+      const outcome = await adoptScopeSignIn(
+        { admin, actor },
+        // The version the deployment read was chosen for: a scope rebound since records nothing.
+        { tenantId: scope.tenantId, scopeId: scope.id, ...(scope.verticalVersionId ? { versionId: scope.verticalVersionId } : {}) },
+        client ? (keys) => client.readPreviewConfig({ tenantId: scope.tenantId, scopeId: scope.id, keys: [...keys] }) : undefined,
+        apply,
+      );
+      scopes.push({ tenantId: scope.tenantId, scopeId: scope.id, kind: scope.kind, status: scope.status, outcome });
+    }
+    return c.json({ vertical: body.vertical, apply, scopes, next: page.length < limit ? null : page.at(-1)!.id });
+  });
+
   app.post('/wire-auth/readiness', async (c) => {
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');
@@ -19513,7 +19938,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       keyDrop = { issuer: body.keyDrop.issuer, kid: body.keyDrop.kid, since };
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
-    const counts = await readWireCounts(wireCountsOf(options).counts, new Date());
+    const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
+    const counts = await readWireCounts(wireCountsOf(options).counts, new Date(), hours);
     return c.json(
       await wireReadinessReport(
         {
@@ -19523,7 +19949,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }, { judgeCounts: true }),
           counts,
           // #3373: the page's scripts, compared with the router's dispatches to them.
-          traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date()),
+          traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
+          // K-58 step 7 (W3): the up-calls that arrived on the shared credential for the page's scripts.
+          upCalls: (refs) => readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
         },
         { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
       ),
