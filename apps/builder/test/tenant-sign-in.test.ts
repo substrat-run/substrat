@@ -6,6 +6,7 @@ import {
 	HeldBuilderAnswers,
 	verifiedEmailOf,
 	clientRefused,
+	HELD_SIGN_IN_TTL_MS,
 	HeldSignIns,
 	mintTenantFlow,
 	mintTenantPerson,
@@ -49,6 +50,36 @@ describe("the studio's sign-in at a tenant's issuer (D-94)", () => {
 		// Nor does one the browser wrote itself.
 		const unsigned = await signEphemeral({ ...env, SESSION_SECRET: 'browser-made-0123456789abcdef' }, { tf: other, sc: store, s: 'state-1' }, 600);
 		expect(await readTenantFlow(env, unsigned, 'state-1')).toBeNull();
+	});
+
+	it('asks again once a held answer is old, so a client the issuer deleted and a scope that moved both recover', async () => {
+		const kept = new Map<string, unknown>();
+		const storage = {
+			get: async <T>(k: string) => kept.get(k) as T | undefined,
+			put: async <T>(k: string, v: T) => void kept.set(k, v),
+			delete: async (k: string) => kept.delete(k),
+		};
+		let now = 0;
+		const held = new HeldSignIns(storage, () => now);
+		// A reap of any scope deletes the tenant's client, and an ensure registers one with a new id.
+		let client = 1;
+		let issuer = 'https://login.manager.test';
+		const ask = async (): Promise<HeldSignIn> => ({ issuer, clientId: `studio-${client}`, clientSecret: `secret-${client}` });
+		expect((await held.held(store, ask)).clientId).toBe('studio-1');
+		client = 2;
+		now = HELD_SIGN_IN_TTL_MS - 1;
+		expect((await held.held(store, ask)).clientId).toBe('studio-1');
+		now = HELD_SIGN_IN_TTL_MS;
+		expect(await held.held(store, ask)).toEqual({ issuer, clientId: 'studio-2', clientSecret: 'secret-2' });
+
+		// The store signs in somewhere else now. Another store that stays keeps the old issuer's answer
+		// young, which must not keep this one there.
+		now += HELD_SIGN_IN_TTL_MS / 2;
+		await held.held(store2, ask);
+		issuer = 'https://login.other.test';
+		now += HELD_SIGN_IN_TTL_MS / 2;
+		expect((await held.held(store, ask)).issuer).toBe('https://login.other.test');
+		expect((await held.held(store2, ask)).issuer).toBe('https://login.manager.test');
 	});
 
 	it('two sign-ins for a scope with nothing held share one ask, scopes at one issuer share its secret, and a refusal drops only its own', async () => {

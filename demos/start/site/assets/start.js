@@ -35,7 +35,13 @@
       reply: 'Ert svar',
       send: 'Skicka',
       start: 'Börja',
-      honest: 'Uppgifterna lagras i EU. Svaren skrivs av en AI-modell som körs på Cloudflares nätverk.',
+      honest: 'Uppgifterna lagras i EU. Svaren skrivs av en AI-modell som körs på Cloudflares nätverk. Ni kan glömma samtalet när som helst.',
+      forget: 'Glöm samtalet',
+      forgetAsk: 'Allt ni skrivit här och utkastet raderas för gott, och en delad länk slutar gälla. Det går inte att ångra.',
+      forgetAskClaimed: 'Samtalet försvinner från den här webbläsaren. Utkastet ni sparat finns kvar på ert konto.',
+      forgetYes: 'Ja, glöm samtalet',
+      cancel: 'Avbryt',
+      forgotten: 'Samtalet är glömt. Ni kan börja om här.',
       guided: 'Resten av frågorna är fasta frågor. Utkastet blir lika fullständigt.',
       done: 'Utkastet är klart. Ni kan ändra i det direkt, dela det eller spara det och gå vidare.',
       share: 'Dela utkastet',
@@ -70,7 +76,13 @@
       reply: 'Your answer',
       send: 'Send',
       start: 'Start',
-      honest: "Your data is stored in the EU. The replies are written by an AI model running on Cloudflare's network.",
+      honest: "Your data is stored in the EU. The replies are written by an AI model running on Cloudflare's network. You can forget the conversation at any time.",
+      forget: 'Forget this conversation',
+      forgetAsk: 'Everything you wrote here and the draft are deleted for good, and a shared link stops working. This cannot be undone.',
+      forgetAskClaimed: 'The conversation leaves this browser. The draft you saved stays on your account.',
+      forgetYes: 'Yes, forget it',
+      cancel: 'Cancel',
+      forgotten: 'The conversation is forgotten. You can start again here.',
       guided: 'The rest of the questions are fixed ones. The draft will be just as complete.',
       done: 'The draft is done. You can edit it directly, share it, or save it and carry on.',
       share: 'Share the draft',
@@ -394,6 +406,7 @@
         if (d.status === 'utkast-klart' && d.lage === 'guidad') c.ask.hidden = true;
         else if (refocus) c.ta.focus({ preventScroll: true });
       }
+      chat.append(forget(d));
       requestAnimationFrame(() => {
         reveal();
         refocus = false;
@@ -416,6 +429,70 @@
       if (d.status === 'overtagen') card.replaceChildren();
       else draftCard(card, utkast, editor);
       actions(d, utkast);
+    }
+
+    /**
+     * "Forget this conversation": a confirmation first, since it cannot be undone. The server deletes
+     * the dialog's turns, draft and share link (a claimed draft stays its owner's; only the key stops
+     * working) and clears the cookie that names it, so a reload starts blank.
+     */
+    function forget(d) {
+      const box = el('div', 'forget');
+      const ask = el('button', 'forget-open', T.forget);
+      ask.type = 'button';
+      const confirm = el('div', 'forget-confirm');
+      confirm.hidden = true;
+      confirm.setAttribute('role', 'group');
+      confirm.setAttribute('aria-label', T.forget);
+      const yes = el('button', 'btn btn-danger', T.forgetYes);
+      yes.type = 'button';
+      const no = el('button', 'btn btn-line', T.cancel);
+      no.type = 'button';
+      const btns = el('div', 'forget-btns');
+      btns.append(yes, no);
+      confirm.append(el('p', null, d.status === 'overtagen' ? T.forgetAskClaimed : T.forgetAsk), btns);
+      ask.addEventListener('click', () => {
+        ask.hidden = true;
+        confirm.hidden = false;
+        no.focus();
+      });
+      no.addEventListener('click', () => {
+        confirm.hidden = true;
+        ask.hidden = false;
+        ask.focus();
+      });
+      yes.addEventListener('click', async () => {
+        if (busy) return;
+        err.textContent = '';
+        setBusy(true);
+        yes.disabled = true;
+        try {
+          await api('POST', '/api/start/dialog/glom');
+          blank();
+        } catch (e) {
+          // Already gone (another tab forgot it, or it expired): what the visitor asked for holds.
+          if (e.status === 404) blank();
+          else fail(e);
+        } finally {
+          yes.disabled = false;
+          setBusy(false);
+        }
+      });
+      box.append(ask, confirm);
+      return box;
+
+      // Back to an empty intro, with the note saying so where the dialog's top is in view: the open
+      // layout was taller, so without the scroll the page would land somewhere below it.
+      function blank() {
+        state = null;
+        card.replaceChildren();
+        intro();
+        const note = el('p', 'forgot-note', T.forgotten);
+        note.setAttribute('role', 'status');
+        chat.prepend(note);
+        root.scrollIntoView({ block: 'start' });
+        chat.querySelector('textarea')?.focus({ preventScroll: true });
+      }
     }
 
     function actions(d, utkast) {

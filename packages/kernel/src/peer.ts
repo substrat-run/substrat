@@ -40,6 +40,7 @@ import {
   PLATFORM_CALLED_CONTRACTS,
   substratError,
   type CheckSubject,
+  type Node,
   type OfferSpec,
   type PeerSpec,
   type Scope,
@@ -213,10 +214,18 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
     .map((r) => String(r.contract));
 }
 
-/** The keys every contract this scope offers opens — what a bound install can ever hold here. */
-export function offeredKeys(offers: OfferDeclarations | undefined): ReadonlySet<string> {
+/**
+ * The keys an install holds here by its bindings: those of every contract this scope still offers
+ * that a live marker binds `caller` for. The checker's bound for a bound install (step 5): a key a
+ * binding seated stays as evidence when the binding ends or the offer narrows, and is inert, as a
+ * peer key the declaration dropped is (#2263).
+ */
+export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, caller: VerticalCaller): ReadonlySet<string> {
+  if (offers.size === 0) return NO_KEYS;
   const keys = new Set<string>();
-  for (const offer of offers?.values() ?? []) for (const p of offer.permissions) keys.add(p);
+  for (const contract of boundContractsOf(db, caller)) {
+    for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
+  }
   return keys;
 }
 
@@ -270,42 +279,41 @@ export function peerSeats(peers: PeerDeclarations, scopeId: string): PeerSeat[] 
 export function boundToPeerDeclarations(
   inner: PermissionChecker,
   declarations: () => PeerDeclarations | undefined,
-  offers?: () => OfferDeclarations | undefined,
-): PermissionChecker {
   /**
-   * The keys `vertical` may hold under the running code; empty when unknown or unreadable. With
-   * `offers` (app-contracts step 5), also every key a contract this scope offers opens: those are
-   * seated only on a binding and tombstoned on its end, so the tuple is what ties one to a bound
-   * install, and this bound is what an offer narrowed by a later version takes back on its first
-   * call — the same reason the peer bound exists.
+   * App-contracts step 5: the keys `subject` holds on `node`'s scope by its bindings
+   * (`boundOfferedKeys` over that scope's tuples). A vertical subject's `scope` is its calling
+   * install, which is what a marker names. Read per check of a vertical subject only.
    */
-  const declaredKeys = (vertical: string): ReadonlySet<string> => {
+  bound?: (subject: VerticalCaller, node: Node) => ReadonlySet<string>,
+): PermissionChecker {
+  /** The keys a vertical subject may hold on `node` under the running code; empty when unknown or unreadable. */
+  const declaredKeys = (subject: { id: string; scope: ScopeId }, node: Node): ReadonlySet<string> => {
     let peer: ReadonlySet<string>;
     try {
-      peer = declarations()?.get(vertical)?.permissions ?? NO_KEYS;
+      peer = declarations()?.get(subject.id)?.permissions ?? NO_KEYS;
     } catch {
       peer = NO_KEYS;
     }
-    if (!offers) return peer;
-    let offered: ReadonlySet<string>;
+    if (!bound) return peer;
+    let byBinding: ReadonlySet<string>;
     try {
-      offered = offeredKeys(offers());
+      byBinding = bound({ vertical: subject.id, scope: subject.scope }, node);
     } catch {
-      offered = NO_KEYS;
+      byBinding = NO_KEYS;
     }
-    if (offered.size === 0) return peer;
-    return new Set([...peer, ...offered]);
+    if (byBinding.size === 0) return peer;
+    return new Set([...peer, ...byBinding]);
   };
   const bounded: PermissionChecker = {
     check: (subject, permission, node, entity) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ allowed: false, checked: permission, node });
       }
       return inner.check(subject, permission, node, entity);
     },
     covers: async (subject, required, node) => {
       if (subject.kind !== 'vertical') return inner.covers(subject, required, node);
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       const asked = required.filter((p) => keys.has(p));
       const answer = await inner.covers(subject, asked, node);
       const innerMissing = new Set<string>(answer.covered ? [] : answer.missing);
@@ -318,7 +326,7 @@ export function boundToPeerDeclarations(
     bounded.holdings = async (subject, node) => {
       const held = await holdings(subject, node);
       if (subject.kind !== 'vertical') return held;
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       return {
         permissions: held.permissions.filter((p) => keys.has(p)),
         // A role is authority by expansion; a peer is declared keys, never a role.
@@ -331,7 +339,7 @@ export function boundToPeerDeclarations(
   if (inner.grantedEntities) {
     const grantedEntities = inner.grantedEntities.bind(inner);
     bounded.grantedEntities = (subject, permission, node, entityType, checkEntity, options) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ kind: 'ids', ids: [], nextCursor: null });
       }
       return grantedEntities(subject, permission, node, entityType, checkEntity, options);
