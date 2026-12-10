@@ -2,9 +2,13 @@
  * D-88's serving ceiling (amended 2026-12-09, #3186): a team with no card on file stops serving once
  * its month reaches the ceiling (50 USD by default), until a card is added or the month turns.
  *
- * The check is event-driven, never a walk over teams (K-69): it runs for a team when that team's
- * usage is written (each model-usage line, and the cost rollup recording a day the team has usage
- * on), at most once per 15 minutes per team (`HostAdmin.claimServingCheck`). It acts on the PAYER,
+ * The check is event-driven, never an unbounded walk over teams (K-69): it runs for a team when that
+ * team's usage is written (each model-usage line, and the cost rollup recording a day the team has
+ * usage on), at most once per 15 minutes per team (`HostAdmin.claimServingCheck`). The cost rollup's
+ * hook runs inside the scheduled pass, so it is a BOUNDED walk over the tenants with cost on the day it
+ * recorded: at most `SERVING_DAY_TENANTS_MAX` of them in `SERVING_DAY_BUDGET_MS`, from a start that
+ * moves with the day, so a fleet larger than one walk is covered across days. A team the walk leaves
+ * out is checked at its next model-usage write or a later day's walk. It acts on the PAYER,
  * the root of the tenant's provisioning chain, and reads the payer's month as the allowance route
  * and the gate do (`readTeamAllowanceOf`). It never holds a team with a card, and it never holds
  * early: the month is read as a lower bound (closed days and calls so far), so a team can overshoot
@@ -36,6 +40,13 @@ export const SERVING_CEILING_USD_DEFAULT = '50';
 export const SERVING_CEILING_WARN_SHARE = '0.8';
 /** At most one check per payer in this window. */
 export const SERVING_CHECK_INTERVAL_MS = 15 * 60_000;
+/**
+ * The most tenants the cost rollup's hook visits for one recorded day: each is a claim, and for a payer
+ * not checked lately its card and its month. The pass records at most `COST_ROLLUP_DAYS_PER_PASS` days.
+ */
+export const SERVING_DAY_TENANTS_MAX = 100;
+/** How long the cost rollup's hook may spend on one recorded day, inside the scheduled pass. */
+export const SERVING_DAY_BUDGET_MS = 10_000;
 
 /** What a team's owners are told, and why. */
 export interface ServingNotice {
@@ -58,6 +69,8 @@ export interface ServingCeilingOptions {
   notify?(notice: ServingNotice): Promise<void>;
   /** Defaults to `SERVING_CHECK_INTERVAL_MS`; a test passes less. */
   intervalMs?: number;
+  /** The cost rollup hook's bounds per recorded day; default `SERVING_DAY_TENANTS_MAX` and `SERVING_DAY_BUDGET_MS`. */
+  day?: { tenants?: number; budgetMs?: number };
 }
 
 export type ServingCheckOutcome =
@@ -144,7 +157,10 @@ export async function checkServingCeiling(
 export interface ServingCeilingCheck {
   /** After a usage write for `tenantId`. */
   afterUsage(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void>;
-  /** After the cost rollup recorded `day`: each tenant with usage on it, its payer checked once. */
+  /**
+   * After the cost rollup recorded `day`: the tenants with usage on it, each one's payer checked once,
+   * as many as the day's bounds allow (`ServingCeilingOptions.day`), starting where the day puts it.
+   */
   afterCostDay(admin: HostAdmin, actor: PlatformActorId, day: string): Promise<void>;
 }
 
@@ -169,8 +185,23 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
         console.warn(JSON.stringify({ event: 'serving-ceiling.day-read-failed', day, error: e instanceof Error ? e.message : String(e) }));
         return;
       }
-      // One payer's tenants after the first are throttled by the claim, so a team is read once.
-      for (const tenantId of tenants) await afterUsage(admin, actor, tenantId);
+      // Bounded, since it runs inside the scheduled pass: at most `cap` tenants in `budgetMs`. The start
+      // moves by `cap` a day, so on a fleet larger than one walk each day takes the next slice. One payer's
+      // tenants after the first are throttled by the claim, so a team is read once.
+      tenants.sort();
+      const cap = Math.min(options.day?.tenants ?? SERVING_DAY_TENANTS_MAX, tenants.length);
+      const budgetMs = options.day?.budgetMs ?? SERVING_DAY_BUDGET_MS;
+      const dayNumber = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000);
+      const start = tenants.length > cap ? (dayNumber * cap) % tenants.length : 0;
+      const began = clock().getTime();
+      let visited = 0;
+      while (visited < cap && clock().getTime() - began < budgetMs) {
+        await afterUsage(admin, actor, tenants[(start + visited) % tenants.length]!);
+        visited += 1;
+      }
+      if (visited < tenants.length) {
+        console.log(JSON.stringify({ event: 'serving-ceiling.day-bounded', day, visited, left: tenants.length - visited }));
+      }
     },
   };
 }

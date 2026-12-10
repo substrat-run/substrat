@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { readTeamAllowanceOf } from '../src/api.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
-import { checkServingCeiling, type ServingNotice } from '../src/serving-ceiling.js';
+import { checkServingCeiling, servingCeilingCheck, type ServingNotice } from '../src/serving-ceiling.js';
 
 /**
  * D-88's serving ceiling (#3186) on the real directory: a team with no card is told once past 80% of
@@ -161,5 +161,46 @@ describe('the serving ceiling (D-88)', () => {
       ((await (await app.request(`/tenants/${t}/billing/allowance`, { headers: asStaff })).json()) as { servingCeiling?: unknown }).servingCeiling;
     expect(await read(held)).toEqual({ ceilingUsd: CEILING, heldUntil: NEXT_MONTH });
     expect(await read(carded)).toBeUndefined();
+  });
+});
+
+/**
+ * The cost rollup's hook runs inside the scheduled pass, so it is bounded: a cap of tenants and a time
+ * budget per recorded day, from a start that moves with the day. Each claim here answers throttled, so
+ * the walk's visits are exactly its claims.
+ */
+describe("the serving ceiling's cost-rollup hook (D-88)", () => {
+  const actor = platformActorId.parse(ulid());
+  const TENANTS = Array.from({ length: 7 }, () => tenantId.parse(ulid()));
+  const walk = async (day: string, bounds?: { tenants?: number; budgetMs?: number }, msPerClaim = 0): Promise<TenantId[]> => {
+    const claimed: TenantId[] = [];
+    let ms = 0;
+    const admin = {
+      sumCostDays: async () => ({ totals: TENANTS.map((t) => ({ tenantId: t })) }),
+      claimServingCheck: async (_: unknown, t: TenantId) => {
+        claimed.push(t);
+        ms += msPerClaim;
+        return null;
+      },
+      recordServingNotice: async () => true,
+      setServingHold: async () => undefined,
+    } as unknown as HostAdmin;
+    const hook = servingCeilingCheck({ ceilingUsd: '10', readAllowance: async () => null, ...(bounds ? { day: bounds } : {}) }, () => new Date(ms));
+    await hook.afterCostDay(admin, actor, day);
+    return claimed;
+  };
+
+  it('visits at most its cap a day, the next slice on each day after, and stops at its time budget', async () => {
+    expect(new Set(await walk('2026-12-01'))).toEqual(new Set(TENANTS));
+    const seen = new Set<TenantId>();
+    for (const day of ['2026-12-01', '2026-12-02', '2026-12-03']) {
+      const claimed = await walk(day, { tenants: 3 });
+      expect(claimed).toHaveLength(3);
+      for (const t of claimed) seen.add(t);
+    }
+    // Three days of three cover all seven.
+    expect(seen.size).toBe(TENANTS.length);
+    // 10 ms a claim against 25 ms: the third claim ends past the budget, so the walk stops there.
+    expect(await walk('2026-12-01', { budgetMs: 25 }, 10)).toHaveLength(3);
   });
 });
