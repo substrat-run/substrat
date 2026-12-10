@@ -5756,7 +5756,7 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
       controlPlane: cp,
       ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
     });
-  });
+  }, async (id) => cp?.releaseBoundTo(scopeId.parse(id)));
   await host.admin.setTenantStatus(STAFF, node.tenantId, 'deleting');
   for (const m of members) {
     const principal = principalId.parse(m.principal);
