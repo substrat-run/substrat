@@ -175,7 +175,7 @@ describe("the install form's choice of master (K-63)", () => {
     };
 
     // No install of the team offers what the plugin uses: the form says so, and the install is refused.
-    expect(await contractChoices()).toMatchObject({ plugin: true, hosts: [], refusal: expect.stringContaining('no live install') });
+    expect(await contractChoices()).toMatchObject({ plugin: true, hosts: [], refusal: expect.stringContaining('no active install') });
     expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
     // Two could host it: the form offers both by name, and the person chooses, never the platform.
     const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
