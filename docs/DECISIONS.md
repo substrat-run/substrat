@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-165 decisions · 90 plan · 75 kernel
+167 decisions · 90 plan · 77 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -38,7 +38,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-3](decisions/K-003-scopeids-globally-unique.md) | 2026-07-12 | kernel | ScopeIds globally unique |  |
 | [K-4](decisions/K-004-event-emission-transactional-via-outbox-in-scope-storage.md) | 2026-07-12 | kernel | Event emission transactional via outbox in scope storage |  |
 | [K-5](decisions/K-005-milestone-1-demo-runs-on-the-pure-sqlite-adapter-only.md) | 2026-07-12 | kernel | Milestone-1 demo runs on the pure-SQLite adapter only |  |
-| [K-6](decisions/K-006-strict-per-scope-serialization-structured-clone-stub-boundar.md) | 2026-07-12 | kernel | Strict per-scope serialization + structured-clone stub boundary are contract semantics, not… |  |
+| [K-6](decisions/K-006-strict-per-scope-serialization-structured-clone-stub-boundar.md) | 2026-07-12 | kernel | Strict per-scope serialization + structured-clone stub boundary are contract semantics, not… <br>*amended by K-76* |  |
 | [K-7](decisions/K-007-jurisdiction-on-the-scope-row-chosen-at-provisioning-immutab.md) | 2026-07-12 | kernel | jurisdiction on the Scope row, chosen at provisioning, immutable |  |
 | [K-8](decisions/K-008-verticals-never-hold-raw-do-namespace-bindings.md) | 2026-07-12 | kernel | Verticals never hold raw DO namespace bindings |  |
 | [K-9](decisions/K-009-contracts-zod-first-via-zod-openapi-on-hono.md) | 2026-07-12 | kernel | Contracts Zod-first via zod-openapi on Hono |  |
@@ -145,7 +145,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-61](decisions/K-061-an-operation-reads-the-callers-verified-address-from-the-platform-and-a-share-can-name-an-address.md) | 2026-11-07 | kernel | An operation reads the caller's verified address from the platform, and a share can name an address | #1359 |
 | [D-72](decisions/D-072-a-managed-tenant-signs-in-at-its-provisioner-s-team-auth-server-and-the-platform-registers-its-client-and-place-there.md) | 2026-11-16 | plan | A managed tenant may sign in at its provisioner's team auth-server, and the platform registers its client and its place there <br>*awaiting ratification* <br>*amends D-62* | #3202 |
 | [D-73](decisions/D-073-a-connector-is-its-own-deployable-unit-with-one-call-contract.md) | 2026-11-18 | plan | A connector is its own deployable unit with one call contract, and where it runs is a choice <br>*amends D-64* | #2855 |
-| [K-62](decisions/K-062-an-operation-does-not-await-an-outside-call-inside-its-transaction.md) | 2026-11-18 | kernel | An operation does not await an outside call inside its transaction; an exchange that decides a commit is an attempt committed before the request leaves | #3289 |
+| [K-62](decisions/K-062-an-operation-does-not-await-an-outside-call-inside-its-transaction.md) | 2026-11-18 | kernel | An operation does not await an outside call inside its transaction; an exchange that decides a commit is an attempt committed before the request leaves <br>*amended by K-76* <br>*amended by K-77* | #3289 |
 | [D-74](decisions/D-074-a-subject-access-export-reads-what-erasure-reaches-from-the-dashboard-data-tab-audited-and-outside-the-residency-gate.md) | 2026-11-20 | plan | A subject access export (Art. 15) reads what erasure reaches, through one shared plan; a team's owner or admin runs it from the dashboard's Data tab, recorded under their name, outside the residency gate, and without recipients until the disclosure register exists <br>*awaiting ratification* |  |
 | [D-75](decisions/D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md) | 2026-11-24 | plan | Five concepts and one glossary: scope, module, app, store and dependency <br>*amended by D-83* <br>*amended by D-84* |  |
 | [D-76](decisions/D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md) | 2026-11-24 | plan | A generator writes typed TypeScript, and the platform refuses a release whose re-emitted surface differs by a byte | #3378, #3381 |
@@ -176,3 +176,5 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-89](decisions/D-089-between-two-apps-there-is-one-dependency-which-names-the-contracts-used-and-how-and-an-install-binds-it.md) | 2026-12-09 | plan | Between two apps there is one dependency, which names the contracts used and how, and an install binds it | #3535, #3611, #3977, #4170 |
 | [D-90](decisions/D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md) | 2026-12-09 | plan | A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused | #4025, #3475 |
 | [K-75](decisions/K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md) | 2026-12-09 | kernel | An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps | #4168 |
+| [K-76](decisions/K-076-the-kernel-runs-one-segment-at-a-time-per-scope-not-one-operation-and-a-read-waits-for-another-app-outside-the-queue.md) | 2026-12-09 | kernel | The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue <br>*amends K-6, K-62* | #3475 |
+| [K-77](decisions/K-077-a-write-that-waits-on-an-outside-answer-is-a-kernel-process-that-holds-the-entity-it-addresses-and-runs-each-step-as-the-person-who-started-it.md) | 2026-12-09 | kernel | A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it <br>*amends K-62* | #3475, #4030, #4032 |
