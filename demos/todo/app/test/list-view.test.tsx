@@ -29,9 +29,10 @@ const askReads = async (body: unknown) => {
 let container: HTMLDivElement;
 let root: Root;
 let connection: Connection;
-const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 10)));
+const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(10)));
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   items = [item('i1', 'Milk')];
   shared = true;
@@ -46,6 +47,7 @@ afterEach(() => {
   act(() => root.unmount());
   connection.close();
   container.remove();
+  vi.useRealTimers();
 });
 const shown = () => container.textContent;
 const tick = () => act(async () => void container.querySelector('wa-checkbox')!.dispatchEvent(new Event('input', { bubbles: true })));

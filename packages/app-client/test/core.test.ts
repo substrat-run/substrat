@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connect, type Connection, type ReadOf } from '../src/index.js';
 import { count, fakeApp, list, wait } from './fake-app.js';
 
@@ -103,6 +103,8 @@ describe('what is refused', () => {
 });
 
 it('says stale on the clock while the tab is looked at, and once when it is looked at again', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
   connection = connect(fakeApp(), { pollEveryMs: 20 });
   let stale = 0;
   const end = connection.live(list()).onStale(() => stale++);

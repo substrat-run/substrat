@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, type Connection, type LiveState, type ReadOf, type Store, type Watch } from '../src/index.js';
 import { queryStore } from '../src/query.js';
 import { count, fakeApp, list, wait, type Row } from './fake-app.js';
@@ -8,6 +8,7 @@ let connection: Connection;
 let store: Store;
 let ends: (() => void)[];
 beforeEach(() => {
+  vi.useFakeTimers();
   app = fakeApp();
   connection = connect(app);
   store = queryStore(connection, { retryAfterMs: 1 });
@@ -16,6 +17,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const end of ends) end();
   connection.close();
+  vi.useRealTimers();
 });
 
 /** Shows a read, and keeps every state the page would have drawn. */
@@ -27,8 +29,11 @@ const show = <T>(read: ReadOf<T>): { watch: Watch<T>; frames: LiveState<T>[]; no
 };
 const ids = (state: LiveState<Row[]>) => state.data?.map((r) => r.id);
 const add = (id: string) => [list(), (rows: Row[]) => [...rows, { id, text: 'draft' }]] as const;
+const later = () => new Promise((r) => setTimeout(r, 5));
+/** Lets the clock run until a write this long is through. */
+const through = async <T>(write: Promise<T>) => (await wait(5), write);
 const save = (row: Row) => async () => {
-  await wait(5);
+  await later();
   app.set([...app.rows(), row]);
 };
 
@@ -72,7 +77,7 @@ describe('a write', () => {
     const from = rows.frames.length;
     const done = store.act(save({ id: '2', text: 'Eggs' }), { show: [add('draft')] });
     expect(ids(rows.now())).toEqual(['1', 'draft']);
-    await done;
+    await through(done);
     await wait();
     expect(ids(rows.now())).toEqual(['1', '2']);
     expect(new Set(rows.frames.slice(from).map((s) => String(ids(s))))).toEqual(new Set(['1,draft', '1,2']));
@@ -89,10 +94,10 @@ describe('a write', () => {
     const rows = show(list());
     await wait();
     app.set([]);
-    const first = store.act(() => wait(5).then(() => Promise.reject(new Error('no'))), { show: [add('a')] });
+    const first = store.act(() => later().then(() => Promise.reject(new Error('no'))), { show: [add('a')] });
     const second = store.act(save({ id: '2', text: 'Eggs' }), { show: [add('b')] });
     expect(ids(rows.now())).toEqual(['1', 'a', 'b']);
-    await Promise.allSettled([first, second]);
+    await through(Promise.allSettled([first, second]));
     await wait();
     expect(ids(rows.now())).toEqual(['2']);
   });
@@ -109,7 +114,7 @@ describe('a write', () => {
     await wait(2);
     expect(ids(rows.now())).toEqual(['1', 'draft']);
     app.reply = async () => {};
-    await done;
+    await through(done);
     await wait();
     expect(ids(rows.now())).toEqual(['1', '2']);
   });
@@ -118,7 +123,7 @@ describe('a write', () => {
     const rows = show(list());
     await wait();
     app.reply = () => new Promise(() => {});
-    await store.act(save({ id: '2', text: 'Eggs' }), { show: [add('saved')] });
+    await through(store.act(save({ id: '2', text: 'Eggs' }), { show: [add('saved')] }));
     await wait();
     void store.act(() => new Promise(() => {}), { show: [add('pending')] });
     expect(ids(rows.now())).toEqual(['1', 'saved', 'pending']);
@@ -129,7 +134,7 @@ describe('a write', () => {
     app.reply = () => new Promise((r) => (answer = r));
     const rows = show(list());
     await wait(2);
-    await store.act(save({ id: '2', text: 'Eggs' }));
+    await through(store.act(save({ id: '2', text: 'Eggs' })));
     app.reply = async () => {};
     answer();
     await wait();

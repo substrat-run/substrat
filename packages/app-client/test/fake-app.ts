@@ -1,4 +1,5 @@
 /** An app that serves two reads and speaks the exchange. What it did is in `requests`. */
+import { vi } from 'vitest';
 import type { ReadOf } from '../src/index.js';
 
 export interface Row {
@@ -72,4 +73,5 @@ export function fakeApp() {
   return app;
 }
 
-export const wait = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+/** Moves the clock a test has stopped, and lets everything due by then run. */
+export const wait = (ms = 10) => vi.advanceTimersByTimeAsync(ms);

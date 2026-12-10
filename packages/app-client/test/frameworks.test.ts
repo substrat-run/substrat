@@ -3,7 +3,7 @@
 import { html, LitElement } from 'lit';
 import { act as reactAct, createElement, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { connect, start, type Connection } from '../src/index.js';
 import { live } from '../src/lit.js';
 import { queryStore } from '../src/query.js';
@@ -13,12 +13,14 @@ import { fakeApp, list, wait, type Row } from './fake-app.js';
 let app: ReturnType<typeof fakeApp>;
 let connection: Connection;
 beforeEach(() => {
+  vi.useFakeTimers();
   app = fakeApp();
   connection = connect(app);
   start(queryStore(connection));
 });
 afterEach(() => {
   connection.close();
+  vi.useRealTimers();
   document.body.replaceChildren();
 });
 
