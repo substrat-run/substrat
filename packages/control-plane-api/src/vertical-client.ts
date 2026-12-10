@@ -1,4 +1,7 @@
 import {
+  ISSUER_DELIVERY_MODE_PATH,
+  issuerDeliveryModeState,
+  type IssuerDeliveryModeState,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   BROKER_DEAD_LETTERS_PATH,
@@ -1213,6 +1216,23 @@ export class VerticalClient {
     const after = response.headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER);
     issuerMailBrokerAfter(after === ISSUER_MAIL_BROKER_START ? '' : platformRequestId.safeParse(after).data);
     return this.parseInternal<PlatformRequestEntry[]>('introspection', path, response);
+  }
+
+  /**
+   * K-74 (#3695): the delivery mode an issuer holds, read without telling it anything — the pending
+   * read above is what tells it. Null from an issuer from before this read (404), which a caller
+   * treats as unacknowledged. A body that does not parse throws, as any unreadable answer does.
+   */
+  async issuerDeliveryMode(tenantId: TenantId, scopeId: ScopeId): Promise<IssuerDeliveryModeState | null> {
+    try {
+      const raw = await this.getInternal<unknown>(`${ISSUER_DELIVERY_MODE_PATH}?${new URLSearchParams({ tenantId, scopeId })}`);
+      return issuerDeliveryModeState.parse(raw);
+    } catch (err) {
+      // An issuer from before this read: its catch-all answers an `/internal/*` path it does not serve
+      // 501, or an older router 404. Either is unacknowledged; any other failure stays an error.
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
   }
 
   /**

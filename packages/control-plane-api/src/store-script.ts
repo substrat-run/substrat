@@ -8,6 +8,7 @@ import {
   storeDriverBasisAdmits,
   storeDriverReleaseDigest,
   storeCanaryFixture,
+  storeSettingSelects,
   type ScopeStoreNeed,
   type StoreCanaryFixture,
   type StoreDriverRegistration,
@@ -140,8 +141,9 @@ export interface ScopeStoreEnsurerOptions {
   /** The `platform` audience's public keys, in the same form. Never one of the caller's. */
   platformPublicKeys: readonly string[];
   /**
-   * K-67: the one store script whose upload refuses a version 1 envelope (`envelopeMin: 2`), by
-   * its exact name. Absent (the default), every script admits both versions, as before.
+   * K-67: the store script whose upload refuses a version 1 envelope (`envelopeMin: 2`), by its exact
+   * name, or every one at `all` (`STORE_SETTING_ALL`). Absent (the default), every script admits both
+   * versions, as before.
    */
   envelopeMinScript?: string;
   drivers?: readonly StoreDriverRegistration[];
@@ -179,6 +181,7 @@ export async function storePlatformFingerprint(
   // one it always was: only the named script's upload carries the minimum check
   // (`withStoreEntry`'s `envelopeMin`), so every other build, the probe's included, is the
   // generated entry byte for byte, and no script is rebuilt for this change alone.
+  // At `all` (`STORE_SETTING_ALL`) every script's upload carries it, so the walk rebuilds every one.
   return buildDigest(keys.envelopeMinScript ? { ...built, envelopeMinScript: keys.envelopeMinScript } : built);
 }
 
@@ -340,7 +343,7 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         script: script.scriptName,
         callerPublicKeys: opts.callerPublicKeys,
         platformPublicKeys: opts.platformPublicKeys,
-        ...(opts.envelopeMinScript === script.scriptName ? { envelopeMin: 2 as const } : {}),
+        ...(storeSettingSelects(opts.envelopeMinScript, script.scriptName) ? { envelopeMin: 2 as const } : {}),
       });
     } catch (e) {
       throw new ControlPlaneError(422, e instanceof Error ? e.message : String(e));

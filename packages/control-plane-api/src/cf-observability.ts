@@ -1,4 +1,5 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
+import type { WireUpCallCountRow } from './wire-readiness.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -359,6 +360,12 @@ const MAX_FILL_QUERIES = 8;
  * take. Past the cap a span is refused rather than cached in part.
  */
 const GROUP_PAGE = 2000;
+
+/**
+ * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
+ * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
+ */
+const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane', 'substrat-control-plane-test'];
 
 /**
  * The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8), in two queries.
@@ -1346,6 +1353,58 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         sampled: judged.estimated || routed.estimated,
         complete: judged.complete && routed.complete,
       };
+    },
+    /**
+     * K-58 step 7 (W3): the control plane's `up-call` lines admitted on the shared credential from a
+     * public origin, over the window. Per script named and path (a `deploymentRef` the line names), and
+     * the fleet's lines naming none: a group-by drops a line whose field is null, so those are the
+     * fleet's total less what the fleet's per-script groups hold, never a group of their own.
+     */
+    async wireUpCallCounts({ since, until, deploymentRefs }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const anyOf = (key: string, values: readonly string[]): TelemetryFilter => {
+        const leaves = values.map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+        return leaves.length === 1 ? leaves[0]! : { kind: 'group', filterCombination: 'or', filters: leaves };
+      };
+      const onCredential: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
+        { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' },
+        { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
+        anyOf('$metadata.service', CONTROL_PLANE_SCRIPT_NAMES),
+      ];
+      let estimated = false;
+      const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
+        const calc = await queryCalculation(filters, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const rows: { groups: Map<string, unknown>; count: number }[] = [];
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            rows.push({ groups: new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value])), count: n });
+          }
+        }
+        return { rows, complete: points < GROUP_PAGE };
+      };
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      const [page, total, attributed] = await Promise.all([
+        deploymentRefs.length > 0 ? grouped([...onCredential, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path']) : Promise.resolve({ rows: [], complete: true }),
+        grouped(onCredential, ['admitted']),
+        grouped(onCredential, ['deploymentRef']),
+      ]);
+      const rows: WireUpCallCountRow[] = [];
+      for (const r of page.rows) {
+        const deploymentRef = text(r.groups.get('deploymentRef'));
+        const path = text(r.groups.get('path'));
+        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count });
+      }
+      const sum = (g: { rows: { groups: Map<string, unknown>; count: number }[] }, keep: (groups: Map<string, unknown>) => boolean) =>
+        g.rows.reduce((n, r) => (keep(r.groups) ? n + r.count : n), 0);
+      // A backend that answered a null `deploymentRef` as its own group is read the same way.
+      const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
+      return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
