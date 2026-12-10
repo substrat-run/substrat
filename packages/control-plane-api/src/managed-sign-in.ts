@@ -24,7 +24,9 @@ import type { VerticalClient } from './vertical-client.js';
  *     stays: `deleting` is reversible, and an un-deleted tenant must still sign in.
  *   - **`removeManagedSignIn`** — one of the tenant's scopes is being reaped, by the staff tenant
  *     or scope reap or the retention sweep. Its client, its place and its redirect record go
- *     (`DELETE /internal/managed-client`, keyed by the scope).
+ *     (`DELETE /internal/managed-client`, keyed by the scope), and so does the studio's client for
+ *     the tenant (`DELETE /internal/studio-client`, D-94), which the studio re-ensures while the
+ *     tenant still has an app signing in there.
  *
  * ## Where to look
  *
@@ -98,7 +100,7 @@ async function managerIssuersOf(deps: ManagedSignInDeps, tenantId: TenantId): Pr
 async function eachIssuer(
   deps: ManagedSignInDeps,
   tenantId: TenantId,
-  act: (issuer: { scope: Scope; client: VerticalClient }, manager: TenantId) => Promise<string | null>,
+  act: (issuer: { scope: Scope; client: VerticalClient }, manager: TenantId) => Promise<Array<string | null>>,
   commit?: () => Promise<void>,
 ): Promise<ManagedSignInOutcome> {
   const found = await managerIssuersOf(deps, tenantId);
@@ -117,7 +119,7 @@ async function eachIssuer(
     try {
       const removed = await act({ scope, client }, found.manager);
       outcome.reached.push(scope.id);
-      if (removed) outcome.removedClients.push(removed);
+      for (const id of removed) if (id) outcome.removedClients.push(id);
     } catch (e) {
       failed.push({ issuerScopeId: scope.id, reason: reasonOf(e) });
     }
@@ -139,7 +141,7 @@ export function unlistManagedTenant(deps: ManagedSignInDeps, tenantId: TenantId)
       scopeId: scope.id,
       entries: [{ key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' }],
     });
-    return null;
+    return [];
   });
 }
 
@@ -165,7 +167,11 @@ export function removeManagedSignIn(
   return eachIssuer(deps, tenantId, async ({ scope, client }, manager) => {
     try {
       const removed = await client.removeManagedClient({ tenantId: manager, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId });
-      return removed.removed;
+      // D-94: the studio's client for the tenant goes too, whichever of its scopes is reaped, so it
+      // is gone by the time its last one is. The studio re-ensures it while the tenant still has an
+      // app signing in there (`studio-sign-in.ts`), which costs it one ensure.
+      const studio = await removeStudioClientAt(client, { tenantId: manager, scopeId: scope.id, appTenantId: tenantId });
+      return [removed.removed, studio];
     } catch (e) {
       if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
       await client.configureInstance({
@@ -176,7 +182,17 @@ export function removeManagedSignIn(
           { key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' },
         ],
       });
-      return null;
+      return [];
     }
   }, commit);
+}
+
+/** Remove the studio's client for a tenant at one issuer (D-94); an issuer deployed before the verb holds none, and answers 501. */
+async function removeStudioClientAt(client: VerticalClient, input: { tenantId: TenantId; scopeId: ScopeId; appTenantId: TenantId }): Promise<string | null> {
+  try {
+    return (await client.removeStudioClient(input)).removed;
+  } catch (e) {
+    if (e instanceof ControlPlaneError && e.status === 501) return null;
+    throw e;
+  }
 }

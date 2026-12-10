@@ -98,19 +98,33 @@ export interface DeploymentValues {
 
 /**
  * How long one isolate keeps what it read: the set of held digests, and each value it accepted. A
- * value is therefore accepted up to this long after a re-wrap gives it (on an isolate that read the
- * set before), and up to this long after a later upload drops it (on one that accepted it).
+ * value is therefore accepted up to this long after a later upload drops it (on an isolate that
+ * accepted it). One an upload gives is accepted once the set is read again on a miss
+ * (`HELD_REREAD_FLOOR_MS`).
  */
 const HELD_FOR_MS = 60_000;
+/**
+ * W6: how old the held set must be before a miss reads it again. A serving upload of an app
+ * `WIRE_CREDENTIAL_WITHDRAW` names mints new values, and the record naming their digests is written
+ * just after the script takes them, so an isolate that read the set shortly before would otherwise
+ * refuse that script's up-calls for up to `HELD_FOR_MS`. A miss reads again once the set is this old,
+ * so the window is this floor plus the record write, and an isolate still reads the directory at most
+ * once per floor however many unknown values arrive.
+ */
+const HELD_REREAD_FLOOR_MS = 5_000;
 const ACCEPTED_MAX = 1_000;
 const accepted = new Map<string, number>();
-let held: { readonly until: number; readonly digests: Promise<ReadonlyMap<string, DeploymentScript>> } | null = null;
+let held: { readonly readAt: number; readonly digests: Promise<ReadonlyMap<string, DeploymentScript>> } | null = null;
 
-/** The held digests, read at most once per `HELD_FOR_MS` per isolate however many calls ask. */
-function heldDigests(values: DeploymentValues, nowMs: number): Promise<ReadonlyMap<string, DeploymentScript>> {
-  if (!held || held.until <= nowMs) {
+/**
+ * The held digests, read at most once per `HELD_FOR_MS` per isolate however many calls ask, and
+ * after a `missed` lookup at most once per `HELD_REREAD_FLOOR_MS`.
+ */
+function heldDigests(values: DeploymentValues, nowMs: number, missed = false): Promise<ReadonlyMap<string, DeploymentScript>> {
+  const age = held ? nowMs - held.readAt : Infinity;
+  if (!held || age >= HELD_FOR_MS || (missed && age >= HELD_REREAD_FLOOR_MS)) {
     const digests = values.held().catch(() => new Map<string, DeploymentScript>());
-    held = { until: nowMs + HELD_FOR_MS, digests };
+    held = { readAt: nowMs, digests };
   }
   return held.digests;
 }
@@ -128,7 +142,8 @@ function heldDigests(values: DeploymentValues, nowMs: number): Promise<ReadonlyM
  * `checkRelayCaller` as before.
  *
  * **No per-call read for an unknown value.** The held digests are read at most once a minute per
- * isolate, however many calls ask, and a digest outside them is refused with no directory read: the
+ * isolate, however many calls ask, and once more on a miss at most every `HELD_REREAD_FLOOR_MS`, so a
+ * value an upload has just given is accepted within seconds. Beyond that, a digest outside them is refused with no directory read: the
  * routes are on the public origin, and a caller with no credential must not make the directory work.
  * The scope is read only for a digest a record holds, which takes holding the value.
  *
@@ -174,7 +189,7 @@ export async function platformCallAdmissionFor(
   const presented = request.headers.get(PLATFORM_SECRET_HEADER);
   if (!presented) return { refusal };
   const digest = await deploymentCredentialDigest(presented);
-  const holder = (await heldDigests(values, nowMs)).get(digest);
+  const holder = (await heldDigests(values, nowMs)).get(digest) ?? (await heldDigests(values, nowMs, true)).get(digest);
   if (!holder) return { refusal };
   const key = `${named.tenantId}/${named.scopeId}/${digest}`;
   const until = accepted.get(key);

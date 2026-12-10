@@ -52,6 +52,9 @@ import type {
   PreviewClientRetire,
   ManagedClientEnsure,
   ManagedClientRemove,
+  RemovedStudioClient,
+  StudioClientEnsure,
+  StudioClientRemove,
   EnsuredManagedClient,
   RemovedManagedClient,
   PrincipalId,
@@ -109,6 +112,8 @@ import {
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
   removedManagedClient,
+  STUDIO_CLIENT_PATH,
+  removedStudioClient,
   attachmentRecord,
   projectedConnectionGrant,
   denialFilterParams,
@@ -1967,6 +1972,20 @@ export class VerticalClient {
 
   async removeManagedClient(input: ManagedClientRemove): Promise<RemovedManagedClient> {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
+  }
+
+  /**
+   * The STUDIO'S sign-in client for one tenant at the issuer its people sign in at (D-94,
+   * `@substrat-run/contracts`' `managed-client.ts`): ensure it (every answer carries a secret), or
+   * remove it. Addressed to the issuer's deployment under the same skew rule as the managed client's
+   * verbs: a deployment built before them is a 501 saying to redeploy the auth server.
+   */
+  async ensureStudioClient(input: StudioClientEnsure): Promise<EnsuredManagedClient> {
+    return this.previewClientCall('POST', STUDIO_CLIENT_PATH, input, ensuredManagedClient, 'studio-client ensure', input.scopeId, 'studio clients (D-94)');
+  }
+
+  async removeStudioClient(input: StudioClientRemove): Promise<RemovedStudioClient> {
+    return this.previewClientCall('DELETE', STUDIO_CLIENT_PATH, input, removedStudioClient, 'studio-client remove', input.scopeId, 'studio clients (D-94)');
   }
 
   private async previewClientCall<T>(
