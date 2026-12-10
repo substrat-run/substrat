@@ -78,6 +78,31 @@ export const peerSpec = z.object({
 });
 export type PeerSpec = z.infer<typeof peerSpec>;
 
+/**
+ * One contract a module offers (app-contracts §6, build step 5), as a module manifest's `offers`
+ * entry: the operations that serve its members and the keys they check. Where a `peers` entry names
+ * the caller app, an offer names none: the caller is any install a tenant's admin has bound to this
+ * one for `contract`, and the binding is what the door reads (`admitPeer`). It is the door's
+ * allowlist for that caller and the keys `vertical:<caller>` may hold here, so PERMISSIONS.md renders
+ * it, and a widened offer shows in the permission diff of the pull request that widens it.
+ *
+ * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
+ * An offer that serves events only admits no call, so it carries no entry.
+ */
+export const offerSpec = z.object({
+  contract: z.string().min(1),
+  operations: z
+    .array(z.string().min(1))
+    .min(1, { message: 'an offer entry names at least one operation' })
+    .max(PEER_OPERATIONS_MAX)
+    .refine(noDuplicates, { message: 'an offer lists each operation at most once' }),
+  permissions: z
+    .array(permissionKey)
+    .max(PEER_PERMISSIONS_MAX)
+    .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
+});
+export type OfferSpec = z.infer<typeof offerSpec>;
+
 /** One instance of a vertical, as the directory resolves it for a tenant. */
 export const verticalInstance = z.object({ tenantId, scopeId, vertical: verticalSlug });
 export type VerticalInstance = z.infer<typeof verticalInstance>;
