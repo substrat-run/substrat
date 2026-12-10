@@ -1105,6 +1105,9 @@ export const billingAllowanceOut = z.object({
     usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
   }),
 });
+export const billingCardOut = z.object({ hasCard: z.boolean() });
+/** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
+export const dashboardReturnPath = z.string().max(512).regex(/^\/(?![/\\])[^\s]*$/, 'a path on this dashboard');
 interface EventEffectsOut {
   event: z.infer<typeof historyEntryOut>;
   deliveries: z.infer<typeof eventDeliveryOut>[];
@@ -1155,6 +1158,30 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }),
     output: billingAllowanceOut,
     http: { method: 'GET', path: '/billing/allowance' },
+  },
+  // D-88: a team's card on file, saved on the platform's Stripe account through the billing app. The
+  // browser names only the page to come back to, a path on this dashboard; the worker makes the URLs.
+  'dashboard/read-billing-card': {
+    summary: 'Whether this team has a card on file (owner or admin)',
+    output: billingCardOut,
+    http: { method: 'GET', path: '/billing/card' },
+  },
+  'dashboard/add-billing-card': {
+    summary: "Open Stripe's page that saves a card for this team (owner or admin). Answers where to send the person",
+    input: z.object({ returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string(), live: z.boolean() }),
+    http: { method: 'POST', path: '/billing/card' },
+  },
+  'dashboard/manage-billing-card': {
+    summary: "Open the portal where this team replaces or removes its card (owner or admin). Answers where to send the person",
+    input: z.object({ returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string() }),
+    http: { method: 'POST', path: '/billing/card/portal' },
+  },
+  'dashboard/refresh-billing-card': {
+    summary: "Read this team's card from Stripe now, for a return from the card page (owner or admin)",
+    output: z.object({ saved: z.boolean(), hasCard: z.boolean() }),
+    http: { method: 'POST', path: '/billing/card/refresh' },
   },
   // -- apps: the read side (#2170) --------------------------------------------
   'dashboard/list-apps': {
