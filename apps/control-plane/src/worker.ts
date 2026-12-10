@@ -6891,6 +6891,8 @@ export default {
               switches: env,
               shipsLakeFromDrainObject: lakeShipsFromDrainObject(env),
               journalFor: resolveVerticalForScopeFor(env),
+              // K-74: the drain's own decision on this issuer scope's mail, never a second rule.
+              issuerMailFor: async (scope) => (await effectiveDeliveryOfScope(env, scope)).issuerMail === true,
             },
             q.data,
           ),
