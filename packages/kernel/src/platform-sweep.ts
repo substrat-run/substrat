@@ -13,6 +13,7 @@ import type {
   TenantId,
   DrainedEvent,
   LakeSealedPayload,
+  VerticalResolution,
 } from '@substrat-run/contracts';
 import type {
   EdgeHealth,
@@ -77,6 +78,7 @@ import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigra
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
 import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
+import { soleInstance } from './sole-instance.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -2696,7 +2698,7 @@ async function sweepCrossVertical(
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? resolveVerticalInstanceFrom(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2910,6 +2912,11 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
+/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
+function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
+  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
+}
+
 /**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
  * (`resolveVerticalInstanceFrom`: same tenant, active, primary; two are `ambiguous`, refused rather
@@ -2929,13 +2936,13 @@ function edgeEnds(
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
+  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
     return {
       reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
     };
   }
-  const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
+  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
     return {
       reason:

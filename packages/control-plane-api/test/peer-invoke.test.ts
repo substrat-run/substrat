@@ -393,16 +393,16 @@ describe('peerInvokeHandler (#1706)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('is ambiguous, never a guess, when the tenant runs two instances of the target', async () => {
+  it('reaches the home scope when the tenant runs two instances of the target, and a binding chooses', async () => {
     const second = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: second, vertical: 'acme/crm' });
     await host.admin.activateScope(staff, t, second);
     calls.length = 0;
 
+    // #3625: the earlier install is the app's home scope in the tenant, and an unbound call reaches it.
     const outcome = await handler()(ctx, intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }));
-    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
-    expect(String(outcome.error)).toMatch(/runs 2 instances/);
-    expect(calls).toHaveLength(0);
+    expect(outcome.status).toBe('done');
+    expect(calls.at(-1)?.scopeId).toBe(target);
 
     // Queuing records a target slug, not a scope. Execution consults the binding then in force.
     const queued = intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
