@@ -551,7 +551,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, MANAGED_MONTHS_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -1079,9 +1079,11 @@ export interface ControlPlaneApiOptions {
    * each card-holding team past its free allowance is charged the amount over, cut to whole cents,
    * through `billingCard`'s connection, once per team-month. Needs `billingCard`. Absent ⇒ the route
    * answers 501 (the default), and nothing is charged. `now` is the clock which months have ended by
-   * (default the wall clock); a suite sets it rather than waiting for a month to end.
+   * (default the wall clock); a suite sets it rather than waiting for a month to end. `managedMax` is
+   * the most managed tenants one team's charge reads (default `OVERAGE_MANAGED_MAX`): a closed month
+   * counts every tenant below the team, and a team past the ceiling reads `too-many-managed`.
    */
-  billingOverage?: { now?: () => Date };
+  billingOverage?: { now?: () => Date; managedMax?: number };
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -4523,8 +4525,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it,
    * or null when this plane keeps none of the sources (`readOwnMonth`). D-80: the team's month counts
    * every tenant it provisioned, each read on its own and itemised, against the team's one allowance,
-   * so the gate and the overage charge bill the team for them; `MANAGED_MONTHS_MAX` at most, past which
-   * the figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
+   * so the gate and the overage charge bill the team for them; `managedMax` at most (the view's
+   * `MANAGED_MONTHS_MAX` unless a caller asks for more, as the overage charge does), past which the
+   * figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
    * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
    * names the team it is billed through and has no allowance of its own.
    */
@@ -4534,6 +4537,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     tenantId: TenantId,
     window: AllowanceWindow,
     now: Date,
+    managedMax: number = MANAGED_MONTHS_MAX,
   ): Promise<TeamBillingAllowance | null> => {
     const own = await readOwnMonth(admin, actor, tenantId, window);
     if (!own) return null;
@@ -4543,21 +4547,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer }));
     }
     // Every tenant below the team, level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep.
+    // Each manager's tenants are paged, and the walk stops at `managedMax + 1`, which tells a team
+    // past the ceiling from one exactly at it.
     const provisioned: Tenant[] = [];
     let level: TenantId[] = [tenantId];
-    for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= MANAGED_MONTHS_MAX; depth++) {
+    for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= managedMax; depth++) {
       const next: Tenant[] = [];
       for (const parent of level) {
-        if (provisioned.length + next.length > MANAGED_MONTHS_MAX) break;
-        next.push(...(await admin.listTenants(actor, { provisionedByTenant: parent, limit: MANAGED_MONTHS_MAX + 1 })));
+        let cursor: string | undefined;
+        while (provisioned.length + next.length <= managedMax) {
+          const limit = Math.min(MANAGED_LIST_PAGE, managedMax + 1 - provisioned.length - next.length);
+          const page = await admin.listTenants(actor, { provisionedByTenant: parent, limit, ...(cursor ? { cursor } : {}) });
+          next.push(...page);
+          const last = page.at(-1);
+          if (page.length < limit || !last) break;
+          cursor = last.id;
+        }
+        if (provisioned.length + next.length > managedMax) break;
       }
       provisioned.push(...next);
       level = next.map((t) => t.id);
     }
     const tenants: ManagedMonth[] = [];
     // A few at a time: each is several directory reads.
-    for (let i = 0; i < Math.min(provisioned.length, MANAGED_MONTHS_MAX); i += 5) {
-      const batch = provisioned.slice(i, Math.min(i + 5, MANAGED_MONTHS_MAX));
+    for (let i = 0; i < Math.min(provisioned.length, managedMax); i += 5) {
+      const batch = provisioned.slice(i, Math.min(i + 5, managedMax));
       tenants.push(...(await Promise.all(batch.map(async (t) => {
         const month = await readOwnMonth(admin, actor, t.id, window);
         const folded = month ? foldTeamAllowance({ window, readAt, ...month }) : null;
@@ -4565,7 +4579,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }))));
     }
     return teamBillingAllowance.parse(foldTeamAllowance({
-      window, readAt, ...own, managed: { tenants, truncated: provisioned.length > MANAGED_MONTHS_MAX },
+      window, readAt, ...own, managed: { tenants, truncated: provisioned.length > managedMax },
     }));
   };
 
@@ -4718,8 +4732,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // day after it ends, so from the second or third of the next month. Before that every team with a
   // card reads `not-settled` and nothing is charged; a team's month is charged only when it is read in
   // full, never on a lower bound, so running early is safe and running again later picks the rest up.
-  // The one exception: a team paying for more than `MANAGED_MONTHS_MAX` managed tenants is read only in
-  // part in every month, so it reads `too-many-managed`, never settles, and is charged by hand.
+  // A closed month counts every tenant below a team, not the view's first `MANAGED_MONTHS_MAX`. Past
+  // `managedMax` (`OVERAGE_MANAGED_MAX` by default), a safety ceiling on one request's reads, the team
+  // reads `too-many-managed` rather than `not-settled`, since no later run would settle it: staff
+  // charge it by hand.
   // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
   // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
   // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
@@ -4729,6 +4745,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const month = utcMonth.safeParse(c.req.param('month'));
     if (!month.success) return refuse(c, 'validation_failed', 'month is a UTC month, YYYY-MM');
     const now = options.billingOverage.now?.() ?? new Date();
+    const managedMax = options.billingOverage.managedMax ?? OVERAGE_MANAGED_MAX;
     if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
     const window = allowanceWindow(month.data, now);
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
@@ -4750,12 +4767,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         results.push({ tenantId: tenant.id, outcome: 'no-card' });
         continue;
       }
-      const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now);
+      const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
       if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule', { month: month.data, results });
-      // A team past `MANAGED_MONTHS_MAX` managed tenants reads only a lower bound in every month, closed
-      // or not, so waiting would never settle it: name it, so staff charge it by hand.
+      // Past the ceiling the month is read only in part, in every month: waiting would never settle it.
       if (allowance.managed?.truncated) {
-        results.push({ tenantId: tenant.id, outcome: 'too-many-managed', detail: `the team pays for more than ${MANAGED_MONTHS_MAX} managed tenants, past which its month is read only in part; charge it by hand` });
+        results.push({ tenantId: tenant.id, outcome: 'too-many-managed', detail: `the team pays for more than ${managedMax} managed tenants, past which one charge reads its month only in part; charge it by hand` });
         continue;
       }
       if (allowance.lowerBound) {

@@ -139,21 +139,45 @@ describe("charging a closed month's overage (D-88)", () => {
     expect(asked.length).toBe(before);
   });
 
-  it('names a team paying for more managed tenants than a month reads, rather than waiting on it', async () => {
-    // Past `MANAGED_MONTHS_MAX` the month is read only in part, in every month: it would never settle.
+  it("charges a team for every managed tenant below it, not only the first ones a view reads", async () => {
+    // One more than a view folds: its month is closed, so the charge reads them all, two directory pages.
     const BIG = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: BIG, slug: 'tenant-big', name: 'tenant-big' });
     await host.admin.grantEntitlement(staff, BIG, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    const below: TenantId[] = [];
     for (let i = 0; i <= MANAGED_MONTHS_MAX; i += 1) {
-      await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: `tenant-big-${i}`, name: `tenant-big-${i}`, provisionedByTenant: BIG });
+      const id = tenantId.parse(ulid());
+      below.push(id);
+      await host.admin.createTenant(staff, { id, slug: `tenant-big-${i}`, name: `tenant-big-${i}`, provisionedByTenant: BIG });
     }
+    // The usage sits on the tenant a view leaves out: the last in the registry's order.
+    const last = [...below].sort().at(-1)!;
+    await host.admin.recordModelUsage({ requestId: ulid(), line: {
+      attribution: { tenant: last, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+      model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+      inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '5.123', at: `${MONTH}-03T00:00:00.000Z`, elapsedMs: 10,
+    } });
+    for (let d = 1; d <= DAYS; d += 1) {
+      const day: CloudflareUsageDay = { day: `${MONTH}-${String(d).padStart(2, '0')}`, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+      await host.admin.recordCostDay!(staff, { day: day.day, attemptedAt: `${day.day}T23:30:00.000Z`, usage: day });
+    }
+    const outcomeOf = async (on = app) => {
+      const res = await on.request(`/billing/overage/${MONTH}?limit=200`, { method: 'POST', headers: asStaff });
+      const body = (await res.json()) as { results: { tenantId: TenantId; outcome: string; amountUsd?: string; detail?: string }[] };
+      return body.results.find((r) => r.tenantId === BIG);
+    };
+    // $6.6599 at the model-calls markup, $1.6599 past the allowance.
+    expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
+    expect(asked.at(-1)).toMatchObject({ holder: BIG, amountUsd: '1.65' });
+    // Past the charge's own ceiling it is named, never left waiting to settle, and nothing is asked.
     const before = asked.length;
-    const res = await app.request(`/billing/overage/${MONTH}?limit=200`, { method: 'POST', headers: asStaff });
-    const body = (await res.json()) as { results: { tenantId: TenantId; outcome: string; detail?: string }[] };
-    expect(body.results.find((r) => r.tenantId === BIG)).toEqual({
-      tenantId: BIG, outcome: 'too-many-managed', detail: expect.stringContaining('charge it by hand'),
+    const capped = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
+      connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders: { stripe: binder } },
+      billingCard: { app: APP, doors }, billingOverage: { now: () => NOW, managedMax: MANAGED_MONTHS_MAX },
     });
-    expect(asked.slice(before).some((r) => (r as { holder: TenantId }).holder === BIG)).toBe(false);
+    expect(await outcomeOf(capped)).toEqual({ tenantId: BIG, outcome: 'too-many-managed', detail: expect.stringContaining('charge it by hand') });
+    expect(asked.slice(before).filter((r) => (r as { holder: TenantId }).holder === BIG)).toEqual([]);
   });
 
   it('cuts an amount down to whole cents, never up', () => {
