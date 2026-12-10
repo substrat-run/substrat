@@ -1,7 +1,9 @@
 import {
+  connectionId as connectionIdSchema,
   connectionProbe,
   connectorBindResult,
   connectorCallResponse,
+  connectorConnectionSweepResult,
   connectorScriptDescription,
   connectorScriptName,
   connectorSendResult,
@@ -227,10 +229,11 @@ export interface InProcessCall {
 
 /**
  * The roles a call may be placed on a connector's own script for: the connection-level ones the router
- * sends a script (docs/rfc/connector-scripts.md, phase 1). A scoped role needs a door into a scope,
- * which no hop carries yet, so it is served in this process wherever its connector's probes are placed.
+ * sends a script (docs/rfc/connector-scripts.md: the probes in phase 1; a whole connection's sweep in
+ * phase 2, Planima's, whose answer this process lands). A scoped role needs a door into a scope, which
+ * no hop carries yet, so it is served in this process wherever its connector's other roles are placed.
  */
-export type ConnectorScriptRole = 'probe' | 'probe-candidate';
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection';
 
 /**
  * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
@@ -688,6 +691,63 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
     },
     probeCandidate: (secret) =>
       compare('probe-candidate', () => localCall(spec, candidateRequest(spec, secret)), () => callScript(env, spec, null, candidateRequest(spec, secret)), async () => {}),
+  };
+}
+
+/** How a first-party connection's `sweep-connection` calls are served: what `sweepFirstPartyConnection` is handed. */
+export interface PlacedConnectionSweep {
+  serve(request: ConnectorScriptCallRequest, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
+  /** Absent in process (as many as a call carries); 1 over a hop. */
+  bindingsPerCall?: number;
+}
+
+/**
+ * Where a first-party connection's `sweep-connection` calls go (phase 2, Planima first, test environment
+ * only): in this process, as the registration always served them, or to the connector's own script,
+ * where its spec declares the role and `REMOTE_CONNECTORS` selects it.
+ *
+ * Over the hop a call carries ONE binding: the wire's result is strict and has no place for one scope's
+ * failure beside another's landings, so a scope that fails is its call's failure, and one answer stays
+ * under the wire's cap on landings. The answer is held to that strict result before anything of it is
+ * landed. No provider call went through this process's recorded egress, so the uses the answer reports,
+ * a failed one's too, are recorded against the call's connection here. A provider whose credential
+ * binding this environment enforces (D-81) is swept in process, through its guard, whatever
+ * `REMOTE_CONNECTORS` says: no script declares that it enforces a binding carried in a sweep.
+ *
+ * A call that could not be made, or that answered something else, throws, which fails every binding it
+ * carried and lands none of them.
+ */
+export function placedConnectionSweep(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, host: ScopeHost): PlacedConnectionSweep {
+  if (!runsAsScript(env, spec, 'sweep-connection') || enforcesCredentialBinding(env, spec.provider)) {
+    return { serve: (request, io) => spec.serve(request, { fetch: io.fetch }) };
+  }
+  return {
+    bindingsPerCall: 1,
+    serve: async (request) => {
+      if (request.role !== 'sweep-connection') throw new Error(`only a sweep-connection call is placed here, not ${request.role}`);
+      const calls = env.CONNECTOR_CALLS;
+      // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+      if (!calls?.callScript) throw new Error(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
+      let answer: ConnectorCallTransportResult;
+      try {
+        answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId: request.connection.tenantId, hosts: spec.hosts() }, request);
+      } catch (e) {
+        throw new Error(`the ${spec.provider} connector script did not answer: ${message(e)}`);
+      }
+      if (answer.status !== 200) {
+        const detail = (answer.body as { error?: unknown } | null)?.error;
+        throw new Error(`the ${spec.provider} connector script answered HTTP ${answer.status}${typeof detail === 'string' ? `: ${detail}` : ''}`);
+      }
+      const parsed = connectorCallResponse.safeParse(answer.body);
+      if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
+      const response = parsed.data;
+      const id = connectionIdSchema.parse(request.connection.id);
+      for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+      if (response.ok && !connectorConnectionSweepResult.safeParse(response.result).success) {
+        throw new Error(`the ${spec.provider} connector script answered a sweep-connection result that does not read as the wire's`);
+      }
+      return response;
+    },
   };
 }
 

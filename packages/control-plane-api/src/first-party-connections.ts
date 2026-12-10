@@ -417,6 +417,11 @@ function callSecretOf(id: string, secret: Readonly<Record<string, unknown>>): Re
  * connector's is: each scope's inputs in order through its binding's operation, as the connection, then
  * that scope's state writes.
  *
+ * `bindingsPerCall` carries fewer to a call (a hop's answer has no place for one scope's failure beside
+ * another's landings, so Planima's script is carried one). An answer's own writes (not a scope's) are
+ * the connection's as it now stands, so each later call of the same sweep carries them in its state, over
+ * a carried row of the same key: Planima's rate window, shared by every call on its token.
+ *
  * Nothing is opened for a connection with no bindings. A connection that cannot be opened fails every
  * binding before any call is made; a call that cannot be made, that throws, that answers `ok: false` or
  * whose result does not read as the role's fails every binding it carried, landing none of them. Each
@@ -432,6 +437,8 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
     /** The deployment's configuration, carried in each call. */
     config: Record<string, string>;
     serve(request: ConnectorScriptCallRequest, io: FirstPartyConnectionSweepIo): Promise<ConnectorCallResponse>;
+    /** How many bindings one call carries, at most {@link CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} (the default). */
+    bindingsPerCall?: number;
   },
 ): Promise<{ found: number; results: R[]; landed: string[]; failed: { scopeId: string; error: string }[] }> {
   const door = firstPartyConnectionDoor(host, id, provider, io);
@@ -452,8 +459,11 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
     failAll(bindings, e instanceof Error ? e.message : String(e));
     return { found: bindings.length, results, landed, failed };
   }
-  for (let i = 0; i < bindings.length; i += CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) {
-    const carried = bindings.slice(i, i + CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS);
+  const perCall = Math.max(1, Math.min(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS, Math.floor(connector.bindingsPerCall ?? CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)));
+  // The answers' own writes so far, which every later call of this sweep carries as they now stand.
+  const written = new Map<string, unknown>();
+  for (let i = 0; i < bindings.length; i += perCall) {
+    const carried = bindings.slice(i, i + perCall);
     let request: ConnectorScriptCallRequest;
     try {
       // Parsed here, so a binding, a state or a configuration past the contract's bounds is the platform's failure, before the connector runs.
@@ -462,7 +472,7 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
         provider,
         connection: { ...conn.connection, secret },
         bindings: carried.map((b) => b.binding),
-        state: carried.flatMap((b) => b.state),
+        state: [...carried.flatMap((b) => b.state).filter((e) => !written.has(e.key)), ...[...written].map(([key, value]) => ({ key, value }))],
         ...(Object.keys(connector.config).length > 0 ? { config: connector.config } : {}),
       });
     } catch (e) {
@@ -486,7 +496,11 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
       continue;
     }
     // Uses are not recorded from the answer: every provider call went through the recorded `fetch`.
-    for (const { key, value } of response.state) await conn.state.put(key, value ?? null);
+    for (const { key, value } of response.state) {
+      await conn.state.put(key, value ?? null);
+      if (value === null || value === undefined) written.delete(key);
+      else written.set(key, value);
+    }
     const answers = result.data.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.fromEntries(s.state.map((w) => [w.key, w.value ?? null])) }));
     const done = await landConnectionSweep(conn, carried.map((b) => b.binding), answers);
     landed.push(...done.landed);
