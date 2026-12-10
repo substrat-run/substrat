@@ -121,13 +121,18 @@ describe('planima over the call contract', () => {
         let now = T;
         const clocks = { now: () => now, sleep: async (ms: number) => void (now += ms) };
         let sent = 0;
-        const fetch: typeof planima.fetch = async (input, init) => {
+        const failingLast: typeof planima.fetch = async (input, init) => {
           sent += 1;
           if (sent === 121) throw new Error('the last read failed');
           return planima.fetch(input, init);
         };
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch, clocks, hop: true });
+        // In process the egress records every request and nothing reads the answer's uses: no loss to report.
+        await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: failingLast, clocks });
+        expect(sent).toBe(121);
+        expect(warn).not.toHaveBeenCalled();
+        sent = 0;
+        const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: failingLast, clocks, hop: true });
         expect(sent).toBe(121);
         // The 21 the answer could not carry are counted where the script's logs keep them.
         expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ connector: 'planima', role: 'sweep-connection', usesDropped: 21, usesAnswered: 100 }]);

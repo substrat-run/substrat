@@ -177,9 +177,10 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
     const error = (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
     return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error, uses, ...connectorCallFailureOf(e) } };
   } finally {
-    // The answer has no field for them, so the count is said where the script's logs keep it: what a
-    // call's recorded uses under-count, with how many it made, so usage is never short silently.
-    if (dropped > 0) console.warn(JSON.stringify({ connector: 'planima', role: req.role, usesDropped: dropped, usesAnswered: uses.length }));
+    // Over a hop the answer is the only record of a call's uses, and it has no field for the ones it
+    // dropped, so their count is said where the script's logs keep it. In process the egress recorded
+    // every request already and nothing reads the answer's uses, so nothing was lost and nothing is said.
+    if (deps.hop && dropped > 0) console.warn(JSON.stringify({ connector: 'planima', role: req.role, usesDropped: dropped, usesAnswered: uses.length }));
   }
 }
 
