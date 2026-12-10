@@ -35,11 +35,10 @@ signing in on the platform, the only one that builds. It still names four audien
 regimes stay distinct. What changes is that the audience a person belongs to no longer decides whether
 they may build. A person may author for a tenant when that tenant says so. A person who signs in to
 an app of the tenant, never to the platform, may author its apps without being given a platform
-login. How the studio learns who such a person is, and what the tenant has allowed them, is
-[D-94](./D-094-a-tenant-s-people-build-in-the-studio-with-the-sign-in-they-have-at-its-app-and-its-owner-decides-per-person-who-may-build.md) (the owner, 2026-12-10): the studio signs them in at the issuer the tenant's people
-app uses, asks that app who they are through the person contract of
-[K-63](./K-063-a-tenant-s-people-are-owned-by-one-app-and-its-plugins-keep-the-master-s-answer-for-a-bounded-time.md),
-and lets in a person the tenant's owner gave the app's authors' role.
+login. How the studio learns who such a person is, and what they may build, is
+[D-94](./D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) (the owner, 2026-12-10): the studio signs them in at the issuer an app's scope
+signs in at, and the app answers, per scope, whether they may build there, through a platform
+contract it offers.
 
 **A host an app depends on never co-owns it.** A tenant's app may depend on another app, its host
 ([D-75](./D-075-five-concepts-and-one-glossary-scope-module-app-store-dependency.md)'s plugin). The
@@ -49,7 +48,9 @@ what its contract gives it:
 - it sets its own majors' lifecycle (K-65);
 - it declares what can be extended.
 
-It has no review veto over the app's releases, and no hand in deciding who may author it. It reads
+It has no review veto over the app's releases, and no hand in deciding who may author it, except
+as [D-94](./D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) has it: a host or manager that runs the issuer a tenant's people sign in at,
+or the app that answers who may build, is trusted with that, as with who signs in. It reads
 the app's source or its builder chats only with the owning tenant's consent, given for a stated time
 and recorded. A host can also be the tenant's manager. Being its manager does not change this
 section.
@@ -92,7 +93,7 @@ becoming a way to read what a tenant built.
   through D-88's allowance and gate.
 - The studio and the builder's metering are keyed on teams today. Both move to keys on tenants
   that are agnostic about how the tenant came to exist, and a tenant whose authors have no platform
-  login needs the studio entry [D-94](./D-094-a-tenant-s-people-build-in-the-studio-with-the-sign-in-they-have-at-its-app-and-its-owner-decides-per-person-who-may-build.md) decides.
+  login needs the studio entry [D-94](./D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) decides.
 - A host loses a lever it might want: it cannot stop a tenant from shipping a plugin it dislikes,
   except by what its contract refuses at its door. That is deliberate. A host that wants a gate
   declares it in its contract, where every plugin can see it.

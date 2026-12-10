@@ -35,6 +35,8 @@ const qty = (value: string) => shortNumber(Number(value));
 const COLUMNS: { key: keyof Quantities; label: string; format: (v: string) => string }[] = [
   { key: 'rowsWritten', label: 'Rows written', format: qty },
   { key: 'rowsRead', label: 'Rows read', format: qty },
+  // K-69: shown only where the plane counted it (`scheduledWakesCounted`), so an absent count never reads as none.
+  { key: 'scheduledWakes', label: 'Scheduled wakes', format: (v) => `${qty(v)} rows` },
   { key: 'storage', label: 'Storage', format: (v) => shortBytes(Number(v)) },
   { key: 'requests', label: 'Requests', format: qty },
   { key: 'cpu', label: 'CPU', format: (v) => `${qty(v)} ms` },
@@ -51,6 +53,9 @@ const COLUMNS: { key: keyof Quantities; label: string; format: (v: string) => st
 const METERS: { key: keyof Quantities; label: string; format: (v: string) => string; hint: string }[] = [
   { key: 'rowsWritten', label: 'Rows written', format: qty, hint: 'Every database row an app inserts, updates or deletes, each index entry included. Background work such as schedules, imports and syncs often writes far more than people do.' },
   { key: 'rowsRead', label: 'Rows read', format: qty, hint: 'Every database row a query scans. A list or search without a matching index reads the whole table.' },
+  // K-69: the rows an app's schedules ran on their fixed cadence, moved out of the two rows meters
+  // rather than added to them, so the total is the same.
+  { key: 'scheduledWakes', label: 'Scheduled wakes', format: (v) => `${qty(v)} rows`, hint: 'Rows written and read by schedules that run on a fixed cadence, whether or not anything was due. Already part of the rows, shown on their own; the total is the same. A schedule that runs only when something is due costs less.' },
   { key: 'storage', label: 'Storage', format: (v) => shortBytes(Number(v)), hint: 'What the apps keep stored, charged a little each day.' },
   { key: 'requests', label: 'Requests', format: qty, hint: 'Requests that reach your apps.' },
   { key: 'cpu', label: 'CPU', format: (v) => `${qty(v)} ms`, hint: 'Compute time your apps spend handling requests and background work.' },
@@ -288,6 +293,7 @@ function DailyCost({ reading, split, names }: { reading: Reading; split: Split; 
 function QuantityTable({ caption, rows, storageDays }: { caption: string; rows: { key: string; label: string; wouldCostUsd: string | null; quantities: Quantities | null }[]; storageDays?: number }) {
   const cell = (c: (typeof COLUMNS)[number], q: Quantities) =>
     c.key === 'storage' && storageDays ? `${shortBytes(Number(q.storage) / storageDays)} avg` : c.format(q[c.key] ?? '0');
+  const columns = COLUMNS.filter((c) => c.key !== 'scheduledWakes' || rows.some((r) => r.quantities?.scheduledWakes !== undefined));
   return (
     <div style={{ overflowX: 'auto' }}>
       <table aria-label={caption} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
@@ -295,7 +301,7 @@ function QuantityTable({ caption, rows, storageDays }: { caption: string; rows: 
           <tr style={{ borderBottom: '1px solid var(--border-default)' }}>
             <th style={{ ...th, textAlign: 'left' }}>{caption}</th>
             <th style={th}>Would cost</th>
-            {COLUMNS.map((c) => <th key={c.key} style={th}>{c.label}</th>)}
+            {columns.map((c) => <th key={c.key} style={th}>{c.label}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -303,7 +309,7 @@ function QuantityTable({ caption, rows, storageDays }: { caption: string; rows: 
             <tr key={row.key} style={{ borderBottom: '1px solid var(--border-subtle, var(--border-default))' }}>
               <td style={{ ...td, textAlign: 'left', fontFamily: 'inherit' }}>{row.label}</td>
               <td style={td}>{row.wouldCostUsd === null ? '—' : usdFine(row.wouldCostUsd)}</td>
-              {COLUMNS.map((c) => <td key={c.key} style={td}>{row.quantities === null ? '—' : cell(c, row.quantities)}</td>)}
+              {columns.map((c) => <td key={c.key} style={td}>{row.quantities === null ? '—' : cell(c, row.quantities)}</td>)}
             </tr>
           ))}
         </tbody>
@@ -383,7 +389,7 @@ export function PlatformUsage({ teamId, names }: { teamId: string; names: Vertic
           key: kind,
           label: kindLabel(kind),
           wouldCostUsd: kind === 'live' ? reading.liveWouldCostUsd : reading.previewWouldCostUsd,
-          quantities: of.length === 0 ? null : Object.fromEntries(COLUMNS.map((c) => [c.key, String(of.reduce((n, a) => n + Number(a.quantities[c.key] ?? '0'), 0))])) as Quantities,
+          quantities: of.length === 0 ? null : Object.fromEntries(COLUMNS.filter((c) => c.key !== 'scheduledWakes' || reading.scheduledWakesCounted).map((c) => [c.key, String(of.reduce((n, a) => n + Number(a.quantities[c.key] ?? '0'), 0))])) as Quantities,
         };
       }).filter((row) => row.quantities !== null)
       : reading.apps.map((a) => ({ key: `${a.vertical}:${a.kind}`, label: `${appLabel(names, a.vertical)}${a.kind === 'preview' ? ' · preview' : ''}`, wouldCostUsd: a.wouldCostUsd, quantities: a.quantities }));
