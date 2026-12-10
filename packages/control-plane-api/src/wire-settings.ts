@@ -10,13 +10,17 @@
  * NAMES only.
  *
  * It writes nothing when they already match. Otherwise it re-reads before it writes and verifies
- * after.
+ * after. It writes nothing from a read it cannot recognise as the script's own (`unidentified`): an
+ * empty list, or one carrying neither identity setting its upload gives it, or another script's. The
+ * write sends back what was read, so a read missing the script's bindings would otherwise be written
+ * over the script and then verify, and the walk would record a stripped script as current.
  *
  * A script's bindings are also written by its uploads and by a store attached to one of its scopes.
  * The walk is not run while a push or promote of the same vertical is in flight, and every walk ends
  * with a confirming pass, which is mandatory.
  */
 import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { SCOPE_WORK_VERTICAL_BINDING } from '@substrat-run/kernel';
 
 /**
  * The settings the walk owns, and no other: the four K-58 gives, and the oldest envelope version
@@ -63,7 +67,19 @@ export type WireSettingsOutcome =
   /** A serving script whose version is not the one served: nothing was written, or the serve moved after it was. */
   | { readonly outcome: 'serve-in-flight'; readonly written: boolean }
   /** Written, but the read after it differs, in these binding names. */
-  | { readonly outcome: 'verify'; readonly bindings: readonly string[] };
+  | { readonly outcome: 'verify'; readonly bindings: readonly string[] }
+  /** A read before the write is not recognisably the script's own (`recognised`): nothing was written. */
+  | { readonly outcome: 'unidentified' };
+
+/**
+ * Who the script is, as its upload names it in its settings: the vertical's slug
+ * (`SUBSTRAT_VERTICAL`, #3316) and, for a version's own script, the version (`SUBSTRAT_VERSION_ID`,
+ * #1242). A serving script's version is `servedVersion`'s to judge, since it moves at a promote.
+ */
+export interface WireScriptIdentity {
+  readonly vertical: string;
+  readonly versionId?: string;
+}
 
 /** A binding's identity: its type and name. Two bindings of one name and different types are two. */
 const keyOf = (b: ScriptBinding) => `${b.type}:${b.name}`;
@@ -98,6 +114,19 @@ function snapshot(bindings: readonly ScriptBinding[]): Map<string, string> {
   return out;
 }
 
+/**
+ * Whether a read is the script's own: not empty, carrying at least one of the two identity settings
+ * (a script uploaded before either has neither, and is pushed again before a walk writes it), and
+ * none naming another script. A read that is not is never written from.
+ */
+function recognised(bindings: readonly ScriptBinding[], identity: WireScriptIdentity): boolean {
+  const vertical = plainText(bindings, SCOPE_WORK_VERTICAL_BINDING);
+  const version = plainText(bindings, VERSION_ID_VAR);
+  if (vertical === undefined && version === undefined) return false;
+  if (vertical !== undefined && vertical !== identity.vertical) return false;
+  return identity.versionId === undefined || version === undefined || version === identity.versionId;
+}
+
 const sameSnapshot = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 
 /** The binding names whose snapshot differs between two reads, a name once. */
@@ -121,7 +150,8 @@ function bodyOf(bindings: readonly ScriptBinding[], wanted: WireSettingsWanted) 
 
 /**
  * Bring `script`'s owned settings to `wanted` (as the uploader gives them, or none to withdraw them). With `apply`
- * false it only reads: the write is unreachable. With `servedVersion`, the script is a serving
+ * false it only reads: the write is unreachable. Every read before the write is held to `identity`,
+ * a dry run's included, so a pass that would refuse to write says so before it is applied. With `servedVersion`, the script is a serving
  * script and that is the version the directory says it serves; `servedVersionAfter` reads the
  * directory again after the write.
  */
@@ -129,11 +159,17 @@ export async function applyWireSettings(
   api: WireSettingsApi,
   script: string,
   wanted: WireSettingsWanted,
-  opts: { readonly apply: boolean; readonly servedVersion?: string; readonly servedVersionAfter?: () => Promise<string | null> },
+  opts: {
+    readonly apply: boolean;
+    readonly identity: WireScriptIdentity;
+    readonly servedVersion?: string;
+    readonly servedVersionAfter?: () => Promise<string | null>;
+  },
 ): Promise<WireSettingsOutcome> {
   const servesOther = (bindings: readonly ScriptBinding[]) =>
     opts.servedVersion !== undefined && plainText(bindings, VERSION_ID_VAR) !== opts.servedVersion;
   let current = await api.read(script);
+  if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
   if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
   let changes = wireSettingsChanges(current, wanted);
   if (changes.length === 0) return { outcome: 'unchanged' };
@@ -144,6 +180,7 @@ export async function applyWireSettings(
     if (sameSnapshot(snapshot(current), snapshot(again))) break;
     if (attempt >= CONCURRENT_RETRIES) return { outcome: 'concurrent-change' };
     current = again;
+    if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
     if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
     changes = wireSettingsChanges(current, wanted);
     if (changes.length === 0) return { outcome: 'unchanged' };
