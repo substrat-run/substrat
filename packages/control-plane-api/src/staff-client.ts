@@ -87,6 +87,7 @@ import type { ClientProvisionScopeInput, RebindReview } from '@substrat-run/cont
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
+import type { InstallReview } from './install-review.js';
 import type { PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
@@ -743,6 +744,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.post('/verticals', input);
   listVersions = (slug: string, page: PageQuery = {}): Promise<Page<VerticalVersion>> =>
     this.call(`/verticals/${seg(slug)}/versions${query({ ...page })}`);
+  /** #3613: the install review of one version, a pending one included: what admitting a listed app's version reads. */
+  versionInstallReview = (slug: string, id: string): Promise<InstallReview> =>
+    this.call(`/verticals/${seg(slug)}/versions/${seg(id)}/install-review`);
   admitVersion = (slug: string, id: string): Promise<VerticalVersion> =>
     this.post(`/verticals/${seg(slug)}/versions/${id}/admit`);
   rejectVersion = (slug: string, id: string, note: string): Promise<VerticalVersion> =>

@@ -689,7 +689,7 @@ describe('the source submission', () => {
         json({ state: 'published', buildId: 'b1', release }),
       );
       await expect(settled(() => uploadSource(asked, source()))).resolves.toEqual(release);
-      expect(seen[0]).toMatchObject({ method: 'POST', headers: { ...HEADER, ...JSON_TYPE, prefer: 'respond-async' } });
+      expect(seen[0]).toMatchObject({ method: 'POST', headers: { ...HEADER, ...JSON_TYPE, prefer: 'respond-async', 'x-substrat-deploy-client': expect.stringMatching(/^cli\/\d+\.\d+\.\d+/) } });
       expect(seen.slice(1).map((r) => [r.method, r.url])).toEqual(Array(4).fill(['GET', `${CP}${status}`]));
       expect(out).toEqual([
         `submitting source → ${CP}/verticals/acme%2Fcrm/deploy`,

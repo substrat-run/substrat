@@ -35,7 +35,7 @@ describe('handleStoreCall', () => {
     expect(await handleStoreCall({ STORE_CALLER_KEY: KEY, DISPATCH: dispatch }, caller, request)).toMatchObject({ ok: false, status, code });
   });
 
-  it.each([[undefined, 1], ['another-store-script', 1], [' substrat-store-graph-docs ', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (selected, version) => {
+  it.each([[undefined, 1], ['another-store-script', 1], [' substrat-store-graph-docs ', 2], ['all', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (selected, version) => {
     const seen: { script?: string; header?: string; signature?: string; name?: string; raw?: string } = {};
     const outcome = await handleStoreCall(
       {

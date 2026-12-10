@@ -76,6 +76,19 @@ it("readSubject asks the deployment for one page and refuses an answer not shape
   expect((missing as ControlPlaneError).status).toBe(501);
 });
 
+it("reads an issuer from before the delivery-mode read as unacknowledged, and any other failure as an error (K-74)", async () => {
+  const answering = (status: number) =>
+    new VerticalClient({
+      fetch: (async () => new Response(JSON.stringify({ title: 'no' }), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+  // 501: the issuer's catch-all for an `/internal/*` path it does not serve; 404: an older router.
+  expect(await answering(501).issuerDeliveryMode(t, s)).toBeNull();
+  expect(await answering(404).issuerDeliveryMode(t, s)).toBeNull();
+  const failed = await answering(500).issuerDeliveryMode(t, s).catch((e: unknown) => e);
+  expect((failed as ControlPlaneError).status).toBe(500);
+});
+
 it('normalizes pre-metrics migration replies without discarding recorded values', async () => {
   const urls: string[] = [];
   const replies = [

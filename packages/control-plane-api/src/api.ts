@@ -1,4 +1,4 @@
-import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -306,6 +306,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
+import { installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -326,9 +327,10 @@ import {
   type DirectoryLakeReads,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
-import { signInReadinessPage, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX } from './sign-in-readiness.js';
+import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -1055,6 +1057,13 @@ export interface ControlPlaneApiOptions {
    * ⇒ nothing is refused (the default), and the standing route answers every team open.
    */
   billingGate?: 'on';
+  /**
+   * D-80 (#3439): a manager's list of the tenants it provisioned
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
+   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
+   * route answers 501.
+   */
+  managedTenantList?: 'on';
   /**
    * #3374 decision (c): whether staff may set a version's retirement date
    * (`POST /verticals/:slug/versions/:id/retirement`), the date the platform shows the app's owner and
@@ -2448,6 +2457,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // D-80: a managed tenant's usage, amounts only, read by its MANAGER: the path's first tenant is the
   // pin, and the handler judges the second against `provisionedByTenant`.
+  // D-80: the tenants a manager provisioned, read by the manager: the path's tenant is the pin and the
+  // filter, so the list is its own provisioned tenants and nothing else.
+  { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/managed-tenants\/[^/]+\/metered-usage$/, pin: 'path' },
   // #3316: the team's platform usage at the platform's price. The handler returns prices only.
   { method: 'GET', re: /\/tenants\/[^/]+\/platform-usage$/, pin: 'path' },
@@ -2533,6 +2545,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/release-notice$/, pin: 'path' },
   // #3611: before an install, the apps the version it would bind names, and which this tenant has.
   { method: 'GET', re: /\/tenants\/[^/]+\/install-preflight$/, pin: 'path' },
+  // #3613: before an install, what the version it would bind asks of the tenant, with a digest.
+  { method: 'GET', re: /\/tenants\/[^/]+\/install-review$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-vertical$/, pin: 'path' },
   // #2347: the review a rebind's migration acknowledgement answers; visible exactly as the rebind is.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/rebind-review$/, pin: 'path' },
@@ -2589,6 +2603,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/verticals\/[^/]+\/versions$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/registry$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/, pin: 'owner' },
+  // #3613: one version's install review, what a listing's approval reads; the owner's, like its migrations.
+  { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/concept$/, pin: 'owner' },
   { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/flow$/, pin: 'owner' },
@@ -3106,6 +3122,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The SQL migrations one version adds on top of another (#1677), owner-narrowed the same
     // way; the promote dialog and `substrat promote` read it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/migrations$/ },
+    { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/install-review$/ },
     // The emitted entity model of one version (#1214) — owner-narrowed the same way;
     // the dashboard's Model tab reads it.
     { method: 'GET', re: /\/verticals\/[^/]+\/versions\/[^/]+\/model$/ },
@@ -3935,6 +3952,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     return c.json(await meteredUsageOf(c.var.admin, c.get('actor'), tenantId));
+  });
+  // D-80 (#3439): the tenants a manager provisioned, the directory read by `provisionedByTenant`, so
+  // a manager can find the tenants whose usage it pays for. Path-pinned to the MANAGER
+  // (TENANT_ROUTES); the path's tenant is also the filter, so no credential lists another's. Each row
+  // is what the manager already named when it provisioned the tenant, plus its status: no scope, app
+  // or person. Paged like the registry. Behind `managedTenantList`; off, it answers 501.
+  app.get('/tenants/:tenantId/managed-tenants', async (c) => {
+    if (options.managedTenantList !== 'on') return refuseStatus(c, 501, 'a manager\u2019s read of its managed tenants is not switched on');
+    const manager = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), manager)) return refuse(c, 'forbidden', 'forbidden');
+    const page = pageParams(c);
+    const entries = await c.var.admin.listTenants(c.get('actor'), { ...page, provisionedByTenant: manager });
+    return c.json(pageOf(
+      entries.map((t) => ({ id: t.id, slug: t.slug, name: t.name, status: t.status, createdAt: t.createdAt })),
+      page.limit,
+      (t) => t.id,
+    ));
   });
   // D-80 (#3439): a manager reads the usage of one tenant it provisioned, metered against that
   // tenant, as the amounts the manager's invoice carries: per meter and per day, never which app or
@@ -11356,6 +11390,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await installPreflightOf({ admin: c.var.admin, actor, majorsServed: (app) => majorsServedOf(c, app) }, tenantId, vertical));
   });
 
+  // #3613 (plugin-listing.md §5), the read half: the install review of `vertical`, over the version a
+  // new install would bind. Its permission registry and owner grants, its migrations with what each
+  // declares, the apps it names and its dependency declaration, and the hosts it declares, with a
+  // digest (`review`) over all of it. It is what an installer may see; it refuses nothing, and no
+  // install is refused on it (owner decision 2026-12-09: a published app is approved by staff before
+  // it is listed, and an install of an approved listing is no consent step). Visible exactly as the
+  // preflight is: staff, and a tenant credential pinned to the path's tenant, for its own app or a
+  // listed one; anything else answers the same 404 as an unknown app. The SQL is withheld from a
+  // caller that does not own the app, as the rebind review withholds it (#2347), and stays in the
+  // digest. 409 when nothing serves yet.
+  app.get('/tenants/:tenantId/install-review', async (c) => {
+    tenantIdSchema.parse(c.req.param('tenantId'));
+    const vertical = z.string().min(1).parse(c.req.query('vertical'));
+    const p = c.get('principal');
+    const actor = c.get('actor');
+    if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
+    const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
+    if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
+    return c.json(review);
+  });
+
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
   // trigger for an install that predates the in-place serve. Owner or staff (owned-slug
   // checked by the confinement middleware). Idempotent: already-adopted scopes are skipped
@@ -11894,6 +11949,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!(err instanceof DirectoryLakeBackfillRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-sink') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'conflict', err.message);
+    }
+  });
+
+  // -- directory lake census (K-70, #3481) --------------------------------------------------
+  // Read-only: one page of the keys a prune of a data set to its window would delete, each checked
+  // against the lake (`directory-lake-census.ts`). A walk from `after=0` to `done` with nothing
+  // `missing` is what the owner's 2026-12-08 decision asks for before anything is pruned. Staff only,
+  // by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
+  const directoryLakeCensusQuery = z.object({
+    dataset: z.enum(DIRECTORY_LAKE_DATASET_NAMES),
+    before: z.string().datetime().optional(),
+    after: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(DIRECTORY_LAKE_CENSUS_PAGE_MAX).default(DIRECTORY_LAKE_CENSUS_PAGE_MAX),
+  }).strict();
+  app.get('/directory-lake/census', async (c) => {
+    const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    try {
+      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+    } catch (err) {
+      if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      return refuse(c, 'validation_failed', err.message);
     }
   });
 
@@ -12684,6 +12762,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const assets = json ? (storedDeployManifest.parse(JSON.parse(json)).assets ?? null) : null;
     return c.json({ assets });
+  });
+
+  // #3613: the install review of ONE version, a pending one included: what a listing's staff approval
+  // reads before it admits the version (owner decision 2026-12-09). Owner-narrowed like
+  // `/migrations`, since the SQL is shown in full: staff and the app's owner; anyone else, and a
+  // version of another app, answer the same 404.
+  app.get('/verticals/:slug/versions/:id/install-review', async (c) => {
+    const p = c.get('principal');
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    if (await notOwned(p, slug)) return refuse(c, 'not_found', 'not found');
+    const review = await installReviewOf({ admin: c.var.admin, actor: c.get('actor') }, slug, { withholdSql: false, versionId: c.req.param('id') }).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
+    if (!review) return refuse(c, 'not_found', 'not found');
+    return c.json(review);
   });
 
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {
@@ -15084,7 +15178,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // by counting as it is read when it declares none, so an older client's large push is refused
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
-      const acceptable = Boolean(sourceBuilds.accept) && preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
+      const acceptable = Boolean(sourceBuilds.accept) && asked;
+      // D-66: one line per build this route starts, accepted or waited for, naming the client that
+      // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
+      const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
+      const logDeployBuild = (build: 'accepted' | 'waited', vertical: string, tenantId: string | null) =>
+        console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
       const streams = sentLast && sourceBuilds.buildStream !== undefined &&
@@ -15144,6 +15244,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
           const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
           received = undefined;
+          logDeployBuild('accepted', sourceSlug, sourceTenant);
           const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
           const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
             (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
@@ -15151,6 +15252,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
           : sourceBuilds.build(buildTenant, sourceSlug, input, received);
@@ -19419,6 +19521,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         { vertical: body.vertical, limit: body.limit ?? SIGN_IN_READINESS_LIMIT_DEFAULT, ...(body.cursor ? { cursor: body.cursor } : {}) },
       ),
     );
+  });
+
+  // K-67 (W5b): record, for each of a page of an app's scopes with none, the sign-in its instance
+  // already holds, read from the instance; nothing is delivered. Dry by default: `apply: true` writes.
+  // Refused while recording is off, where a record would be a clear. A staff sign-in, never a token.
+  app.post('/sign-in-records/adopt', async (c) => {
+    const actor = await byAPerson(c, { write: 'adopting an instance’s sign-in', person: 'an instance’s sign-in is adopted by a person' });
+    const admin = c.var.admin;
+    if (!admin.scopeSignIn || !admin.recordScopeSignIn || !admin.beginScopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
+    if (options.recordSignIns !== true) throw new ControlPlaneError(409, 'SCOPE_SIGN_IN_RECORD is not on: a sign-in adopted now would be recorded as none');
+    const body = z
+      .object({
+        vertical: z.string().min(1).max(128),
+        cursor: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(SIGN_IN_ADOPT_LIMIT_MAX).optional(),
+        apply: z.boolean().optional(),
+      })
+      .strict()
+      .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    const limit = body.limit ?? SIGN_IN_ADOPT_LIMIT_MAX;
+    const apply = body.apply === true;
+    const page = await admin.listScopes(actor, { vertical: body.vertical, status: ['active', 'suspended'], limit, ...(body.cursor ? { cursor: body.cursor } : {}) });
+    const scopes: SignInAdoptScope[] = [];
+    for (const scope of page) {
+      const client = await verticalForScope(c, scope).catch(() => undefined);
+      const outcome = await adoptScopeSignIn(
+        { admin, actor },
+        // The version the deployment read was chosen for: a scope rebound since records nothing.
+        { tenantId: scope.tenantId, scopeId: scope.id, ...(scope.verticalVersionId ? { versionId: scope.verticalVersionId } : {}) },
+        client ? (keys) => client.readPreviewConfig({ tenantId: scope.tenantId, scopeId: scope.id, keys: [...keys] }) : undefined,
+        apply,
+      );
+      scopes.push({ tenantId: scope.tenantId, scopeId: scope.id, kind: scope.kind, status: scope.status, outcome });
+    }
+    return c.json({ vertical: body.vertical, apply, scopes, next: page.length < limit ? null : page.at(-1)!.id });
   });
 
   app.post('/wire-auth/readiness', async (c) => {

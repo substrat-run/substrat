@@ -17,6 +17,7 @@ import {
   storeAnswerOf,
   storeProofConfirmAnswer,
   storeProofConfirmOn,
+  storeSettingSelects,
   TRACEPARENT_HEADER,
   type StoreCallRequest,
   type StoreResponse,
@@ -153,7 +154,8 @@ export async function handleStoreCall(
   }
   const objectName = scopeStoreObjectName(caller.tenantId, caller.vertical, request.scopeId, request.binding);
   const scriptName = scopeStoreScriptName(caller.vertical, declared.driver);
-  const v2 = env.STORE_CALLER_ENVELOPE_V2_SCRIPT?.trim() === scriptName;
+  // K-67: version 2 to the one canary script the setting names, or to every store script at `all`.
+  const v2 = storeSettingSelects(env.STORE_CALLER_ENVELOPE_V2_SCRIPT, scriptName);
   // K-67: a call carrying a person's token is made as that person or refused, never made as the app.
   let actor: 'app' | `person:${string}` = 'app';
   if (request.onBehalf !== undefined) {

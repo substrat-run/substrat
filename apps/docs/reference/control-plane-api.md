@@ -251,6 +251,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **The tenants a manager provisioned** — `GET /tenants/:tenantId/managed-tenants` lists, for the
+  manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
+  ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
+  and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
+  builder's credential is refused, and a tenant that provisioned none lists none. A control plane
+  run without it, which is the default everywhere, answers `501`.
 - **A managed tenant's usage, read by its manager** —
   `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
   path with the usage of one tenant it provisioned: the same window, sections and states as the
