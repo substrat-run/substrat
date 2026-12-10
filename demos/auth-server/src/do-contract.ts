@@ -95,6 +95,13 @@ export type AuthServerStub = {
   removeManagedClient(
     input: import('@substrat-run/contracts').ManagedClientRemove,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').RemovedManagedClient>>;
+  /** The studio's sign-in client for one tenant (D-94) — ensure, remove; each refuses another tenant's call. */
+  ensureStudioClient(
+    input: import('@substrat-run/contracts').StudioClientEnsure,
+  ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').EnsuredManagedClient>>;
+  removeStudioClient(
+    input: import('@substrat-run/contracts').StudioClientRemove,
+  ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').RemovedStudioClient>>;
   /**
    * Platform sign-in's self-heal (#1544, `social-relay-heal.ts`): claim an automatic attempt —
    * null when this install cannot ask, or asked inside the interval — and record what it came to,
