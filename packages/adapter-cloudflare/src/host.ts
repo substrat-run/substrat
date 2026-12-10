@@ -336,6 +336,7 @@ import {
   type Coverage,
   type PeerCoverage,
   type PeerSpec,
+  type OfferSpec,
   type PeerSwitch,
   type PeerSwitchOutcome,
   type PeerSwitchResult,
@@ -357,6 +358,7 @@ import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
   platformCalledOfferKeysOf,
+  platformCalledOffererOf,
   containerPassRegistration,
   registeredContainerPasses,
   serveContainerPassDoor,
@@ -3992,6 +3994,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
   private readonly moduleSystemKeys = new Map<string, readonly string[]>();
+  /** D-94: each registered module's `offers`, as declared, for `answerPlatformContractLocal`. */
+  private readonly moduleOffers: { id: string; offers: readonly OfferSpec[] }[] = [];
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
   private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
@@ -6055,6 +6059,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
     const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
     if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
+    if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -15968,6 +15973,31 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-94: answer one operation of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`) in a
+   * scope served here, as the system principal of the module that offers it, through the system
+   * door every platform pass takes (`openSystemDoor`): the module registered, the scope live, its
+   * switch on. Authority is the module's own grants, the keys its offer seated
+   * (`platformCalledOfferKeysOf`); the operation still checks them. A contract or operation no
+   * registered module offers is refused as a conflict: the deployment does not serve what its model
+   * says, which a redeploy settles, and nothing ran.
+   */
+  async answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown> {
+    const offerer = platformCalledOffererOf(this.moduleOffers, contract, operation);
+    if (offerer === null) {
+      throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
+    }
+    const door = await this.openSystemDoor(offerer as ModuleId, tenantId, scopeId);
+    return this.buildStub(tenantId, scopeId, undefined, undefined, door).invoke(operation, input, options);
   }
 
   /**

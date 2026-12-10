@@ -270,6 +270,7 @@ import {
   type PersonErasure,
   STORE_PROOF_CONFIRM_PATH,
   storeProofConfirmBody,
+  PLATFORM_CALLED_CONTRACTS,
 } from '@substrat-run/contracts';
 
 /**
@@ -786,6 +787,20 @@ export interface VerticalScopeHost {
      * `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify.
      */
     signedPeer?: SignedRelayProof,
+  ): Promise<unknown>;
+  /**
+   * D-94: the far end of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`, today
+   * `@substrat/studio.builder@1`): one operation, run as the system principal of the module that
+   * offers the contract, with the keys that offer seated. OPTIONAL like the rest: a host built
+   * before it answers 501, which the control plane reports as "redeploy".
+   */
+  answerPlatformContractLocal?(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
   ): Promise<unknown>;
   /**
    * A person's stub (#3161): what a peer call made FOR a person runs through, once
@@ -1419,6 +1434,22 @@ const verticalInvokeBody = z
     input: z.unknown().optional(),
     idempotencyKey: z.string().min(1).optional(),
     onBehalf: peerOnBehalf.optional(),
+  })
+  .strict();
+
+/**
+ * `/internal/platform-contract` body (D-94) — one operation of a contract the platform itself calls,
+ * named by the member the control plane resolved from this deployment's model. STRICT, as the peer
+ * body is: it names no principal, and the answer runs as the offering module's system principal.
+ */
+const platformContractBody = z
+  .object({
+    tenantId: tenantIdOf,
+    scopeId: scopeIdOf,
+    contract: z.string().min(1),
+    member: z.string().min(1),
+    operation: z.string().min(1),
+    input: z.unknown().optional(),
   })
   .strict();
 
@@ -3078,6 +3109,31 @@ export function mountPlatformSurface<Env extends object>(
     if (!move) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
     return externalJson(c, { moved: await move.call(broker, body.messageId, body.receiver) });
   }
+
+  // D-94: the platform asks this app a question of a contract only the platform calls. The gate
+  // above admitted the platform secret; the contract must be one the platform calls, and the host
+  // runs the operation as the module that offers it. The answer is the operation's output, parsed by
+  // the caller against the contract, never believed here.
+  app.post('/internal/platform-contract', async (c) => {
+    const body = platformContractBody.parse(await c.req.json());
+    if (!PLATFORM_CALLED_CONTRACTS.includes(body.contract)) {
+      return refuseStatus(c, 403, `${body.contract} is not a contract the platform calls`);
+    }
+    const host = deps.hostFor(c.env);
+    if (!host.answerPlatformContractLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot answer a platform contract (D-94) — redeploy it');
+    }
+    const invocationId = requestIdOf(c);
+    const result = await host.answerPlatformContractLocal(
+      body.tenantId,
+      body.scopeId,
+      body.contract,
+      body.operation,
+      externalInput(body.input),
+      invocationId !== undefined ? { invocationId } : {},
+    );
+    return externalJson(c, { result: result ?? null });
+  });
 
   app.post('/internal/vertical-invoke', async (c) => {
     // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers

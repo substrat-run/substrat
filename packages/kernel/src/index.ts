@@ -1168,6 +1168,7 @@ export {
   collectOffers,
   collectPeers,
   platformCalledOfferKeysOf,
+  platformCalledOffererOf,
   peerGrantsStatus,
   peerSeats,
   boundToPeerDeclarations,

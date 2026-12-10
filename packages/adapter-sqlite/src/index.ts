@@ -1204,7 +1204,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, platformCalledOfferKeysOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -6962,6 +6962,29 @@ export class SqliteScopeHost implements ScopeHost {
   /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
   private senders: SenderDeliveryIndex = new Map();
   private readonly senderManifests: ModuleManifest[] = [];
+
+  /**
+   * D-94: answer one operation of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`), as the
+   * system principal of the module that offers it, through the system door (`openSystemScope`): the
+   * module registered, the scope this tenant's and live. Authority is the module's own grants, the
+   * keys its offer seated (`platformCalledOfferKeysOf`); the operation still checks them. A contract
+   * or operation no registered module offers is refused as a conflict, and nothing runs. The pure
+   * host's twin of the Durable-Object host's method of the same name.
+   */
+  async answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown> {
+    const offerer = platformCalledOffererOf(this.modules.values(), contract, operation);
+    if (offerer === null) {
+      throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
+    }
+    return (await this.openSystemScope(offerer as ModuleId, tenantId, scopeId, false)).invoke(operation, input, options);
+  }
 
   /**
    * The peer door (#1706) — mirror of the connection, system and capability doors. The caller is

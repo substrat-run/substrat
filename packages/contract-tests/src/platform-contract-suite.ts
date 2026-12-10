@@ -1,0 +1,76 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import {
+  errorCodeOf,
+  platformActorId,
+  scopeId,
+  tenantId,
+  STUDIO_BUILDER_CONTRACT,
+  type ModuleId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { ulid, type InvokeOptions } from '@substrat-run/kernel';
+import type { ScopeHostFixture } from './scope-host-suite.js';
+import {
+  PLATFORM_CONTRACT_APP_CONTRACT as APP_CONTRACT,
+  PLATFORM_CONTRACT_MODULE_ID as MODULE_ID,
+  platformContractMod,
+} from './platform-contract-module.js';
+
+/** The door both hosts carry beside the kernel's `ScopeHost`; vertical-host's interface names it. */
+interface AnswersPlatformContracts {
+  answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown>;
+}
+
+/**
+ * D-94, against both adapters: a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`) is answered
+ * by the module that offers it, as that module's system principal, holding the keys the offer
+ * seated at provision. An offer of any other contract seats nothing for the system principal and is
+ * not answerable through this door: another app's contract runs only for a bound install.
+ *
+ * The fixture is `platformContractMod`, in the kit's module list so a Durable Object runs it.
+ */
+export function platformContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+  describe(`a contract the platform calls (D-94): ${adapterName}`, () => {
+    let fixture: ScopeHostFixture;
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const staff = platformActorId.parse(ulid());
+    const answer = (contract: string, operation: string, input: unknown) =>
+      (fixture.host as unknown as AnswersPlatformContracts).answerPlatformContractLocal(t, s, contract, operation, input);
+    const refusal = (p: Promise<unknown>) => p.then(() => 'answered', (e: unknown) => errorCodeOf(e));
+
+    beforeAll(async () => {
+      fixture = await makeFixture();
+      fixture.host.registerModule(platformContractMod);
+      await fixture.host.admin.createTenant(staff, { id: t, slug: 'platform-contract', name: 'Platform contract' });
+      await fixture.host.admin.grantEntitlement(staff, t, 'platform-contract');
+      await fixture.host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'platform-contract-vertical' });
+      await fixture.host.admin.activateScope(staff, t, s);
+    });
+
+    afterAll(async () => {
+      await fixture.cleanup();
+    });
+
+    it("answers the offered operation as the offering module, with the key its offer seated", async () => {
+      await expect(answer(STUDIO_BUILDER_CONTRACT, 'pc/may-build', { sub: 'builder' })).resolves.toEqual({ allowed: true });
+      await expect(answer(STUDIO_BUILDER_CONTRACT, 'pc/may-build', { sub: 'visitor' })).resolves.toEqual({ allowed: false });
+    });
+
+    it('answers nothing the platform does not call or the offer does not name, and seats no app-contract key', async () => {
+      expect(await refusal(answer(STUDIO_BUILDER_CONTRACT, 'pc/notes', {}))).toBe('conflict');
+      expect(await refusal(answer(APP_CONTRACT, 'pc/notes', {}))).toBe('conflict');
+      // The app contract's key is seated only for a bound install, never for the system principal.
+      const system = await fixture.host.getSystemScope(MODULE_ID as ModuleId, t, s);
+      expect(await refusal(system.invoke('pc/notes'))).toBe('permission_denied');
+    });
+  });
+}

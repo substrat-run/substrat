@@ -156,6 +156,27 @@ export function platformCalledOfferKeysOf(offers: readonly OfferSpec[] | undefin
 }
 
 /**
+ * D-94: the module whose offer of a contract the platform itself calls serves `operation` — the one
+ * whose system principal the platform's ask runs as, holding the keys `platformCalledOfferKeysOf`
+ * seated for it — or null. Null for a contract outside `PLATFORM_CALLED_CONTRACTS` whatever is
+ * offered: the platform's door reaches only what the platform is the caller of, never another app's
+ * contract, which runs only for a bound install through the peer door.
+ */
+export function platformCalledOffererOf(
+  modules: Iterable<{ readonly id: string; readonly offers?: readonly OfferSpec[] | undefined }>,
+  contract: string,
+  operation: string,
+): string | null {
+  if (!PLATFORM_CALLED_CONTRACTS.includes(contract)) return null;
+  for (const module of modules) {
+    for (const offer of module.offers ?? []) {
+      if (offer.contract === contract && offer.operations.includes(operation)) return module.id;
+    }
+  }
+  return null;
+}
+
+/**
  * The relation of a bound marker: the tuple `vertical:<app>` / `bound:<contract>` /
  * `scope:<caller install>` a target scope holds while a tenant's binding (app-contracts §6) points
  * that install's use of the contract here. The control plane writes it when it binds and tombstones
