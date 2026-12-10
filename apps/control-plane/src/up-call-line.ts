@@ -7,7 +7,8 @@
  * deprecated export counts as calling it whether it does or not, and a Durable Object that calls up
  * counts the same as one that never runs. The withdrawal of the shared credential needs what
  * arrives: per family and per serving script, how many calls came in on the credential. These lines
- * are that, and nothing reads them yet.
+ * are that, and the wire readiness report reads them (`readWireUpCallCounts` in control-plane-api's
+ * `wire-readiness.ts`, through `wireUpCallCounts` in `cf-observability.ts`).
  *
  * - `admitted`: `credential` (the shared value), `per-deployment` (Q10's own value, with the script
  *   holding it), or `proof` (the egress gateway's caller, no credential: #3374 (d)(2)).

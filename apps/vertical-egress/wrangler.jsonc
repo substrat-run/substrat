@@ -33,9 +33,14 @@
 	// it is the origin the CP injects into every pushed vertical as CONTROL_PLANE_URL, and it
 	// is NOT under PLATFORM_BASE_DOMAINS. Without it here, a vertical calling the relay it was
 	// handed the address of is refused by its own outbound policy (#981).
+	//
+	// PUBLIC_READ (D-86): a worker's public reads, judged, budgeted and metered here. Anything but
+	// "on" is off: a request to a host the version did not declare is refused as before. Off in
+	// prod; TEST turns it on below.
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
-		"PLATFORM_CP_URL": "https://console.substrat.net"
+		"PLATFORM_CP_URL": "https://console.substrat.net",
+		"PUBLIC_READ": "off"
 	},
 
 	// Egress metering (#303, D-30 "meter, don't bill"): one datapoint per subrequest
@@ -44,8 +49,9 @@
 	// that answers 3xx adds a `redirect` datapoint with a fourth blob, the host it pointed at (#2011).
 	"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress" }],
 
-	// D-86: the daily budget of public reads, one object per (tenant, app). Counted only while
-	// PUBLIC_READ=on, which no environment sets; the class is deployed so the switch needs no deploy.
+	// D-86: the daily budget of public reads, one object per (tenant, app). A worker's reads are
+	// counted only while PUBLIC_READ=on (TEST only); a pass box's reads, through the
+	// `PassPublicReads` entrypoint, whenever the control plane binds a script to it.
 	"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicReadBudget"] }],
 
@@ -73,7 +79,9 @@
 			// custom domain — and must match `PLATFORM_CP_URL` in apps/control-plane's test env.
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
-				"PLATFORM_CP_URL": "https://console-test.substrat.net" // differs
+				"PLATFORM_CP_URL": "https://console-test.substrat.net", // differs
+				// D-86: see the prod entry. On in TEST, for the evidence the prod switch waits on.
+				"PUBLIC_READ": "on" // differs
 			},
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
 			"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },
