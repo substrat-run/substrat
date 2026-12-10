@@ -348,6 +348,12 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
 - **Check it:** one request to the app answers as before, and its `wire` line reads
   `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
   matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
+- **Every serving upload opens a short window.** The script takes its new values before its record
+  names their digests, and an isolate of the control plane reads those again on an unknown value at
+  most every 5 seconds. For about that long after each serving upload (plus the record write), its
+  up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
+  may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
+  the outgoing upload still running with the old values are refused once an isolate reads the new record.
 - **Revert:** set it back (or delete it) and serve the app again: the upload carries the shared ones,
   and its record drops the digests. A value the control plane has accepted stays accepted for up to a
   minute on an isolate that read it.

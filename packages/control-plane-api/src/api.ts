@@ -13530,6 +13530,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
     // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
     // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // New values every serving upload: the script takes them before its record names their digests,
+    // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
+    // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
     if (kind === 'serving' && !bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
       const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
       if (withdraw.refused) {
