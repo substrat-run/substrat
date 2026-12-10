@@ -77,6 +77,7 @@ import type {
   PlatformRequestInput,
   PlatformRequestId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestStatus,
   PlatformRequestFailure,
@@ -7198,6 +7199,15 @@ export interface ScopeHost {
    * never thrown for the queue; the drain runs no handler on one.
    */
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+
+  /**
+   * #4183: the same pending read, one bounded page at a time, oldest first: what the platform's
+   * drain reads, so no call it makes carries more than a page however many intents a scope holds.
+   * `after` is the `next` of the page before, or null for the first. Both adapters page through
+   * the kernel's `readPendingPlatformRequestPage`. Same class and same tolerance as
+   * `listPlatformRequests`, which stays the whole list for a caller that wants it.
+   */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
 
   /**
    * The scope's intent JOURNAL — every intent in whatever state it settled, newest first (#618).
