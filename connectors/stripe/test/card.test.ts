@@ -229,7 +229,7 @@ describe('stripe connector — the monthly overage (D-88)', () => {
     // The month as an earlier install of the app recorded it: its record under that install's scope.
     const state = w.door().state;
     const moveTo = async (scope: string, edit: (row: Record<string, unknown>) => Record<string, unknown> = (r) => r) => {
-      const [{ key, value }] = (await state.list('stripe:overage:')).filter((r) => r.value != null && r.key.includes(`:${HOLDER}:${charge.period}`));
+      const { key, value } = (await state.list('stripe:overage:')).find((r) => r.value != null && r.key.includes(`:${HOLDER}:${charge.period}`))!;
       await state.put(key, null);
       await state.put(`stripe:overage:${scope}:${HOLDER}:${charge.period}`, edit(value as Record<string, unknown>));
     };
