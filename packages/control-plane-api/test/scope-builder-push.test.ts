@@ -126,7 +126,19 @@ describe('a scope builder’s push (D-94)', () => {
   it('starts no build for an app that is not theirs, since a build saves its source', async () => {
     await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant, builtForScope: scopeId.parse(ulid()) });
     expect([(await push('shop', '1.0.0')).status, (await push('board', '1.0.0')).status]).toEqual([403, 403]);
+    // Nor for a scope that is not open any more: its source would be kept for a place that is gone.
+    await host.admin.archiveScope(staff, tenant, store);
+    expect((await push('till', '1.0.0')).status).toBe(403);
     expect(build).not.toHaveBeenCalled();
+  });
+
+  it('publishes nothing into an app its tenant registered while the bundle was uploading', async () => {
+    deploy.mockImplementationOnce(async () => {
+      await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'acme/board', source: 'cli', ownerTenant: tenant });
+    });
+    expect((await push('board', '1.0.0')).status).toBe(409);
+    expect(deploy).toHaveBeenCalledTimes(1);
+    expect(await host.admin.listVersions(staff, 'acme/board')).toEqual([]);
   });
 
   it.each([

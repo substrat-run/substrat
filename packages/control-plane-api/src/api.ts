@@ -309,7 +309,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
-import { scopeBuildRefusal, scopeTargetRefusal } from './scope-build.js';
+import { scopeBuildRefusal, scopePushTarget } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
@@ -15718,11 +15718,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
         // D-94: judged here too, and not only at the publish: a build saves the source it is given, so
-        // one that starts for an app that is not theirs has already changed it.
+        // one that starts for an app that is not theirs, or a closed scope, has already left it there.
         if (p.kind === 'builder' && p.scope) {
           const existing = owner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), sourceSlug);
-          const refusal = scopeTargetRefusal(p.scope.scopeId, sourceSlug, existing);
-          if (refusal) return refuse(c, 'forbidden', refusal);
+          const target = await scopePushTarget(c.var.admin, c.get('actor'), { tenantId: p.tenantId, scopeId: p.scope.scopeId }, sourceSlug, existing);
+          if ('refusal' in target) return refuse(c, 'forbidden', target.refusal);
         }
         sourceTenant ??= owner ?? null;
         const paused = await paymentRefusal(c, confinedTenant(p));

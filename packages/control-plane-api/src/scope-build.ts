@@ -1,4 +1,4 @@
-import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type ScopeId, type TenantId, type Vertical } from '@substrat-run/contracts';
+import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type Scope, type ScopeId, type TenantId, type Vertical } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { useMisfits } from './contract-binding.js';
 import { namedAppsOf } from './install-preflight.js';
@@ -6,8 +6,8 @@ import { runningVersionOf } from './platform-scope-stores.js';
 
 /**
  * D-94: which app a person building for one scope may push at all: one nobody registered yet, or one
- * an earlier push recorded as built for that same scope. Judged before a build starts, since a build
- * already saves the source it is given, and again at the publish. The answer is why not, or null.
+ * an earlier push recorded as built for that same scope. Judged before a build starts, again at the
+ * publish, and by the directory in the registration itself. The answer is why not, or null.
  */
 export function scopeTargetRefusal(
   scopeId: ScopeId,
@@ -17,6 +17,27 @@ export function scopeTargetRefusal(
   return existing && existing.builtForScope !== scopeId
     ? `app '${slug}' was not built for scope ${scopeId}: building for a scope changes only that scope's plugins`
     : null;
+}
+
+/**
+ * D-94: what is judged before a scope builder's build starts, since a build already spends the
+ * tenant's build time and saves the source it is given in the scope's workspace: the app is theirs
+ * (`scopeTargetRefusal`) and the scope is an active one of an app, so a push that arrives after its
+ * scope was closed leaves nothing behind. The scope it is for, or why not.
+ */
+export async function scopePushTarget(
+  admin: Pick<HostAdmin, 'getScopeRecord'>,
+  actor: PlatformActorId,
+  bound: { tenantId: TenantId; scopeId: ScopeId },
+  slug: string,
+  existing: Pick<Vertical, 'builtForScope'> | undefined,
+): Promise<{ scope: Scope & { vertical: string } } | { refusal: string }> {
+  const target = scopeTargetRefusal(bound.scopeId, slug, existing);
+  if (target) return { refusal: target };
+  const scope = await admin.getScopeRecord(actor, bound.tenantId, bound.scopeId);
+  return scope?.status === 'active' && scope.vertical
+    ? { scope: { ...scope, vertical: scope.vertical } }
+    : { refusal: `scope ${bound.scopeId} is not an active scope of an app` };
 }
 
 /**
@@ -39,14 +60,13 @@ export async function scopeBuildRefusal(
   existing: Pick<Vertical, 'builtForScope'> | undefined,
   manifestJson: string,
 ): Promise<string | null> {
-  const target = scopeTargetRefusal(bound.scopeId, slug, existing);
-  if (target) return target;
+  const target = await scopePushTarget(admin, actor, bound, slug, existing);
+  if ('refusal' in target) return target.refusal;
+  const { scope } = target;
   const declared = appContractsOfManifestJson(manifestJson);
   if (!declared?.plugin) return 'building for a scope pushes only a plugin (`plugin: true` in the model)';
   const uses = Object.entries(declared.uses ?? {});
   if (uses.length === 0) return 'a plugin uses at least one contract of the app serving its scope';
-  const scope = await admin.getScopeRecord(actor, bound.tenantId, bound.scopeId);
-  if (!scope || scope.status !== 'active' || !scope.vertical) return `scope ${bound.scopeId} is not an active scope of an app`;
   const elsewhere = namedAppsOf(manifestJson, slug).named.find((n) => n.app !== scope.vertical);
   if (elsewhere) return `the plugin names app '${elsewhere.app}' (${elsewhere.via.join(', ')}): one built for scope ${bound.scopeId} may name only '${scope.vertical}', the app serving it`;
   const imports = importsOfManifestJson(manifestJson);
