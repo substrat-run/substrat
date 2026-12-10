@@ -551,7 +551,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -4758,7 +4758,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const page = pageParams(c);
     const tenants = await admin.listTenants(actor, page);
-    const description = `Usage past the free allowance, ${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`))}`;
+    const label = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`));
+    const description = `Usage past the free allowance, ${label}`;
     let target: BillingCardTarget | null = null;
     // The billing app's other Stripe connections: a month is the team's, so one charged through a
     // connection staff have since moved off is charged, and is never charged again through this one.
@@ -4824,7 +4825,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           }
           continue;
         }
-        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
+        // D-80: a team that pays for managed tenants reads each one's share on its invoice.
+        const lines = overageLines(allowance, amountUsd, label);
+        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description, ...(lines ? { lines } : {}) });
         console.log(JSON.stringify({ event: 'billing-overage.charged', tenantId: tenant.id, month: month.data, amountUsd, invoiceId: charged.invoiceId, already: charged.already, live: charged.live }));
         results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
       } catch (err) {

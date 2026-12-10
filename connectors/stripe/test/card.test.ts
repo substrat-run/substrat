@@ -246,6 +246,42 @@ describe('stripe connector — the monthly overage (D-88)', () => {
     expect([mock.invoices.size, mock.requests.length]).toEqual([1, before]);
   });
 
+  it('itemises a month by the plan it opened with, adopting a line whose record was lost', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId);
+    const lines = [
+      { key: 'own', description: 'This team', amountMinor: 412 },
+      { key: 'managed:tenant-b', description: 'Managed: Bravo (bravo)', amountMinor: 318 },
+      { key: 'allowance', description: 'Free allowance', amountMinor: -500 },
+    ];
+    // Lines that do not sum to the charge are refused before Stripe is asked.
+    await expect(chargeStripeOverage(w.door(), w.scopeId, { ...charge, lines: lines.slice(0, 2) }, w.options)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/sum to 730 cents, not the 230/) });
+    expect(mock.invoices.size).toBe(0);
+    // Evicted after Stripe made the second line and before its record landed.
+    const door = w.door();
+    const swap = door.state.swap.bind(door.state);
+    const evicted = { ...door, state: { ...door.state, swap: async (key: string, expected: unknown, next: unknown) => {
+      if (Object.keys((next as { itemIds?: object }).itemIds ?? {}).length === 2) throw new Error('worker evicted');
+      return swap(key, expected, next);
+    } } };
+    await expect(chargeStripeOverage(evicted, w.scopeId, { ...charge, lines }, w.options)).rejects.toThrow('worker evicted');
+    expect(mock.invoiceItems.size).toBe(2);
+    // The retry is asked for another split of the same amount; the plan the draft was opened with wins.
+    mock.expireIdempotencyKeys();
+    const resplit = [{ key: 'own', description: 'This team', amountMinor: 730 }, { key: 'free', description: 'Allowance, re-read', amountMinor: -500 }];
+    const charged = await chargeStripeOverage(w.door(), w.scopeId, { ...charge, lines: resplit }, w.options);
+    expect(charged).toMatchObject({ amountMinor: 230, status: 'open', already: false });
+    const invoice = mock.invoices.get(charged.invoiceId)!;
+    expect(invoice.amountDue).toBe(230);
+    expect(invoice.items.map((id) => mock.invoiceItems.get(id)).map((i) => [i!.metadata['substrat_line'], i!.amount, i!.description])).toEqual([
+      ['own', 412, 'This team'],
+      ['managed:tenant-b', 318, 'Managed: Bravo (bravo)'],
+      ['allowance', -500, 'Free allowance'],
+    ]);
+  });
+
   it('leaves a draft due anything but the month\'s amount for staff, unfinalized', async () => {
     const mock = new StripeMock();
     w = await world(mock);
