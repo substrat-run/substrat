@@ -504,12 +504,12 @@ export type ConnectorDoorHost = Pick<ScopeHost, 'getConnectorScope' | 'getConnec
  */
 export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['host'] {
   return {
-    connectorInvokeLocal: async (connectionId, _tenantId, scopeId, operation, input) =>
-      (await host.getConnectorScope(connectionId, scopeId)).invoke(operation, input),
-    connectorAttachmentUploadLocal: async (connectionId, _tenantId, scopeId, upload) =>
-      (await host.getConnectorAttachments(connectionId, scopeId)).upload(upload),
-    connectorAttachmentOpenLocal: async (connectionId, _tenantId, scopeId, attachmentId, eventId) =>
-      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId })).open(attachmentId),
+    connectorInvokeLocal: async (connectionId, tenantId, scopeId, operation, input) =>
+      (await host.getConnectorScope(connectionId, scopeId, { tenantId })).invoke(operation, input),
+    connectorAttachmentUploadLocal: async (connectionId, tenantId, scopeId, upload) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, undefined, { tenantId })).upload(upload),
+    connectorAttachmentOpenLocal: async (connectionId, tenantId, scopeId, attachmentId, eventId) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId }, { tenantId })).open(attachmentId),
   };
 }
 

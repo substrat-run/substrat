@@ -6678,7 +6678,7 @@ export default {
             actor: SWEEP_ACTOR,
             senders: mailSendersFor(c.env),
             openAttachment: async (connectionId, attachmentId) =>
-              (await host.getConnectorAttachments(connectionId, s)).open(attachmentId),
+              (await host.getConnectorAttachments(connectionId, s, undefined, { tenantId: t })).open(attachmentId),
           },
           {
             tenantId: t,

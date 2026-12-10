@@ -6755,7 +6755,7 @@ app.get('/api/github/callback', async (c) => {
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id);
+    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),
