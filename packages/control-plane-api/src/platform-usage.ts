@@ -14,6 +14,8 @@
  * Cost is list price (`listCostOf`); price is cost × (1 + markup), each line at the markup in
  * force for its tenant, dimension and kind on its own day (`priceCostRows`). The tenant fold
  * returns prices only. Everything is a decimal string; nothing is floated.
+ *
+ * The tenant fold also breaks the scheduled wakes out of the rows (K-69, `carveScheduledWakes`).
  */
 import {
   COST_DIMENSION_BILLED,
@@ -23,6 +25,7 @@ import {
   compareDecimal,
   listCostOf,
   listRatesOn,
+  mulDivDecimal,
   platformQuantityOf,
   priceCostRows,
   type CostAttribution,
@@ -59,6 +62,25 @@ export interface PlatformUsageInputs {
   requests: { rows: readonly { day: string; tenantId: string; vertical: string | null; scopeId: string; requests: number }[]; truncated: boolean };
   storage: { rows: readonly { day: string; tenantId: string; scopeId: string; bytes: number }[]; truncated: boolean };
   schedule: readonly MarkupRow[];
+  /**
+   * K-69: the rows each app's fixed cadence ran per day (`isFixedCadenceWork`), read live from the
+   * scope-work dataset (#3908), for the tenant fold's "scheduled wakes" line. `counted` false (or the
+   * whole field absent) leaves every row in the rows lines.
+   */
+  scheduledWork?: ScheduledWork;
+}
+
+/**
+ * The most scope-work rows one platform-usage read takes for its scheduled wakes: a row per (day, app,
+ * kind, scheduled origin, trigger), so 92 days of about eight apps with both kinds. Past it nothing is
+ * counted, rather than part of the window.
+ */
+export const SCHEDULED_WORK_ROWS_MAX = 10_000;
+
+/** K-69: the fixed cadence's rows per (day, app, kind), and whether they could be read at all. */
+export interface ScheduledWork {
+  counted: boolean;
+  rows: readonly { day: string; vertical: string | null; kind: string | null; rowsWritten: number; rowsRead: number }[];
 }
 
 /** One (day, tenant, attribution, vertical, kind, dimension) group, costed. */
@@ -85,15 +107,19 @@ function zeroQuantities(): PlatformQuantities {
   return Object.fromEntries(PLATFORM_USAGE_DIMENSIONS.map((d) => [QUANTITY_KEY[d], '0'])) as PlatformQuantities;
 }
 
-function addQuantity(into: PlatformQuantities, line: Pick<Line, 'dimension' | 'quantity'>): void {
-  const key = QUANTITY_KEY[line.dimension];
-  into[key] = addDecimal(into[key], line.quantity);
+/** The figure a line counts under: its dimension's, or the scheduled wakes' for a carved rows line. */
+const keyOf = (line: Pick<PricedLine, 'dimension' | 'scheduled'>): keyof PlatformQuantities =>
+  line.scheduled ? 'scheduledWakes' : QUANTITY_KEY[line.dimension];
+
+function addQuantity(into: PlatformQuantities, line: Pick<PricedLine, 'dimension' | 'quantity' | 'scheduled'>): void {
+  const key = keyOf(line);
+  into[key] = addDecimal(into[key] ?? '0', line.quantity);
 }
 
 /** Adds a line's price to its dimension's figure. */
-function addPrice(into: PlatformPrices, line: Pick<Line, 'dimension'>, price: string): void {
-  const key = QUANTITY_KEY[line.dimension];
-  into[key] = addDecimal(into[key], price);
+function addPrice(into: PlatformPrices, line: Pick<PricedLine, 'dimension' | 'scheduled'>, price: string): void {
+  const key = keyOf(line);
+  into[key] = addDecimal(into[key] ?? '0', price);
 }
 
 /** The window's days that the cost rollup has read, and the coverage the readings report. */
@@ -137,6 +163,61 @@ export function platformLines(inputs: PlatformUsageInputs, readDays: ReadonlySet
 
 interface PricedLine extends Line {
   priceUsd: string | null;
+  /** K-69: the part of a rows line the fixed cadence ran, carved out (`carveScheduledWakes`). */
+  scheduled?: true;
+}
+
+/** The rows dimensions a scheduled wake is carved out of, and the scope-work field each one reads. */
+const SCHEDULED_WAKE_ROWS = [
+  ['rows-written', 'rowsWritten'],
+  ['rows-read', 'rowsRead'],
+] as const;
+
+/** A whole, non-negative row count, as a decimal string: the dataset's sampled estimates are fractional. */
+const wholeRows = (n: number): string => (Number.isFinite(n) && n > 0 ? String(Math.round(n)) : '0');
+
+/**
+ * K-69, owner decisions 2026-12-08 and 2026-12-10 (#3316): the rows an app's fixed cadence ran on a
+ * day, carved out of that app's rows lines as their own "scheduled wakes" lines. A carve-out, not an
+ * extra charge: a carved line is a share of the line it came from, its cost and price that line's
+ * scaled by rows, and the line keeps the rest, so every figure still sums to what it summed before.
+ *
+ * The count is the scope's own (#3908), an estimate, and the rows lines are Cloudflare's, so a carve
+ * never takes more than the app's rows line holds that day, of that kind. A cadence row with no rows
+ * line to come from (the day not read, an app the rollup did not attribute) carves nothing.
+ */
+export function carveScheduledWakes(lines: readonly PricedLine[], work: ScheduledWork): PricedLine[] {
+  const wanted = new Map<string, string>();
+  for (const r of work.rows) {
+    for (const [dimension, field] of SCHEDULED_WAKE_ROWS) {
+      const key = JSON.stringify([r.day, r.vertical, r.kind ?? 'live', dimension]);
+      wanted.set(key, addDecimal(wanted.get(key) ?? '0', wholeRows(r[field])));
+    }
+  }
+  const out: PricedLine[] = [];
+  for (const line of lines) {
+    const key = JSON.stringify([line.day, line.vertical, line.kind, line.dimension]);
+    const left = wanted.get(key);
+    // A rows quantity is a whole count; anything else is not carved rather than split by a fraction.
+    if (left === undefined || compareDecimal(left, '0') <= 0 || !/^\d+$/.test(line.quantity) || line.quantity === '0') {
+      out.push(line);
+      continue;
+    }
+    const carved = compareDecimal(left, line.quantity) >= 0 ? line.quantity : left;
+    wanted.set(key, sub(left, carved));
+    const share = (usd: string) => mulDivDecimal(usd, carved, BigInt(line.quantity));
+    const costUsd = share(line.costUsd);
+    const priceUsd = line.priceUsd === null ? null : share(line.priceUsd);
+    out.push({ ...line, quantity: carved, costUsd, priceUsd, scheduled: true });
+    if (carved === line.quantity) continue;
+    out.push({
+      ...line,
+      quantity: sub(line.quantity, carved),
+      costUsd: sub(line.costUsd, costUsd),
+      priceUsd: line.priceUsd === null ? null : sub(line.priceUsd, priceUsd!),
+    });
+  }
+  return out;
 }
 
 /** Each tenant's line priced at the markup in force for it on its day. A line with no tenant has no price. */
@@ -155,19 +236,23 @@ function priced(lines: readonly Line[], schedule: readonly MarkupRow[]): PricedL
  */
 export function foldTenantPlatformUsage(inputs: PlatformUsageInputs, tenantId: string): TenantPlatformUsage {
   const reads = new Set(inputs.reads.filter((r) => r.readAt !== null).map((r) => r.day));
-  const lines = priced(
+  const counted = inputs.scheduledWork?.counted === true;
+  const pricedLines = priced(
     platformLines(inputs, reads).filter((l) => l.tenantId === tenantId),
     inputs.schedule,
   );
+  const lines = counted ? carveScheduledWakes(pricedLines, inputs.scheduledWork!) : pricedLines;
+  // Counted, the line is there at zero too: a zero then says the cadence ran nothing.
+  const quantitiesOf = (): PlatformQuantities => (counted ? { ...zeroQuantities(), scheduledWakes: '0' } : zeroQuantities());
   const { days, coverage } = coverageOf(inputs, lines.length > 0);
   const price = (l: PricedLine) => l.priceUsd ?? '0';
 
-  const quantities = zeroQuantities();
+  const quantities = quantitiesOf();
   const apps = new Map<string, { vertical: string | null; kind: UsageKind; wouldCostUsd: string; quantities: PlatformQuantities }>();
   for (const l of lines) {
     addQuantity(quantities, l);
     const key = JSON.stringify([l.vertical, l.kind]);
-    const app = apps.get(key) ?? { vertical: l.vertical, kind: l.kind, wouldCostUsd: '0', quantities: zeroQuantities() };
+    const app = apps.get(key) ?? { vertical: l.vertical, kind: l.kind, wouldCostUsd: '0', quantities: quantitiesOf() };
     app.wouldCostUsd = addDecimal(app.wouldCostUsd, price(l));
     addQuantity(app.quantities, l);
     apps.set(key, app);
@@ -186,14 +271,14 @@ export function foldTenantPlatformUsage(inputs: PlatformUsageInputs, tenantId: s
         return { day, read: false, wouldCostUsd: null, liveWouldCostUsd: null, previewWouldCostUsd: null, quantities: null, wouldCostByDimension: null, byApp: [] };
       }
       const own = lines.filter((l) => l.day === day);
-      const q = zeroQuantities();
-      const prices = zeroQuantities();
+      const q = quantitiesOf();
+      const prices = quantitiesOf();
       const byApp = new Map<string, { vertical: string | null; kind: UsageKind; wouldCostUsd: string; wouldCostByDimension: PlatformPrices }>();
       for (const l of own) {
         addQuantity(q, l);
         addPrice(prices, l, price(l));
         const key = JSON.stringify([l.vertical, l.kind]);
-        const app = byApp.get(key) ?? { vertical: l.vertical, kind: l.kind, wouldCostUsd: '0', wouldCostByDimension: zeroQuantities() };
+        const app = byApp.get(key) ?? { vertical: l.vertical, kind: l.kind, wouldCostUsd: '0', wouldCostByDimension: quantitiesOf() };
         app.wouldCostUsd = addDecimal(app.wouldCostUsd, price(l));
         addPrice(app.wouldCostByDimension, l, price(l));
         byApp.set(key, app);
@@ -210,6 +295,7 @@ export function foldTenantPlatformUsage(inputs: PlatformUsageInputs, tenantId: s
       };
     }),
     truncated: inputs.requests.truncated || inputs.storage.truncated,
+    scheduledWakesCounted: counted,
   };
 }
 

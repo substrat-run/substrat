@@ -36,8 +36,15 @@ const STORE_BINDING = /^[A-Z][A-Z0-9_]*$/;
  * - `parent`: through its parent's door (#2995): host code of the parent's app calls into the child,
  *   between two transactions, as the person it acts for. A scope with a parent whose type does not
  *   accept `direct` refuses every direct request.
+ * - `app`: through its parent's door, as the app itself rather than a person (K-64, the owner's
+ *   decision of 2026-12-08 on #2995): host code of the parent acts in the child through a module's
+ *   system door, and every check is that module's own `system:` grants in the child. Off unless
+ *   declared, so no default includes it.
  */
-export type ScopeTypeAccess = 'direct' | 'parent';
+export type ScopeTypeAccess = 'direct' | 'parent' | 'app';
+
+/** Every {@link ScopeTypeAccess}, in the order a reader lists them. */
+export const SCOPE_TYPE_ACCESSES: readonly ScopeTypeAccess[] = ['direct', 'parent', 'app'];
 
 /** One scope type, as a vertical writes it. */
 export interface ScopeTypeDeclaration {
@@ -145,10 +152,10 @@ export function scopeTypeNamed(types: readonly ScopeType[], name: string): Scope
  *   seated, while every reader of the surface still counts it.
  * - A role holds only keys the modules of each type it is in declare. A key no module of the scope
  *   declares is a grant to nothing there.
- * - No type names the home type as a child, and the home type does not accept `parent`: it has no
- *   parent. Every other type is a child of some type, or nothing could ever provision it.
+ * - No type names the home type as a child, and the home type does not accept `parent` or `app`: it
+ *   has no parent. Every other type is a child of some type, or nothing could ever provision it.
  * - A child type declares no children (#2995): children are one level deep.
- * - A type is reached somehow: `accepts` is not empty, and names `direct` or `parent` only.
+ * - A type is reached somehow: `accepts` is not empty, and names `direct`, `parent` or `app` only.
  * - A type's `ownerRole` (#3962) is one of its own roles: the owner is seated in a role the type holds.
  */
 export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
@@ -237,10 +244,12 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     const accepts = t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent']);
     if (accepts.length === 0) out.push(`${where} accepts nothing, so no request could reach it`);
     for (const a of accepts) {
-      if (a !== 'direct' && a !== 'parent') out.push(`${where} accepts '${String(a)}': a type accepts 'direct', 'parent' or both`);
+      if (!SCOPE_TYPE_ACCESSES.includes(a)) out.push(`${where} accepts '${String(a)}': a type accepts 'direct', 'parent', 'app' or several`);
     }
-    if (t.name === HOME_SCOPE_TYPE && accepts.includes('parent')) {
-      out.push(`scope type '${HOME_SCOPE_TYPE}' accepts 'parent', but the home type has no parent`);
+    for (const throughParent of ['parent', 'app'] as const) {
+      if (t.name === HOME_SCOPE_TYPE && accepts.includes(throughParent)) {
+        out.push(`scope type '${HOME_SCOPE_TYPE}' accepts '${throughParent}', but the home type has no parent`);
+      }
     }
     if (t.ownerRole !== undefined && !(t.roles ?? []).includes(t.ownerRole)) {
       out.push(

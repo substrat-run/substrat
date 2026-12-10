@@ -1058,7 +1058,7 @@ export const ACCESS_LOG_METHODS = [
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
-  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals',
+  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
@@ -1066,7 +1066,7 @@ export const ACCESS_LOG_METHODS = [
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
-  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readMeters',
+  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
@@ -1239,6 +1239,15 @@ export const delegatedReadRecord = z.union([
   }),
   z.object({
     method: z.literal('lakeDirectory'),
+    tenantId: tenantId.nullable(),
+    scopeId: scopeId.nullable(),
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
+  // K-68: the staff team list and a hostname's claim, read from the directory registry rather than
+  // through `HostAdmin`. Neither names a tenant: a list spans them, and a lookup starts from a hostname.
+  z.object({
+    method: z.enum(['listRegistryTenants', 'readHostnameClaim']),
     tenantId: tenantId.nullable(),
     scopeId: scopeId.nullable(),
     params: z.unknown(),

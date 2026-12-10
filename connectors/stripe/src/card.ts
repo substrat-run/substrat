@@ -280,9 +280,26 @@ export interface StripeOverageCharge {
   period: string;
   /** What is owed, a decimal US dollar amount in whole cents (`2.30`). */
   amountUsd: string;
-  /** The line the team reads on its invoice. */
+  /** The line the team reads on its invoice, or the invoice's own description when `lines` is given. */
   description: string;
+  /**
+   * The charge itemised (D-80: a managed tenant's usage is billed to the team that provisioned it),
+   * summing to `amountUsd` in cents. Absent, the invoice carries one line, `description`.
+   */
+  lines?: readonly StripeOverageLine[];
 }
+
+/** One line of an itemised overage invoice. */
+export interface StripeOverageLine {
+  /** Stable within the team-month (`own`, `managed:<tenantId>`, `allowance`): a retry finds its line by it. */
+  key: string;
+  description: string;
+  /** Whole cents, negative for a credit such as the free allowance. */
+  amountMinor: number;
+}
+
+/** The most lines one overage invoice carries: the connector reads an invoice's first 100 lines back. */
+export const STRIPE_OVERAGE_LINES_MAX = 50;
 
 export interface StripeOverageCharged {
   invoiceId: string;
@@ -305,7 +322,15 @@ export interface StripeOverageRow {
   customerId: string;
   amountMinor: number;
   invoiceId: string;
+  /** Set once every line is on the invoice: the only line's id, or the first line's when itemised. */
   itemId: string | null;
+  /**
+   * The itemised plan, kept as the draft is opened: a retry makes these lines, whatever lines it was
+   * asked for, so a month's invoice never mixes two plans. Absent for a one-line charge.
+   */
+  lines?: StripeOverageLine[];
+  /** Each itemised line's invoice item, by `key`, as it lands. */
+  itemIds?: Record<string, string>;
   finalized: boolean;
   createdAt: string;
 }
@@ -313,9 +338,35 @@ export interface StripeOverageRow {
 const OVERAGE_PREFIX = 'stripe:overage:';
 const overageKey = (scopeId: string, holder: string, period: string) => `${OVERAGE_PREFIX}${scopeId}:${holder}:${period}`;
 
+/** One team-month's charge as this connection recorded it, under whichever install charged it. */
+export interface StripeOverageRecord {
+  scopeId: string;
+  invoiceId: string;
+  amountMinor: number;
+  /** Finalized: Stripe was asked to charge the card, so the month is charged. */
+  finalized: boolean;
+  live: boolean;
+}
+
+/**
+ * Every charge of `holder`'s `period` this connection recorded, read from its state alone: no call to
+ * Stripe and no credential, so a connection that is no longer bound to the install still answers. The
+ * control plane asks every other Stripe connection of the billing app before it charges a month through
+ * the current one (D-88): a month charged through a connection staff have since moved off is charged.
+ */
+export async function stripeOverageRecords(state: StripeState, holder: string, period: string): Promise<StripeOverageRecord[]> {
+  const records: StripeOverageRecord[] = [];
+  for (const { key, value } of await state.list(OVERAGE_PREFIX)) {
+    if (!isOverageRow(value) || value.holder !== holder || value.period !== period) continue;
+    const scopeId = key.slice(OVERAGE_PREFIX.length).split(':')[0] ?? '';
+    records.push({ scopeId, invoiceId: value.invoiceId, amountMinor: value.amountMinor, finalized: value.finalized, live: !value.account.endsWith(':test') });
+  }
+  return records;
+}
+
 /**
  * Charge `holder` for one month's usage past its free allowance (D-88): a draft invoice on the holder's
- * customer, one line on it, then finalized so Stripe charges the default card. The draft excludes any
+ * customer, one line on it (or `lines`, each its own item), then finalized so Stripe charges the default card. The draft excludes any
  * other pending line, so a month is billed alone. Each step is recorded as it lands and carries an
  * idempotency key keyed on the team-month, so asking again resumes the charge rather than repeating it,
  * and a month already finalized answers `already` without a call to Stripe. Refused (409) for a holder
@@ -336,6 +387,7 @@ export async function chargeStripeOverage(
     throw err;
   }
   if (amountMinor <= 0) throw new StripeCheckoutRefusal('an overage charge is more than nothing', 400);
+  const plan = charge.lines === undefined ? null : overagePlan(charge.lines, amountMinor);
   if (!(await bound(door.state, scopeId))) {
     throw new StripeCheckoutRefusal(`connection ${door.connectionId} is not bound to this scope; bind it first`, 409);
   }
@@ -348,6 +400,21 @@ export async function chargeStripeOverage(
     throw new StripeCheckoutRefusal(`${charge.period} was charged at ${row.amountMinor} cents already, not ${amountMinor}`, 409);
   }
   if (row?.finalized) return { invoiceId: row.invoiceId, amountMinor, status: null, already: true, live: !row.account.endsWith(':test') };
+  if (!row) {
+    // The month is the team's, not the install's: one charged under an earlier install of the billing
+    // app, on this connection, is charged.
+    const earlier = (await stripeOverageRecords(door.state, charge.holder, charge.period)).find((r) => r.scopeId !== scopeId);
+    if (earlier && earlier.amountMinor !== amountMinor) {
+      throw new StripeCheckoutRefusal(`${charge.period} was charged at ${earlier.amountMinor} cents already, not ${amountMinor}`, 409);
+    }
+    if (earlier?.finalized) return { invoiceId: earlier.invoiceId, amountMinor, status: null, already: true, live: earlier.live };
+    if (earlier) {
+      throw new StripeCheckoutRefusal(
+        `${charge.period} was started under install ${earlier.scopeId} (invoice ${earlier.invoiceId}); finish it there, or void the draft in Stripe`,
+        409,
+      );
+    }
+  }
 
   const conn = await door.open();
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
@@ -383,10 +450,35 @@ export async function chargeStripeOverage(
     );
     row = await record({
       holder: charge.holder, period: charge.period, account, customerId: customer.customerId, amountMinor,
-      invoiceId: draft.id, itemId: null, finalized: false, createdAt: iso(nowOf(options)),
+      invoiceId: draft.id, itemId: null, ...(plan ? { lines: plan, itemIds: {} } : {}), finalized: false, createdAt: iso(nowOf(options)),
     });
   }
-  if (!row.itemId) {
+  if (!row.itemId && row.lines) {
+    const invoiceId = row.invoiceId;
+    const planned = row.lines;
+    // As for one line: a line an ask made whose record never landed is adopted by its key, not made again.
+    const lines = await refusing('read the invoice', () => api.invoiceLines(invoiceId));
+    let first = row.itemIds?.[planned[0]!.key] ?? null;
+    for (const line of planned) {
+      if (row.itemIds?.[line.key]) continue;
+      const made = lines.find(
+        (l) => l.metadata['substrat_connection'] === conn.connection.id && l.metadata['substrat_holder'] === charge.holder &&
+          l.metadata['substrat_period'] === charge.period && l.metadata['substrat_line'] === line.key,
+      );
+      const itemId = made
+        ? made.id
+        : (await refusing('add an overage line', () =>
+            api.createInvoiceItem(
+              { customer: customer.customerId, invoice: invoiceId, amount: line.amountMinor, currency: 'usd', description: line.description, metadata: { ...metadata, substrat_line: line.key } },
+              `substrat-overage-item-${digest}-${line.key}`,
+            ),
+          )).id;
+      first ??= itemId;
+      row = await record({ ...row, itemIds: { ...row.itemIds, [line.key]: itemId } });
+    }
+    if (!row.itemId) row = await record({ ...row, itemId: row.itemIds?.[planned[0]!.key] ?? first });
+  }
+  if (!row.itemId && !row.lines) {
     const invoiceId = row.invoiceId;
     // A line made by an ask whose record never landed is adopted, not made again: past Stripe's day of
     // idempotency the same key would add a second line, and the finalize would charge both.
@@ -421,6 +513,27 @@ export async function chargeStripeOverage(
   const finalized = await refusing('finalize the invoice', () => api.finalizeInvoice(invoiceId, { auto_advance: true }, `substrat-overage-finalize-${digest}`));
   row = await record({ ...row, finalized: true });
   return { invoiceId: row.invoiceId, amountMinor, status: finalized.status, already: false, live: finalized.livemode ?? !account.endsWith(':test') };
+}
+
+/**
+ * The lines of an itemised charge, checked: each key once and short enough for an idempotency key, each
+ * amount whole cents, and the whole summing to what is charged, so the invoice is due exactly that.
+ */
+function overagePlan(lines: readonly StripeOverageLine[], amountMinor: number): StripeOverageLine[] {
+  if (lines.length === 0 || lines.length > STRIPE_OVERAGE_LINES_MAX) {
+    throw new StripeCheckoutRefusal(`an itemised charge has 1 to ${STRIPE_OVERAGE_LINES_MAX} lines, not ${lines.length}`, 400);
+  }
+  const keys = new Set<string>();
+  let sum = 0;
+  for (const line of lines) {
+    if (!/^[A-Za-z0-9:_-]{1,80}$/.test(line.key) || keys.has(line.key)) throw new StripeCheckoutRefusal(`'${line.key}' is not a line key, or is given twice`, 400);
+    if (!Number.isSafeInteger(line.amountMinor)) throw new StripeCheckoutRefusal(`line '${line.key}' is not whole cents`, 400);
+    if (line.description.trim() === '' || line.description.length > 500) throw new StripeCheckoutRefusal(`line '${line.key}' has no description, or one past 500 characters`, 400);
+    keys.add(line.key);
+    sum += line.amountMinor;
+  }
+  if (sum !== amountMinor) throw new StripeCheckoutRefusal(`the lines sum to ${sum} cents, not the ${amountMinor} charged`, 400);
+  return lines.map(({ key, description, amountMinor: cents }) => ({ key, description, amountMinor: cents }));
 }
 
 function isOverageRow(v: unknown): v is StripeOverageRow {

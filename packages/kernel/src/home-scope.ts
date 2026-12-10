@@ -44,17 +44,9 @@
  */
 import { PRODUCTION_ENVIRONMENT, substratError, type ScopeId, type SubstratError, type TenantId } from '@substrat-run/contracts';
 import { previewScopeSlug } from './app-environments.js';
+import { HOME_SCOPE_CANDIDATE_SQL } from './home-scope-candidate.js';
 import { HOME_SCOPE_TYPE } from './scope-types.js';
 import type { SwitchSql } from './system-switch.js';
-
-/**
- * SQL: the predicate a `scopes` row meets to be a candidate for its app's home in production —
- * live, primary, parentless, of type `home` (`NULL` is `home`, every row from before types). One
- * string, so the lookup and the refusal cannot disagree.
- */
-export const HOME_SCOPE_CANDIDATE_SQL =
-  "status NOT IN ('archived', 'reaped') AND parent_scope_id IS NULL AND forked_from IS NULL " +
-  "AND (kind IS NULL OR kind <> 'preview') AND (scope_type IS NULL OR scope_type = 'home')";
 
 /** The home scope of the app in production, or null when the tenant has no live install of it. */
 function productionHomeIn(sql: SwitchSql, tenantId: string, vertical: string): ScopeId | null {

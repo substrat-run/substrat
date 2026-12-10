@@ -294,6 +294,9 @@ import {
   withheldOpsFailure,
   foldModelUsage,
   type ConnectionLandingOptionsInput,
+  REGISTRY_TENANTS_PAGE_MAX,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -550,8 +553,8 @@ import {
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
-import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -683,6 +686,17 @@ const SEND_TEST_TEXT = 'This is a test message from a mail connection. It reache
 
 /** One open pull request as `githubChanges` reads it; the route adds its preview. */
 export type GithubChange = Omit<VerticalChange, 'preview'> & { number: number };
+
+/**
+ * K-68 (owner decision 2026-12-10): the reads of the directory registry that cross tenants. The staff
+ * team list is the summary each tenant object projects into the registry; which tenant holds a
+ * hostname is the registry's own claim, so it needs no projection.
+ */
+export interface DirectoryRegistryReads {
+  listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
+  /** The tenant and scope a hostname is claimed for, or null where no live claim holds it. */
+  hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
+}
 
 export interface ControlPlaneApiOptions {
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
@@ -1220,6 +1234,12 @@ export interface ControlPlaneApiOptions {
    * Every read goes through `lake-gateway.ts`, which is what scopes it to one tenant.
    */
   lakeQuery?: LakeQueryEngine;
+  /**
+   * K-68 (owner decision 2026-12-10): the directory registry's two staff reads that cross tenants,
+   * the team list the tenant objects project into it and a hostname's claim. Absent (a host with no
+   * registry, adapter-sqlite's one database) ⇒ `GET /directory-registry/…` 501s.
+   */
+  directoryRegistry?: DirectoryRegistryReads;
   /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
@@ -4477,14 +4497,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     ]);
     return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
   };
+  // K-69 (#3316, owner decisions 2026-12-08 and 2026-12-10): the fixed cadence's rows, for the "scheduled
+  // wakes" line the tenant fold carves out of the rows. Read live from the scope-work dataset as #3908
+  // reads it, never stored. Anything short of a whole answer counts nothing, so the rows stay where they
+  // were and the total never depends on this read.
+  const scheduledWorkOf = async (tenantId: TenantId, window: { since: string; until: string }): Promise<ScheduledWork> => {
+    const read = options.observability?.scopeWorkDays;
+    if (!read) return { counted: false, rows: [] };
+    try {
+      const rows = await read({ ...window, tenantId, scheduledOnly: true, limit: SCHEDULED_WORK_ROWS_MAX + 1 });
+      if (rows.length > SCHEDULED_WORK_ROWS_MAX) return { counted: false, rows: [] };
+      return { counted: true, rows: rows.filter((r) => r.fixedCadence && r.tenantId === tenantId) };
+    } catch (err) {
+      console.warn('platform-usage: the scheduled wakes could not be read, the rows keep them:', err instanceof Error ? err.message : String(err));
+      return { counted: false, rows: [] };
+    }
+  };
   app.get('/tenants/:tenantId/platform-usage', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     const window = platformWindow(c);
     if (window instanceof Response) return window;
-    const inputs = await platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId);
+    const [inputs, scheduledWork] = await Promise.all([
+      platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId),
+      scheduledWorkOf(tenantId, window),
+    ]);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
-    return c.json(tenantPlatformUsage.parse(foldTenantPlatformUsage(inputs, tenantId)));
+    return c.json(tenantPlatformUsage.parse(foldTenantPlatformUsage({ ...inputs, scheduledWork }, tenantId)));
   });
   app.get('/meters/platform-costs', async (c) => {
     const window = platformWindow(c);
@@ -4736,6 +4775,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // `managedMax` (`OVERAGE_MANAGED_MAX` by default), a safety ceiling on one request's reads, the team
   // reads `too-many-managed` rather than `not-settled`, since no later run would settle it: staff
   // charge it by hand.
+  // A month is charged once per team, whichever Stripe connection the billing app is on: before charging
+  // through the current one, the run reads what every other Stripe connection of the app recorded for
+  // the team-month. Charged there, it reads `already`; started there and not finished, `failed`, until
+  // staff choose that connection again or void the draft. A connection deleted outright takes its
+  // record with it, so a billing connection is moved off, never deleted, while it holds a month.
   // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
   // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
   // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
@@ -4753,8 +4797,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const page = pageParams(c);
     const tenants = await admin.listTenants(actor, page);
-    const description = `Usage past the free allowance, ${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`))}`;
+    const label = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month.data}-01T00:00:00Z`));
+    const description = `Usage past the free allowance, ${label}`;
     let target: BillingCardTarget | null = null;
+    // The billing app's other Stripe connections: a month is the team's, so one charged through a
+    // connection staff have since moved off is charged, and is never charged again through this one.
+    let others: Connection[] | null = null;
     const results: { tenantId: TenantId; outcome: string; amountUsd?: string; invoiceId?: string; live?: boolean; detail?: string }[] = [];
     for (const tenant of tenants) {
       if (tenant.provisionedByTenant) {
@@ -4789,7 +4837,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return cardRefusal(c, err, { month: month.data, results });
       }
       try {
-        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description });
+        const current = target;
+        others ??= (await admin.listConnections(actor, { tenantId: current.ownerTenant, vertical: card.app, provider: 'stripe' })).filter((o) => o.id !== current.connection.id);
+        if (others.length > 0 && !card.doors.chargeRecords) {
+          results.push({ tenantId: tenant.id, outcome: 'failed', amountUsd, detail: 'the billing app has more than one Stripe connection, and this plane cannot read what the others charged; charge it by hand' });
+          continue;
+        }
+        const earlier: { connectionId: string; invoiceId: string; amountMinor: number; finalized: boolean; live: boolean }[] = [];
+        for (const other of others) {
+          for (const r of (await card.doors.chargeRecords?.(c.var.host, other, tenant.id, month.data)) ?? []) earlier.push({ connectionId: other.id, ...r });
+        }
+        const prior = earlier.find((r) => r.finalized) ?? earlier[0];
+        if (prior) {
+          const sameAmount = prior.amountMinor === Number(amountUsd.replace('.', ''));
+          if (prior.finalized && sameAmount) {
+            results.push({ tenantId: tenant.id, outcome: 'already', amountUsd, invoiceId: prior.invoiceId, live: prior.live });
+          } else {
+            results.push({
+              tenantId: tenant.id,
+              outcome: 'failed',
+              amountUsd,
+              detail: prior.finalized
+                ? `${month.data} was charged through connection ${prior.connectionId} at ${prior.amountMinor} cents, not ${amountUsd}; check invoice ${prior.invoiceId} in Stripe`
+                : `${month.data} was started through connection ${prior.connectionId} (invoice ${prior.invoiceId}) and not finished; choose that connection for the billing app again to finish it, or void the draft in Stripe`,
+            });
+          }
+          continue;
+        }
+        // D-80: a team that pays for managed tenants reads each one's share on its invoice.
+        const lines = overageLines(allowance, amountUsd, label);
+        const charged = await card.doors.charge(c.var.host, target.connection, target.scopeId, { holder: tenant.id, period: month.data, amountUsd, description, ...(lines ? { lines } : {}) });
         console.log(JSON.stringify({ event: 'billing-overage.charged', tenantId: tenant.id, month: month.data, amountUsd, invoiceId: charged.invoiceId, already: charged.already, live: charged.live }));
         results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
       } catch (err) {
@@ -12219,6 +12296,47 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'validation_failed', err.message);
     }
+  });
+
+  // -- directory registry reads (K-68, owner decision 2026-12-10) -----------------------------
+  // The staff team list (the summary each tenant object projects into the registry) and a hostname's
+  // claim. Every list says when its rows were true (`asOf`, `consistency: 'eventual'`) and decides
+  // nothing: a staff action opens the tenant's own record. Staff only, by default-deny. Neither goes
+  // through `HostAdmin`, so each records its own access row (K-24) after the read succeeds.
+  const registryTenantsQuery = z.object({
+    q: z.string().trim().min(1).max(128).optional(),
+    status: z.string().min(1).max(32).optional(),
+    provisionedByTenant: tenantIdSchema.optional(),
+    after: tenantIdSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(REGISTRY_TENANTS_PAGE_MAX).default(50),
+  }).strict();
+  app.get('/directory-registry/tenants', async (c) => {
+    if (!options.directoryRegistry) return refuseStatus(c, 501, 'this control plane has no directory registry');
+    const parsed = registryTenantsQuery.safeParse(c.req.query());
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const { q, ...rest } = parsed.data;
+    const page = await options.directoryRegistry.listTenants({ ...rest, ...(q ? { search: q } : {}) });
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'listRegistryTenants',
+      tenantId: null,
+      scopeId: null,
+      params: { ...(q ? { q } : {}), ...rest },
+      resultCount: page.tenants.length,
+    });
+    return c.json(page);
+  });
+  app.get('/directory-registry/hostnames/:hostname', async (c) => {
+    if (!options.directoryRegistry) return refuseStatus(c, 501, 'this control plane has no directory registry');
+    const hostname = z.string().min(1).max(253).parse(c.req.param('hostname')).toLowerCase();
+    const found = await options.directoryRegistry.hostnameClaim(hostname);
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'readHostnameClaim',
+      tenantId: null,
+      scopeId: null,
+      params: { hostname },
+      resultCount: found ? 1 : 0,
+    });
+    return found ? c.json(found) : refuse(c, 'not_found', `the registry holds no claim on ${hostname}`);
   });
 
   // -- instances (K-31) -------------------------------------------------------

@@ -342,6 +342,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listOpsFailures: FILTER,
   listOrgs: FILTER,
   listRefusals: FILTER,
+  listRegistryTenants: FILTER,
   listRequestDays: FILTER,
   listRequestMeterDays: FILTER,
   listRequestRollupDays: FILTER,
@@ -378,6 +379,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   // The SQL staff ran against a scope: a literal in it is recorded verbatim, so none of it ships.
   queryScope: [],
   readExportedEvents: FILTER,
+  readHostnameClaim: FILTER,
   readMeters: FILTER,
   readScopeTable: FILTER,
   readSubject: FILTER,

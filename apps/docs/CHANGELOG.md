@@ -1,5 +1,12 @@
 # @substrat-run/docs
 
+## 0.1.47
+
+### Patch Changes
+
+- 131b38d: The monthly overage (D-88): staff charge a month that has ended, and each team holding a card is charged what it used past its free allowance, cut to whole cents, as one Stripe invoice on its saved card. A month is charged once per team, however often it is run. Behind `BILLING_OVERAGE=on`, off by default.
+- 0215242: A team that pays for managed tenants reads its monthly overage invoice itemised: a line for its own usage, one per managed tenant and one taking off the free allowance (`overageLines`).
+
 ## 0.1.46
 
 ### Patch Changes

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// The judge of the two deploy workflows, meridian-deploy.yml and substrat-deploy.yml:
-// whether a PR changes anything a deployed vertical's preview would be built from (`preview`
-// is skipped when it says no), and whether a closed PR can have a preview to reap
-// (`preview_cleanup` is skipped when it says no; see `decideReap`).
+// The judge of the deploy workflows (meridian-deploy.yml, start-deploy.yml and
+// substrat-deploy.yml): whether a PR changes anything a deployed vertical's preview would be
+// built from (`preview` is skipped when it says no), and whether a closed PR can have a preview
+// to reap (`preview_cleanup` is skipped when it says no; see `decideReap`).
 //
 // Every preview and deploy shares ONE concurrency group (`substrat-platform-build`): the
 // hosted builder serves one build per tenant and answers 409 to a second. A preview of a PR
