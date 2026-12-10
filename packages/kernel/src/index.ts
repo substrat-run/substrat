@@ -1913,6 +1913,19 @@ export {
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
 } from './directory-lake.js';
+// K-68: the staff team list, read from the registry (owner decision 2026-12-10).
+export {
+  REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_PAGE_MAX,
+  REGISTRY_TENANT_DELETED,
+  applyRegistryTenantSummaryIn,
+  listRegistryTenantsIn,
+  type RegistryTenant,
+  type RegistryTenantEntry,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
+  type RegistryTenantSummary,
+} from './directory-registry-tenants.js';
 // #3481: what of the admin and access logs the directory lake may hold, per action and read method.
 export {
   ACCESS_LOG_LAKE_KEEP,

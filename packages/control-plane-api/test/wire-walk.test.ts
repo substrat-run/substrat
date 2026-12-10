@@ -624,9 +624,19 @@ describe('the fleet walk', () => {
     expect(hit).toMatchObject({ action: 'failed', reason: 'verify', held: true });
     expect(hit.released).toBeUndefined();
     expect((await walkRows()).slice(-1)[0]?.after).toMatchObject({ released: [] });
-    // Its positive twin: the write confirmed, released.
+    // Released while its settings read back stripped (secrets only): written from, that read would
+    // verify, and the script would be recorded current with its bindings gone. Nothing is written.
     writeHook = null;
-    scripts.set(odd, [...(scripts.get(odd) ?? []), scope]);
+    const kept = scripts.get(odd) ?? [];
+    scripts.set(odd, kept.filter((b) => b.type === 'secret_text'));
+    calls.length = 0;
+    const stripped = (await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)!;
+    expect(stripped).toMatchObject({ action: 'failed', reason: 'unidentified' });
+    expect(stripped.released).toBeUndefined();
+    expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
+    expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    // Its positive twin: the write confirmed, released.
+    scripts.set(odd, [...kept, scope]);
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)).toMatchObject({
       action: 'updated',
       released: true,
