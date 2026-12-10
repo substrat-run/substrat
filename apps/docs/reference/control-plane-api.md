@@ -326,7 +326,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   for staff from the summary each tenant's directory object projects into the registry, never by
   walking them. A tenant object projects its summary only where the control plane's
   `DIRECTORY_TENANT_SUMMARY` is on, which it is not by default, so until then the list is empty,
-  `asOf` is null, and `GET /tenants` stays the staff list: `?q=` matches a slug prefix or any part of the name, `?status=` and
+  `asOf` is null, and `GET /tenants` stays the staff list. Once it is on, a tenant enters the list on
+  its next write, or when staff run the backfill page by page (`POST /api/directory-split/summary/backfill?after=&limit=`,
+  `after` the answer's `next`), which asks each tenant object to project once: `?q=` matches a slug prefix or any part of the name, `?status=` and
   `?provisionedByTenant=` narrow it, and `?after=&limit=` pages it (at most 200). A removed tenant is
   left out unless `?status=deleted` asks for it. The page says when its rows were true (`asOf`, the
   oldest row's, and `consistency: 'eventual'`). `GET /directory-registry/hostnames/:hostname` answers
