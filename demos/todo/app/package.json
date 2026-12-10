@@ -10,8 +10,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@substrat-run/app-client": "workspace:*",
     "@substrat-run/elements": "workspace:*",
     "@substrat-run/ui": "workspace:*",
+    "@tanstack/query-core": "^5.90.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"
   },
