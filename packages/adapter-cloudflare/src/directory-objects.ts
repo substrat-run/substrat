@@ -101,6 +101,19 @@ import {
   type DirectoryObjectIdentity,
 } from './directory-object-export.js';
 import {
+  armDirectoryIndexProjection,
+  armDirectoryObjectAlarm,
+  clearDirectoryIndexDue,
+  directoryIndexConfigOf,
+  ensureDirectoryIndexProjection,
+  projectsFrom,
+  readDirectoryIndexState,
+  runDirectoryIndexProjection,
+  type DirectoryIndexConfig,
+  type DirectoryIndexOutcome,
+  type DirectoryIndexState,
+} from './directory-object-index.js';
+import {
   bookmarkBeforeSchema,
   directoryObjectBookmarksOn,
   listDirectoryObjectBookmarks,
@@ -147,11 +160,14 @@ abstract class DirectoryObjectBase extends DurableObject {
   private readonly placed: ReadonlySet<string>;
   /** D-78: the object's own export, or null when the deployment has not switched it on. */
   private readonly exportConfig: DirectoryObjectExportConfig | null;
+  /** K-68: a tenant object's projection into the cross-tenant index, or null where it is off. */
+  private readonly indexConfig: DirectoryIndexConfig | null;
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
     this.exportConfig = directoryObjectExportConfigOf(env);
+    this.indexConfig = kind === 'tenant' ? directoryIndexConfigOf(env) : null;
     this.kernelSql = switchSqlOver(this.sql);
     this.placed = new Set(Object.entries(DIRECTORY_PLACEMENT).filter(([, p]) => p.to === kind || p.to === 'both').map(([t]) => t));
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
@@ -175,6 +191,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (kind !== 'tenant') for (const [table, column] of CUTOVER_REGISTRY_COLUMNS) addColumn(this.sql, table, column);
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
+      // K-68: the projection's state row and the triggers that count changes to what the index carries.
+      if (this.indexConfig) ensureDirectoryIndexProjection(this.sql);
     });
     if (!directoryObjectBookmarksOn(env)) {
       build(null);
@@ -232,6 +250,11 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
     if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
+    if (this.indexConfig && this.projectsHere()) {
+      armDirectoryIndexProjection(this.sql, this.indexConfig, Date.now());
+      // One alarm for both jobs: the earlier due time wins over the one the export just set.
+      armDirectoryObjectAlarm(this.ctx.storage);
+    }
     return result;
   }
 
@@ -245,14 +268,36 @@ abstract class DirectoryObjectBase extends DurableObject {
     return (this.exportsFromHere = exportsFrom(id));
   }
 
-  /** D-78: the object's alarm runs its export, the only work the alarm has. */
+  /** K-68: once bound, whether this tenant object projects into the index (`projectsFrom`). */
+  private projectsHere(): boolean {
+    const id = this.exportIdentity();
+    return id.kind === 'tenant' && projectsFrom(id);
+  }
+
+  /**
+   * The object's alarm runs its D-78 export and, in a tenant object, its K-68 projection into the
+   * cross-tenant index; each runs only when owed, and the alarm is then set to the earlier of the two.
+   */
   override async alarm(): Promise<void> {
-    if (!this.exportConfig) {
-      // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
-      clearDirectoryObjectExportDue(this.sql);
-      return;
+    // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
+    if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
+    else await this.runExport(this.exportConfig);
+    if (this.kind === 'tenant') {
+      if (!this.indexConfig) clearDirectoryIndexDue(this.sql);
+      else await this.runIndexProjection(this.indexConfig);
     }
-    await this.runExport(this.exportConfig);
+    armDirectoryObjectAlarm(this.ctx.storage);
+  }
+
+  /** K-68: one projection into the cross-tenant index if one is owed, as this tenant object. */
+  protected runIndexProjection(config: DirectoryIndexConfig): Promise<DirectoryIndexOutcome> {
+    const id = this.exportIdentity();
+    return runDirectoryIndexProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68: what this tenant object knows of its projections, or null where the projection was never on. Reads only. */
+  indexStatus(): DirectoryIndexState | null {
+    return readDirectoryIndexState(this.sql);
   }
 
   /** D-78: one export if one is owed (`runDirectoryObjectExport`), as this object. */

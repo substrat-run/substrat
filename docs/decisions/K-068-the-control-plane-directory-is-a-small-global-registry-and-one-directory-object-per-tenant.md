@@ -20,8 +20,9 @@ tracking: ["#3325", "#3326", "#1343"]
 > one D1 database, created by the owner in each account, with its binding off until then. Its store, its
 > reads and the two staff routes are built (`packages/kernel/src/cross-tenant-index.ts`,
 > `GET /api/cross-tenant-index/tenants` and `GET /api/cross-tenant-index/hostnames/:hostname`), and with no
-> binding both reads answer 501. The tenant objects' projection into it, the per-(login, tenant) rows and
-> the binding are not built yet.
+> binding both reads answer 501. Each tenant object projects itself into it from its alarm, at most every
+> four minutes and only after a write, behind `CROSS_TENANT_INDEX_PROJECT` (off). The per-(login, tenant)
+> rows and the binding are not built yet.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

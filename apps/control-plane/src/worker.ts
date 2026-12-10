@@ -886,6 +886,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * instead of walking tenants. Bound in no environment yet: unbound, both reads answer 501.
    */
   CROSS_TENANT_INDEX?: D1Database;
+  /**
+   * K-68: `on` makes each tenant's directory object project itself into `CROSS_TENANT_INDEX` from its
+   * alarm, at most every four minutes and only after a write (`directory-object-index.ts` in
+   * adapter-cloudflare). Anything else, or no binding, projects nothing. Set in no environment.
+   */
+  CROSS_TENANT_INDEX_PROJECT?: string;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**

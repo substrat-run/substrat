@@ -140,6 +140,8 @@ declare namespace Cloudflare {
     SUPPLIED_DELIVERY_BROKER: DurableObjectNamespace;
     /** #2498: a real R2 bucket for the streamed upload — attachment-stream.test.ts. */
     STREAM_BUCKET: R2Bucket;
+    /** K-68: the cross-tenant index a tenant object projects into (directory-object-index.test.ts). */
+    CROSS_TENANT_INDEX: D1Database;
   }
 }
 
