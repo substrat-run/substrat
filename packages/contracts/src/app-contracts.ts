@@ -130,3 +130,33 @@ export function pluginWithoutUse(model: { readonly plugin?: true; readonly uses?
     ? 'a plugin uses at least one contract: its host is the app its uses bind to (app-contracts §4)'
     : null;
 }
+
+const storedContracts = z.object(emittedAppContractFields).superRefine((model, ctx) => {
+  const problem = pluginWithoutUse(model);
+  if (problem) ctx.addIssue({ code: 'custom', path: ['plugin'], message: problem });
+});
+
+/**
+ * The contracts a STORED manifest's model declares, or null: no manifest, unparseable, no model, or
+ * contract fields that do not parse (a push refuses those, so only a hand-made row has them). An
+ * empty object is a model that declares none. What an install's binding reads, for the app being
+ * installed and for every live install that might offer it a contract.
+ */
+export function appContractsOfManifestJson(manifestJson: string | null | undefined): EmittedAppContracts | null {
+  if (!manifestJson) return null;
+  try {
+    const model = (JSON.parse(manifestJson) as { model?: unknown }).model;
+    if (model === undefined || model === null) return null;
+    const parsed = storedContracts.safeParse(model);
+    if (!parsed.success) return null;
+    const { contracts, offers, uses, plugin } = parsed.data;
+    return {
+      ...(contracts ? { contracts } : {}),
+      ...(offers ? { offers } : {}),
+      ...(uses ? { uses } : {}),
+      ...(plugin ? { plugin } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
