@@ -737,8 +737,8 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
 /**
  * K-68 (owner decision 2026-12-10): the registry's staff reads that cross tenants, over the
  * deployment's `DIRECTORY_REGISTRY`, or null where it binds none. The team list is the summary each
- * tenant object projects; a hostname's tenant is the registry's own claim, live (leased or confirmed)
- * only: a released name answers null.
+ * tenant object projects; a hostname's tenant is the registry's own claim, live only (confirmed, or
+ * leased and not run out): a released name, or a lease that ran out, answers null.
  */
 export function durableRegistryReads(env: unknown): {
   listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
@@ -753,6 +753,8 @@ export function durableRegistryReads(env: unknown): {
     hostnameClaim: async (hostname) => {
       const claim = (await stub.readClaim('hostname', hostname)) as ClaimRow | null;
       if (!claim || claim.state === 'tombstone' || !claim.holder.startsWith(tenantPrefix)) return null;
+      // A lease that ran out is nobody's (`directory-crossing.ts`), though its row stays until the next claim.
+      if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
       return {
         hostname, tenantId: claim.holder.slice(tenantPrefix.length), scopeId: claim.scopeId, state: claim.state,
         claimedAt: claim.claimedAt, confirmedAt: claim.confirmedAt,
