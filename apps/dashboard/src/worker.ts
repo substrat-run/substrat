@@ -4456,10 +4456,6 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
   }
-  // App-contracts §6: an install whose contract uses the binding would refuse is refused here, before
-  // anything is made, rather than installed and left unbound.
-  const contractRefusal = await contractInstallRefusal(cp, body.verticalSlug, body.contracts);
-  if (contractRefusal) throw new HTTPException(409, { message: contractRefusal });
   const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, body.verticalSlug, cp);
   // The install form's config, narrowed to the DECLARED spec (#426): the spec is the
   // allow-list, and it also carries the secret flag the authoring store needs — the
@@ -4468,6 +4464,10 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     .filter((s) => (body.config?.[s.key] ?? '') !== '')
     .map((s) => ({ key: s.key, value: body.config![s.key]!, secret: s.secret }));
   validateModelEntries(envSpec, appConfig);
+  // App-contracts §6: an install whose contract uses the binding would refuse is refused here, after its
+  // own input is judged and before anything is made, rather than installed and left unbound.
+  const contractRefusal = await contractInstallRefusal(cp, body.verticalSlug, body.contracts);
+  if (contractRefusal) throw new HTTPException(409, { message: contractRefusal });
   // The team's human handle, suffixed into the default hostname
   // (`callout-sesamy.global.substrat.run`). From the TEAM record, not the user.
   const team = await host.admin.getTenant(STAFF, node.tenantId);
@@ -4511,17 +4511,16 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
  * team's live installs, by the function the control plane's binding route applies, so the refusal is
  * the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
  * needed or does not fit, an app's uses split across two installs of one app. A control plane without
- * the preflight (404, 501) refuses nothing here; the step then binds as it can.
+ * the preflight (404, 501), or one that cannot be read at all, refuses nothing here: a plan nobody read
+ * is no reason to refuse, the install's own effects then answer for the control plane as before, and
+ * the `contracts` step judges the binding when it is made.
  */
 async function contractInstallRefusal(
   cp: TenantNarrowedControlPlane,
   verticalSlug: string,
   choice: ContractBindingChoice | undefined,
 ): Promise<string | null> {
-  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-    throw e;
-  });
+  const preflight = await cp.installPreflight(verticalSlug).catch(() => null);
   if (!preflight?.contracts) return null;
   const decision = contractBindingTargets(preflight.contracts, choice);
   return 'refused' in decision ? `${decision.refused.code}: ${decision.refused.message}` : null;
