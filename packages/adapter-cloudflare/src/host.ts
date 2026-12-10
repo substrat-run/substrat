@@ -1520,6 +1520,7 @@ export interface ControlPlaneStub {
     id: string,
     error: string | null,
     at: string,
+    tenantId?: string,
   ): Promise<{ tenantId: string; vertical: string; provider: string } | null | void>;
   putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): Promise<void>;
   getConnectorState(id: string, key: string, tenantId?: string): Promise<string | undefined>;
@@ -4269,12 +4270,14 @@ export class CloudflareScopeHost implements ScopeHost {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
+                { tenantId },
               );
               return res;
             } catch (err) {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { error: err }),
+                { tenantId },
               );
               throw err;
             }
@@ -12839,11 +12842,12 @@ export class CloudflareScopeHost implements ScopeHost {
         };
       },
 
-      recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
+      recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant) => {
         const row = await this.cp.recordConnectionUse(
           id,
           outcome.ok ? null : outcome.error,
           new Date().toISOString(),
+          of?.tenantId,
         );
         // #1691: the line is settled — now the data point, off the identity the DO read
         // from the row (never the caller's input), fire-and-forget.
