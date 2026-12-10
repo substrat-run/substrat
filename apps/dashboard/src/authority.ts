@@ -914,6 +914,21 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Refuse a removal `archiveScope` would refuse, before its first write (app-contracts §6): a live
+   * install bound to this one by a contract would be left bound to nothing. Throws the archive's own
+   * 409. A plane without the read (404) has no such guard either, so there is nothing to refuse.
+   */
+  async assertNothingBoundTo(scopeId: ScopeId): Promise<void> {
+    const answer = await this.call<{ refusal: string | null }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return undefined;
+      throw e;
+    });
+    if (answer?.refusal) throw new ControlPlaneError(409, answer.refusal);
+  }
+
+  /**
    * Wipe an ARCHIVED scope's storage — the terminal, irreversible half of retiring an
    * install. The plane refuses anything not archived and anything still resolving a
    * hostname (release the names first, `unbindScopeHostnames`), so the order that keeps a

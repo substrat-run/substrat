@@ -186,6 +186,12 @@ describe('the install preflight (#3611)', () => {
 
     // The bound host is not retired from under the plugin; the unbound one is.
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    // What the archive would answer, readable before a removal's first write; the tenant's own alone.
+    const boundInstalls = async (s: ScopeId, headers = asInstaller) =>
+      app.request(`/tenants/${installer}/scopes/${s}/bound-installs`, { headers });
+    expect(await (await boundInstalls(shelf)).json()).toEqual({ installs: [label], refusal: expect.stringContaining(`install_bound: ${label} is bound`) });
+    expect(await (await boundInstalls(other)).json()).toEqual({ installs: [], refusal: null });
+    expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     expect((await archive(other)).status).toBe(200);

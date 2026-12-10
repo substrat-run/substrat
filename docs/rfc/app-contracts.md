@@ -204,6 +204,10 @@ app is the registered name of the install that offers it.
   the binding is moved on the app's peers panel, as a peer binding is today.
 - The retire guard reads the same row: an install is not archived while a live install whose running
   version uses a contract the first one offers holds a row naming it that is not invalidated.
+- A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
+  more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
+  before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
+  down before their host.
 
 **What the platform refuses:**
 

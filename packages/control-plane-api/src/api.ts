@@ -310,7 +310,7 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
+import { contractInstallsOf, installBoundRefusal, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets } from './contract-binding.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -2566,6 +2566,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
+  // The installs bound to this one by a contract: what an archive of it is refused for.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9190,6 +9192,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
   const REACTIVATIONS: ReadonlySet<string> = new Set(['activate', 'unsuspend', 'unarchive']);
+  /** App-contracts §6: the live installs a contract binding points at `scope`. A copy, or a scope already taken down, has none. */
+  const retireBlockersOf = async (c: ReqCtx, scope: Scope): Promise<string[]> =>
+    isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo({ admin: c.var.admin, actor: c.get('actor') }, scope) : [];
+
+  // What an archive of this install would be refused for, read before anything is taken down: a
+  // removal clears more than the scope (hostnames, the dashboard's row), and the archive's own 409
+  // comes too late for those. `refusal` is that 409's sentence, null when nothing is bound.
+  app.get('/tenants/:tenantId/scopes/:scopeId/bound-installs', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const installs = await retireBlockersOf(c, scope);
+    return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
   for (const [action, run] of Object.entries(transitions)) {
     app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, async (c) => {
       const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -9238,10 +9256,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // is not archived from under it. The binding is the caller's to move first.
       if (action === 'archive') {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-        const bound = rec && isPrimaryScope(rec) ? await installsBoundTo({ admin: c.var.admin, actor: c.get('actor') }, rec) : [];
-        if (bound.length > 0) {
-          return refuse(c, 'conflict', `install_bound: ${bound.join(', ')} ${bound.length === 1 ? 'is' : 'are'} bound to this install by a contract it uses; bind ${bound.length === 1 ? 'it' : 'them'} elsewhere first`);
-        }
+        const refusal = installBoundRefusal(rec ? await retireBlockersOf(c, rec) : []);
+        if (refusal) return refuse(c, 'conflict', refusal);
       }
       await run(c.var.admin, c.get('actor'), tenantId, scopeId);
       return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));

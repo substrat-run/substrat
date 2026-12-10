@@ -263,3 +263,10 @@ export async function installsBoundTo(
   }
   return bound.sort();
 }
+
+/** The retire guard's sentence for `installsBoundTo`'s answer; null when nothing is bound to the install. */
+export function installBoundRefusal(bound: readonly string[]): string | null {
+  if (bound.length === 0) return null;
+  const [are, them] = bound.length === 1 ? ['is', 'it'] : ['are', 'them'];
+  return `install_bound: ${bound.join(', ')} ${are} bound to this install by a contract it uses; bind ${them} elsewhere first`;
+}
