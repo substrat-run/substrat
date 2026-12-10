@@ -141,6 +141,7 @@ import {
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
   type TeamBillingAllowance,
+  type Tenant,
   tenantPlatformUsage,
   utcMonth,
   costAttribution,
@@ -231,7 +232,7 @@ import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@s
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, comparisonSince, holdDependents, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, comparisonSince, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -550,7 +551,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, MANAGED_MONTHS_MAX, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
   LAKE_TRACE_DELIVERIES_MAX,
@@ -4472,17 +4473,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /**
-   * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it,
-   * or null when this plane keeps no cost rollup, request or storage history, or markup schedule
-   * (every source or none, as platform usage asks: a host missing one would read as less usage).
+   * One tenant's own month at the platform's price: its closed days of platform usage and its model
+   * calls so far. Null when this plane keeps no cost rollup, request or storage history, or markup
+   * schedule (every source or none, as platform usage asks: a host missing one would read as less usage).
    */
-  const readTeamAllowance = async (
+  const readOwnMonth = async (
     admin: HostAdmin,
     actor: PlatformActorId,
     tenantId: TenantId,
     window: AllowanceWindow,
-    now: Date,
-  ): Promise<TeamBillingAllowance | null> => {
+  ): Promise<OwnMonth | null> => {
     const markup = await markupScheduleFor(admin, actor, tenantId);
     if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
     let platform = null;
@@ -4496,17 +4496,67 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       platformModelMargin(markup, window.modelsUntil),
       { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
     );
-    return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt: now.toISOString(), platform, models: models.totals }));
+    return { platform, models: models.totals };
+  };
+
+  /**
+   * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it,
+   * or null when this plane keeps none of the sources (`readOwnMonth`). D-80: the team's month counts
+   * every tenant it provisioned, each read on its own and itemised, against the team's one allowance,
+   * so the gate and the overage charge bill the team for them; `MANAGED_MONTHS_MAX` at most, past which
+   * the figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
+   * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
+   * names the team it is billed through and has no allowance of its own.
+   */
+  const readTeamAllowance = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    window: AllowanceWindow,
+    now: Date,
+  ): Promise<TeamBillingAllowance | null> => {
+    const own = await readOwnMonth(admin, actor, tenantId, window);
+    if (!own) return null;
+    const readAt = now.toISOString();
+    const payer = await payerOf(admin, actor, tenantId);
+    if (payer !== null && payer !== tenantId) {
+      return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer }));
+    }
+    // Every tenant below the team, level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep.
+    const provisioned: Tenant[] = [];
+    let level: TenantId[] = [tenantId];
+    for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= MANAGED_MONTHS_MAX; depth++) {
+      const next: Tenant[] = [];
+      for (const parent of level) {
+        if (provisioned.length + next.length > MANAGED_MONTHS_MAX) break;
+        next.push(...(await admin.listTenants(actor, { provisionedByTenant: parent, limit: MANAGED_MONTHS_MAX + 1 })));
+      }
+      provisioned.push(...next);
+      level = next.map((t) => t.id);
+    }
+    const tenants: ManagedMonth[] = [];
+    // A few at a time: each is several directory reads.
+    for (let i = 0; i < Math.min(provisioned.length, MANAGED_MONTHS_MAX); i += 5) {
+      const batch = provisioned.slice(i, Math.min(i + 5, MANAGED_MONTHS_MAX));
+      tenants.push(...(await Promise.all(batch.map(async (t) => {
+        const month = await readOwnMonth(admin, actor, t.id, window);
+        const folded = month ? foldTeamAllowance({ window, readAt, ...month }) : null;
+        return { id: t.id, slug: t.slug, name: t.name, usedUsd: folded?.usedUsd ?? '0', lowerBound: folded?.lowerBound ?? true };
+      }))));
+    }
+    return teamBillingAllowance.parse(foldTeamAllowance({
+      window, readAt, ...own, managed: { tenants, truncated: provisioned.length > MANAGED_MONTHS_MAX },
+    }));
   };
 
   /**
    * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
    * current month's free allowance with no card on file, or null to let it through. Null when the
    * switch is off, when no team is named (a staff call: the studio asks the standing route itself),
-   * for a managed tenant (D-80: billed through its manager, no allowance yet), for a team holding an
-   * unexpired `payment-method`, and when anything in the read fails: a team is never refused on a
-   * usage it may not have. The month is compared as a lower bound (closed days and calls so far), so a
-   * refusal is never early.
+   * for a team holding an unexpired `payment-method`, and when anything in the read fails: a team is
+   * never refused on a usage it may not have. The month is compared as a lower bound (closed days and
+   * calls so far), so a refusal is never early. D-80: a managed tenant is judged by the team that
+   * provisioned it, by that team's card and that team's month, which counts the managed tenant's usage.
    */
   const paymentRefusal = async (c: Context<{ Variables: Vars }>, tenantId: TenantId | null): Promise<Response | null> => {
     if (options.billingGate !== 'on' || tenantId === null) return null;
@@ -4515,15 +4565,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const admin = c.var.admin;
       const actor = c.get('actor');
       const tenant = await admin.getTenant(actor, tenantId);
-      if (!tenant || tenant.provisionedByTenant) return null;
+      if (!tenant) return null;
+      // D-80: the root of the provisioning chain pays, so its card and month decide.
+      const team = (await payerOf(admin, actor, tenantId)) ?? tenantId;
       const now = new Date();
       const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, tenantId);
+      const grants = await admin.listEntitlements(actor, team);
       if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
       const window = allowanceWindow(at.slice(0, 7), now);
       if (typeof window === 'string') return null;
-      const allowance = await readTeamAllowance(admin, actor, tenantId, window, now);
-      detail = allowance ? paymentRequiredDetail(allowance) : null;
+      const allowance = await readTeamAllowance(admin, actor, team, window, now);
+      detail = allowance ? paymentRequiredDetail(allowance, team !== tenantId) : null;
     } catch (e) {
       console.warn(JSON.stringify({ event: 'billing-gate.read-failed', tenantId, error: e instanceof Error ? e.message : String(e) }));
       return null;
