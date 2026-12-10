@@ -1233,7 +1233,7 @@ export interface ControlPlaneStub {
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
-  admitVersion(id: string, audit: AdminEntry): Promise<void>;
+  admitVersion(id: string, audit: AdminEntry, review?: { digest: string }): Promise<void>;
   rejectVersion(id: string, note: string, audit: AdminEntry): Promise<void>;
   /** #3374 (c): judged in the DO's unit, which fills the row's `before` and `after`. */
   setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit: AdminEntry): Promise<void>;
@@ -10513,11 +10513,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'listVerticalOwners', { tenantId: null }, { slug }, periods.length);
         return periods;
       },
-      admitVersion: async (actor, versionId: string) => {
+      admitVersion: async (actor, versionId: string, opts?: { review?: { digest: string } }) => {
         // Judged in the DO's unit (#2528): idempotent on an admitted version, except an AUTO-admitted
-        // one, which it upgrades to a manual vouch; a rejected one is refused. The DO fills the row.
+        // one, which it upgrades to a manual vouch; a rejected one is refused. The DO fills the row,
+        // with the install review the admission was made on (#3613).
         await this.directory('admitVersion', versionId,
-          this.adminEntry(actor, 'admitVersion', { tenantId: null }, null, null));
+          this.adminEntry(actor, 'admitVersion', { tenantId: null }, null, null),
+          ...(opts?.review ? [{ digest: opts.review.digest }] : []));
       },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await this.cp.readVersion(versionId);
