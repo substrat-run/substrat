@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-170 decisions · 93 plan · 77 kernel
+171 decisions · 94 plan · 77 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -163,7 +163,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire |  |
 | [K-72](decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md) | 2026-11-25 | kernel | The router reads routes from a KV read model the directory publishes <br>*amends K-26* | #3395 |
 | [K-73](decisions/K-073-the-platform-s-own-bookkeeping-reads-are-recorded-as-one-access-log-row-per-pass.md) | 2026-11-26 | kernel | The platform's own bookkeeping reads are recorded as one access-log row per pass <br>*amends K-24* | #3326 |
-| [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*amends D-33* <br>*amended by D-84* | #3439 |
+| [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*amends D-33* <br>*amended by D-84* <br>*amended by D-94* | #3439 |
 | [K-74](decisions/K-074-a-broker-per-tenant-and-app-owns-every-message-a-scope-sends-once-the-scope-has-handed-it-off.md) | 2026-11-27 | kernel | A broker per tenant and app owns every message a scope sends, once the scope has handed it off <br>*amends K-69* <br>*amended by D-83* | #3463, #3467, #3468, #3469, #3470, #3471, #3472, #3473, #3474 |
 | [D-81](decisions/D-081-a-connection-s-credential-is-bound-to-the-host-its-connector-declares-and-is-never-sent-to-another.md) | 2026-11-28 | plan | A connection's credential is bound to the host its connector declares, and is never sent to another <br>*amends D-64* | #3465, #3463 |
 | [D-82](decisions/D-082-a-record-nothing-depends-on-leaves-the-tree-and-the-history-keeps-it.md) | 2026-11-29 | plan | A record nothing depends on leaves the tree, and the history keeps it <br>*amends D-57* |  |
@@ -181,3 +181,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-75](decisions/K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md) | 2026-12-09 | kernel | An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps | #4168 |
 | [K-76](decisions/K-076-the-kernel-runs-one-segment-at-a-time-per-scope-not-one-operation-and-a-read-waits-for-another-app-outside-the-queue.md) | 2026-12-09 | kernel | The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue <br>*amends K-6, K-62* | #3475 |
 | [K-77](decisions/K-077-a-write-that-waits-on-an-outside-answer-is-a-kernel-process-that-holds-the-entity-it-addresses-and-runs-each-step-as-the-person-who-started-it.md) | 2026-12-09 | kernel | A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it <br>*amends K-62* | #3475, #4030, #4032 |
+| [D-94](decisions/D-094-a-tenant-s-people-build-in-the-studio-with-the-sign-in-they-have-at-its-app-and-its-owner-decides-per-person-who-may-build.md) | 2026-12-10 | plan | A tenant's people build in the studio with the sign-in they have at its app, and its owner decides per person who may build <br>*amends D-80* | #3439 |
