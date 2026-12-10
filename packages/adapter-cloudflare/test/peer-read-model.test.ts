@@ -29,6 +29,7 @@ interface Directory {
 }
 
 const AT = '2026-11-26T00:00:00.000Z';
+const LATER = '2026-11-27T00:00:00.000Z';
 const ns = () => env.ROUTES_CONTROL_PLANE;
 const stub = () => ns().get(ns().idFromName('control-plane'));
 
@@ -128,18 +129,18 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
           expect: (d) => expect(d).toMatchObject({ outcome: 'dispatch', outboundHosts: ['three.example'] }),
         },
         {
-          name: 'a second instance installed: ambiguous, so refused',
+          // K-64, #3625: the earliest install is the app's home scope in the tenant, and it answers.
+          name: 'a second instance installed later: the home scope still answers',
           change: () =>
             sql.exec(
               `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
                VALUES (?, ?, 's-second', 'install', 'S', ?, ?, ?, ?)`,
-              second, w.tenant, w.to, `${w.to}-v1`, `${w.to}-serving`, AT,
+              second, w.tenant, w.to, `${w.to}-v1`, `${w.to}-serving`, LATER,
             ),
-          expect: (d) => expect(d).toMatchObject({ outcome: 'refused', code: 'conflict' }),
+          expect: (d) => expect(d).toMatchObject({ outcome: 'dispatch', scopeId: w.target }),
         },
         {
-          // The refusal took the entry out of the ledger, so the binding finds nothing to re-dirty:
-          // the next miss asks again, and that is what publishes it.
+          // The binding moves the published answer onto the instance it names.
           name: 'the caller binds the second instance, and the router asks again',
           change: () => {
             sql.exec(
