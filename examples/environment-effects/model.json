@@ -1,0 +1,34 @@
+{
+  "entities": {
+    "mail": {
+      "table": "fixture_mails",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "to_address": {
+            "type": "string"
+          },
+          "from_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to_address",
+          "from_address",
+          "created_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

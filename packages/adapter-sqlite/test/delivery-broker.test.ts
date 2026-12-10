@@ -311,7 +311,7 @@ const relayBrokers = (network: RelayTestNetwork) => {
   const handle = (app: string): RelayBrokerHandle => {
     const b = brokers.get(app)!;
     return {
-      handOff: (m) => b.handOff(m),
+      handOff: (m, options) => b.handOff(m, options),
       request: (r) => b.request(r),
       reply: (r) => b.reply(r),
       waitOf: (id) => b.waitOf(id),

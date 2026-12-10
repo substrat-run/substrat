@@ -118,6 +118,27 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(await owed()).toEqual([]);
     expect(notesState.asked).toHaveLength(3);
   });
+
+  it('owes a dependent nothing when the erasure is refused before anything is erased', async () => {
+    const subject = dataSubjectId.parse(ulid());
+    const notesState = { reachable: true, asked: [] as unknown[] };
+    // A copy move in flight is one of the refusals that come after the dependents are found (412).
+    const ref = `todo-copy-${ulid().toLowerCase()}`;
+    const move = ulid();
+    await host.admin.recordScopeScriptCopy(staff, t, todo, ref, move, { role: 'destination' });
+    try {
+      const res = await apiWith(door(notesState), door({ reachable: true, asked: [] })).request(
+        `/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`,
+        { method: 'POST', headers: auth },
+      );
+      expect(res.status).toBe(412);
+    } finally {
+      await host.admin.settleScopeScriptCopy(staff, t, todo, ref, move, 'done');
+    }
+    // Nothing held for the scheduled pass, which asks a dependent's door without checking the master erased.
+    expect((await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject)).toEqual([]);
+    expect(notesState.asked).toEqual([]);
+  });
 });
 
 describe('an erasure owed to a dependent survives a failure after the master erased (K-63)', () => {
