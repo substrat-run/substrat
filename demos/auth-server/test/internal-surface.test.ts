@@ -120,6 +120,14 @@ function fakeAuth() {
           previewCalls.push({ doName, verb: 'remove-managed', input });
           return previewAnswer.next as never;
         },
+        ensureStudioClient: async (input) => {
+          previewCalls.push({ doName, verb: 'ensure-studio', input });
+          return previewAnswer.next as never;
+        },
+        removeStudioClient: async (input) => {
+          previewCalls.push({ doName, verb: 'remove-studio', input });
+          return previewAnswer.next as never;
+        },
         claimSocialRelayHeal: async () => (heal.claims++, healClaim),
         recordSocialRelayHeal: async (attempt, result) => {
           expect(attempt).toBe(healClaim.attempt);
@@ -197,6 +205,8 @@ it.each([
   ['DELETE', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), hostname: 'acme.test', clientName: 'Acme' })],
   ['DELETE', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid() })],
+  ['POST', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), hostname: 'build.acme.test', clientName: 'Studio' })],
+  ['DELETE', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid() })],
   ['GET', `/internal/delivery-comparison?tenantId=${ulid()}`, undefined],
 ] as const)('%s %s refuses a call without the platform secret before touching any DO', async (method, path, body) => {
   const res = await app.request(path, {
@@ -523,6 +533,35 @@ describe('/internal/managed-client (#3261 — a managed tenant’s sign-in clien
     expect((await call('POST', { ...ensureBody(), redirectUri: 'https://evil.test/callback' })).status).toBe(400);
     const { appTenantId: _dropped, ...noTenant } = address();
     expect((await call('DELETE', noTenant)).status).toBe(400);
+    expect(auth.touched).toEqual([]);
+  });
+});
+
+describe('/internal/studio-client (D-94 — the studio’s sign-in client at a tenant’s issuer)', () => {
+  const call = (method: string, body: unknown) =>
+    Promise.resolve(app.request(
+      '/internal/studio-client',
+      { method, headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET }, body: JSON.stringify(body) },
+      env,
+    ));
+  const address = () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid() });
+  const ensureBody = () => ({ ...address(), hostname: 'build.acme.test', clientName: 'Studio' });
+
+  it.each([
+    ['POST', ensureBody, 'ensure-studio'],
+    ['DELETE', address, 'remove-studio'],
+  ] as const)('%s reaches the BODY-named issuer DO and answers what it answered', async (method, body, verb) => {
+    const b = body();
+    auth.previewAnswer.next = { ok: true, value: { answered: verb } };
+    const res = await call(method, b);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ answered: verb });
+    expect(auth.previewCalls).toEqual([{ doName: b.scopeId, verb, input: b }]);
+  });
+
+  it('never addresses a DO for a body naming a URI, or an app scope the studio has none of', async () => {
+    expect((await call('POST', { ...ensureBody(), hostname: 'https://evil.test/callback' })).status).toBe(400);
+    expect((await call('POST', { ...ensureBody(), appScopeId: ulid() })).status).toBe(400);
     expect(auth.touched).toEqual([]);
   });
 });

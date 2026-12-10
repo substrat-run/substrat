@@ -882,6 +882,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
+  /**
+   * K-68 (owner decision 2026-12-10): `on` makes each tenant's directory object project its summary into
+   * the registry (`DIRECTORY_REGISTRY`), the staff team list, from its alarm, at most every four minutes
+   * and only after a write (`directory-object-summary.ts` in adapter-cloudflare). Anything else projects
+   * nothing. Set in no environment.
+   */
+  DIRECTORY_TENANT_SUMMARY?: string;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**
