@@ -1163,6 +1163,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  'readPendingPlatformRequest',
   'readPendingPlatformRequestPage',
   // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.
   'readPersonProfile',

@@ -7,7 +7,7 @@
  *   pnpm wire-keys generate --issuer router|platform --stdout [--yes-print-to-terminal]
  *   pnpm wire-keys doctor [--env prod|test|dev] [--file <env file>] [--key-file <path>]...
  *   pnpm wire-keys rotate --issuer router|platform [--env …] [--file …] [--key-file <path>]... [--drop <kid>]
- *   pnpm wire-keys version2-preflight <page.json>...
+ *   pnpm wire-keys version2-preflight [--mcp-line] <page.json>...
  *
  * The router signs issuer `router` with WIRE_ROUTER_KEY and the control plane issuer `platform`
  * with WIRE_PLATFORM_KEY. A deployment holds only the public lists (WIRE_ROUTER_PUBLIC_KEYS,
@@ -18,15 +18,17 @@
  * each in the order they were read, folded by `wireVersion2Preflight` into one fail-closed answer to
  * whether the router may be set to sign version 2. It reads only the files it is named: no network,
  * no setting, no key. Exit 0 recommends activating, 1 holds (each reason printed), 2 is a misuse.
+ * With `--mcp-line` it answers for the router's `MCP_LINE_CALLER` instead (#4159): the same fold over
+ * the report's `mcpLineCaller` blockers, which hold every version 2 blocker too.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { wireReadinessPageOf, wireVersion2Preflight, type WirePageFailure } from '../packages/control-plane-api/src/wire-version2-preflight.ts';
+import { wireReadinessPageOf, wireVersion2Preflight, type WirePageFailure, type WirePreflightGate } from '../packages/control-plane-api/src/wire-version2-preflight.ts';
 import { main, WIRE_FAMILY, type GenerateIo } from './store-keys.mts';
 
 /** The pages in `paths`, in order; a file that cannot be read or parsed is a page that failed. */
-function pagesFrom(paths: readonly string[]) {
+function pagesFrom(paths: readonly string[], gate: WirePreflightGate) {
   return paths.map((path) => {
     let text: string;
     try {
@@ -40,24 +42,29 @@ function pagesFrom(paths: readonly string[]) {
     } catch {
       return { failed: `${path}: not JSON` } satisfies WirePageFailure;
     }
-    const page = wireReadinessPageOf(value);
+    const page = wireReadinessPageOf(value, gate);
     return 'failed' in page ? { failed: `${path}: ${page.failed}` } : page;
   });
 }
 
 /** `version2-preflight`: fold the named pages; print the answer and every reason to hold. */
-export function version2Preflight(paths: readonly string[], io: GenerateIo): number {
+export function version2Preflight(args: readonly string[], io: GenerateIo): number {
+  const gate: WirePreflightGate = args[0] === '--mcp-line' ? 'mcpLineCaller' : 'version2';
+  const paths = gate === 'mcpLineCaller' ? args.slice(1) : args;
   if (paths.length === 0 || paths.some((p) => p.startsWith('--'))) {
-    io.stderr.write('usage: pnpm wire-keys version2-preflight <page.json>... (every page of one readiness walk, in order)\n');
+    io.stderr.write('usage: pnpm wire-keys version2-preflight [--mcp-line] <page.json>... (every page of one readiness walk, in order)\n');
     return 2;
   }
-  const pages = pagesFrom(paths);
+  const pages = pagesFrom(paths, gate);
   for (const page of pages) if ('failed' in page) io.stderr.write(`  ✗ ${page.failed}\n`);
-  const answer = wireVersion2Preflight(pages);
+  const answer = wireVersion2Preflight(pages, gate);
   if (answer.recommend === 'activate') {
     io.stdout.write(
-      `activate: ${answer.pages} page(s), ${answer.scripts} script(s), every one verifying version 2, confirmed by the walk begun ${answer.confirmedAt}.\n` +
-        'As of the records: set WIRE_SIGN_VERSION=2 on the router only right after this, and with WIRE_SIGN on.\n',
+      gate === 'mcpLineCaller'
+        ? `activate: ${answer.pages} page(s), ${answer.scripts} script(s), every one admitting the MCP line's caller row, confirmed by the walk begun ${answer.confirmedAt}.\n` +
+            'As of the records: set MCP_LINE_CALLER on the router only right after this, with WIRE_SIGN_VERSION=2 already on.\n'
+        : `activate: ${answer.pages} page(s), ${answer.scripts} script(s), every one verifying version 2, confirmed by the walk begun ${answer.confirmedAt}.\n` +
+            'As of the records: set WIRE_SIGN_VERSION=2 on the router only right after this, and with WIRE_SIGN on.\n',
     );
     return 0;
   }
