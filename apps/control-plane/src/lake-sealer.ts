@@ -92,3 +92,39 @@ function itemsOf(raw: unknown): LakeSealItem[] | string {
   }
   return items;
 }
+
+/** The settings the uploader's lake writer reads. */
+export interface LakeWriterSettings {
+  DELIVERY_BROKER_LAKE_WRITER_APPS?: string;
+  /** The outbox stream's id: the same stream the control plane's own `SUBSTRAT_OUTBOX_STREAM` binds. */
+  OUTBOX_LAKE_STREAM?: string;
+  /** This environment's control-plane Worker service name, which serves `LakeSealerCalls`. */
+  LAKE_SEALER_SERVICE?: string;
+  /** Whether the outbox stream carries `trace_id` (the control plane's own row shape). */
+  LAKE_EVENTS_TRACE_ID?: string;
+}
+
+/** The writer's three bindings' values when they are all valid: unset with no app listed, else refused with why. */
+export function lakeWriterOf(
+  env: LakeWriterSettings,
+): { state: 'unset' } | { state: 'refused'; reason: string } | { state: 'ready'; writer: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean } } {
+  const apps = lakeWriterAppsOf(env.DELIVERY_BROKER_LAKE_WRITER_APPS, () => undefined);
+  if (apps.size === 0) {
+    return namesSomething(env.DELIVERY_BROKER_LAKE_WRITER_APPS)
+      ? { state: 'refused', reason: 'DELIVERY_BROKER_LAKE_WRITER_APPS is not a list of exact app IDs' }
+      : { state: 'unset' };
+  }
+  const stream = env.OUTBOX_LAKE_STREAM?.trim() ?? '';
+  if (!/^[0-9a-f]{32}$/.test(stream) || /^0+$/.test(stream)) {
+    return { state: 'refused', reason: 'OUTBOX_LAKE_STREAM is not a Pipelines stream id (32 lowercase hex, not the placeholder)' };
+  }
+  const service = env.LAKE_SEALER_SERVICE?.trim() ?? '';
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) return { state: 'refused', reason: 'LAKE_SEALER_SERVICE is not a Worker service name' };
+  return { state: 'ready', writer: { stream, service, apps, traceId: env.LAKE_EVENTS_TRACE_ID === 'on' } };
+}
+
+/** A value that names something, so its being read as none is a refusal rather than unset. */
+function namesSomething(raw: string | undefined): boolean {
+  const text = raw?.trim() ?? '';
+  return text !== '' && text !== 'off';
+}
