@@ -1,7 +1,6 @@
 /**
- * B18 (K-74, owner decision 2026-12-08): which pushed apps' scopes refuse at the one
- * broker-live ceiling (256 pending rows or 4 MiB of them, `brokerLiveRoomRefusal`) instead of the
- * pending-intent caps while their intents are their broker's (`SUBSTRAT_INTENT_CAPS`, bound at
+ * B18 (K-74, owner decision 2026-12-08): which pushed apps' scopes refuse at nothing instead of at
+ * the pending-intent caps (the drain reads in pages, #4183) while their intents are their broker's (`SUBSTRAT_INTENT_CAPS`, bound at
  * upload), from the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
  *
  * Exact registry app IDs, comma-separated, and nothing fleet-wide: the caps are lifted per app, as

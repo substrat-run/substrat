@@ -54,8 +54,8 @@ export function platformRequestHistoryQuery(filter?: PlatformRequestFilter): {
 /**
  * The stored bytes of one intent row: every column a read returns (`CAST … AS BLOB`, so UTF-8 bytes,
  * not characters). The scalars count too: a row the kernel wrote has them fixed width, but a restored
- * dump inserts them as stored, so an `id` or `requested_at` can be any length. One expression, so the
- * page bound below and the broker-live budget (`PENDING_INTENT_LOAD_SQL`) measure a row the same way.
+ * dump inserts them as stored, so an `id` or `requested_at` can be any length. What the page bound
+ * below measures a row by.
  */
 export const PLATFORM_REQUEST_ROW_BYTES_SQL =
   `COALESCE(LENGTH(CAST(id AS BLOB)), 0) + LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB))

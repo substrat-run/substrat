@@ -15,6 +15,7 @@
  */
 export { CloudflareScopeHost } from './host.js';
 export type {
+  BrokerRetirementVerdict,
   CloudflareScopeHostOptions,
   ConnectorDelegation,
   EventDrainDelegation,

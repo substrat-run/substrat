@@ -340,6 +340,14 @@ export const PLATFORM_BROKER_BINDING = 'SUBSTRAT_DELIVERY_BROKER';
 /** The `Symbol.for` key adapter-cloudflare's `defineScopeDO` registers its broker class under. */
 export const PLATFORM_DELIVERY_BROKER_KEY = 'substrat.delivery-broker';
 /**
+ * K-74, G (#3473): the name of the scope object's method that hands an intent with no commit behind
+ * it to the broker, a sweeper's report among them (#4281, adapter-cloudflare 0.255.0). A bundle that
+ * carries it has scopes whose sweeper reports reach their broker; the push route reads it as it reads
+ * {@link PLATFORM_DELIVERY_BROKER_KEY}. A method's name survives minification. adapter-cloudflare's
+ * suite holds its scope object to this name.
+ */
+export const PLATFORM_BROKER_SWEEP_HANDOFF_MARK = 'handOffPlatformIntent';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass

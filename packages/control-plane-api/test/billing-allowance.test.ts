@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, scopeId, tenantId, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { allowanceWindow, foldTeamAllowance, type AllowanceInputs } from '../src/billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, overageLines, type AllowanceInputs } from '../src/billing-allowance.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
@@ -77,6 +77,39 @@ describe('foldTeamAllowance', () => {
     expect(truncated.lowerBound).toBe(true);
     const own = foldTeamAllowance({ window: closed, readAt: 'now', platform: december(31), models: models('0'), billedThrough: 'team' });
     expect(own).toMatchObject({ usedUsd: '3.25', allowanceUsd: null, remainingUsd: null, overUsd: null, billedThrough: 'team' });
+  });
+});
+
+describe('overageLines (D-80)', () => {
+  const month = (own: string, tenants: [string, string][]) =>
+    ({
+      usedUsd: [own, ...tenants.map(([, used]) => used)].reduce((a, b) => (Number(a) + Number(b)).toFixed(6)),
+      platform: { usedUsd: own },
+      models: { usedUsd: '0' },
+      managed: { tenants: tenants.map(([id, usedUsd]) => ({ id, slug: id, name: id.toUpperCase(), usedUsd })) },
+    }) as Parameters<typeof overageLines>[0];
+
+  it('shares the used cents by largest remainder, so the lines less the allowance are the charge', () => {
+    // 600 cents used; the floors leave one over, which goes to the first of the two half-cent remainders.
+    expect(overageLines(month('0.335', [['a', '2.335'], ['b', '3.33']]), '1.00', 'May')).toEqual([
+      { key: 'own', description: "This team's own usage, May", amountMinor: 34 },
+      { key: 'managed:b', description: 'Managed tenant B (b), May', amountMinor: 333 },
+      { key: 'managed:a', description: 'Managed tenant A (a), May', amountMinor: 233 },
+      { key: 'allowance', description: 'Free allowance, May', amountMinor: -500 },
+    ]);
+  });
+
+  it('names the largest shares up to the cap and puts the rest on one line', () => {
+    expect(overageLines(month('0', [['a', '1'], ['b', '2'], ['c', '3']]), '1.00', 'May', 2)).toEqual([
+      { key: 'managed:c', description: 'Managed tenant C (c), May', amountMinor: 300 },
+      { key: 'managed:b', description: 'Managed tenant B (b), May', amountMinor: 200 },
+      { key: 'managed:others', description: '1 more managed tenant, May', amountMinor: 100 },
+      { key: 'allowance', description: 'Free allowance, May', amountMinor: -500 },
+    ]);
+  });
+
+  it('itemises nothing for a team whose managed tenants used less than a cent', () => {
+    expect(overageLines(month('6', [['a', '0.004']]), '1.00', 'May')).toBeNull();
   });
 });
 

@@ -1,5 +1,11 @@
 # @substrat-run/connector-planima
 
+## 0.8.0
+
+### Minor Changes
+
+- 53ce91b: Planima's sweep can run as its own script, one binding to a call (`PLANIMA_SCRIPT_ROLES`, `planimaSyncOfPages`); `sweepFirstPartyConnection` takes `bindingsPerCall` and carries an answer's own writes into the next call of the sweep.
+
 ## 0.7.0
 
 ### Minor Changes

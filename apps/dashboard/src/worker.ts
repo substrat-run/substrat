@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -104,6 +104,7 @@ import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
 import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveMemoFor, resolveNode, teamsOf } from './account.js';
+import { TeamLimitRefused, teamLimitRefusal } from './team-limit.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
@@ -258,6 +259,12 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * model host validates what it is handed.
    */
   AI?: unknown;
+  /**
+   * D-88's team limit (#3186): `'on'` refuses a NEW team to a login that already owns one and has
+   * no card on file on any team it owns (`team-limit.ts`). Anything else, or absent, creates every
+   * team as before. Set in no environment yet.
+   */
+  BILLING_TEAM_LIMIT?: string;
   SUPPORT_WIDGET_SECRET?: string;
   /**
    * The Fortnox Developer Portal client pair (#1220) — PLATFORM secrets, one pair for
@@ -1229,6 +1236,11 @@ async function supportIdentity({ c, user }: SessionContext) {
  */
 async function createTeamRoute({ c, user }: SessionContext, { name }: { name: string }) {
   const host = hostFor(c.env);
+  if (c.env.BILLING_TEAM_LIMIT === 'on') {
+    const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
+    const refused = await teamLimitRefusal(host, STAFF, memberships, new Date().toISOString());
+    if (refused) throw refused;
+  }
   const node = await createTeam(host, c.env, user, name);
   forgetLogin(resolveMemoFor(c.env.CONTROL_PLANE), user.id);
   setCookie(c, TEAM_COOKIE, node.tenantId, teamCookieOpts(new URL(c.req.url).protocol));
@@ -6304,6 +6316,31 @@ const routeHandlers = {
     // The projection is the parse: price only, and whatever else a newer plane answers is dropped.
     return billingAllowanceOut.parse(raw);
   },
+  // D-88: a team's card on file. The plane opens Stripe's pages through the billing app's own
+  // connection; the worker makes their return URLs from its own origin and the path the browser names,
+  // so a team's card pages only ever send the person back here.
+  'dashboard/read-billing-card': async (ctx) => {
+    await assertMayReadBilling(ctx);
+    return billingCardOut.parse(await teamPlane(ctx).readBillingCard());
+  },
+  'dashboard/add-billing-card': async (ctx, { returnPath }) => {
+    await assertMayReadBilling(ctx);
+    const back = new URL(returnPath, new URL(ctx.c.req.url).origin);
+    const saved = new URL(back);
+    saved.searchParams.set('card', 'saved');
+    const opened = z.object({ url: z.string(), live: z.boolean() }).parse(await teamPlane(ctx).openBillingCardSetup({ successUrl: saved.href, cancelUrl: back.href }));
+    return { url: opened.url, live: opened.live };
+  },
+  'dashboard/manage-billing-card': async (ctx, { returnPath }) => {
+    await assertMayReadBilling(ctx);
+    const back = new URL(returnPath, new URL(ctx.c.req.url).origin);
+    const opened = z.object({ url: z.string() }).parse(await teamPlane(ctx).openBillingCardPortal({ returnUrl: back.href }));
+    return { url: opened.url };
+  },
+  'dashboard/refresh-billing-card': async (ctx) => {
+    await assertMayReadBilling(ctx);
+    return z.object({ saved: z.boolean(), hasCard: z.boolean() }).parse(await teamPlane(ctx).refreshBillingCard());
+  },
   'dashboard/get-app-concept': async (ctx, { scopeId: requested, section, versionId: expected, offset }) => {
     const dash = await teamScope(ctx);
     const cp = teamPlane(ctx);
@@ -7137,6 +7174,8 @@ app.onError((err, c) => {
   if (err instanceof ExportBreakRefused) {
     return problem(c, 409, m, { exportBreaks: { affected: err.breaks } });
   }
+  // D-88 (#3186): a new team refused for want of a card names the same reason the plane's change gate does.
+  if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream
   // fault (e.g. the CF observability token 403 that the plane surfaces as a 500 `internal error`)
@@ -7144,7 +7183,9 @@ app.onError((err, c) => {
   if (err instanceof ControlPlaneError) {
     // A 400 that names its `reason` (the plane's `search_not_counted`) keeps it: the page
     // branches on that slug, not on the sentence.
-    const reason = err.status === 400 ? problemReasonOf(err.body) : undefined;
+    // So does a 403 the plane's D-88 gate answers (`payment_required`), so a page can offer to add a card.
+    const named = problemReasonOf(err.body);
+    const reason = err.status === 400 || (err.status === 403 && named === 'payment_required') ? named : undefined;
     return problem(c, err.status >= 400 ? err.status : 502, m, reason ? { reason } : {});
   }
   // A throw that declared what it is renders from its own declaration, extensions and all.

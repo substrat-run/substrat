@@ -122,16 +122,21 @@ describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
     const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
     expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'access_log'], 'on')).toEqual({
-      allowed: ['ops_failures', 'sweep_runs'],
+      allowed: ['ops_failures', 'sweep_runs', 'access_log'],
       refused: [
         { dataset: 'admin_log', reason: projection },
         { dataset: 'model_usage', reason: 'its history readers do not read the lake yet' },
-        { dataset: 'access_log', reason: projection },
       ],
     });
-    expect(prunableDirectoryDatasets(['sweep_runs'], 'compare')).toEqual({
-      allowed: [],
-      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is compare, not on' }],
+    // The access log has no history reader to wait for, so reads off do not hold its window (#3481).
+    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'off')).toEqual({
+      allowed: ['access_log'],
+      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off, not on' }],
+    });
+    // `all` does not name the access log, so a switch set to it before this PR prunes no access row.
+    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'on', true)).toEqual({
+      allowed: ['sweep_runs'],
+      refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
     });
   });
 });

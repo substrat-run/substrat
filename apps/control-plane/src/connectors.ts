@@ -9,7 +9,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
-import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
+import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
   bindingOptionsRefusal,
@@ -85,8 +85,11 @@ import {
   planimaCredentialSummary,
   planimaCredentialHosts,
   planimaConnectionBindings,
+  planimaSyncOfPages,
   runPlanimaCall,
+  PLANIMA_SCRIPT_ROLES,
   type PlanimaConnectionSweepResult,
+  type PlanimaSyncResult,
   type PlanimaSweepResult,
 } from '@substrat-run/connector-planima';
 import {
@@ -169,9 +172,13 @@ import {
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
+  chargeStripeOverage,
+  createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
+  openStripeCardPortal,
   prepareStripeCandidate,
+  refreshStripeCard,
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
@@ -180,7 +187,9 @@ import {
   stripeReturnCalls,
   stripeSweepPass,
   sweepStripe,
+  type StripeConnectionDoor,
   type StripeConnectorOptions,
+  stripeOverageRecords,
 } from '@substrat-run/connector-stripe';
 import {
   MAIL_IN_CONNECTION_GRANTS,
@@ -195,6 +204,7 @@ import {
   opensDelivery,
   placedActivity,
   placedBind,
+  placedConnectionSweep,
   placedDispatch,
   placedProbes,
   placedSend,
@@ -838,11 +848,14 @@ const planimaConfig = (env: ConnectorEnv) => planimaCallConfig(env.PLANIMA_API_B
 
 /**
  * Planima over the one call contract (D-73, #3377): its probes and its sweep are `runPlanimaCall`
- * calls in this process. It has no dispatch and no script.
+ * calls. It has no dispatch. Its script serves the sweep (`PLANIMA_SCRIPT_ROLES`, phase 2): with
+ * `planima` in `REMOTE_CONNECTORS`, which no environment sets, a sweep's calls go there, one binding to
+ * a call; its probes stay in this process.
  */
 function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
     provider: 'planima',
+    script: { roles: PLANIMA_SCRIPT_ROLES },
     serve: servePlanima,
     config: () => planimaConfig(env),
     hosts: () => [new URL(env.PLANIMA_API_BASE ?? 'https://api.planima.se').hostname],
@@ -855,22 +868,41 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * whole connection (up to 100 bindings), carrying every binding, the rows that hold their cursors
  * and the provider host in its `config`, which answers what each scope lands; the platform lands it
  * through each binding's operation as the connection, and writes each scope's cursor only after all
- * of its pages landed. In process: one large plan pages past what the wire carries in one answer.
+ * of its pages landed. In process, one call answers any number of pages and Planima's own `report`.
+ *
+ * Placed on Planima's script (`placedConnectionSweep`, phase 2, test environment only), a call carries
+ * one binding and answers the wire's result, which has no `report`: a scope that landed is read back
+ * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
+ * scope whose read failed is its call's failure, which the platform already counts.
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
-  const swept = await sweepFirstPartyConnection<PlanimaConnectionSweepResult>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
+  const placed = placedConnectionSweep(env, planimaSpec(env), host);
+  type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
+  const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
     config: planimaConfig(env),
-    serve: servePlanima,
+    serve: placed.serve,
+    ...(placed.bindingsPerCall ? { bindingsPerCall: placed.bindingsPerCall } : {}),
   });
   const landed = new Set(swept.landed);
-  const reports = swept.results.map((r) => r.report);
-  return {
-    found: swept.found,
-    synced: reports.flatMap((r) => r.changed).filter((s) => landed.has(s.scopeId)),
-    unchanged: reports.reduce((n, r) => n + r.unchanged.length, 0),
-    failed: [...reports.flatMap((r) => r.failed), ...swept.failed],
-  };
+  const synced: PlanimaSyncResult[] = [];
+  const failed: { scopeId: string; error: string }[] = [];
+  let unchanged = 0;
+  for (const r of swept.results) {
+    if (r.report) {
+      synced.push(...r.report.changed);
+      unchanged += r.report.unchanged.length;
+      failed.push(...r.report.failed);
+      continue;
+    }
+    // Over the hop: one binding to a call, so an answer naming no scope is one unchanged plan.
+    if (r.scopes.length === 0) unchanged += 1;
+    for (const scope of r.scopes) {
+      const sync = planimaSyncOfPages(scope.scopeId, scope.land as Parameters<typeof planimaSyncOfPages>[1]);
+      if (sync) synced.push(sync);
+    }
+  }
+  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, failed: [...failed, ...swept.failed] };
 }
 
 const PLANIMA: ConnectorRegistration = {
@@ -1221,6 +1253,46 @@ const STRIPE: ConnectorRegistration = {
     },
   },
 };
+
+/**
+ * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
+ * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
+ * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ */
+export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
+  const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
+    try {
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+      const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      return await run({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) });
+    } catch (err) {
+      if (err instanceof ConnectionRelayError) throw err;
+      if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
+    }
+  };
+  return {
+    setup: (h, row, scopeId, request) =>
+      through('setup', h, row, scopeId, (door) => createStripeCardSetup(door, scopeId, request, stripeOptions(env))),
+    portal: (h, row, scopeId, request) => through('portal', h, row, scopeId, (door) => openStripeCardPortal(door, scopeId, request, stripeOptions(env))),
+    refresh: (h, row, scopeId, holder) =>
+      through('refresh', h, row, scopeId, async (door) => {
+        const change = await refreshStripeCard(door, scopeId, holder, stripeOptions(env));
+        return change ? { hasCard: change.hasCard } : null;
+      }),
+    charge: (h, row, scopeId, request) =>
+      through('charge', h, row, scopeId, async (door) => {
+        const charged = await chargeStripeOverage(door, scopeId, request, stripeOptions(env));
+        return { invoiceId: charged.invoiceId, already: charged.already, live: charged.live };
+      }),
+    // The connection's own record, read from its state: nothing is opened, so a connection the billing
+    // app has moved off still answers.
+    chargeRecords: (h, row, holder, period) =>
+      stripeOverageRecords(firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') }).state, holder, period),
+  };
+}
 
 /**
  * Bolagsverket (#2855): organisation-number validation over the free value-datasets API. The
