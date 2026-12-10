@@ -51,7 +51,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
-import { wireEntryEnvelopeOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
+import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
 export const WIRE_WALK_LIMIT_DEFAULT = 25;
@@ -319,13 +319,22 @@ export async function runWireWalk(
     const modules = await deps.fetchModules(script.deploymentRef);
     const module = modules.find((m) => m.name === PLATFORM_ENTRY_MODULE);
     if (!module) return 'no-entry';
-    const { streamMarker: _assumed, ...entry } = wireEntryOf({ entry: manifest.entry, modules });
+    const { streamMarker: _assumed, mcpLineCaller: _assumedToo, ...entry } = wireEntryOf({ entry: manifest.entry, modules });
     if (entry.envelope === null) return 'no-entry';
     // The entry this script carries, which may predate the one an upload gives now: its version, and
     // whether it verifies the stream marker, are read from its own text, never assumed (K-66, RFC §3.6).
     // Its up-calls are read from the modules it runs.
     const streamMarker = wireEntryStreamMarkerOf(module.content);
-    return { ...entry, envelope: wireEntryEnvelopeOf(module.content), ...(streamMarker ? { streamMarker } : {}), upCalls: wireUpCallsOf(modules) };
+    const envelope = wireEntryEnvelopeOf(module.content);
+    // The MCP line's caller row (#4159), likewise: only an entry that verifies version 2 can admit it.
+    const mcpLineCaller = envelope === 2 ? wireEntryMcpLineCallerOf(module.content) : undefined;
+    return {
+      ...entry,
+      envelope,
+      ...(streamMarker ? { streamMarker } : {}),
+      ...(mcpLineCaller ? { mcpLineCaller } : {}),
+      upCalls: wireUpCallsOf(modules),
+    };
   };
 
   const walkOne = async (script: InventoryScript): Promise<WireWalkScript> => {
@@ -386,6 +395,7 @@ export async function runWireWalk(
             entrySkipped: stored.record.entrySkipped,
             ...(stored.record.streamMarker ? { streamMarker: stored.record.streamMarker } : {}),
             ...(stored.record.nonceStore ? { nonceStore: stored.record.nonceStore } : {}),
+            ...(stored.record.mcpLineCaller ? { mcpLineCaller: stored.record.mcpLineCaller } : {}),
             ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
             ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
           }
