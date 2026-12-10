@@ -131,8 +131,9 @@ export function foldTeamAllowance({ window, readAt, platform, models, managed, b
     if (!day.read) continue;
     if (through === null || day.day > through) through = day.day;
     for (const [key, price] of Object.entries(day.wouldCostByDimension ?? {})) {
+      if (price === undefined) continue;
       const k = key as keyof PlatformPrices;
-      byDimension[k] = addDecimal(byDimension[k], price);
+      byDimension[k] = addDecimal(byDimension[k] ?? '0', price);
     }
   }
   const closedDays = window.lastClosedDay === null ? 0 : utcDaysBetween(window.firstDay, window.lastClosedDay).length;
