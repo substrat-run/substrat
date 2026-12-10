@@ -114,6 +114,24 @@ describe('handleStoreCall names a verified person (K-67)', () => {
     }
   });
 
+  it("signs a child scope's call as the person the dispatched scope's sign-in verifies (K-64)", async () => {
+    let header = '';
+    const CHILD = scopeId.parse('01J00000000000000000000S77');
+    const outcome = await handleStoreCall(
+      personEnv({
+        CHILD_STORE_CALLS: 'on',
+        scopeLink: async () => ({ parentScopeId: SCOPE, vertical: 'docs', status: 'active', servingRef: 'docs-serving' }),
+        DISPATCH: { get: () => ({ fetch: async (request) => ((header = request.headers.get('x-substrat-store-envelope') ?? ''), Response.json({ result: 1 })) }) },
+      }),
+      { ...caller, deploymentRef: 'docs-serving' },
+      { scopeId: CHILD, binding: 'GRAPH', operation: 'read', proof: PROOF, onBehalf: { token: await token() } },
+      undefined,
+      { fetch: issuerFetch },
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    expect(atob(header.replaceAll('-', '+').replaceAll('_', '/')).split('\n')).toContain(VECTOR_ACTOR);
+  });
+
   type Setup = { env?: Partial<StoreCallEnv>; signIn?: unknown; token: string; fetch?: FetchLike };
   const refusedCases: [string, () => Promise<Setup>, number, string][] = [
     ['no sign-in recorded for the scope (the default)', async () => ({ signIn: null, token: await token() }), 403, 'substrat.person_refused'],

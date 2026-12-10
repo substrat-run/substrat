@@ -147,12 +147,6 @@ export async function handleStoreCall(
   // K-64: reach follows the parent link, so a call for another scope is judged by the directory's
   // record of it, never by the app's word. After the checks above, so a malformed call reads nothing.
   if (!ownScope) {
-    // K-67: a child's call is the app's alone. An erasure finds a person's store actors by the sign-in
-    // the directory records for the scope, and a child has none, so a person signed into its store
-    // would be missed (`foundStoreActors` in control-plane-api).
-    if (request.onBehalf !== undefined) {
-      return refused(403, PLATFORM_STORE_CODE.personRefused, "store call refused: a child scope's store does not take a person yet");
-    }
     let reached: boolean;
     try {
       reached = env.scopeLink !== undefined && (await childScopeReached(env.scopeLink, caller, request.scopeId));

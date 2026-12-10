@@ -6107,26 +6107,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * under it. Refuses (503), before anything is erased, when the keys are unusable, the deployment
    * cannot be reached or answers no logins, or there are more actors than one store erasure takes.
    * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
+   *
+   * A child scope's store (K-64) is called by host code of its parent, so the router signed the person
+   * by the parent's recorded sign-in and the parent holds their login, for the same principal: for a
+   * child both are read at the parent too.
    */
   const foundStoreActors = async (c: ReqCtx, scope: Scope, ref: string | null, subjectId: string): Promise<string[] | undefined> => {
     const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
     if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
-    if (!keys || keys.length === 0 || !c.var.admin.scopeSignIn) return undefined;
-    const signIn = await c.var.admin.scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
-    if (!signIn) return undefined;
+    const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
+    if (!keys || keys.length === 0 || !scopeSignIn) return undefined;
     const unfound = (why: string) =>
       new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
-    // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
-    const deployment = ref ? await options.resolveVerticalRef?.(ref) : await verticalForScope(c, scope);
-    if (!deployment) throw unfound('no deployment resolves for the scope');
-    let subs: string[];
-    try {
-      subs = await deployment.personLogins({ tenantId: scope.tenantId, scopeId: scope.id, principal: subjectId });
-    } catch (e) {
-      throw unfound(e instanceof Error ? e.message : String(e));
+    /** The person's actors as the router signs them for a call dispatched to `at`. */
+    const actorsAt = async (at: Scope, atRef: string | null): Promise<string[]> => {
+      const signIn = await scopeSignIn(c.get('actor'), at.tenantId, at.id);
+      if (!signIn) return [];
+      // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
+      const deployment = atRef ? await options.resolveVerticalRef?.(atRef) : await verticalForScope(c, at);
+      if (!deployment) throw unfound('no deployment resolves for the scope');
+      let subs: string[];
+      try {
+        subs = await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId });
+      } catch (e) {
+        throw unfound(e instanceof Error ? e.message : String(e));
+      }
+      return (await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat();
+    };
+    const found = await actorsAt(scope, ref);
+    if (scope.parentScopeId) {
+      const parent = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.parentScopeId);
+      if (!parent) throw unfound('its parent scope has no record');
+      found.push(...(await actorsAt(parent, await routeOf(c, parent))));
     }
-    if (subs.length === 0) return undefined;
-    const actors = [...new Set((await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat())];
+    if (found.length === 0) return undefined;
+    const actors = [...new Set(found)];
     if (actors.length > STORE_ERASE_ACTORS_MAX) throw unfound(`${actors.length} store actors, more than one store erasure takes`);
     return actors;
   };
@@ -10238,7 +10253,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // K-67: an erasure that names no sign-in finds the person's own, where a store may hold a session
     // bound to them: the issuer the directory records for the scope (which the router verified the
-    // person against), and each login the app's identity directory binds to the subject there. Only
+    // person against), and each login the app's identity directory binds to the subject there, for a
+    // child scope at its parent too. Only
     // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
     // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
     if (!named.signIns && reach && reach.stores.length > 0) {
