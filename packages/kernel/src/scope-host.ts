@@ -3,6 +3,7 @@ import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './sco
 import type { ModuleLog } from './module-log.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
+import type { ContractBindingTo } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
@@ -3433,14 +3434,26 @@ export interface HostAdmin {
   /** Every explicit target choice this calling scope currently holds. */
   peerBindings(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId): Promise<PeerBinding[]>;
 
-  /** Bind or clear this caller's target. Both endpoints are checked in the directory at write. */
+  /**
+   * Bind or clear this caller's target. Both endpoints are checked in the directory at write.
+   * `contracts` (app-contracts step 5) records the contracts a contract binding was made for, which
+   * the target's provision turns into bound markers; absent keeps what the row already records, so a
+   * binding moved to another install of the app keeps them. A cleared binding takes them with it.
+   */
   setPeerBinding(
     actor: PlatformActorId,
     tenantId: TenantId,
     callerScopeId: ScopeId,
     vertical: string,
     targetScopeId: ScopeId | null,
+    contracts?: readonly string[],
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
+  /**
+   * App contracts step 5: the live contract bindings pointing at `targetScopeId`
+   * (`contractBindingsToIn`), which a provision or reconcile of that scope delivers so its bound
+   * markers converge on them. Recorded as an admin read.
+   */
+  contractBindingsTo(actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId): Promise<ContractBindingTo[]>;
 
   // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
 

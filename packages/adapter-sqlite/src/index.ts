@@ -647,6 +647,9 @@ import {
   boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
+  contractBindingsToIn,
+  contractsColumnOf,
+  peerBindingOf,
   peerCallerAt,
   collectPeers,
   peerSeats,
@@ -12068,17 +12071,23 @@ export class SqliteScopeHost implements ScopeHost {
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
+          'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
         this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? { tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id as ScopeId, invalidated: row.invalidated === 1 } : undefined;
+        return row ? peerBindingOf(tenantId, callerScopeId, vertical, row) : undefined;
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
         const rows = this.directory.prepare(
-          'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+          'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => peerBindingOf(tenantId, callerScopeId, r.vertical, r));
+      },
+      // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
+      contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
+        const rows = contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId);
+        this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
+        return rows;
       },
       // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
       homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
@@ -12177,7 +12186,7 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return out;
         })(),
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
             'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?',
@@ -12198,20 +12207,25 @@ export class SqliteScopeHost implements ScopeHost {
           }
           const key = [tenantId, callerScopeId, vertical] as const;
           const before = this.directory.prepare(
-            'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-          ).get(...key) as { target_scope_id: string; invalidated: number } | undefined;
+            'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+          ).get(...key) as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
           const previous = before?.target_scope_id as ScopeId | undefined;
-          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1) return { changed: false, previous: previous ?? null };
+          // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
+          const contractsText = contractsColumnOf(contracts);
+          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1 && (contractsText === null || contractsText === before?.contracts)) {
+            return { changed: false, previous: previous ?? null };
+          }
           if (targetScopeId === null) {
             this.directory.prepare(
               'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
             ).run(...key);
           } else {
             this.directory.prepare(
-              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
-               VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-            ).run(...key, targetScopeId);
+              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0,
+                 contracts = COALESCE(excluded.contracts, peer_bindings.contracts)`,
+            ).run(...key, targetScopeId, contractsText);
           }
           return { changed: true, previous: previous ?? null };
         })(),
@@ -16890,6 +16904,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
+    // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or people binding.
+    this.ensureColumn(this.directory, 'peer_bindings', 'contracts', 'contracts TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

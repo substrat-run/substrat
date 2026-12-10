@@ -153,6 +153,11 @@ export const peerBinding = z.object({
   vertical: verticalSlug,
   targetScopeId: scopeId,
   invalidated: z.boolean(),
+  /**
+   * App contracts step 5: the contracts a contract binding was made for, sorted. Absent on a peer or
+   * people binding, which admits by the target's `peers` declaration instead.
+   */
+  contracts: z.array(z.string().min(1)).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
 

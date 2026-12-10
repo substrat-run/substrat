@@ -45,11 +45,13 @@ import {
   type Scope,
   type TenantId,
   type ScopeId,
+  type PeerBinding,
   type PeerInstanceResolution,
   type VerticalCaller,
   type VerticalResolution,
 } from '@substrat-run/contracts';
-import { isPrimaryScope } from './scope-identity.js';
+import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
+import { seatScopeTuple } from './scope-tuple-seat.js';
 import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
 import { inheritTupleTrust } from './permission-eval.js';
@@ -189,6 +191,141 @@ export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, calle
     for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
   }
   return keys;
+}
+
+/** One live contract binding pointing at a scope, as the directory holds it and a provision carries it. */
+export interface ContractBindingTo {
+  /** The calling install. */
+  readonly callerScopeId: string;
+  /** The calling install's app, as the directory registers it: the slug the platform asserts on its calls. */
+  readonly vertical: string;
+  /** The contracts its uses were bound here for. */
+  readonly contracts: readonly string[];
+}
+
+/**
+ * The directory's live contract bindings pointing at `targetScopeId` (app-contracts step 5): every
+ * `peer_bindings` row a contract binding wrote (`contracts` set), not invalidated, whose caller is
+ * still a live primary install. A row a peer or people binding wrote has no contracts and is not
+ * one. What a provision of the target delivers, so the scope's markers converge on it.
+ */
+export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetScopeId: string): ContractBindingTo[] {
+  const rows = sql.all(
+    `SELECT pb.caller_scope_id, pb.contracts, s.vertical, s.status, s.kind, s.forked_from
+       FROM peer_bindings pb JOIN scopes s ON s.scope_id = pb.caller_scope_id
+      WHERE pb.tenant_id = ? AND pb.target_scope_id = ? AND pb.invalidated = 0 AND pb.contracts IS NOT NULL
+      ORDER BY pb.caller_scope_id, pb.vertical`,
+    tenantId,
+    targetScopeId,
+  ) as { caller_scope_id: string; contracts: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null }[];
+  const out = new Map<string, { callerScopeId: string; vertical: string; contracts: Set<string> }>();
+  for (const row of rows) {
+    if (row.status !== 'active' || !isPrimaryScopeRow(row) || !row.vertical) continue;
+    const entry = out.get(row.caller_scope_id) ?? { callerScopeId: row.caller_scope_id, vertical: row.vertical, contracts: new Set<string>() };
+    for (const c of contractListOf(row.contracts)) entry.contracts.add(c);
+    out.set(row.caller_scope_id, entry);
+  }
+  return [...out.values()]
+    .filter((e) => e.contracts.size > 0)
+    .map((e) => ({ callerScopeId: e.callerScopeId, vertical: e.vertical, contracts: [...e.contracts].sort() }));
+}
+
+/** A `peer_bindings.contracts` value: a JSON list of contract names. Anything else names none. */
+export function contractListOf(text: string | null | undefined): string[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && c.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The `peer_bindings.contracts` value a write stores: the sorted, distinct list, or null for none given. */
+export function contractsColumnOf(contracts: readonly string[] | undefined): string | null {
+  if (!contracts || contracts.length === 0) return null;
+  return JSON.stringify([...new Set(contracts)].sort());
+}
+
+/** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
+export function peerBindingOf(
+  tenantId: TenantId,
+  callerScopeId: ScopeId,
+  vertical: string,
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+): PeerBinding {
+  const contracts = contractListOf(row.contracts);
+  return {
+    tenantId,
+    callerScopeId,
+    vertical,
+    targetScopeId: row.target_scope_id as ScopeId,
+    invalidated: row.invalidated === 1,
+    ...(contracts.length > 0 ? { contracts } : {}),
+  };
+}
+
+/** What `applyContractBindings` did to one scope. */
+export interface ContractBindingsApplied {
+  /** Markers written or brought back. */
+  readonly bound: number;
+  /** Live markers no binding names any more, tombstoned. */
+  readonly unbound: number;
+}
+
+/**
+ * Make the scope's live bound markers exactly `bindings` (app-contracts step 5), in the caller's
+ * transaction. Each listed (install, contract) gets its marker, written or brought back from a
+ * tombstone: a marker is the tenant's binding, never an operator's revoke, so a binding made again
+ * is live again. Each live marker no binding names is tombstoned, never deleted (K-21). For each
+ * listed contract this scope offers, the offer's keys are SEATED (`seatScopeTuple`): a key an
+ * operator or the peer switch tombstoned stays so. A key a binding seated is never taken back here:
+ * once its marker goes, the checker no longer counts it (`boundOfferedKeys`).
+ *
+ * Only ever called with the directory's whole list for the scope. A provision that carries no list
+ * (an older platform) does not call it, so markers are left exactly as they are.
+ */
+export function applyContractBindings(
+  db: SwitchSql,
+  input: { scopeId: string; bindings: readonly ContractBindingTo[]; offers: OfferDeclarations; at: string },
+): ContractBindingsApplied {
+  const wanted = new Map<string, PeerSeat>();
+  for (const b of input.bindings) {
+    for (const contract of b.contracts) {
+      const m = boundMarker({ vertical: b.vertical, contract, callerScopeId: b.callerScopeId });
+      wanted.set(`${m.subject}\u0000${m.relation}\u0000${m.object}`, m);
+    }
+  }
+  const live = db.all(
+    `SELECT subject, relation, object FROM _substrat_tuples
+      WHERE substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    BOUND_RELATION_PREFIX,
+  ) as { subject: string; relation: string; object: string }[];
+  let unbound = 0;
+  for (const row of live) {
+    if (wanted.has(`${row.subject}\u0000${row.relation}\u0000${row.object}`)) continue;
+    db.run(
+      'UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL',
+      input.at, row.subject, row.relation, row.object,
+    );
+    unbound += 1;
+  }
+  const liveKeys = new Set(live.map((r) => `${r.subject}\u0000${r.relation}\u0000${r.object}`));
+  let bound = 0;
+  for (const [key, m] of wanted) {
+    if (!liveKeys.has(key)) bound += 1;
+    db.run(
+      `INSERT INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)
+       ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
+      m.subject, m.relation, m.object,
+    );
+    const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
+    for (const permission of [...(offer?.permissions ?? [])].sort()) {
+      const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);
+      db.run(seat.sql, ...seat.params);
+    }
+  }
+  return { bound, unbound };
 }
 
 /** One grant provisioning seats — handed to `seatScopeTuple` by each adapter. */

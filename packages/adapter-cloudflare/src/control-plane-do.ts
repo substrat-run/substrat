@@ -121,6 +121,8 @@ import {
   connectionsLiveIndexHasOwner,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  contractBindingsToIn,
+  type ContractBindingTo,
   APP_ENVIRONMENTS_DDL,
   claimEnvironmentServeIn,
   defineEnvironmentIn,
@@ -3173,6 +3175,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the settings an environment holds of its own (`APP_ENVIRONMENT_SETTINGS_COLUMNS`); NULL
     // reads as none.
     this.addColumn('app_environments', 'settings TEXT');
+    // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or
+    // people binding.
+    this.addColumn('peer_bindings', 'contracts TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5183,16 +5188,21 @@ export class ControlPlaneDO extends DurableObject {
 
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
     return this.sql.exec(
-      'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+      'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
       tenantId, callerScopeId, vertical,
-    ).toArray()[0] as { target_scope_id: string; invalidated: number } | undefined;
+    ).toArray()[0] as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
     return this.sql.exec(
-      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+      'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
       tenantId, callerScopeId,
-    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number }[];
+    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+  }
+
+  /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] {
+    return contractBindingsToIn(this.kernelSql, tenantId, targetScopeId);
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
@@ -5387,7 +5397,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null) {
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null) {
     const caller = this.sql.exec(
       'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
     ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
@@ -5404,7 +5414,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     const before = this.peerBinding(tenantId, callerScopeId, vertical);
     const previous = before?.target_scope_id ?? null;
-    if (previous === targetScopeId && before?.invalidated !== 1) return { ok: true as const, changed: false, previous };
+    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
+    if (previous === targetScopeId && before?.invalidated !== 1 && (contracts === null || contracts === before?.contracts)) {
+      return { ok: true as const, changed: false, previous };
+    }
     if (targetScopeId === null) {
       this.sql.exec(
         'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
@@ -5412,10 +5425,11 @@ export class ControlPlaneDO extends DurableObject {
       );
     } else {
       this.sql.exec(
-        `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
-         VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-        tenantId, callerScopeId, vertical, targetScopeId,
+        `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0,
+           contracts = COALESCE(excluded.contracts, peer_bindings.contracts)`,
+        tenantId, callerScopeId, vertical, targetScopeId, contracts,
       );
     }
     return { ok: true as const, changed: true, previous };

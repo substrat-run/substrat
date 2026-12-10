@@ -12,9 +12,12 @@ import {
 import {
   actorOf,
   admitPeer,
+  applyContractBindings,
   boundMarker,
   collectOffers,
   collectPeers,
+  contractBindingsToIn,
+  PEER_BINDINGS_DDL,
   peerGrantsStatus,
   peerSeats,
   resolvePeerInstanceFrom,
@@ -237,6 +240,75 @@ describe('a bound install is admitted to the contract it is bound for (app contr
     db.prepare(st.sql).run(...st.params);
     switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-11T00:00:00.000Z' });
     expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/switched off/);
+  });
+});
+
+describe('the directory’s contract bindings converge a target scope’s markers (app contracts step 5)', () => {
+  const CONTRACT = '@acme/directory.person@1';
+  const offers = collectOffers([
+    { offers: [offerSpec.parse({ contract: CONTRACT, operations: ['person/list'], permissions: ['person:read'] })] },
+  ]);
+  const T = 'tenant-a';
+  const live = scopeIdOf.parse(ulid());
+  const retired = scopeIdOf.parse(ulid());
+  const fork = scopeIdOf.parse(ulid());
+
+  it('reads only contract rows pointing at the scope, not invalidated, from a live primary caller', () => {
+    const { db, sql } = fresh();
+    db.exec(PEER_BINDINGS_DDL);
+    db.exec('ALTER TABLE peer_bindings ADD COLUMN contracts TEXT');
+    db.exec('CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT, vertical TEXT, status TEXT, kind TEXT, forked_from TEXT)');
+    const scope = db.prepare('INSERT INTO scopes VALUES (?, ?, ?, ?, ?, ?)');
+    scope.run(live, T, 'acme/notes', 'active', null, null);
+    scope.run(retired, T, 'acme/notes', 'retired', null, null);
+    scope.run(fork, T, 'acme/notes', 'active', null, live);
+    const bind = db.prepare('INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, invalidated, contracts) VALUES (?, ?, ?, ?, ?, ?)');
+    bind.run(T, live, 'acme/board', S, 0, JSON.stringify([CONTRACT]));
+    bind.run(T, live, 'acme/other', S, 0, JSON.stringify(['@acme/other.thing@1', CONTRACT]));
+    bind.run(T, retired, 'acme/board', S, 0, JSON.stringify([CONTRACT]));
+    bind.run(T, fork, 'acme/board', S, 0, JSON.stringify([CONTRACT]));
+    // A peer or people binding writes no contracts; an invalidated one is gone.
+    db.prepare('INSERT INTO scopes VALUES (?, ?, ?, ?, ?, ?)').run(callerScope, T, 'acme/plain', 'active', null, null);
+    bind.run(T, callerScope, 'acme/board', S, 0, null);
+    expect(contractBindingsToIn(sql, T, S)).toEqual([
+      { callerScopeId: live, vertical: 'acme/notes', contracts: [CONTRACT, '@acme/other.thing@1'] },
+    ]);
+    db.prepare('UPDATE peer_bindings SET invalidated = 1').run();
+    expect(contractBindingsToIn(sql, T, S)).toEqual([]);
+  });
+
+  it('marks and seats each binding, tombstones a marker none names, and brings one back when bound again', () => {
+    const { db, sql } = fresh();
+    const binding = { callerScopeId: live, vertical: 'acme/notes', contracts: [CONTRACT, '@acme/other.thing@1'] };
+    const tuples = () =>
+      db.prepare('SELECT relation, object, revoked_at FROM _substrat_tuples ORDER BY relation, object').all() as Record<string, unknown>[];
+    expect(applyContractBindings(sql, { scopeId: S, bindings: [binding], offers, at: 't1' })).toEqual({ bound: 2, unbound: 0 });
+    expect(tuples()).toEqual([
+      { relation: `bound:${CONTRACT}`, object: `scope:${live}`, revoked_at: null },
+      { relation: `bound:@acme/other.thing@1`, object: `scope:${live}`, revoked_at: null },
+      // Only an offered contract's keys are seated.
+      { relation: 'granted:person:read', object: `scope:${S}`, revoked_at: null },
+    ]);
+    // Idempotent: the same list moves nothing.
+    expect(applyContractBindings(sql, { scopeId: S, bindings: [binding], offers, at: 't2' })).toEqual({ bound: 0, unbound: 0 });
+    // Unbound: both markers tombstoned; the seated key stays as evidence (the checker no longer counts it).
+    expect(applyContractBindings(sql, { scopeId: S, bindings: [], offers, at: 't3' })).toEqual({ bound: 0, unbound: 2 });
+    expect(tuples().map((t) => [t.relation, t.revoked_at])).toEqual([
+      [`bound:${CONTRACT}`, 't3'],
+      ['bound:@acme/other.thing@1', 't3'],
+      ['granted:person:read', null],
+    ]);
+    // An operator's revoke of the key stays; a binding made again is live again.
+    db.prepare("UPDATE _substrat_tuples SET revoked_at = 'op' WHERE relation = 'granted:person:read'").run();
+    expect(applyContractBindings(sql, { scopeId: S, bindings: [{ ...binding, contracts: [CONTRACT] }], offers, at: 't4' })).toEqual({
+      bound: 1,
+      unbound: 0,
+    });
+    expect(tuples().map((t) => [t.relation, t.revoked_at])).toEqual([
+      [`bound:${CONTRACT}`, null],
+      ['bound:@acme/other.thing@1', 't3'],
+      ['granted:person:read', 'op'],
+    ]);
   });
 });
 
