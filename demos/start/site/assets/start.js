@@ -240,6 +240,7 @@
     let state = null; // { dialog, turer, utkast }
     let busy = false;
     let refocus = false; // after a send, the next field gets the focus back
+    let carry = ''; // what was typed while a reply was pending, for the field render() builds next
 
     function fail(e) {
       console.error(e);
@@ -293,7 +294,7 @@
         e.preventDefault();
         send();
       });
-      return { ask, ta, ts };
+      return { ask, ta, ts, fit };
     }
 
     function intro() {
@@ -341,6 +342,8 @@
     function render() {
       root.dataset.state = 'open';
       const { dialog: d, turer, utkast } = state;
+      const pending = carry;
+      carry = '';
       const list = el('div', 'turns');
       // A guided dialog records its first question as a turn; otherwise the intro's question opens it.
       if (turer[0]?.sida === 'besokare' || !turer.length) list.append(opening());
@@ -377,6 +380,9 @@
             try {
               state = await api('POST', '/api/start/dialog/svar', { text });
               refocus = true;
+              // The field stays open while the reply is pending; render() builds a new one, so
+              // anything typed meanwhile moves into it.
+              carry = ta.value;
               render();
             } catch (e) {
               // What they wrote goes back in the field, so nothing is lost, ahead of anything they
@@ -392,6 +398,10 @@
           },
         });
         chat.append(c.ask);
+        if (pending) {
+          c.ta.value = pending;
+          c.fit();
+        }
         // A guided dialog whose draft is complete takes no more answers: edit the draft instead.
         if (d.status === 'utkast-klart' && d.lage === 'guidad') c.ask.hidden = true;
         else if (refocus) c.ta.focus({ preventScroll: true });
