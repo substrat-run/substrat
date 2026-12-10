@@ -1,5 +1,24 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.257.0
+
+### Minor Changes
+
+- f44afc9: A child scope type may declare `accepts: ['app']`, and then host code of its parent calls it as the app itself (`getChildScope` with `actor: { kind: 'app', moduleId }`), through that module's system door in the child (K-64, #2995). Off unless declared; the child's store door still takes a person only. The public `getSystemScope` and `getSystemAttachments` refuse a child its type keeps behind the parent, as `getScope` does, so the system door is no way round the declaration; schedules, job passes and relayed calls still run in every child.
+- 22ca6c0: K-68: the staff team list and a hostname's claim are read from the directory registry — a summary row per tenant that the tenant objects will project into it (nothing projects yet, so the list stays empty and `GET /tenants` stays the staff list), and `GET /directory-registry/tenants` and `GET /directory-registry/hostnames/:hostname`, staff only and each on the access log (`listRegistryTenants`, `readHostnameClaim`).
+- cb9640e: A call from another app reaches the app's home scope when the tenant runs several installs of it, where it was refused as ambiguous (K-64, #3625); a child scope is never the instance a call or a binding reaches. A resolution that chose the home scope says how many installs it chose among (`among`). The people binding, event edges and their replay lever keep needing exactly one install.
+
+### Patch Changes
+
+- 8d5c776: A snapshot taken inside a deployment (`snapshotScopeLocal`, behind a vertical's `/internal/snapshot`, the copy a promote takes before it moves a scope's schema) is now paged with the #2450 copy verbs: the source serves a page at a time, the fork stages each one and loads the stage in one transaction. A scope too large for one object's memory no longer fails the promote. Writes the source takes while it is read are caught up as a carry's are, and a copy that cannot come true after three attempts is refused with nothing loaded.
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+
 ## 0.256.0
 
 ### Minor Changes
