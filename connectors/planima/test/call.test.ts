@@ -114,6 +114,26 @@ describe('planima over the call contract', () => {
         expect(planimaSyncOfPages(A, result.scopes[0]!.land as never)).toEqual(local.report.changed[0]);
       });
 
+      it('keeps a failure past the cap on uses: a large plan whose last request fails answers it, not a run of successes', async () => {
+        // 40 facilities is 1 + 3 × 40 = 121 requests, past the 100 uses an answer carries.
+        const facilities = Array.from({ length: 40 }, (_, i) => ({ ...FACILITIES[0]!, id: 100 + i, organizationId: 1 }));
+        const planima = new PlanimaMock({ facilities });
+        let now = T;
+        const clocks = { now: () => now, sleep: async (ms: number) => void (now += ms) };
+        let sent = 0;
+        const fetch: typeof planima.fetch = async (input, init) => {
+          sent += 1;
+          if (sent === 121) throw new Error('the last read failed');
+          return planima.fetch(input, init);
+        };
+        const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch, clocks, hop: true });
+        expect(sent).toBe(121);
+        const body = connectorCallResponse.parse(answer.body);
+        expect(body).toMatchObject({ ok: false, error: expect.stringMatching(/the last read failed/) });
+        expect(body.uses).toHaveLength(100);
+        expect(body.uses.at(-1)).toMatchObject({ ok: false });
+      });
+
       it.each([
         ['a read that fails', { fetch: async () => { throw new Error('offline'); } }, sweep(), /offline/],
         ["a binding whose options are not Planima's", {}, sweep({ bindings: [binding(A, { folder: '/x' })] }), /options do not read as Planima's/],

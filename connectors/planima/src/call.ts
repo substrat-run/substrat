@@ -129,7 +129,15 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
     const started = Date.now();
     const record = (settled: Parameters<typeof settleConnectionUse>[2]) => {
       const use = settleConnectionUse('planima', Math.max(0, Date.now() - started), settled);
-      if (uses.length < CONNECTOR_CALL_MAX_USES) uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
+      // An answer carries at most CONNECTOR_CALL_MAX_USES. Past it, the oldest SUCCESS makes room: a
+      // failure, and the call's last outcome, which connection health reads, always reach the answer.
+      // Over a hop the answer is the only record of a call's uses, so a sweep that failed late is never
+      // recorded as a run of successes (a large plan makes `1 + 3 × facilities` requests).
+      if (uses.length >= CONNECTOR_CALL_MAX_USES) {
+        const success = uses.findIndex((u) => u.ok);
+        uses.splice(success === -1 ? 0 : success, 1);
+      }
+      uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
     };
     try {
       const response = await deps.fetch(input, init);
