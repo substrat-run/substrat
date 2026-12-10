@@ -194,11 +194,6 @@ export interface Env {
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
-  /**
-   * K-67: use envelope v2 with the app actor for this exact rebuilt store script, or for every one at
-   * `all`. Unset sends version 1 to every store.
-   */
-  STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
   /**

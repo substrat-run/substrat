@@ -504,20 +504,12 @@ export interface IssuedScopeStoreEnvelope {
 }
 
 /**
- * The value of a K-67 store setting that selects every store script (`STORE_CALLER_ENVELOPE_V2_SCRIPT`,
- * `STORE_PLATFORM_ENVELOPE_V2_SCRIPT`, `STORE_ENVELOPE_MIN_SCRIPT`). No store script is named this:
- * every one starts with `substrat-store-` (`scopeStoreScriptName`).
+ * The value the K-67 store settings took to select every store script, before W9 made version 2 the
+ * only one and removed them. The store rebuild's fingerprint still names it, so a script built while
+ * the minimum was set at `all` reads current. No store script is named this: every one starts with
+ * `substrat-store-` (`scopeStoreScriptName`).
  */
 export const STORE_SETTING_ALL = 'all';
-
-/**
- * Whether a K-67 store setting selects `scriptName`: its exact name (the canary form), or
- * {@link STORE_SETTING_ALL}. Unset or blank selects none, which is every setting's default.
- */
-export function storeSettingSelects(setting: string | undefined, scriptName: string): boolean {
-  const value = setting?.trim();
-  return value !== undefined && value !== '' && (value === STORE_SETTING_ALL || value === scriptName);
-}
 
 /**
  * Build, digest and sign one envelope. `iat` and `nonce` default to now and 16 random bytes.

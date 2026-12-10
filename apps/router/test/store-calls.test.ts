@@ -35,12 +35,11 @@ describe('handleStoreCall', () => {
     expect(await handleStoreCall({ STORE_CALLER_KEY: KEY, DISPATCH: dispatch }, caller, request)).toMatchObject({ ok: false, status, code });
   });
 
-  it.each([[undefined, 1], ['another-store-script', 1], [' substrat-store-graph-docs ', 2], ['all', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (selected, version) => {
+  it('signs envelope version 2 with the app actor for the addressed script', async () => {
     const seen: { script?: string; header?: string; signature?: string; name?: string; raw?: string } = {};
     const outcome = await handleStoreCall(
       {
         STORE_CALLER_KEY: KEY,
-        STORE_CALLER_ENVELOPE_V2_SCRIPT: selected,
         DISPATCH: {
           get: (scriptName) => ({
             fetch: async (request) => {
@@ -71,8 +70,7 @@ describe('handleStoreCall', () => {
       script: seen.script ?? '',
       nowSeconds: Math.floor(Date.now() / 1000),
     });
-    expect(verdict).toMatchObject({ ok: true, envelope: { v: version, aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read' } });
-    expect(verdict.ok && verdict.envelope.actor).toBe(version === 2 ? 'app' : undefined);
+    expect(verdict).toMatchObject({ ok: true, envelope: { v: 2, aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read', actor: 'app' } });
   });
 });
 

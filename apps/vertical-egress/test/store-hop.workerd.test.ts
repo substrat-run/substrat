@@ -134,7 +134,6 @@ beforeAll(async () => {
         compatibilityDate,
         bindings: {
           STORE_CALLER_KEY: callerKey,
-          STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT,
           STORE_ACTOR_KEY: ACTOR_KEY,
         },
         serviceBindings: { STORE: SCRIPT, ISSUER: 'issuer' },

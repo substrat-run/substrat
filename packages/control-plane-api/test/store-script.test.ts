@@ -132,11 +132,9 @@ function ensurer(input: {
   callerKeys?: string[];
   approved?: Approved[];
   asked?: { sha256?: string }[];
-  envelopeMinScript?: string;
 }) {
   return createScopeStoreEnsurer({
     ...keys(),
-    ...(input.envelopeMinScript ? { envelopeMinScript: input.envelopeMinScript } : {}),
     callerPublicKeys: input.callerKeys ?? [caller],
     approvals: approvalsOf(input.approved ?? pins),
     loadRelease: async ({ sha256 }) => {
@@ -174,6 +172,7 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
       'SUBSTRAT_STORE_SCRIPT',
       'SUBSTRAT_STORE_CALLER_KEYS',
       'SUBSTRAT_STORE_PLATFORM_KEYS',
+      'SUBSTRAT_STORE_ENVELOPE_MIN',
       STORE_RELEASE_VAR,
       STORE_BUILD_VAR,
     ]);
@@ -182,10 +181,11 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
     expect([...put.parts.keys()]).toEqual([STORE_ENTRY_PYTHON_MODULE, STORE_VERIFIER_MODULE, 'driver_counter/store.py', 'driver_counter/blob.py']);
     const entry = new TextDecoder().decode(put.parts.get(STORE_ENTRY_PYTHON_MODULE)!.bytes);
     expect(entry).toContain('from driver_counter.store import Store as StoreDriver');
-    expect(put.parts.get(STORE_VERIFIER_MODULE)).toEqual({
-      type: 'application/javascript+module',
-      bytes: bytes(STORE_ENTRY_PYTHON_VERIFIER_SOURCE),
-    });
+    // The generated verifier with its version 1 refusal (K-67, W9), which every build carries.
+    const verifier = put.parts.get(STORE_VERIFIER_MODULE)!;
+    expect(verifier.type).toBe('application/javascript+module');
+    expect(new TextDecoder().decode(verifier.bytes)).toContain('unauthorized: version');
+    expect(new TextDecoder().decode(verifier.bytes).length).toBeGreaterThan(STORE_ENTRY_PYTHON_VERIFIER_SOURCE.length);
     expect(put.parts.get('driver_counter/blob.py')).toEqual({ type: 'text/x-python', bytes: v1.modules[1]!.content });
   });
 
@@ -237,17 +237,10 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
     expect(second.meta.migrations).toBeUndefined();
   });
 
-  it('binds the envelope minimum on the one script the setting names, or on every one at `all`, rebuilding it at its release (K-67)', async () => {
+  it('binds the envelope minimum on every script it builds (K-67, W9)', async () => {
     const cf = cloudflare();
-    await ensurer({ envelopeMinScript: 'substrat-store-graph-another' })(need);
-    expect(text(cf.puts[0]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBeUndefined();
-    await ensurer({ envelopeMinScript: SCRIPT, rolledOut: v2 })(need);
-    expect(cf.puts).toHaveLength(2);
-    expect(text(cf.puts[1]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBe('2');
-    expect(text(cf.puts[1]!, STORE_RELEASE_VAR)).toBe(pins[0]!.sha256);
-    const all = cloudflare();
-    await ensurer({ envelopeMinScript: 'all' })(need);
-    expect(text(all.puts[0]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBe('2');
+    await ensurer({})(need);
+    expect(text(cf.puts[0]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBe('2');
   });
 
   it('a script built from anything else (an older entry, say) is rebuilt at its release', async () => {
