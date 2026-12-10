@@ -5,10 +5,11 @@
  * The check is event-driven, never an unbounded walk over teams (K-69): it runs for a team when that
  * team's usage is written (each model-usage line, and the cost rollup recording a day the team has
  * usage on), at most once per 15 minutes per team (`HostAdmin.claimServingCheck`). The cost rollup's
- * hook runs inside the scheduled pass, so it is a BOUNDED walk over the tenants with cost on the day it
- * recorded: at most `SERVING_DAY_TENANTS_MAX` of them in `SERVING_DAY_BUDGET_MS`, from a start that
- * moves with the day, so a fleet larger than one walk is covered across days. A team the walk leaves
- * out is checked at its next model-usage write or a later day's walk. It acts on the PAYER,
+ * hook runs inside the scheduled pass, so it is a BOUNDED walk over the payers with cost on the day it
+ * recorded: at most `SERVING_DAY_PAYERS_MAX` of them in `SERVING_DAY_BUDGET_MS`, the longest unchecked
+ * first (`HostAdmin.servingPayersDue`), so a walk either bound cuts short goes on where it stopped. A
+ * team it leaves out is checked at its next model-usage write, or first on the next day it has cost.
+ * It acts on the PAYER,
  * the root of the tenant's provisioning chain, and reads the payer's month as the allowance route
  * and the gate do (`readTeamAllowanceOf`). It never holds a team with a card, and it never holds
  * early: the month is read as a lower bound (closed days and calls so far), so a team can overshoot
@@ -41,10 +42,10 @@ export const SERVING_CEILING_WARN_SHARE = '0.8';
 /** At most one check per payer in this window. */
 export const SERVING_CHECK_INTERVAL_MS = 15 * 60_000;
 /**
- * The most tenants the cost rollup's hook visits for one recorded day: each is a claim, and for a payer
- * not checked lately its card and its month. The pass records at most `COST_ROLLUP_DAYS_PER_PASS` days.
+ * The most payers the cost rollup's hook checks for one recorded day: each is a claim, its card and its
+ * month. The pass records at most `COST_ROLLUP_DAYS_PER_PASS` days.
  */
-export const SERVING_DAY_TENANTS_MAX = 100;
+export const SERVING_DAY_PAYERS_MAX = 100;
 /** How long the cost rollup's hook may spend on one recorded day, inside the scheduled pass. */
 export const SERVING_DAY_BUDGET_MS = 10_000;
 
@@ -69,8 +70,8 @@ export interface ServingCeilingOptions {
   notify?(notice: ServingNotice): Promise<void>;
   /** Defaults to `SERVING_CHECK_INTERVAL_MS`; a test passes less. */
   intervalMs?: number;
-  /** The cost rollup hook's bounds per recorded day; default `SERVING_DAY_TENANTS_MAX` and `SERVING_DAY_BUDGET_MS`. */
-  day?: { tenants?: number; budgetMs?: number };
+  /** The cost rollup hook's bounds per recorded day; default `SERVING_DAY_PAYERS_MAX` and `SERVING_DAY_BUDGET_MS`. */
+  day?: { payers?: number; budgetMs?: number };
 }
 
 export type ServingCheckOutcome =
@@ -158,8 +159,8 @@ export interface ServingCeilingCheck {
   /** After a usage write for `tenantId`. */
   afterUsage(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void>;
   /**
-   * After the cost rollup recorded `day`: the tenants with usage on it, each one's payer checked once,
-   * as many as the day's bounds allow (`ServingCeilingOptions.day`), starting where the day puts it.
+   * After the cost rollup recorded `day`: the payers with usage on it, the longest unchecked first, as
+   * many as the day's bounds allow (`ServingCeilingOptions.day`).
    */
   afterCostDay(admin: HostAdmin, actor: PlatformActorId, day: string): Promise<void>;
 }
@@ -176,31 +177,29 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
   return {
     afterUsage,
     afterCostDay: async (admin, actor, day) => {
-      if (!admin.sumCostDays) return;
-      let tenants: TenantId[];
+      if (!admin.sumCostDays || !admin.servingPayersDue) return;
+      let payers: TenantId[];
       try {
         const { totals } = await admin.sumCostDays(actor, { since: day, until: day });
-        tenants = [...new Set(totals.flatMap((t) => (t.tenantId ? [t.tenantId as TenantId] : [])))];
+        const tenants = [...new Set(totals.flatMap((t) => (t.tenantId ? [t.tenantId as TenantId] : [])))];
+        const notBefore = new Date(clock().getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
+        payers = await admin.servingPayersDue(actor, tenants, notBefore);
       } catch (e) {
         console.warn(JSON.stringify({ event: 'serving-ceiling.day-read-failed', day, error: e instanceof Error ? e.message : String(e) }));
         return;
       }
-      // Bounded, since it runs inside the scheduled pass: at most `cap` tenants in `budgetMs`. The start
-      // moves by `cap` a day, so on a fleet larger than one walk each day takes the next slice. One payer's
-      // tenants after the first are throttled by the claim, so a team is read once.
-      tenants.sort();
-      const cap = Math.min(options.day?.tenants ?? SERVING_DAY_TENANTS_MAX, tenants.length);
+      // Bounded, since it runs inside the scheduled pass. Each visit stamps its payer as checked, which
+      // moves it to the back of the next walk's order, so what either bound leaves out comes first then.
+      const cap = Math.min(options.day?.payers ?? SERVING_DAY_PAYERS_MAX, payers.length);
       const budgetMs = options.day?.budgetMs ?? SERVING_DAY_BUDGET_MS;
-      const dayNumber = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000);
-      const start = tenants.length > cap ? (dayNumber * cap) % tenants.length : 0;
       const began = clock().getTime();
       let visited = 0;
       while (visited < cap && clock().getTime() - began < budgetMs) {
-        await afterUsage(admin, actor, tenants[(start + visited) % tenants.length]!);
+        await afterUsage(admin, actor, payers[visited]!);
         visited += 1;
       }
-      if (visited < tenants.length) {
-        console.log(JSON.stringify({ event: 'serving-ceiling.day-bounded', day, visited, left: tenants.length - visited }));
+      if (visited < payers.length) {
+        console.log(JSON.stringify({ event: 'serving-ceiling.day-bounded', day, visited, left: payers.length - visited }));
       }
     },
   };

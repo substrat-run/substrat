@@ -165,42 +165,80 @@ describe('the serving ceiling (D-88)', () => {
 });
 
 /**
- * The cost rollup's hook runs inside the scheduled pass, so it is bounded: a cap of tenants and a time
- * budget per recorded day, from a start that moves with the day. Each claim here answers throttled, so
- * the walk's visits are exactly its claims.
+ * The cost rollup's hook runs inside the scheduled pass, so it is bounded by a cap of payers and a time
+ * budget per recorded day. On the real directory, since what a cut walk leaves out is its order's answer.
+ * Each test makes its own fleet; a visit is a read of the payer's month, which answers nothing here.
  */
 describe("the serving ceiling's cost-rollup hook (D-88)", () => {
   const actor = platformActorId.parse(ulid());
-  const TENANTS = Array.from({ length: 7 }, () => tenantId.parse(ulid()));
-  const walk = async (day: string, bounds?: { tenants?: number; budgetMs?: number }, msPerClaim = 0): Promise<TenantId[]> => {
-    const claimed: TenantId[] = [];
-    let ms = 0;
-    const admin = {
-      sumCostDays: async () => ({ totals: TENANTS.map((t) => ({ tenantId: t })) }),
-      claimServingCheck: async (_: unknown, t: TenantId) => {
-        claimed.push(t);
-        ms += msPerClaim;
+  const FIRST_DAY = Date.parse('2026-12-01T04:00:00Z');
+  let dir: string;
+  let host: SqliteScopeHost;
+
+  const create = async (parent: TenantId | null = null): Promise<TenantId> => {
+    const id = tenantId.parse(ulid());
+    await host.admin.createTenant(actor, { id, slug: `f-${id.toLowerCase()}`, name: 'f', provisionedByTenant: parent });
+    return id;
+  };
+  /** One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers it read, in order. */
+  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId): Promise<TenantId[]> => {
+    const visited: TenantId[] = [];
+    let ms = FIRST_DAY + n * 86_400_000;
+    const admin: HostAdmin = {
+      ...host.admin,
+      sumCostDays: async () => ({ totals: fleet.map((t) => ({ tenantId: t })) }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
+    };
+    const hook = servingCeilingCheck({
+      ceilingUsd: '10',
+      readAllowance: async (_admin, _actor, payer) => {
+        visited.push(payer);
+        ms += msPerVisit;
+        if (payer === failing) throw new Error('the month could not be read');
         return null;
       },
-      recordServingNotice: async () => true,
-      setServingHold: async () => undefined,
-    } as unknown as HostAdmin;
-    const hook = servingCeilingCheck({ ceilingUsd: '10', readAllowance: async () => null, ...(bounds ? { day: bounds } : {}) }, () => new Date(ms));
-    await hook.afterCostDay(admin, actor, day);
-    return claimed;
+      ...(bounds ? { day: bounds } : {}),
+    }, () => new Date(ms));
+    await hook.afterCostDay(admin, actor, new Date(ms).toISOString().slice(0, 10));
+    return visited;
   };
 
-  it('visits at most its cap a day, the next slice on each day after, and stops at its time budget', async () => {
-    expect(new Set(await walk('2026-12-01'))).toEqual(new Set(TENANTS));
-    const seen = new Set<TenantId>();
-    for (const day of ['2026-12-01', '2026-12-02', '2026-12-03']) {
-      const claimed = await walk(day, { tenants: 3 });
-      expect(claimed).toHaveLength(3);
-      for (const t of claimed) seen.add(t);
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-serving-hook-'));
+    host = new SqliteScopeHost({ dir });
+  });
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    // 10 ms a visit against 15 ms: the second visit ends past the budget, whatever the cap allows.
+    ['its time budget', { budgetMs: 15 }, 10],
+    ['its cap', { payers: 2 }, 0],
+  ])('goes on the next day where %s stopped it, so every payer is reached', async (_name, bounds, msPerVisit) => {
+    const payers = [await create(), await create(), await create(), await create(), await create()];
+    const days = [];
+    for (let day = 0; day < 3; day += 1) days.push(await walk(payers, day, bounds, msPerVisit));
+    expect(days.map((d) => d.length)).toEqual([2, 2, 2]);
+    expect(new Set(days.flat())).toEqual(new Set(payers));
+  });
+
+  it('moves a payer whose month cannot be read to the back, so it does not hold the head of the list', async () => {
+    const [failing, other] = [await create(), await create()]; // Never checked, so in id order: the failing one first.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const days = [];
+      for (let day = 0; day < 3; day += 1) days.push(await walk([failing, other], day, { payers: 1 }, 0, failing));
+      expect(days).toEqual([[failing], [other], [failing]]);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
     }
-    // Three days of three cover all seven.
-    expect(seen.size).toBe(TENANTS.length);
-    // 10 ms a claim against 25 ms: the third claim ends past the budget, so the walk stops there.
-    expect(await walk('2026-12-01', { budgetMs: 25 }, 10)).toHaveLength(3);
+  });
+
+  it("reads a payer's month once however many of its tenants have cost", async () => {
+    const root = await create();
+    expect(await walk([await create(root), root, await create(root)], 0)).toEqual([root]);
   });
 });

@@ -3648,6 +3648,13 @@ export interface HostAdmin {
    */
   claimServingCheck?(actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string): Promise<ServingCheckClaim | null>;
   /**
+   * D-88's serving ceiling: the payers of `tenantIds`, each once, that a check is due for (none since
+   * `notBefore`), the longest unchecked first and one never checked before any other. A walk that stops
+   * early therefore starts the next one where it stopped, since each claim moves its payer to the back.
+   * Reads only. An id no tenant has is left out. Optional, as `setServingHold`.
+   */
+  servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
+  /**
    * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
    * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.

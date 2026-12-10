@@ -915,6 +915,7 @@ export interface ControlPlaneStub {
   setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null } | null>;
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
@@ -11448,6 +11449,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const claim = await this.cp.claimServingCheck(tenantId, at, notBefore);
         return claim && { ...claim, payer: claim.payer as TenantId };
       },
+      servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
       recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage

@@ -1116,6 +1116,7 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  SERVING_PAYERS_DUE_SQL,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -14006,6 +14007,8 @@ export class SqliteScopeHost implements ScopeHost {
           .get(payer) as { notice: string | null; heldUntil: string | null };
         return { payer, notice: row.notice, heldUntil: row.heldUntil };
       },
+      servingPayersDue: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        (this.directory.prepare(SERVING_PAYERS_DUE_SQL).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       listTenants: async (actor, filter): Promise<Tenant[]> => {

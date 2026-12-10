@@ -13790,6 +13790,20 @@ export function scopeHostContractSuite(
       expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
     });
 
+    it("orders a fleet's payers by when the serving ceiling last checked them (D-88)", async () => {
+      const [long, short, never, managed] = Array.from({ length: 4 }, () => tenantId.parse(ulid())) as [TenantId, TenantId, TenantId, TenantId];
+      for (const [id, parent] of [[long, null], [short, null], [never, null], [managed, long]] as const) {
+        await host.admin.createTenant(staff, { id, slug: `due-${id.toLowerCase()}`, name: 'due', provisionedByTenant: parent });
+      }
+      const at = (hour: number) => `2026-12-01T0${hour}:00:00.000Z`;
+      // The managed tenant's claim stamps its payer, which is asked for through it alone.
+      await host.admin.claimServingCheck!(staff, managed, at(1), at(0));
+      await host.admin.claimServingCheck!(staff, short, at(2), at(0));
+      const due = (notBefore: string) => host.admin.servingPayersDue!(staff, [short, managed, never, tenantId.parse(ulid())], notBefore);
+      expect(await due(at(3))).toEqual([never, long, short]);
+      expect(await due(at(1))).toEqual([never, long]);
+    });
+
     it('walks a list to completion by cursor, visiting every row exactly once', async () => {
       // Seed to at least five verticals so limit-2 paging takes three fetches.
       for (const slug of ['pag-a', 'pag-b', 'pag-c']) {

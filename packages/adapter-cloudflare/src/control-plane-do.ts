@@ -300,7 +300,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_SQL } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -4029,6 +4029,11 @@ export class ControlPlaneDO extends DurableObject {
     const row = this.sql.exec('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?', payer)
       .toArray()[0] as { notice: string | null; heldUntil: string | null };
     return { payer, notice: row.notice, heldUntil: row.heldUntil };
+  }
+
+  /** D-88's serving ceiling: the payers a check is due for, the longest unchecked first (`HostAdmin.servingPayersDue`). */
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): string[] {
+    return (this.sql.exec(SERVING_PAYERS_DUE_SQL, JSON.stringify(tenantIds), notBefore).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
   }
 
   /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
