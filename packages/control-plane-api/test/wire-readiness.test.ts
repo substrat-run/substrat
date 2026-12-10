@@ -283,6 +283,7 @@ describe('the readiness report', () => {
     expect(r.first.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [] });
     expect(r.first.counts).toEqual({ unread: F.noReader });
     expect(r.first.traffic).toEqual({ unread: R.trafficNoReader });
+    expect(r.first.upCallCounts).toEqual({ unread: R.upCallsNoReader });
     expect(r.first.confirmation).toMatchObject({ status: 'confirmed' });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.state, s.confirmed])).toEqual(v.scripts.map((s) => [s, 'verifies', 'dual', true]));
     expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
@@ -293,7 +294,7 @@ describe('the readiness report', () => {
     // counts to judge here (no reader, cutover or per deployment), and, for the withdrawal, a
     // down-channel nobody flipped.
     expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => [b.kind, b.reason])).toEqual([['counters', F.noReader], ['counters', R.trafficNoReader]]);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.trafficNoReader, R.notSignedOnly]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.trafficNoReader, R.notSignedOnly, R.upCallsNoReader]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
@@ -702,6 +703,62 @@ describe('the readiness report', () => {
     const unread = await report(app);
     expect(unread.first.traffic).toEqual({ unread: R.trafficUnread });
     expect(unread.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficUnread);
+    expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
+  });
+
+  it('W3: names the up-calls that arrived on the shared credential beside each script’s text, from the page’s own counts; unattributed, sampled or unread counts hold the withdrawal', async () => {
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
+    const asked: string[][] = [];
+    const observability = {
+      wireUpCallCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
+        asked.push([...deploymentRefs]);
+        const { rows, unattributed = 0, sampled = false } = answer(deploymentRefs);
+        return { since, until, rows, unattributed, sampled, complete: true };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith(fleet(), observability);
+    const v = await vertical(app, 'ready-up-calls');
+    await confirmWalk(app);
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    // The serving script's text names two families; only one of them arrives. The preview's names none.
+    await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
+    const counts: Record<string, { path: string; count: number }[]> = {
+      [serving]: [{ path: '/internal/drain-scope', count: 3 }],
+      [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],
+    };
+    answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ?? []).map((c) => ({ deploymentRef: ref, ...c }))), unattributed: 4 });
+    const r = await report(app);
+    // Asked once per page, for that page's scripts alone.
+    expect(asked).toEqual([[serving, served], [preview]]);
+    expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, sampled: false, complete: true });
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived])).toEqual([
+      [serving, { 'drain-prompt': 3 }],
+      [served, {}],
+      [preview, { consent: 2, '/internal/unlisted': 1 }],
+    ]);
+    const week = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
+    expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([
+      [`${R.upCalls} (drain-prompt, consent); arrived ${week}: drain-prompt 3; named, not called: consent`],
+      [],
+      [`${R.upCallsArrived} (${week}: consent 2, /internal/unlisted 1)`],
+    ]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toContain(`${R.upCallsUnattributed} (4 ${week})`);
+    // The up-call counts block the withdrawal only: signed-only does not read them.
+    expect(r.signedOnly.map((b) => b.reason)).toEqual([]);
+    expectNothingSecret(r.pages);
+    // Sampled counts can miss a call and read it as none: held, and nobody named on them.
+    answer = (refs) => ({ rows: refs.map((ref) => ({ deploymentRef: ref, path: '/internal/drain-scope', count: 9 })), sampled: true });
+    const sampled = await report(app);
+    expect(sampled.first.blockers.credentialWithdrawal.map((b) => b.reason)).toContain(R.upCallsSampled);
+    expect(sampled.scripts.every((s) => s.upCallsArrived === undefined)).toBe(true);
+    expect(reasonsFor(sampled.withdrawal, serving)).toEqual([`${R.upCalls} (drain-prompt, consent)`]);
+    expect(reasonsFor(sampled.withdrawal, preview)).toEqual([]);
+    answer = () => {
+      throw new Error('the log store answered 504: upstream detail');
+    };
+    const unread = await report(app);
+    expect(unread.first.upCallCounts).toEqual({ unread: R.upCallsUnread });
+    expect(unread.first.blockers.credentialWithdrawal.map((b) => b.reason)).toContain(R.upCallsUnread);
     expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
   });
 

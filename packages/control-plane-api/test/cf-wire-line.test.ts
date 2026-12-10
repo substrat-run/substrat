@@ -523,3 +523,63 @@ describe('the cutover counts (RFC wire-signing §8): every line is counted, what
     expect(counts).toMatchObject({ sampled: false, complete: true });
   });
 });
+
+describe('the up-call counts (K-58 step 7, W3): per script and path, and what named no script', () => {
+  const service = 'substrat-control-plane';
+  const call = (deploymentRef: string | null, path: string, extra: Record<string, string> = {}) => ({
+    substrat: 'up-call',
+    admitted: 'credential',
+    origin: 'public',
+    '$metadata.service': service,
+    deploymentRef,
+    path,
+    ...extra,
+  });
+  const LINES = [
+    ...Array.from({ length: 3 }, () => call('dep-a', '/internal/drain-scope')),
+    call('dep-a', '/internal/email/send'),
+    call('dep-b', '/internal/drain-scope'),
+    // Named no serving script: counted fleet-wide, never on a page.
+    call(null, '/internal/drain-scope'),
+    call(null, '/internal/connections/upsert'),
+    // Not on the credential from an app: the platform's own kick, Q10's value, an app's own log line.
+    call(null, '/internal/drain-scope', { origin: 'binding' }),
+    call('dep-a', '/internal/drain-scope', { admitted: 'per-deployment' }),
+    call('dep-a', '/internal/drain-scope', { '$metadata.service': 'some-app-script' }),
+  ];
+  type Filter = { key: string; value: string } | { kind: 'group'; filterCombination: 'or' | 'and'; filters: Filter[] };
+  const matches = (line: Record<string, unknown>, f: Filter): boolean =>
+    'kind' in f ? (f.filterCombination === 'or' ? f.filters.some((g) => matches(line, g)) : f.filters.every((g) => matches(line, g))) : line[f.key] === f.value;
+
+  it.each([
+    ['leaves out a line whose group-by field is null', true],
+    ['answers a null field as a group of its own', false],
+  ])('a backend that %s: the same counts', async (_, dropsNull) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
+        const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
+        for (const line of LINES) {
+          if (!filters.every((f) => matches(line, f))) continue;
+          const values = groupBys.map(({ value: key }) => ({ key, value: (line as Record<string, string | null>)[key] ?? null }));
+          if (dropsNull && values.some((v) => v.value === null)) continue;
+          const id = JSON.stringify(values);
+          groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
+        }
+        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
+      }),
+    );
+    const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).wireUpCallCounts!({
+      since: '2026-12-02T00:00:00.000Z',
+      until: '2026-12-09T00:00:00.000Z',
+      deploymentRefs: ['dep-a'],
+    });
+    expect([...counts.rows].sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+      { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 3 },
+      { deploymentRef: 'dep-a', path: '/internal/email/send', count: 1 },
+    ]);
+    expect(counts).toMatchObject({ unattributed: 2, sampled: false, complete: true });
+  });
+});

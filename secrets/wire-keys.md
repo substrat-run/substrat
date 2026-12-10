@@ -279,6 +279,14 @@ most a setting or a vertical, never a key, a key id or a tenant.
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
+- **The up-calls that arrive** (K-58 step 7, W3). The control plane writes an `up-call` line for every
+  call a credential-gated route lets in. Each page reads, over the cutover window, the calls let in on
+  the shared credential from a public origin, by the script serving the scope each named and by family
+  (`upCallsArrived` on each script; `upCallCounts` on the page). A script's up-call reason then says
+  which of its families `arrived` and which are `named, not called`, and a script whose text names
+  none is still named when calls arrived for it. Calls that named a scope no script was found serving
+  hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
+  (a service binding's origin) and calls on a script's own Q10 values are not counted.
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
