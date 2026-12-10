@@ -430,7 +430,7 @@ export function resolveVerticalInstanceFrom(
   const spelling = only!.vertical;
   const home = homeScopeAmong(all.filter((s) => s.tenantId === tenantId && s.vertical === spelling));
   if (home && chosen.some((s) => s.id === home.id)) {
-    return { outcome: 'resolved', instance: { tenantId: home.tenantId, scopeId: home.id, vertical } };
+    return { outcome: 'resolved', instance: { tenantId: home.tenantId, scopeId: home.id, vertical }, among: chosen.length };
   }
   return { outcome: 'ambiguous', tenantId, vertical, count: chosen.length };
 }

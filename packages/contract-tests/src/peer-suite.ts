@@ -664,6 +664,7 @@ export function verticalResolutionContractSuite(
       await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
         outcome: 'resolved',
         instance: { tenantId: t, scopeId: primary, vertical: slug },
+        among: 2,
       });
     });
 
@@ -689,10 +690,12 @@ export function verticalResolutionContractSuite(
       }
       const read = () => host.admin.resolvePeerInstance(t, caller, slug);
       const at = (scopeId: ScopeId) => ({ outcome: 'resolved', instance: { tenantId: t, scopeId, vertical: slug } });
-      await expect(read()).resolves.toEqual(at(primary));
+      // Unbound, of two live installs: the home scope, saying how many it was chosen among.
+      const home = { ...at(primary), among: 2 };
+      await expect(read()).resolves.toEqual(home);
       await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
       await expect(read()).resolves.toEqual(at(secondary));
-      await expect(host.admin.resolvePeerInstance(t, secondCaller, slug)).resolves.toEqual(at(primary));
+      await expect(host.admin.resolvePeerInstance(t, secondCaller, slug)).resolves.toEqual(home);
       await host.admin.suspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
       // A remaining singleton is never silently substituted for an explicit choice.
@@ -710,7 +713,7 @@ export function verticalResolutionContractSuite(
       await expect(host.admin.setPeerBinding(staff, t, caller, slug, foreign.instance.scopeId)).rejects.toThrow();
       expect((await read()).outcome).toBe('resolved');
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
-      await expect(read()).resolves.toEqual(at(primary));
+      await expect(read()).resolves.toEqual(home);
     });
 
     // #2252: a push pinned to a tenant registers `<tenantSlug>/<slug>`, while `calls` and `peers`

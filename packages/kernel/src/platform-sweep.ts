@@ -77,7 +77,8 @@ import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
-import { isPeerInstanceOf, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
+import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
+import { soleInstance } from './sole-instance.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -2911,18 +2912,9 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
-/**
- * #1706's rule as an edge reads it: exactly one live install, or none chosen. A peer call reaches
- * the app's home scope among several (#3625); an edge does not yet, since the scopes it reads are the
- * active ones only (a suspended home is not among them to keep its role) and moving delivery onto a
- * home scope moves which events deliver. Until that is decided, two installs still hold the edge.
- */
+/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
 function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
-  const resolution = resolveVerticalInstanceFrom(scopes, tenant, vertical);
-  const count = scopes.filter((s) => isPeerInstanceOf(s, tenant, vertical)).length;
-  return resolution.outcome === 'resolved' && count > 1
-    ? { outcome: 'ambiguous', tenantId: tenant.id, vertical, count }
-    : resolution;
+  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
 }
 
 /**

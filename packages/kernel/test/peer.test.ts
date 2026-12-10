@@ -239,6 +239,7 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     expect(resolveVerticalInstanceFrom([later, home], exact, 'acme/crm')).toEqual({
       outcome: 'resolved',
       instance: { tenantId: T, scopeId: home.id, vertical: 'acme/crm' },
+      among: 2,
     });
     const [low, high] = [row(), row()].map((r) => ({ ...r, createdAt: home.createdAt })).sort((a, b) => (a.id < b.id ? -1 : 1));
     expect(resolveVerticalInstanceFrom([high!, low!], exact, 'acme/crm')).toMatchObject({ instance: { scopeId: low!.id } });
