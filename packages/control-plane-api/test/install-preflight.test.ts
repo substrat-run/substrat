@@ -171,13 +171,20 @@ describe('the install preflight (#3611)', () => {
 
     // An install that uses nothing binds nothing: what the install's step meets for most apps.
     expect(await (await bind({}, shelf)).json()).toEqual({ outcome: 'no-uses', bindings: [] });
+    // A people binding to the same host, made first, records no contracts: the contract binding writes them onto it.
+    await host.admin.setPeerBinding(staff, installer, label, 'shelf', shelf);
     const bound = await bind();
     expect(bound.status, await bound.clone().text()).toBe(200);
     expect(await bound.json()).toMatchObject({
       outcome: 'bound',
-      bindings: [{ app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' } }],
+      bindings: [{
+        app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' },
+        // Step 5b: no deployment serves this host here, so its markers wait for its next reconcile.
+        seated: { scopeId: shelf, outcome: 'pending', reason: 'no-deployment' },
+      }],
     });
-    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false });
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false, contracts: [person] });
+    expect(await host.admin.contractBindingsTo(staff, installer, shelf)).toEqual([{ callerScopeId: label, vertical: 'label', contracts: [person] }]);
     // Asked again, the row it holds is kept and nothing is written.
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: null }] });
 

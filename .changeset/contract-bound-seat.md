@@ -1,0 +1,11 @@
+---
+'@substrat-run/contracts': minor
+'@substrat-run/kernel': minor
+'@substrat-run/adapter-sqlite': minor
+'@substrat-run/adapter-cloudflare': minor
+'@substrat-run/vertical-host': minor
+'@substrat-run/control-plane-api': minor
+'@substrat-run/contract-tests': minor
+---
+
+A contract binding now admits the install it binds. The directory records the contracts a binding was made for on its peer-binding row (`contracts`, read back by `peerBinding`), and `HostAdmin.contractBindingsTo` reads the live bindings to an install. Every reconcile and provision carries that list, an empty one included, and the install's deployment converges its bound markers on it (`applyContractBindings`): a marker for each listed install, every other tombstoned, each bound contract's offered keys seated for the calling app. `/internal/provision` and `/internal/reconcile` take `contractBindings` and answer what they did. The contract-bindings route writes the contracts onto a row already held to the same install, and it and a move on the peers panel reconcile the installs they touch at once, answering `seated` per binding.

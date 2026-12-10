@@ -644,6 +644,7 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitPeer,
+  applyContractBindings,
   boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
@@ -4495,6 +4496,14 @@ export class SqliteScopeHost implements ScopeHost {
         const seat = seatScopeTuple(peer.subject, peer.relation, peer.object, null);
         rt.db.prepare(seat.sql).run(...seat.params);
       }
+      // App contracts step 5b: the scope's bound markers converge on the directory's contract
+      // bindings to it, and each bound contract's offered keys are seated the same way.
+      applyContractBindings(switchSqlOf(rt.db), {
+        scopeId: input.scopeId,
+        bindings: contractBindingsToIn(switchSqlOf(this.directory), input.tenantId, input.scopeId),
+        offers: this.scopeTypePlan.declared ? collectOffers(this.modulesOf(input.scopeId)) : this.offerDeclarations(),
+        at: new Date().toISOString(),
+      });
       // #1674: re-assert the recorded OFF positions after the seat, in the same turn
       // (`system-switch-record.ts`).
       this.reassertSwitchesInTurn(rt, actor, input.tenantId, input.scopeId);
@@ -12186,8 +12195,10 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return out;
         })(),
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) =>
-        this.directory.transaction(() => {
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) => {
+        // Step 5b: the installs whose bound markers this write moves, converged once it commits.
+        let touched: ScopeId[] = [];
+        const out = this.directory.transaction(() => {
           const caller = this.directory.prepare(
             'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?',
           ).get(callerScopeId) as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
@@ -12227,8 +12238,14 @@ export class SqliteScopeHost implements ScopeHost {
                  contracts = COALESCE(excluded.contracts, peer_bindings.contracts)`,
             ).run(...key, targetScopeId, contractsText);
           }
+          if (contractsText !== null || before?.contracts) {
+            touched = [...new Set([previous, targetScopeId].filter((t): t is ScopeId => t !== undefined && t !== null))];
+          }
           return { changed: true, previous: previous ?? null };
-        })(),
+        })();
+        for (const target of touched) await this.convergeContractBindingsLocal(tenantId, target);
+        return out;
+      },
       resolveHostname: async (raw: string) => {
         // The router's per-request read. No actor, not logged — same carve-out as
         // resolveIdentity (K-24): this is a machine path, not a staff read.
@@ -18285,6 +18302,24 @@ export class SqliteScopeHost implements ScopeHost {
     // boot. `lint:spine-ddl` compares KERNEL_DDL's indexes only, so this one is held to
     // both adapters by the query-plan test rather than by that gate.
     db.exec('CREATE INDEX IF NOT EXISTS _substrat_outbox_invocation ON _substrat_outbox (invocation_id, id)');
+  }
+
+  /**
+   * App contracts step 5b: converge a scope this host holds on the directory's contract bindings to
+   * it, as its provision does, in one turn on its actor. A scope stored elsewhere (or nowhere yet) is
+   * left alone: its next provision carries the list.
+   */
+  private async convergeContractBindingsLocal(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    if (!this.scopes.has(`${tenantId}/${scopeId}`) && !existsSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`))) return;
+    const rt = this.runtime(tenantId, scopeId);
+    await rt.actor.turn(() => {
+      applyContractBindings(switchSqlOf(rt.db), {
+        scopeId,
+        bindings: contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId),
+        offers: this.scopeTypePlan.declared ? collectOffers(this.modulesOf(scopeId)) : this.offerDeclarations(),
+        at: new Date().toISOString(),
+      });
+    });
   }
 
   private runtime(tenantId: TenantId, scopeId: ScopeId): ScopeRuntime {

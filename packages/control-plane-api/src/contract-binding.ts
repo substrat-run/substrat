@@ -33,6 +33,7 @@ import {
   type EmittedContractMembers,
   type EmittedContractOffer,
 } from '@substrat-run/contracts';
+import type { ContractTargetSeat } from './contract-binding-reconcile.js';
 
 /** A live install of the tenant, as far as contracts go: what its running version offers. */
 export interface OfferingInstall {
@@ -172,7 +173,16 @@ export interface ContractBindingAnswer {
   readonly outcome: 'no-uses' | 'bound';
   readonly bindings: readonly (ContractBindingTarget & {
     readonly written: { readonly app: string; readonly operationId: string; readonly auditWarning?: string } | null;
+    /** Step 5b: where the target's bound markers stand, for a binding this call wrote. */
+    readonly seated?: ContractTargetSeat;
   })[];
+}
+
+/** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */
+export function sameContracts(held: readonly string[] | undefined, wanted: readonly string[]): boolean {
+  const a = [...new Set(held ?? [])].sort();
+  const b = [...new Set(wanted)].sort();
+  return a.length === b.length && a.every((c, i) => c === b[i]);
 }
 
 /** A plan's refusal in words, naming what a person needs to act on. */

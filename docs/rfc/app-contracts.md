@@ -300,7 +300,9 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
-   the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   the control plane writing that marker: a binding records its contracts on its row, and every
+   reconcile and provision of an install carries the live bindings to it, so its deployment writes
+   and revives a marker for each, tombstones every other (an unbinding, a move, a retired caller),
+   and seats the offered keys. A seated key is never taken back; without its marker it admits
+   nothing. Todo offering and Notes using `@substrat/identity.person@1` is the first pair.
 6. **The install review row** (#3613). After 3.

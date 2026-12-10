@@ -311,7 +311,8 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
-import { contractBindingPlan, contractBindingTargets, type ContractBindingAnswer } from './contract-binding.js';
+import { contractBindingPlan, contractBindingTargets, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
+import { seatContractTarget, type ContractTargetSeat } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -18718,15 +18719,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
-  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+  const auditedPeerBinding = (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    vertical: string,
+    targetScopeId: ScopeId | null,
+    /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
+    contracts?: readonly string[],
+  ) => {
     const actor = c.get('actor');
     const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId, ...(contracts ? { contracts: [...contracts] } : {}) };
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
         try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts);
         } catch (e) {
           if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
           throw e;
@@ -18765,7 +18774,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
     if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
+    // Step 5b: a contract binding moved here leaves one install's markers and gains another's. Both
+    // are reconciled after the write, as the contract-bindings route reconciles its target.
+    const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, body.vertical);
     const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
+    if (!('error' in done) && held?.contracts?.length && done.result.changed) {
+      const targets = [...new Set([held.targetScopeId, body.targetScopeId].filter((t): t is ScopeId => t !== null))];
+      for (const target of targets) {
+        await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: target });
+      }
+    }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
@@ -18822,24 +18840,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)));
     const decision = contractBindingTargets(plan, body);
     if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
-    // Every row is judged before any is written, so a refusal leaves the scope as it was.
+    // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
+    // held to the same install is written again only to record contracts it does not carry yet (a
+    // people binding made before the contract binding, say): the target is never moved here.
     const toWrite = [];
     for (const target of decision.bind) {
       const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
       if (held && held.targetScopeId !== target.targetScopeId) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
       }
-      if (!held) toWrite.push(target);
+      if (!held || !sameContracts(held.contracts, target.contracts)) toWrite.push(target);
     }
     const written: { app: string; operationId: string; auditWarning?: string }[] = [];
     for (const target of toWrite) {
-      const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId));
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId), target.contracts);
       if ('error' in done) return auditedAnswer(c, done, 'the contract binding', () => c.body(null));
       written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
     }
+    // Step 5b: each target written to is reconciled now, so its peer door admits the install at once.
+    // Convergent: a target that cannot be reached now is `pending`, and its next reconcile delivers it.
+    const seated = new Map<string, ContractTargetSeat>();
+    for (const target of toWrite) {
+      seated.set(target.app, await seatContractTarget(
+        { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
+        { tenantId, scopeId: scopeIdSchema.parse(target.targetScopeId) },
+      ));
+    }
     const answer: ContractBindingAnswer = {
       outcome: 'bound',
-      bindings: decision.bind.map((t) => ({ ...t, written: written.find((w) => w.app === t.app) ?? null })),
+      bindings: decision.bind.map((t) => {
+        const seat = seated.get(t.app);
+        return { ...t, written: written.find((w) => w.app === t.app) ?? null, ...(seat ? { seated: seat } : {}) };
+      }),
     };
     return c.json(answer);
   });
