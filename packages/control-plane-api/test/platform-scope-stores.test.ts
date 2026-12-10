@@ -10,7 +10,7 @@ const vector = JSON.parse(
 
 describe('callPlatformScopeStore', () => {
   const script = scopeStoreScriptName('acme/crm', 'graph');
-  it.each([[undefined, 1], ['another-store-script', 1], [script, 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (envelopeV2Script, version) => {
+  it.each([[undefined, 1], ['another-store-script', 1], [script, 2], ['all', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (envelopeV2Script, version) => {
     let seen: { script: string; header: string; signature: string; raw: string; body: { objectName?: string } } | undefined;
     const dispatch = {
       platformKey: vector.privateKeyPkcs8,

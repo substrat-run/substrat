@@ -11,7 +11,8 @@
  */
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, ISSUER_MAIL_BROKER_AFTER_HEADER, PLATFORM_DELIVERY_BROKER_KEY, type PlatformRequest } from '@substrat-run/contracts';
+import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COMPARISON_PATH, ISSUER_DELIVERY_MODE_PATH,
+  ISSUER_MAIL_BROKER_AFTER_HEADER, PLATFORM_DELIVERY_BROKER_KEY, type PlatformRequest } from '@substrat-run/contracts';
 import { LIVE_RECEIVER, ulid, type DeliveryComparison, type HandoffMarks } from '@substrat-run/kernel';
 
 const t = tenantId.parse(ulid());
@@ -182,9 +183,18 @@ it('retries live mail without another send after settlement and gives pending ma
   await sender.drain(tenant, scope, 'drain');
   const bootstrap = (await sender.status(scope)).sent.length;
   const pending = `/internal/platform-requests?tenantId=${tenant}&scopeId=${scope}`;
+  // K-74: the issuer's own word on its mode, read without telling it anything (the readiness read).
+  const modeOf = async (s = scope) => {
+    const r = await platform(`${ISSUER_DELIVERY_MODE_PATH}?tenantId=${tenant}&scopeId=${s}`);
+    return r.status === 200 ? await r.json() : r.status;
+  };
   // An old platform's mode hint alone keeps the issuer in shadow.
   expect((await platform(pending + '&broker=live')).headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER)).toBeNull();
+  expect(await modeOf()).toEqual({ on: true, issuerMailLive: false });
   expect((await platform(pending + '&broker=live&issuerMailBroker=true')).headers.get(ISSUER_MAIL_BROKER_AFTER_HEADER)).not.toBeNull();
+  // Acknowledged, and reading it twice moves nothing; an instance never provisioned holds no mode.
+  expect([await modeOf(), await modeOf()]).toEqual([{ on: true, issuerMailLive: true }, { on: true, issuerMailLive: true }]);
+  expect(await modeOf(scopeId.parse(ulid()))).toEqual({ on: false, issuerMailLive: false });
 
   const broker = brokerFor(tenant);
   const statusOf = async (id: string) => {

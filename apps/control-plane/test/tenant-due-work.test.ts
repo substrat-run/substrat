@@ -134,6 +134,37 @@ describe('K-69 tenant due work', () => {
     });
   });
 
+  it('requires the index acknowledgement before arming for every tenant under `all`', async () => {
+    const dueAt = Date.now() + 60 * 60_000;
+    let up = false;
+    const bindings = {
+      ...env,
+      REAP_OWNER: 'tenant',
+      TENANT_DUE_INDEX_NOTES: 'on',
+      TENANT_DUE_INDEX_NOTE_FIRST_TENANT: ' all ',
+      TENANT_DUE_INDEX: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          note: async () => {
+            if (!up) throw new Error('test index unavailable');
+            return 'kept';
+          },
+        }),
+      },
+    };
+    for (const tenant of [ulid(), ulid()]) {
+      up = false;
+      await runInDurableObject(ownerOf(tenant), async (_instance, state) => {
+        const owner = new TenantDueWorkDO(state, bindings as never);
+        await owner.ensure(tenant, [{ kind: 'tenant', unit: tenant, dueAt }]);
+        expect(await state.storage.getAlarm()).toBeNull();
+        up = true;
+        await owner.ensure(tenant, [{ kind: 'tenant', unit: tenant, dueAt }]);
+        expect(await state.storage.getAlarm()).toBe(dueAt);
+      });
+    }
+  });
+
   it('hands a confirmed copy to the tenant alarm before returning from the directory move', async () => {
     const { h, t, s } = await provision(false);
     const other = await provision(false);
