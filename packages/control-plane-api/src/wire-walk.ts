@@ -26,6 +26,9 @@
  *   one that runs without the platform's entry is skipped (`no-entry`), never recorded as verifying.
  * - **One script's failure is that script's.** It is reported, recorded as an operational failure by
  *   reason, and the pass goes on.
+ * - **Never written from a read it cannot recognise.** A settings read that is empty, or carries neither
+ *   identity setting its upload gives it, or another script's, fails as `unidentified` and writes
+ *   nothing, on a release too, so a script whose bindings are gone is never recorded current.
  * - **A script it cannot vouch for is held.** When the read after an update differs, or the serve moved
  *   under it, the script's record is marked held, with the binding names that differed, and later passes
  *   leave it alone until a person names it in `release`, or an upload of it writes a fresh record.
@@ -434,6 +437,7 @@ export async function runWireWalk(
           given.bindings.map((b) => ({ name: b.name, text: b.text })),
           {
             apply: input.apply,
+            identity: { vertical: script.vertical, ...(script.kind === 'version' && script.versionId !== null ? { versionId: script.versionId } : {}) },
             ...(script.kind === 'serving' && script.versionId !== null
               ? {
                   servedVersion: script.versionId,
@@ -460,6 +464,13 @@ export async function runWireWalk(
           }
           return outcome.outcome === 'updated' ? { ...base, action: 'updated', changes: outcome.changes, ...heldNote } : { ...base, action: 'unchanged', ...heldNote };
         }
+        case 'unidentified':
+          // Nothing was written, and a held script stays held: what was read is not vouched for as
+          // this script's own, and a write sends back what was read.
+          return failed(
+            'unidentified',
+            "its settings read as no script's or as another's (an empty list, no SUBSTRAT_VERTICAL or SUBSTRAT_VERSION_ID, or one naming another script): nothing was written; a person reads its bindings, then pushes it again or releases it",
+          );
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
         case 'serve-in-flight': {
