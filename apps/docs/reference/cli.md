@@ -230,7 +230,7 @@ is and where the file goes:
 
 | Field | What it names |
 |---|---|
-| `model` | the module or modules the model is declared in. An entry that is not a file is a package, which is how a composed engine's published schemas are reached |
+| `model` | the module or modules the model is declared in. An entry that is not a file is a package, which is how the schemas of a published module you compose are reached |
 | `entities` | the export, or exports, holding the entities. Optional: without it, a row's type is spelled out where it is used |
 | `operations` | the export, or exports, holding the operations. The first one's prefix is dropped from the method names |
 | `schemas` | other exported schemas to name, as `"InterfaceName": "exportName"` |
