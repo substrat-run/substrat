@@ -190,6 +190,15 @@ binding names that differ, never a value), or the served version moved under the
 person has looked. Read the operational failure, check the script, then either push or promote it
 again (the upload writes a fresh record) or name it in a pass: `"release": ["<script>"]`.
 
+**An unidentified script.** A write sends back the bindings it read, so the walk never writes from a
+read it cannot recognise as the script's own: an empty list, one carrying neither `SUBSTRAT_VERTICAL`
+nor `SUBSTRAT_VERSION_ID`, or one naming another vertical or version. That script fails as
+`unidentified` and nothing is written, in a dry run too (which files nothing), and a held one stays
+held: a release never records it current. Read its bindings in the Cloudflare dashboard before
+anything else. If they are gone, push it again (or delete it). If they are there, the read was a
+momentary one: release it. A script uploaded before either setting existed carries neither, and is
+pushed again before a walk can write it.
+
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
 and always finish with a confirming pass, which re-reads every recorded script that is not held (step 6).

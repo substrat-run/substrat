@@ -216,13 +216,16 @@ billing app.
   Customer portal: Write. An endpoint registered before cards existed keeps the events it was
   registered with, so its card standings arrive only when they are asked for.
 - **A month past the free allowance is one invoice.** The platform charges a holder's overage as a
-  draft invoice with one line, finalized so Stripe charges the default card. Other pending lines on
-  the customer are left out, and each step carries an idempotency key for that holder and month, so
-  asking again finishes a charge that stopped half-way and never charges a month twice. A month is the
-  holder's, not the connection's: before charging, the platform reads what its other Stripe connections
-  recorded for the month, so moving to another connection never charges a month again. Move off a
-  connection rather than deleting it while it holds a month, since its record goes with it. The key
-  also needs Invoices: Write.
+  draft invoice, finalized so Stripe charges the default card. A team that pays for tenants it
+  manages reads a line for its own usage, one for each managed tenant and one taking off the free
+  allowance; any other team reads one line. Other pending lines on the customer are left out, and
+  each step carries an idempotency key for that holder and month, so asking again finishes a charge
+  that stopped half-way and never charges a month twice. An invoice keeps the lines it was opened
+  with: a retry adds the ones still missing, never a different split. A month is the holder's, not
+  the connection's: before charging, the platform reads what its other Stripe connections recorded
+  for the month, so moving to another connection never charges a month again. Move off a connection
+  rather than deleting it while it holds a month, since its record goes with it. The key also needs
+  Invoices: Write.
 
 ## Not in this release
 

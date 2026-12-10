@@ -367,6 +367,15 @@ ${models
     app_tenant_id TEXT NOT NULL,
     client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))\`,
+  // THE STUDIO'S sign-in client for one tenant (D-94, \`src/managed-clients.ts\`): the client the
+  // platform registered here so that tenant's people build in the studio with the sign-in they
+  // have here, keyed by that tenant, so a repeated ensure finds it and the tenant's end removes
+  // it. Its own table, so no verb on it can reach a managed app's client or any other. Cascades
+  // with the client, as \`managed_client\` does.
+  \`CREATE TABLE IF NOT EXISTS studio_client (
+    app_tenant_id TEXT PRIMARY KEY NOT NULL,
+    client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))\`,
   // What this issuer asks of the platform, by writing (#3374 decision (e), \`src/platform-requests.ts\`):
   // the issuer's own intent journal, which the platform's drain reads over \`/internal/platform-requests\`
   // and settles, as it does a kernel scope's \`_substrat_platform_requests\`. Same columns and

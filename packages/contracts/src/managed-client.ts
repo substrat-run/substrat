@@ -107,3 +107,57 @@ export const removedManagedClient = z.object({
   unlisted: z.boolean(),
 });
 export type RemovedManagedClient = z.infer<typeof removedManagedClient>;
+
+/**
+ * THE STUDIO'S sign-in client at a tenant's issuer (D-94).
+ *
+ * A tenant's people may build in the studio with the sign-in they have at the tenant's app, so the
+ * studio signs them in at the issuer that app uses: for a managed tenant, one of its manager's team
+ * auth-servers. The platform registers the studio's client there through two more platform-gated
+ * verbs, addressed and refused exactly like the managed app's:
+ *
+ *   - `POST   /internal/studio-client` — ensure the studio's client for one tenant: register it, or
+ *     give the one recorded for that tenant a new secret. Every ensure answers the secret.
+ *   - `DELETE /internal/studio-client` — remove the studio's client for that tenant.
+ *
+ * The issuer records each in its own `studio_client` table, keyed by the tenant whose people build,
+ * so neither verb can reach the managed app's client, an installed app's, or one an operator
+ * registered. The studio is not a place: no place or redirect record is written for it. Its URIs
+ * come from the studio's hostname, which the platform names, never from a URI in the call.
+ */
+
+/** The issuer-side path of the studio client's two verbs. */
+export const STUDIO_CLIENT_PATH = '/internal/studio-client';
+
+/**
+ * `POST /internal/studio-client` — ensure the studio's sign-in client for `appTenantId`. With none
+ * recorded for that tenant the issuer registers one for `hostname`; with one recorded it gives it a
+ * new secret, sets its name, and adds `hostname`'s URIs if they are missing. It answers like the
+ * managed app's ensure ({@link ensuredManagedClient}).
+ */
+export const studioClientEnsure = z
+  .object({
+    ...issuerAddress,
+    /** The tenant whose people build in the studio with a sign-in at this issuer. */
+    appTenantId: tenantId,
+    /** The studio's own hostname, from which the issuer derives its callback and sign-out URIs. */
+    hostname: managedHostname,
+    clientName: z.string().trim().min(1).max(200),
+  })
+  .strict();
+export type StudioClientEnsure = z.infer<typeof studioClientEnsure>;
+
+/** `DELETE /internal/studio-client` — remove the studio's client for `appTenantId`. Repeating it is a no-op. */
+export const studioClientRemove = z
+  .object({
+    ...issuerAddress,
+    appTenantId: tenantId,
+  })
+  .strict();
+export type StudioClientRemove = z.infer<typeof studioClientRemove>;
+
+/** What a studio client's remove did: the client it deleted, or null when none was recorded. */
+export const removedStudioClient = z.object({
+  removed: z.string().nullable(),
+});
+export type RemovedStudioClient = z.infer<typeof removedStudioClient>;

@@ -1219,10 +1219,15 @@ export interface ChildScopeCaller {
   /** The calling scope. A host refuses a child whose recorded parent is any other scope. */
   readonly parentScopeId: ScopeId;
   /**
-   * The person the call acts for, as the parent's own door named them. The app acting as itself,
-   * which K-64 allows where the child admits it, is not built: nothing yet says what a child admits.
+   * Who the call acts as. A person, as the parent's own door named them: every check in the child is
+   * their own grants there. Or the app itself (K-64), where the child's type declares `accepts:
+   * ['app']`: the call runs through `moduleId`'s system door in the child, so every check is that
+   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes a
+   * person only.
    */
-  readonly actor: { readonly kind: 'person'; readonly principal: PrincipalId };
+  readonly actor:
+    | { readonly kind: 'person'; readonly principal: PrincipalId }
+    | { readonly kind: 'app'; readonly moduleId: ModuleId };
 }
 
 /** `getScope`'s options: the person's door is the only one an address may arrive through. */
@@ -3408,9 +3413,9 @@ export interface HostAdmin {
    * "The instance of vertical `vertical` in tenant `tenantId`" (#1706) — how the platform
    * addresses another app of the same tenant by slug, never by hostname.
    *
-   * One rule wherever it is asked (`resolveVerticalInstanceFrom`): a primary, active scope of
-   * THAT tenant bound to THAT vertical; `not-installed` for none, `ambiguous` for several — never
-   * a guess. The tenant is the caller's own, supplied by the platform; there is no parameter by
+   * One rule wherever it is asked (`resolveVerticalInstanceFrom`): a primary, active, parentless
+   * scope of THAT tenant bound to THAT vertical; `not-installed` for none; of several, the app's
+   * home scope (#3625), or `ambiguous` when that is not one of them — never a guess. The tenant is the caller's own, supplied by the platform; there is no parameter by
    * which a caller could name another. Names match exactly: this is the cross-vertical edges'
    * read. A peer call also reaches the tenant's pinned `<tenantSlug>/<slug>`, through
    * `resolvePeerInstance` (#2252).
@@ -6823,8 +6828,10 @@ export interface ScopeHost {
    *
    * What it checks, before anything runs: the (tenant, child) pair as every door does; that the
    * caller's scope is the child's own parent (`childDoorRefusal`: a sibling, another scope's child or
-   * another tenant's scope is `not_found`); that the child's type accepts `parent`; that the parent
-   * is active; and then the child's lifecycle gates, as `getScope` applies them.
+   * another tenant's scope is `not_found`); that the child's type accepts `parent` (or `app`, for the
+   * app acting as itself); that the parent is active; and then the child's lifecycle gates, as
+   * `getScope` applies them. An `app` actor gets the stub `getSystemScope(moduleId, …)` gives on the
+   * child, and is refused (`forbidden`) by a type that does not declare `accepts: ['app']`.
    *
    * What it grants: nothing. The stub acts as `caller.actor`'s person, and every check in the child
    * is that person's own grants in the child, under the child's own permissions. The parent holds

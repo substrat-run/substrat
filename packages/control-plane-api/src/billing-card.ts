@@ -30,13 +30,20 @@ export interface BillingCardDoors {
   refresh(host: ScopeHost, connection: Connection, scopeId: ScopeId, holder: string): Promise<{ hasCard: boolean } | null>;
   /**
    * Charge `holder` one month's overage to its saved card, once: asked again for the same month it
-   * answers `already` and opens nothing.
+   * answers `already` and opens nothing. `lines`, summing to `amountUsd` in cents, itemise it (D-80:
+   * each managed tenant's share); absent, the invoice carries one line.
    */
   charge(
     host: ScopeHost,
     connection: Connection,
     scopeId: ScopeId,
-    request: { holder: string; period: string; amountUsd: string; description: string },
+    request: {
+      holder: string;
+      period: string;
+      amountUsd: string;
+      description: string;
+      lines?: readonly { key: string; description: string; amountMinor: number }[];
+    },
   ): Promise<{ invoiceId: string; already: boolean; live: boolean }>;
   /**
    * Every charge of `holder`'s `period` that `connection` recorded, read without calling Stripe. The

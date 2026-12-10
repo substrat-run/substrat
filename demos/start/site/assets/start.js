@@ -1,0 +1,550 @@
+// The start dialog on the homepage, and the two pages a link opens (a shared draft, a saved one).
+// No framework and no build step: the page is a static file the vertical serves from the edge.
+// Every text the visitor or the model wrote is set with textContent, never as HTML.
+(function () {
+  'use strict';
+  const LANG = document.documentElement.lang.startsWith('en') ? 'en' : 'sv';
+
+  // "Boka ett samtal" stays hidden until the page names where a call is booked: one
+  // <meta name="booking-url"> per page, an https address. Nothing is shown that leads nowhere.
+  const boka = (document.querySelector('meta[name="booking-url"]')?.content || '').trim();
+  if (/^https:\/\/[^\s"<>]+$/.test(boka)) {
+    for (const a of document.querySelectorAll('a[data-boka]')) {
+      a.href = boka;
+      a.hidden = false;
+    }
+  }
+  const T = {
+    sv: {
+      parts: {
+        arbetssatt: 'Så jobbar ni',
+        roller: 'Vem gör vad',
+        regler: 'Det som måste hålla',
+        kopplingar: 'Kopplingar',
+        nasta_ar: 'Nästa år',
+      },
+      empty: 'Fylls i medan ni pratar …',
+      titlePh: 'Ert system',
+      kicker: 'Utkast till specifikation',
+      version: (v) => `Version ${v}`,
+      steps: 'Skiss: stegen ett ärende går igenom',
+      noSketch: 'Skissen växer fram när ni berättat hur ni jobbar.',
+      typing: 'Skriver …',
+      keys: 'Enter skickar · Shift+Enter ger ny rad',
+      placeholder: 'Skriv här …',
+      reply: 'Ert svar',
+      send: 'Skicka',
+      start: 'Börja',
+      honest: 'Uppgifterna lagras i EU. Svaren skrivs av en AI-modell som körs på Cloudflares nätverk.',
+      guided: 'Resten av frågorna är fasta frågor. Utkastet blir lika fullständigt.',
+      done: 'Utkastet är klart. Ni kan ändra i det direkt, dela det eller spara det och gå vidare.',
+      share: 'Dela utkastet',
+      copy: 'Kopiera',
+      copied: 'Kopierad',
+      save: 'Spara och bygg',
+      claimed: 'Utkastet är sparat på ett konto.',
+      claimedLink: 'Öppna det',
+      error: 'Något gick fel. Försök igen om en stund; det ni skrev finns kvar.',
+      gone: 'Länken gäller inte längre.',
+      notSignedIn: 'Logga in för att se ert sparade utkast.',
+      login: 'Logga in',
+      savedPath: '/sparat/',
+    },
+    en: {
+      parts: {
+        arbetssatt: 'How you work',
+        roller: 'Who does what',
+        regler: 'What must hold',
+        kopplingar: 'Connections',
+        nasta_ar: 'Next year',
+      },
+      empty: 'Filled in as you talk …',
+      titlePh: 'Your system',
+      kicker: 'Draft specification',
+      version: (v) => `Version ${v}`,
+      steps: 'Sketch: the steps a job goes through',
+      noSketch: 'The sketch takes shape once you have told us how you work.',
+      typing: 'Writing …',
+      keys: 'Enter sends · Shift+Enter for a new line',
+      placeholder: 'Write here …',
+      reply: 'Your answer',
+      send: 'Send',
+      start: 'Start',
+      honest: "Your data is stored in the EU. The replies are written by an AI model running on Cloudflare's network.",
+      guided: 'The rest of the questions are fixed ones. The draft will be just as complete.',
+      done: 'The draft is done. You can edit it directly, share it, or save it and carry on.',
+      share: 'Share the draft',
+      copy: 'Copy',
+      copied: 'Copied',
+      save: 'Save and build',
+      claimed: 'This draft is saved to an account.',
+      claimedLink: 'Open it',
+      error: 'Something went wrong. Try again in a moment; what you wrote is still here.',
+      gone: 'This link is no longer valid.',
+      notSignedIn: 'Sign in to see your saved draft.',
+      login: 'Sign in',
+      savedPath: '/en/saved/',
+    },
+  }[LANG];
+  const DELAR = ['arbetssatt', 'roller', 'regler', 'kopplingar', 'nasta_ar'];
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+
+  async function api(method, path, body) {
+    const res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = new Error((data && (data.detail || data.title)) || res.statusText);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ── The draft, read-only or editable ─────────────────────────────────────
+
+  function renderSketch(box, skiss, onEdit) {
+    box.replaceChildren(el('div', 'sketch-k', T.steps));
+    if (!skiss.steg.length && !skiss.roller.length) {
+      box.append(el('div', 'sk-empty', T.noSketch));
+      return;
+    }
+    const flow = el('div', 'sk-flow');
+    // Each chip carries the arrow after it, so a wrapped line never starts with an arrow.
+    skiss.steg.forEach((steg, i) => {
+      const group = el('span', 'sk-step');
+      if (onEdit) {
+        const input = el('input');
+        input.value = steg;
+        input.size = Math.max(4, steg.length);
+        input.maxLength = 40;
+        input.setAttribute('aria-label', `${T.steps} ${i + 1}`);
+        input.addEventListener('change', () => {
+          const v = input.value.trim();
+          if (!v || v === steg) return;
+          const steg2 = skiss.steg.slice();
+          steg2[i] = v;
+          onEdit({ steg: steg2, roller: skiss.roller });
+        });
+        group.append(input);
+      } else {
+        group.append(el('span', 'st', steg));
+      }
+      if (i < skiss.steg.length - 1) group.append(el('span', 'ar', '→'));
+      flow.append(group);
+    });
+    box.append(flow);
+    if (skiss.roller.length) {
+      const roles = el('div', 'sk-roles');
+      skiss.roller.forEach((r) => roles.append(el('span', null, r)));
+      box.append(roles);
+    }
+  }
+
+  /** A draft card. `edit(andring)` makes it editable; without it, it is read-only. */
+  function draftCard(card, utkast, edit) {
+    card.replaceChildren();
+    const top = el('div', 'draft-top');
+    top.append(el('span', 'draft-kicker', T.kicker), el('span', 'draft-ver', T.version(utkast.version)));
+    card.append(top);
+    if (edit) {
+      // A textarea so a long title wraps on a phone; it is still one line of text: Enter leaves
+      // the field and a pasted line break becomes a space.
+      const title = el('textarea', 'draft-title');
+      title.rows = 1;
+      title.value = utkast.titel || '';
+      title.placeholder = T.titlePh;
+      title.maxLength = 80;
+      title.setAttribute('aria-label', T.titlePh);
+      const fit = () => {
+        if (CSS.supports?.('field-sizing', 'content')) return;
+        title.style.height = 'auto';
+        title.style.height = `${title.scrollHeight}px`;
+      };
+      title.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          title.blur();
+        }
+      });
+      title.addEventListener('input', () => {
+        if (/\n/.test(title.value)) title.value = title.value.replace(/\s*\n\s*/g, ' ');
+        fit();
+      });
+      title.addEventListener('change', () => edit({ del: 'titel', text: title.value.trim() }));
+      card.append(title);
+      requestAnimationFrame(fit);
+    } else {
+      card.append(el('h2', 'draft-title', utkast.titel || T.titlePh));
+    }
+    for (const del of DELAR) {
+      const part = el('div', 'part');
+      const id = `del-${del}`;
+      const label = el('label', null, T.parts[del]);
+      label.htmlFor = id;
+      part.append(label);
+      if (edit) {
+        const ta = el('textarea');
+        ta.id = id;
+        ta.rows = 1;
+        ta.value = utkast[del];
+        ta.placeholder = T.empty;
+        ta.maxLength = 4000;
+        const fit = () => {
+          ta.style.height = 'auto';
+          ta.style.height = `${ta.scrollHeight}px`;
+        };
+        ta.addEventListener('input', fit);
+        ta.addEventListener('change', () => edit({ del, text: ta.value }));
+        part.append(ta);
+        requestAnimationFrame(fit);
+      } else {
+        part.append(el('p', null, utkast[del] || '—'));
+      }
+      card.append(part);
+    }
+    const sketch = el('div', 'sketch');
+    renderSketch(sketch, utkast.skiss, edit ? (skiss) => edit({ del: 'skiss', skiss }) : null);
+    card.append(sketch);
+  }
+
+  // ── The homepage dialog ──────────────────────────────────────────────────
+
+  function dialog(root) {
+    const chat = root.querySelector('.chat');
+    const card = root.querySelector('.draft');
+    const sec = root.parentElement; // the error line and the intro template sit beside the grid
+    const err = sec.querySelector('.dlg-err');
+    let state = null; // { dialog, turer, utkast }
+    let busy = false;
+    let refocus = false; // after a send, the next field gets the focus back
+    let carry = ''; // what was typed while a reply was pending, for the field render() builds next
+
+    function fail(e) {
+      console.error(e);
+      err.textContent = T.error;
+    }
+
+    function setBusy(b) {
+      busy = b;
+      root.querySelectorAll('[data-send]').forEach((x) => (x.disabled = b));
+    }
+
+    /**
+     * The field the visitor writes in: as wide as the column, growing with the text up to a limit,
+     * Enter to send and Shift+Enter for a new line (never while an input method is composing).
+     */
+    function composer({ label, button, rows, honest, onSend }) {
+      const ask = el('div', 'ask');
+      const box = el('div', 'composer');
+      const ta = el('textarea');
+      ta.maxLength = 2000;
+      ta.rows = rows;
+      ta.placeholder = T.placeholder;
+      ta.enterKeyHint = 'send';
+      ta.setAttribute('aria-label', label);
+      const go = el('button', 'btn btn-primary');
+      go.type = 'button';
+      go.setAttribute('aria-label', button);
+      go.append(el('span', 'lbl', button));
+      go.insertAdjacentHTML('beforeend', '<svg class="arrow" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 14.5V3.5M4.5 8 9 3.5 13.5 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+      go.dataset.send = '';
+      box.append(ta, go);
+      const foot = el('div', 'ask-foot');
+      if (honest) foot.append(el('span', 'honest', T.honest));
+      foot.append(el('span', 'keys', T.keys));
+      const ts = el('div', 'ask-ts');
+      ask.append(box, foot, ts);
+      // Browsers without `field-sizing: content` grow the field here instead.
+      const fit = () => {
+        if (CSS.supports?.('field-sizing', 'content')) return;
+        ta.style.height = 'auto';
+        ta.style.height = `${ta.scrollHeight + 2}px`;
+      };
+      ta.addEventListener('input', fit);
+      const send = () => {
+        const text = ta.value.trim();
+        if (text && !busy) onSend(text, ta, fit);
+      };
+      go.addEventListener('click', send);
+      ta.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        send();
+      });
+      return { ask, ta, ts, fit };
+    }
+
+    function intro() {
+      root.dataset.state = 'intro';
+      const box = el('div', 'intro');
+      const h = sec.querySelector('template[data-intro]');
+      box.append(h.content.cloneNode(true));
+      let ts;
+      const c = composer({
+        label: box.querySelector('h3')?.textContent || T.start,
+        button: T.start,
+        rows: 3,
+        honest: true,
+        onSend: async (text) => {
+          err.textContent = '';
+          setBusy(true);
+          try {
+            try {
+              await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
+            } finally {
+              // The token is spent whether the check passed or not: a retry needs a fresh one.
+              ts.reset();
+            }
+            state = await api('POST', '/api/start/dialog/svar', { text });
+            refocus = true;
+            render();
+          } catch (e) {
+            fail(e);
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+      ts = turnstileSlot(c.ts);
+      chat.replaceChildren(box, c.ask);
+    }
+
+    /** The question the intro asked, as the conversation's first turn. */
+    function opening() {
+      const t = sec.querySelector('template[data-intro]').content;
+      const q = [t.querySelector('h3')?.textContent, t.querySelector('p')?.textContent].filter(Boolean);
+      return el('div', 'turn assistent opening', q.join(' '));
+    }
+
+    function render() {
+      root.dataset.state = 'open';
+      const { dialog: d, turer, utkast } = state;
+      const pending = carry;
+      carry = '';
+      const list = el('div', 'turns');
+      // A guided dialog records its first question as a turn; otherwise the intro's question opens it.
+      if (turer[0]?.sida === 'besokare' || !turer.length) list.append(opening());
+      turer.forEach((t, i) => list.append(el('div', `turn ${t.sida}${i === 0 && t.sida !== 'besokare' ? ' opening' : ''}`, t.text)));
+      const note = el('div', 'mode-note', d.status === 'utkast-klart' ? T.done : d.lage === 'guidad' ? T.guided : '');
+      chat.replaceChildren(list, note);
+      const last = () => list.lastElementChild;
+      // The newest turn into view: inside the list when it scrolls on its own (wide), else on the page.
+      // `force` on a send: the visitor's turn and the typing dots come into view while the reply is
+      // pending, not only once it has arrived.
+      const reveal = (force = false) => {
+        if (list.scrollHeight > list.clientHeight + 1) list.scrollTop = list.scrollHeight;
+        else if (refocus || force) last()?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      };
+
+      if (d.status !== 'overtagen') {
+        const c = composer({
+          label: T.reply,
+          button: T.send,
+          rows: 1,
+          honest: d.lage === 'ai',
+          onSend: async (text, ta, fit) => {
+            err.textContent = '';
+            setBusy(true);
+            const mine = el('div', 'turn besokare', text);
+            list.append(mine);
+            const typing = el('div', 'turn assistent typing');
+            typing.setAttribute('aria-label', T.typing);
+            typing.append(el('i'), el('i'), el('i'));
+            if (d.lage === 'ai') list.append(typing);
+            ta.value = '';
+            fit();
+            reveal(true);
+            try {
+              state = await api('POST', '/api/start/dialog/svar', { text });
+              refocus = true;
+              // The field stays open while the reply is pending; render() builds a new one, so
+              // anything typed meanwhile moves into it.
+              carry = ta.value;
+              render();
+            } catch (e) {
+              // What they wrote goes back in the field, so nothing is lost, ahead of anything they
+              // typed while waiting.
+              mine.remove();
+              typing.remove();
+              ta.value = ta.value.trim() ? `${text}\n\n${ta.value}` : text;
+              fit();
+              fail(e);
+            } finally {
+              setBusy(false);
+            }
+          },
+        });
+        chat.append(c.ask);
+        if (pending) {
+          c.ta.value = pending;
+          c.fit();
+        }
+        // A guided dialog whose draft is complete takes no more answers: edit the draft instead.
+        if (d.status === 'utkast-klart' && d.lage === 'guidad') c.ask.hidden = true;
+        else if (refocus) c.ta.focus({ preventScroll: true });
+      }
+      requestAnimationFrame(() => {
+        reveal();
+        refocus = false;
+      });
+
+      // Each edit saves on its own. Only the sketch re-renders after it (a renamed step moves the
+      // layout); a text part keeps its focus and caret, so only the version label changes.
+      const editor = async (andring) => {
+        try {
+          state.utkast = await api('POST', '/api/start/dialog/utkast', { andring });
+          if (andring.del === 'skiss') {
+            draftCard(card, state.utkast, editor);
+            actions(d, state.utkast);
+          } else card.querySelector('.draft-ver').textContent = T.version(state.utkast.version);
+        } catch (e) {
+          fail(e);
+        }
+      };
+      // A claimed draft is its owner's: the key gets only its id, so the card is just the way to it.
+      if (d.status === 'overtagen') card.replaceChildren();
+      else draftCard(card, utkast, editor);
+      actions(d, utkast);
+    }
+
+    function actions(d, utkast) {
+      const bar = el('div', 'draft-actions');
+      const share = el('div', 'share');
+      share.hidden = true;
+      if (d.status === 'overtagen') {
+        const saved = el('div', 'saved', `${T.claimed} `);
+        const a = el('a', null, T.claimedLink);
+        a.href = `${T.savedPath}#${utkast.id}`;
+        saved.append(a);
+        card.append(saved);
+        return;
+      }
+      const shareBtn = el('button', 'btn btn-line', T.share);
+      shareBtn.addEventListener('click', async () => {
+        try {
+          const { lank } = await api('POST', '/api/start/dialog/dela', { sprak: LANG });
+          const input = el('input');
+          input.readOnly = true;
+          input.value = new URL(lank, location.origin).href;
+          const copy = el('button', 'btn btn-line', T.copy);
+          copy.addEventListener('click', async () => {
+            input.select();
+            try {
+              await navigator.clipboard.writeText(input.value);
+              copy.textContent = T.copied;
+            } catch {
+              /* the selected text is there to copy by hand */
+            }
+          });
+          share.replaceChildren(input, copy);
+          share.hidden = false;
+        } catch (e) {
+          fail(e);
+        }
+      });
+      const save = el('a', 'btn btn-primary', T.save);
+      save.href = `/api/start/ta-over?sprak=${LANG}`;
+      bar.append(save, shareBtn);
+      card.append(bar, share);
+    }
+
+    api('GET', '/api/start/dialog')
+      .then((s) => {
+        state = s;
+        render();
+      })
+      .catch(intro);
+  }
+
+  // ── Turnstile, when the page names a site key ───────────────────────────
+
+  /**
+   * Renders the widget into `parent` when a site key is configured. Returns `{ token, reset }`:
+   * a token is good for one check, so `reset` asks for a fresh one after every attempt.
+   */
+  function turnstileSlot(parent) {
+    const key = document.querySelector('meta[name="turnstile-sitekey"]')?.content;
+    if (!key) return { token: () => undefined, reset: () => {} };
+    const slot = el('div');
+    parent.append(slot);
+    let token;
+    let widgetId;
+    const mount = () => {
+      widgetId = window.turnstile.render(slot, {
+        sitekey: key,
+        action: 'start',
+        size: 'flexible',
+        callback: (t) => (token = t),
+        'expired-callback': () => (token = undefined),
+      });
+    };
+    if (window.turnstile) mount();
+    else {
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+      s.async = true;
+      s.onload = mount;
+      document.head.append(s);
+    }
+    return {
+      token: () => token,
+      reset: () => {
+        token = undefined;
+        if (window.turnstile && widgetId !== undefined) window.turnstile.reset(widgetId);
+      },
+    };
+  }
+
+  // ── The pages a link opens ───────────────────────────────────────────────
+
+  async function shared(card, lead) {
+    const delnyckel = location.hash.slice(1);
+    try {
+      if (!delnyckel) throw Object.assign(new Error('no key'), { status: 404 });
+      draftCard(card, await api('POST', '/api/start/delat', { delnyckel }), null);
+    } catch (e) {
+      lead.replaceChildren(el('p', null, T.gone));
+      card.hidden = true;
+    }
+  }
+
+  async function saved(card, lead) {
+    const id = location.hash.slice(1);
+    try {
+      if (!id) throw Object.assign(new Error('no id'), { status: 404 });
+      draftCard(card, await api('GET', `/api/start/utkast/${encodeURIComponent(id)}`), null);
+    } catch (e) {
+      card.hidden = true;
+      if (e.status === 401) {
+        const p = el('p', null, `${T.notSignedIn} `);
+        const a = el('a', null, T.login);
+        a.href = `/api/auth/login?returnTo=${encodeURIComponent(location.pathname + location.hash)}`;
+        p.append(a);
+        lead.replaceChildren(p);
+      } else lead.replaceChildren(el('p', null, T.gone));
+    }
+  }
+
+  const root = document.querySelector('.dlg');
+  if (root) dialog(root);
+  const page = document.querySelector('[data-page]');
+  if (page) {
+    // The key or id is in the fragment; the other language's page needs it too.
+    document.querySelectorAll('.lang a').forEach((a) => (a.href = a.getAttribute('href') + location.hash));
+    const card = page.querySelector('.draft');
+    const lead = page.querySelector('.lead-msg');
+    if (page.dataset.page === 'shared') shared(card, lead);
+    if (page.dataset.page === 'saved') saved(card, lead);
+  }
+})();
