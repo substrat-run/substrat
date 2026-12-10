@@ -3,6 +3,7 @@ import {
   bareSlug,
   declarableEntitlementKey,
   grantableEntitlements,
+  ownNameEntitlement,
   placeRegistration,
   principalId,
   problemDetail,
@@ -20,7 +21,7 @@ import {
 import { promoteReviewDigest, ulid, type HostAdmin, type ReviewedVersion } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { contractBindingPlan, type ContractBindingAnswer } from './contract-binding.js';
-import { contractInstallsOf, offeringInstallsIn } from './install-preflight.js';
+import { BINDABLE_INSTALL_STATUSES, contractInstallsOf, offeringInstallsIn } from './install-preflight.js';
 import { installReviewOf, type InstallReview } from './install-review.js';
 import { bindManagedTenantHostname, registerManagedSignIn, type InstallSignInDeps } from './platform-drain.js';
 import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder.js';
@@ -39,8 +40,17 @@ import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio
  * Without `review` the answer is the version's install review (#3613), beside that of the version it
  * would replace, and nothing is made. With it, the install goes ahead only while the stored rows
  * still give both digests it names: the install review's, and the promote review's over the version
- * live now (#2333), which is what the promote's acknowledgements are bound to. Anything else answers
- * the review as it reads now, so nothing is installed on a confirmation of something else.
+ * live now (#2333), which is what the promote's acknowledgements are bound to. Anything else answers the review as it reads now, so nothing is installed on a confirmation of
+ * something else.
+ *
+ * ## What the tenant does not hold
+ *
+ * A confirmation adds one entitlement at most: the plugin's own name (owner decision, 2026-12-11),
+ * which switches on nothing but the plugin. Its maker chose that name, so it passes only while no
+ * engine, no app the tenant can install and no app running in the tenant goes by it. The review names
+ * every other key the plugin needs that the tenant does not hold, and the install is refused until the
+ * workspace's owner allows them in the dashboard, or installs the plugin there. They come from the
+ * app's registry row, which a push rewrites, so they are read again on every call.
  *
  * ## What it makes, and through what
  *
@@ -71,8 +81,9 @@ import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio
  * not minted. A newer version of an installed plugin is confirmed the same way, and is promoted.
  *
  * The tenant's own rights stand over all of it (D-80): the plugin is an ordinary install of the
- * tenant, which its own credential lists, suspends and archives. One the tenant suspended is not
- * brought back by a confirmation.
+ * tenant, which its own credential lists, suspends and archives. A confirmation brings back neither
+ * one the tenant suspended nor one it archived: after an archive the tenant makes a new install,
+ * and the person's next version goes to that.
  */
 
 export interface StudioInstallDeps extends Pick<InstallSignInDeps, 'hostnameDomain' | 'recordSignIns'> {
@@ -86,8 +97,8 @@ export interface StudioInstallDeps extends Pick<InstallSignInDeps, 'hostnameDoma
 }
 
 export type StudioInstallAnswer =
-  /** Nothing was made: what the person is asked to confirm, and the entitlements the install would add. */
-  | { outcome: 'review'; review: InstallReview; replaces: InstallReview | null; confirm: StudioInstallReview; entitlements: readonly string[] }
+  /** Nothing was made: what the person is asked to confirm. `confirm.entitlements` is what the tenant lacks, which refuses the confirmation. */
+  | { outcome: 'review'; review: InstallReview; replaces: InstallReview | null; confirm: StudioInstallReview }
   /** `hostname` is where the plugin answers, null for none; `signsIn` whether a person signs in there as they did in the studio. */
   | { outcome: 'installed'; scopeId: ScopeId; versionId: string; seated: 'reconciled' | 'pending'; hostname: string | null; signsIn: boolean };
 
@@ -106,21 +117,35 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
   }
   const review = await installReviewOf({ admin, actor }, app.slug, { withholdSql: false, versionId: request.versionId });
   if (!review) throw new ControlPlaneError(404, `no version ${request.versionId} of '${app.slug}'`);
+  const existing = await installOf(deps, tenantId, app.slug);
+  if (existing && existing.status !== 'active' && existing.status !== 'provisioning') {
+    throw new ControlPlaneError(409, existing.status === 'suspended'
+      ? `'${app.slug}' is suspended in this workspace: the workspace's owner turns it on again`
+      : `'${app.slug}' was removed from this workspace: the workspace's owner installs it again`);
+  }
   const held = new Set((await admin.listEntitlements(actor, tenantId)).map((e) => e.entitlementKey));
-  const entitlements = installKeysOf(app, verticals).filter((key) => !held.has(key));
+  const lacked = installKeysOf(app, verticals).filter((key) => !held.has(key)).sort();
+  const name = ownNameEntitlement(app.slug, [
+    ...verticals.filter((v) => v.ownerTenant === tenantId || v.listed).map((v) => v.slug),
+    ...(await admin.listScopes(actor, { tenantId })).flatMap((s) => (s.vertical && s.status !== 'archived' && s.status !== 'reaped' ? [s.vertical] : [])),
+  ]);
+  const entitlements = lacked.filter((key) => key !== name);
   const prod = (await admin.listChannels(actor, app.slug)).find((ch) => ch.channel === 'prod')?.versionId ?? null;
   const confirm: StudioInstallReview = {
     digest: review.review.digest,
     promote: { base: prod, digest: await promoteReviewDigest(prod ? await reviewedVersion(deps, app.slug, prod) : null, await reviewedVersion(deps, app.slug, request.versionId)) },
+    entitlements,
   };
-  const confirmed = request.review;
-  if (confirmed?.digest !== confirm.digest || confirmed.promote.base !== confirm.promote.base || confirmed.promote.digest !== confirm.promote.digest) {
+  if (!request.review || !sameConfirmation(request.review, confirm)) {
     const replaces = prod && prod !== request.versionId ? await installReviewOf({ admin, actor }, app.slug, { withholdSql: false, versionId: prod }) : null;
-    return { outcome: 'review', review, replaces, confirm, entitlements };
+    return { outcome: 'review', review, replaces, confirm };
   }
 
+  if (entitlements.length > 0) {
+    throw new ControlPlaneError(409, `'${app.slug}' needs ${entitlements.join(', ')}, which this workspace does not have: the workspace's owner allows it in the dashboard, under Apps`);
+  }
   const declared = appContractsOfManifestJson(await admin.versionManifest(actor, app.slug, request.versionId));
-  const offering = offeringInstallsIn(await contractInstallsOf({ admin, actor }, tenantId));
+  const offering = offeringInstallsIn(await contractInstallsOf({ admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES));
   const plan = declared ? contractBindingPlan(declared, offering, request.scopeId) : null;
   if (!plan?.hosts.includes(request.scopeId)) {
     throw new ControlPlaneError(409, `version ${review.version.version} of '${app.slug}' uses a contract the app holding scope ${request.scopeId} does not offer now`);
@@ -129,10 +154,6 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
   // person to sign in to the plugin would take it.
   if (!login.verifiedEmail) throw new ControlPlaneError(409, 'the sign-in carries no address its issuer verified, so the plugin could not be given an owner');
 
-  const existing = await installOf(deps, tenantId, app.slug);
-  if (existing && existing.status !== 'active' && existing.status !== 'provisioning') {
-    throw new ControlPlaneError(409, `'${app.slug}' is ${existing.status} in this workspace: whoever runs the workspace turns it on again`);
-  }
   const scopeId = existing?.id ?? scopeIdSchema.parse(ulid());
   // Found before anything is made: an auth-server that cannot be reached stops the install here.
   const issuer = await scopeIssuerOf(deps, tenantId, request.scopeId);
@@ -157,6 +178,8 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
     if (!res.ok) throw new ControlPlaneError(res.status, problemDetail(parsed) ?? `${method} ${path} answered ${res.status}`);
     return parsed as T;
   };
+  // Before the instance is provisioned: what it is born holding is read then.
+  if (name && lacked.includes(name)) await call(`/tenants/${tenantId}/entitlements/${name}`, 'PUT');
   const slugPath = `/verticals/${encodeURIComponent(app.slug)}`;
   const scopePath = `/tenants/${tenantId}/scopes/${scopeId}`;
 
@@ -169,7 +192,6 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
       acknowledge: { permissionChange: true, migrationChange: true, review: confirm.promote },
     });
   }
-  for (const key of entitlements) await call(`/tenants/${tenantId}/entitlements/${encodeURIComponent(key)}`, 'PUT');
   if (existing?.status !== 'active') {
     const slug = `${bareSlug(app.slug)}-${scopeId.slice(-6).toLowerCase()}`;
     if (!existing) {
@@ -201,6 +223,17 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
     versionId: request.versionId,
     seated: seats.some((s) => s.outcome === 'pending') ? 'pending' : 'reconciled',
   };
+}
+
+/** Whether what the person confirmed is what the rows give now. */
+function sameConfirmation(confirmed: StudioInstallReview, now: StudioInstallReview): boolean {
+  return (
+    confirmed.digest === now.digest &&
+    confirmed.promote.base === now.promote.base &&
+    confirmed.promote.digest === now.promote.digest &&
+    confirmed.entitlements.length === now.entitlements.length &&
+    now.entitlements.every((key) => confirmed.entitlements.includes(key))
+  );
 }
 
 /** Give the plugin's install an address, and a sign-in there at the store's auth-server unless it has one. */
@@ -247,10 +280,11 @@ function installKeysOf(app: Vertical, all: readonly Vertical[]): string[] {
   return declarableEntitlementKey(app.slug, bareSlug(app.slug), slugs) ? [bareSlug(app.slug)] : [];
 }
 
-/** The tenant's live, primary install of `app`, or undefined. */
+/** The tenant's primary install of `app`: the live one, else the last one it removed, else undefined. */
 async function installOf(deps: StudioInstallDeps, tenantId: TenantId, app: string): Promise<Scope | undefined> {
   const scopes = await deps.admin.listScopes(deps.actor, { tenantId, vertical: app });
-  return scopes.find((s) => !s.forkedFrom && s.kind !== 'preview' && s.status !== 'archived' && s.status !== 'reaped');
+  const installs = scopes.filter((s) => !s.forkedFrom && s.kind !== 'preview');
+  return installs.find((s) => s.status !== 'archived' && s.status !== 'reaped') ?? installs.at(-1);
 }
 
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';

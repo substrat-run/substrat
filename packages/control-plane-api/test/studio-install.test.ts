@@ -200,7 +200,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
   it('answers the review first, then installs the confirmed version, bound to the store, with the person as its owner', async () => {
     const v = await publish(PLUGIN, '1.0.0', pluginModel);
     const read = await install(v);
-    expect(read).toMatchObject({ outcome: 'review', review: { vertical: PLUGIN, version: { versionId: v } }, entitlements: ['stickers'] });
+    expect(read).toMatchObject({ outcome: 'review', review: { vertical: PLUGIN, version: { versionId: v } }, confirm: { entitlements: ['stickers'] } });
     expect(await installs()).toEqual([]);
 
     const done = await confirm(v);
@@ -271,7 +271,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     const second = await publish(PLUGIN, '1.1.0', pluginModel);
     const earlier = read.outcome === 'review' ? read.confirm : undefined;
     const again = await install(second, { review: earlier });
-    expect(again).toMatchObject({ outcome: 'review', review: { version: { versionId: second } }, replaces: { version: { versionId: first } }, entitlements: [] });
+    expect(again).toMatchObject({ outcome: 'review', review: { version: { versionId: second } }, replaces: { version: { versionId: first } }, confirm: { entitlements: [] } });
     expect((await installs()).map((s) => s.verticalVersionId)).toEqual([first]);
 
     expect(await confirm(second)).toMatchObject({ outcome: 'installed', scopeId: (done as { scopeId: string }).scopeId, versionId: second });
@@ -316,6 +316,23 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     expect(await installs()).toEqual([]);
   });
 
+  it('asks again when the entitlements the install would add are not the ones the person read', async () => {
+    const v = await publish(PLUGIN, '1.0.0', pluginModel);
+    const read = await install(v);
+    if (read.outcome !== 'review') throw new Error('installed without a confirmation');
+    const ask = (review: typeof read.confirm) => install(v, { review });
+    // The keys are the app's, so a push of any version rewrites them under an unchanged review.
+    await host.admin.registerVertical(staff, { slug: PLUGIN, name: 'Stickers', source: 'cli', ownerTenant: tenant, entitlements: ['invoicing', 'stickers'] });
+    const more = await ask(read.confirm);
+    expect(more).toMatchObject({ outcome: 'review', confirm: { digest: read.confirm.digest, entitlements: ['invoicing', 'stickers'] } });
+    if (more.outcome !== 'review') return;
+    expect(await ask({ ...more.confirm, entitlements: ['stickers', 'models'] })).toMatchObject({ outcome: 'review' });
+    expect(await installs()).toEqual([]);
+    expect(await host.admin.listEntitlements(staff, tenant)).toEqual([]);
+    expect(await ask(more.confirm)).toMatchObject({ outcome: 'installed' });
+    expect((await host.admin.listEntitlements(staff, tenant)).map((e) => e.entitlementKey).sort()).toEqual(['invoicing', 'stickers']);
+  });
+
   it('finishes an install that stopped half way, on the same scope and with the same owner', async () => {
     const v = await publish(PLUGIN, '1.0.0', pluginModel);
     provisionFails = true;
@@ -328,7 +345,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     expect(new Set(provisioned.map((p) => p.owner)).size).toBe(1);
   });
 
-  it('leaves the plugin to the tenant that holds the store: it sees, disables and removes it, and a confirmation does not undo a disable (D-80)', async () => {
+  it('leaves the plugin to the tenant that holds the store: it sees, disables and removes it, and a confirmation undoes neither (D-80)', async () => {
     const v = await publish(PLUGIN, '1.0.0', pluginModel);
     const done = (await confirm(v)) as { scopeId: ScopeId };
     const listed = (await (await asTenant(`/scopes?tenantId=${tenant}`)).json()) as { entries: { id: string; vertical: string }[] };
@@ -341,5 +358,11 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     expect((await host.admin.listChannels(staff, PLUGIN)).map((c) => c.versionId)).toEqual([v]);
     expect((await asTenant(`/tenants/${tenant}/scopes/${done.scopeId}/archive`, { method: 'POST' })).status).toBeLessThan(300);
     expect(await installs()).toEqual([]);
+    // Once removed it comes back only as an install the workspace makes, which the person's next version goes to.
+    expect(await install(next).catch(status)).toBe(409);
+    const again = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: again, vertical: PLUGIN });
+    await host.admin.activateScope(staff, tenant, again);
+    expect(await confirm(next)).toMatchObject({ outcome: 'installed', scopeId: again, versionId: next });
   });
 });
