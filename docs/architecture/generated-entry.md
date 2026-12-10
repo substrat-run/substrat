@@ -260,7 +260,8 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   declared `self` shape runs in it. An exchange between the two is the route's: the parent's operation
   commits first, then the call into the child, then a second operation in the parent records the
   outcome. On a deployed app the store call leaves through the router, which refuses a child's until
-  it is set to admit one.
+  it is set to admit one, and takes it as the app's only: naming no `onBehalf`, a child's call is the
+  app's whatever `storeCalls` says.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which

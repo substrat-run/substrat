@@ -25,6 +25,7 @@ import {
 import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
 
 let subject: AuthSubject | null = null;
+const ISSUED = { mode: 'oidc', issuer: 'https://issuer.example.test', clientId: 'app', clientSecret: 'app-secret' };
 
 vi.mock('@substrat-run/vertical-auth', async () => {
   const provider = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
@@ -35,7 +36,7 @@ vi.mock('@substrat-run/vertical-auth', async () => {
     IdentityDO: class {},
     authorizationServersOf: () => [],
     instanceAuthFor: async () => ({
-      identity: null,
+      identity: ISSUED,
       settings: {},
       provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
     }),
@@ -79,7 +80,7 @@ describe("the door's child scope and child store call (K-64, #2995)", () => {
     },
   };
 
-  const signedInAs = (sub: string): AuthSubject => ({ sub, email: `${sub}@example.com`, name: sub, emailVerified: true });
+  const signedInAs = (sub: string): AuthSubject => ({ sub, email: `${sub}@example.com`, name: sub, emailVerified: true, sid: `sid-${sub}` });
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'door-child-'));
@@ -135,11 +136,16 @@ describe("the door's child scope and child store call (K-64, #2995)", () => {
                   opened.push(a);
                   return host.getChildScope(...a);
                 },
-                getChildScopeStore: (...a: Parameters<SqliteScopeHost['getChildScopeStore']>) => host.getChildScopeStore(...a),
+                getChildScopeStore: (...a: Parameters<SqliteScopeHost['getChildScopeStore']>) => {
+                  opened.push(a);
+                  return host.getChildScopeStore(...a);
+                },
               }
             : {}),
         }) as never,
       envSpec: [],
+      // The door makes the routed scope's store calls as the signed-in person; a child's stay the app's.
+      storeCalls: () => 'person',
     });
     const app = new Hono<{ Bindings: object }>();
     app.onError((err, c) => problemResponse(c, err));
@@ -167,10 +173,12 @@ describe("the door's child scope and child store call (K-64, #2995)", () => {
     ]);
   });
 
-  it("calls the child's own store, with a proof minted in the child", async () => {
+  it("calls the child's own store as the app, with a proof minted in the child, though the door calls for people", async () => {
     const res = await request('store', record);
     expect(res).toMatchObject({ status: 200, body: { answered: 'read' } });
     expect(reached).toEqual([{ scope: record, operation: 'read' }]);
+    // No token: nothing asked the issuer for one, and the store door was handed none.
+    expect(res.opened[1]).toEqual([{ parentScopeId: home, actor: { kind: 'person', principal: inChild } }, t, record, SCOPE_TYPE_STORE, undefined]);
   });
 
   describe.each(['note', 'store'] as const)('refuses, at /%s', (path) => {

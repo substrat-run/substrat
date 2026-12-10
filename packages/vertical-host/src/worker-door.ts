@@ -598,6 +598,9 @@ export interface DoorStoreCall {
    * `mint` runs on the caller's stub in the child, under the child's own checks, and the store is the
    * child's. Unlike the fields above it may come from the request: the host refuses a scope that is
    * not the routed scope's child (`not_found`) before anything is minted.
+   *
+   * A child's call naming no `onBehalf` is the app's, whatever the door's `storeCalls` says: the
+   * router refuses a person in a child's store, where an erasure could not find them yet.
    */
   child?: string;
 }
@@ -644,7 +647,8 @@ export interface WorkerDoor<E extends object> {
    * spends the proof once, for this binding, operation, principal and scope, or refuses.
    *
    * Who the store is told the call is for (K-67) is the route's `onBehalf`, else the door's
-   * `storeCalls`: the app, or the signed-in person, whom the router verifies.
+   * `storeCalls`: the app, or the signed-in person, whom the router verifies. A call with `child`
+   * that names nobody is the app's.
    *
    * The mint and the call are made as the same resolved principal, on the same scope. Neither
    * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
@@ -1018,7 +1022,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
     // A request with no session here (a bearer, or a session from before) or an instance with no issuer
     // of its own has no person the door can name, so its call stays the app's, as before.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) && subject.sid ? 'session' : 'app');
+    // Nor has a child's: the router takes no person into a child's store.
+    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && call.child === undefined && clientOf(instance) && subject.sid ? 'session' : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
     // #2995: in a child of the routed scope when the route names one. The host judges the link, before the mint.
