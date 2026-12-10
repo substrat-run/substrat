@@ -367,6 +367,13 @@ ${models
     app_tenant_id TEXT NOT NULL,
     client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))\`,
+  // A managed app's client the platform PAUSED while the app is archived (D-94,
+  // \`src/managed-clients.ts\`), with what \`disabled\` was before, so a resume gives back exactly
+  // that and never enables a client an operator had disabled. Cascades with the client.
+  \`CREATE TABLE IF NOT EXISTS paused_client (
+    client_id TEXT PRIMARY KEY NOT NULL REFERENCES oauth_client(client_id) ON DELETE CASCADE,
+    disabled_before INTEGER NOT NULL,
+    paused_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))\`,
   // THE STUDIO'S sign-in client for one tenant (D-94, \`src/managed-clients.ts\`): the client the
   // platform registered here so that tenant's people build in the studio with the sign-in they
   // have here, keyed by that tenant, so a repeated ensure finds it and the tenant's end removes

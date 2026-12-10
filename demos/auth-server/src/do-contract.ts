@@ -92,6 +92,9 @@ export type AuthServerStub = {
   ensureManagedClient(
     input: import('@substrat-run/contracts').ManagedClientEnsure,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').EnsuredManagedClient>>;
+  pauseManagedClient(
+    input: import('@substrat-run/contracts').ManagedClientPause,
+  ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').PausedManagedClient>>;
   removeManagedClient(
     input: import('@substrat-run/contracts').ManagedClientRemove,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').RemovedManagedClient>>;

@@ -744,7 +744,7 @@ describe("a login's places at the identity pool (#1670)", () => {
     const [appA, appB] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
     const entryA = { tenantId: tenantA, scopeId: appA, hostname: 'shop-a-product.global.substrat.test', name: 'Shop A' };
     const entryB = { tenantId: tenantB, scopeId: appB, hostname: 'shop-b-product.global.substrat.test', name: 'Shop B' };
-    const managed = (method: 'POST' | 'DELETE', body: Record<string, unknown>) =>
+    const managed = (method: 'POST' | 'PATCH' | 'DELETE', body: Record<string, unknown>) =>
       SELF.fetch('https://auth-server.test/internal/managed-client', {
         method,
         headers: { 'content-type': 'application/json', 'x-substrat-platform': env.PLATFORM_SECRET },
@@ -791,6 +791,14 @@ describe("a login's places at the identity pool (#1670)", () => {
     }
     expect((await placesOf(p, ann.cookie)).body).toEqual({ places: [entryA] });
     expect((await placesOf(p, ben.cookie)).body).toEqual({ places: [entryA, entryB] });
+
+    // A's app is archived and restored (D-94): off every list in between, with its entries kept.
+    for (const [paused, places] of [[true, []], [false, [entryA]]] as const) {
+      const res = await managed('PATCH', { appTenantId: tenantA, appScopeId: appA, paused });
+      expect(await res.json()).toEqual({ clientId: shopA.clientId });
+      expect((await placesOf(p, ann.cookie)).body).toEqual({ places });
+      expect((await report(p, { ...as(shopA, appA), op: 'present', sub: ann.sub })).status === 204).toBe(!paused);
+    }
 
     // A ends: its place, its entries and its client go; B, and Ben's entry in it, stay.
     const removed = await managed('DELETE', { appTenantId: tenantA, appScopeId: appA });

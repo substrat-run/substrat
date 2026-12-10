@@ -51,11 +51,13 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
   RemovedStudioClient,
   StudioClientEnsure,
   StudioClientRemove,
   EnsuredManagedClient,
+  PausedManagedClient,
   RemovedManagedClient,
   PrincipalId,
   RetiredPreviewClients,
@@ -111,6 +113,7 @@ import {
   PREVIEW_CLIENT_PATH,
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
+  pausedManagedClient,
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
@@ -2023,6 +2026,11 @@ export class VerticalClient {
     return this.previewClientCall('POST', MANAGED_CLIENT_PATH, input, ensuredManagedClient, 'managed-client ensure', input.scopeId, 'managed clients (#3261)');
   }
 
+  /** Pause the client while its app is archived, or resume it (D-94). */
+  async pauseManagedClient(input: ManagedClientPause): Promise<PausedManagedClient> {
+    return this.previewClientCall('PATCH', MANAGED_CLIENT_PATH, input, pausedManagedClient, 'managed-client pause', input.scopeId, 'paused clients (D-94)');
+  }
+
   async removeManagedClient(input: ManagedClientRemove): Promise<RemovedManagedClient> {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
   }
@@ -2042,7 +2050,7 @@ export class VerticalClient {
   }
 
   private async previewClientCall<T>(
-    method: 'POST' | 'DELETE',
+    method: 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
