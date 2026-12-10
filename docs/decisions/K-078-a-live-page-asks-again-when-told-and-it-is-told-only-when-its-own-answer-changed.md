@@ -22,13 +22,14 @@ scope runs the read again as that person, through the operation's own parse, che
 transaction that is always rolled back.
 
 **A signal tells a person nothing that asking again would not.** It is sent only if the answer differs from
-the last one compared. A change the person cannot see sends nothing, not even that something changed. A refusal
-is an answer, so access that is withdrawn or given is signalled. The one exception is a session ended
+the one the page holds, and only the page says which that is. A change the person cannot see sends nothing, not
+even that something changed. A refusal is an answer, so access that is withdrawn or given is signalled. The one exception is a session ended
 elsewhere: until its socket ends, at most five minutes after the handshake, it can learn that a read changed.
 
 **Every commit makes every watched read suspect.** Knowledge of which tables a read used may only skip runs,
 and anything unknown is run. The page asks on an interval for each read that no open socket has confirmed as fully
-live. One that depends on time or on something outside the scope never is. No read is silently stale. The comparison
+live. One that depends on time or on something outside the scope never is, and since that can change with the data,
+every run settles it again and the page is told. No read is silently stale. The comparison
 is of data: a random cursor or the passing of time is not a change.
 
 **When a page asks, the read is run.** The token it holds is a hash of the answer and nothing else. The scope's write
