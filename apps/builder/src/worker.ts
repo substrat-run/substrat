@@ -366,8 +366,9 @@ app.get('/api/auth/callback', async (c, next) => {
 		setCookie(c, TENANT_PERSON_COOKIE, person, flowCookie(origin, TENANT_PERSON_MAXAGE));
 		return c.redirect(safePath(returnTo) ?? '/');
 	} catch (error) {
-		// The issuer refused the held secret (another ask ended it, or the client went with a reap):
-		// the next sign-in asks for a new one.
+		// The issuer refused the held secret (another ask ended it, or the client went with a reap
+		// during this round): the next sign-in asks for a new one. A client gone before the round
+		// began never gets here; its held answer ends with its age (`HELD_SIGN_IN_TTL_MS`).
 		if (held && clientRefused(error)) {
 			await c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(target.tenantId)).fetch(
 				new Request('https://agent/internal/studio-sign-in', {
