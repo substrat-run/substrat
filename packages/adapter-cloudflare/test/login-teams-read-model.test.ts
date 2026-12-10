@@ -104,4 +104,18 @@ describe('the teams of a login, in the routing read model (K-68)', () => {
     await dir().settleRouteReadModel();
     expect(await readLoginTeams(env.TEST_ROUTES, w.provider, w.sub)).toBeNull();
   });
+
+  it('still answers the read when the login cannot be queued, and the next read asks again', async () => {
+    const w = await seed({ teams: 1 });
+    // The outbox refuses every insert, as a full object would.
+    await sql((s) => s.exec(`CREATE TRIGGER test_outbox_full BEFORE INSERT ON route_read_model_outbox BEGIN SELECT RAISE(ABORT, 'full'); END`));
+    expect((await read(w.provider, w.sub, true)).memberships).toHaveLength(1);
+    await dir().settleRouteReadModel();
+    expect(await readLoginTeams(env.TEST_ROUTES, w.provider, w.sub)).toBeNull();
+
+    await sql((s) => s.exec('DROP TRIGGER test_outbox_full'));
+    const asked = await read(w.provider, w.sub, true);
+    await dir().settleRouteReadModel();
+    expect(await readLoginTeams(env.TEST_ROUTES, w.provider, w.sub)).toEqual(asked.memberships);
+  });
 });
