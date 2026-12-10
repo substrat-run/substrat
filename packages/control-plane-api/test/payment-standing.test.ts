@@ -55,6 +55,19 @@ describe('setPaymentStandingHandler', () => {
     expect(await hasKey()).toBe(false);
   });
 
+  it('ends the serving hold of a team held at the ceiling once its card is reported (D-88)', async () => {
+    const holdOf = () => host.admin.servingHoldOf!(staff, TEAM);
+    // A hold that lapses long after the test: only the card can be what ends it.
+    await host.admin.setServingHold!(staff, TEAM, '2999-01-01T00:00:00.000Z');
+    // A card gone leaves the team held.
+    expect(await ask({}, { tenantId: TEAM, hasCard: false })).toMatchObject({ status: 'done' });
+    expect(await holdOf()).toBe('2999-01-01T00:00:00.000Z');
+    expect(await ask({}, { tenantId: TEAM, hasCard: true })).toMatchObject({ status: 'done' });
+    expect(await holdOf()).toBeNull();
+    // Left as the first test leaves it: no card, for the refusals below to grant nothing on.
+    expect(await ask({}, { tenantId: TEAM, hasCard: false })).toMatchObject({ status: 'done' });
+  });
+
   it.each([
     ['another app', { tenantId: OTHER, vertical: 'tenant-b/shop' }],
     ["the billing app installed in another team's tenant", { tenantId: OTHER }],
