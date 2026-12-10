@@ -216,6 +216,17 @@ export function childScopesContractSuite(
       });
     });
 
+    it("refuses the public system door into a child its type keeps behind the parent, as getScope does (K-64)", async () => {
+      const { host, t } = state;
+      const record = moduleId.parse(SCOPE_TYPE_RECORD_MODULE_ID);
+      // A record child is reached through its parent only: the system door is no way round that,
+      // or `accepts: ['app']` would be a gate any host code could step past.
+      await expect(host.getSystemScope(record, t, state.record)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(host.getSystemAttachments(record, t, state.record)).rejects.toMatchObject({ code: 'forbidden' });
+      // A ledger child accepts a direct request, so the system door opens it as before.
+      await expect((await host.getSystemScope(record, t, state.ledger)).invoke('scope-type/note', { id: 's1' })).resolves.toEqual({ id: 's1' });
+    });
+
     it('answers every caller but the child\'s own parent as if the child did not exist: a sibling, itself, another tenant', async () => {
       const { t } = state;
       await expect(state.door(state.ledger, t, state.record)).rejects.toMatchObject({ code: 'not_found' });

@@ -4707,7 +4707,8 @@ export class CloudflareScopeHost implements ScopeHost {
       store: this.jobStore(tenantId, scopeId),
       ticket,
       now: () => new Date().toISOString(),
-      files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+      files: async () =>
+        this.systemAttachmentsThrough(await this.openSystemDoor(ticket.moduleId, tenantId, scopeId), ticket.moduleId, tenantId, scopeId),
     };
   }
 
@@ -6427,7 +6428,9 @@ export class CloudflareScopeHost implements ScopeHost {
     // (#1834). The DO authorizes each open against the attachment target's read permission as
     // system:<moduleId>; the worker reads bytes only after that gate succeeds. A remove (#3434)
     // is decided and committed in the DO (row + event, attributed to the module), and the bytes
-    // are deleted here after it, as a person's remove deletes them.
+    // are deleted here after it, as a person's remove deletes them. K-64 (#2995): a child is refused
+    // as `getSystemScope` refuses it.
+    await this.assertSystemDirectAccess(tenantId, scopeId);
     return this.systemAttachmentsThrough(await this.openSystemDoor(moduleId, tenantId, scopeId), moduleId, tenantId, scopeId);
   }
 
@@ -7644,7 +7647,21 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<ScopeStub> {
+    // K-64 (#2995): host code's door, so a child whose type does not accept a direct request is
+    // refused as `getScope` refuses it; the app reaches it as itself only through `getChildScope`,
+    // where the type accepts `app`. The platform's own passes open `openSystemDoor` directly.
+    await this.assertSystemDirectAccess(tenantId, scopeId);
     return this.buildStub(tenantId, scopeId, undefined, undefined, await this.openSystemDoor(moduleId, tenantId, scopeId));
+  }
+
+  /** `directAccessRefusal` on the scope's type and parent link, read as `getScope` reads them. */
+  private async assertSystemDirectAccess(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    if (!this.scopeTypePlan.declared) return;
+    const held: ScopeLinkHeld = {};
+    if (this.cpLess) await this.assertLive(tenantId, scopeId, 'getSystemScope', held);
+    const link = this.cpLess ? held : await this.directoryLinkOf(tenantId, scopeId);
+    const direct = directAccessRefusal(this.scopeTypePlan, link.type ?? HOME_SCOPE_TYPE, link.parent ?? null, scopeId);
+    if (direct) throw direct;
   }
 
   /**
@@ -7839,7 +7856,12 @@ export class CloudflareScopeHost implements ScopeHost {
       readExports: (t, s, input) => this.exportedEventsLocal(t as TenantId, s as ScopeId, input),
       importPushed: (t, s, pushed) => this.importPushedLocal(t as TenantId, s as ScopeId, pushed),
       invokeAsSystem: async ({ module, tenantId: t, scopeId: s, operation, input, idempotencyKey }) =>
-        (await this.getSystemScope(module as ModuleId, t as TenantId, s as ScopeId)).invoke(operation, input, { idempotencyKey }),
+        // The platform's resume, not host code's door: it reaches a child as any scope (K-64).
+        (await this.buildStub(t as TenantId, s as ScopeId, undefined, undefined, await this.openSystemDoor(module as ModuleId, t as TenantId, s as ScopeId))).invoke(
+          operation,
+          input,
+          { idempotencyKey },
+        ),
       ...(requests ? { requests } : {}),
     };
   }

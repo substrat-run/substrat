@@ -4973,10 +4973,21 @@ export class SqliteScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<SystemAttachments> {
+    // K-64 (#2995): host code's door, so a child is refused as `getSystemScope` refuses it.
+    this.assertSystemDirectAccess(tenantId, scopeId);
+    return this.systemAttachments(moduleId, tenantId, scopeId);
+  }
+
+  /** `getSystemAttachments` past the child check: the platform's own passes (a job's files) open it here. */
+  private async systemAttachments(
+    moduleId: ModuleId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<SystemAttachments> {
     // The same registered-module and lifecycle gate as a system invoke. The attachment
     // surface checks the target's keys as system:<moduleId>: the read key for `open`, the
     // write or remove key for `remove` (#3434), whose event is attributed to the module.
-    await this.getSystemScope(moduleId, tenantId, scopeId);
+    await this.openSystemScope(moduleId, tenantId, scopeId, false);
     const rt = this.runtime(tenantId, scopeId);
     const row = this.directory
       .prepare('SELECT vertical FROM scopes WHERE scope_id = ?')
@@ -6227,7 +6238,22 @@ export class SqliteScopeHost implements ScopeHost {
     /** #2431: observers, as `getScope` takes them — `runDueSchedules` counts its fires' requests through them. */
     options?: ScopeStubOptions,
   ): Promise<ScopeStub> {
+    // K-64 (#2995): this is host code's door, so a child whose type does not accept a direct request
+    // is refused here as `getScope` refuses it; the app reaches it as itself only through
+    // `getChildScope`, where the type accepts `app`. The platform's own passes (a schedule's fire, a
+    // job pass, the relay's resume) open `openSystemScope` directly, in a child as in any scope.
+    this.assertSystemDirectAccess(tenantId, scopeId);
     return this.openSystemScope(moduleId, tenantId, scopeId, false, options);
+  }
+
+  /** `directAccessRefusal` on the scope's type and parent link; an unknown scope is left to the door. */
+  private assertSystemDirectAccess(tenantId: TenantId, scopeId: ScopeId): void {
+    const row = this.directory
+      .prepare('SELECT tenant_id, parent_scope_id FROM scopes WHERE scope_id = ?')
+      .get(scopeId) as { tenant_id: string; parent_scope_id: string | null } | undefined;
+    if (!row || row.tenant_id !== tenantId) return;
+    const direct = directAccessRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), row.parent_scope_id, scopeId);
+    if (direct) throw direct;
   }
 
   /**
@@ -6364,7 +6390,7 @@ export class SqliteScopeHost implements ScopeHost {
       readExports: (t, s, input) => this.admin.readExportedEvents(actor, t as TenantId, s as ScopeId, input),
       importPushed: (t, s, pushed) => this.deliverPushedToPeer(t as TenantId, s as ScopeId, pushed),
       invokeAsSystem: async ({ module, tenantId: t, scopeId: s, operation, input, idempotencyKey }) =>
-        (await this.getSystemScope(moduleId.parse(module), t as TenantId, s as ScopeId)).invoke(operation, input, { idempotencyKey }),
+        (await this.openSystemScope(moduleId.parse(module), t as TenantId, s as ScopeId, false)).invoke(operation, input, { idempotencyKey }),
       ...(requests ? { requests } : {}),
     };
   }
@@ -7792,7 +7818,7 @@ export class SqliteScopeHost implements ScopeHost {
           report.errors.push(...outcome.errors);
           if (outcome.failure) throw outcome.failure;
         } else {
-          const stub = await this.getSystemScope(moduleId, tenantId, scopeId, counted);
+          const stub = await this.openSystemScope(moduleId, tenantId, scopeId, false, counted);
           await stub.invoke(schedule.operation, schedule.input, { invocationId, onEmitted: (r) => (emitted = r) });
         }
         report.fired += 1;
@@ -9272,7 +9298,7 @@ export class SqliteScopeHost implements ScopeHost {
             }),
             ticket,
             now: this.clock,
-            files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+            files: () => this.systemAttachments(ticket.moduleId, tenantId, scopeId),
           }),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -9281,12 +9307,12 @@ export class SqliteScopeHost implements ScopeHost {
       now: this.clock,
       // Process v0: a process run acts as the person who started it, through their door, re-checked.
       openScope: (run) =>
-        this.isProcessRun(run) ? this.processDoor(run, tenantId, scopeId) : this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
+        this.isProcessRun(run) ? this.processDoor(run, tenantId, scopeId) : this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => this.processStepRefusalOf(rt, run) : undefined),
       process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId) : undefined),
-      openSystemScope: (run) => this.getSystemScope(run.module_id as ModuleId, tenantId, scopeId),
+      openSystemScope: (run) => this.openSystemScope(run.module_id as ModuleId, tenantId, scopeId, false),
       // #3443: the run's module's files, through the same gate `getSystemAttachments` opens.
-      openAttachments: (run) => this.getSystemAttachments(run.module_id as ModuleId, tenantId, scopeId),
+      openAttachments: (run) => this.systemAttachments(run.module_id as ModuleId, tenantId, scopeId),
       maxPasses: options?.maxPasses,
       limit: options?.limit,
     });
