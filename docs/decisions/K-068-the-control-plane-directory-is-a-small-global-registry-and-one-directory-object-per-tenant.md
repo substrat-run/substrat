@@ -28,8 +28,10 @@ tracking: ["#3325", "#3326", "#1343"]
 >   row into it (slug, name, status, jurisdiction, provisioning tenant, scope and hostname counts), whole
 >   and versioned, at most every four minutes and only after a write. Built:
 >   `packages/kernel/src/directory-registry-tenants.ts`, the registry's `applyTenantSummary` and
->   `listTenantSummaries`, and `GET /api/directory-registry/tenants` and
->   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log).
+>   `listTenantSummaries`, `GET /api/directory-registry/tenants` and
+>   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log), and the
+>   tenant objects' projection (`packages/adapter-cloudflare/src/directory-object-summary.ts`) behind
+>   `DIRECTORY_TENANT_SUMMARY`, off.
 > - **Which teams a person is in** is published from the directory to KV, the way the route read model is.
 >   Not built.
 

@@ -18,10 +18,6 @@
   // #2498: a real R2 bucket, so a streamed upload meets R2's own known-length rule —
   // attachment-stream.test.ts. Every other suite fakes the bucket at its interface.
   "r2_buckets": [{ "binding": "STREAM_BUCKET", "bucket_name": "substrat-stream-test" }],
-  // K-68: a real D1 database, so a tenant object's projection meets D1's own batch —
-  // directory-object-index.test.ts. Its switch (CROSS_TENANT_INDEX_PROJECT) is not set, so no other
-  // suite's object projects; the test injects the configuration.
-  "d1_databases": [{ "binding": "CROSS_TENANT_INDEX", "database_name": "cross-tenant-index-test", "database_id": "cross-tenant-index-test" }],
   "durable_objects": {
     "bindings": [
       { "name": "SCOPE", "class_name": "ScopeDO" },

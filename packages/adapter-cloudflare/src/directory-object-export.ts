@@ -32,7 +32,7 @@
 import { DIRECTORY_LAKE_DATASETS } from '@substrat-run/kernel';
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
 import type { DirectoryObjectKind } from './directory-placement.js';
-import { DIRECTORY_INDEX_STATE_TABLE } from './directory-object-index.js';
+import { DIRECTORY_SUMMARY_STATE_TABLE } from './directory-object-summary.js';
 
 /** The key prefix every export is written under, in both destinations. */
 export const DIRECTORY_OBJECT_EXPORT_PREFIX = 'directory-objects/';
@@ -181,7 +181,7 @@ export function exportedTables(sql: SqlStorage): string[] {
     .toArray()
     .map((r) => String(r.name));
   // K-68's projection keeps its own row, which is not the tenant's record.
-  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_INDEX_STATE_TABLE && !lake.has(n));
+  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_SUMMARY_STATE_TABLE && !lake.has(n));
 }
 
 /**
