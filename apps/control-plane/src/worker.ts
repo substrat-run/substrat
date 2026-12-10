@@ -49,6 +49,7 @@ import {
   scopeId,
   STUDIO_BUILDER_CONTRACT,
   STUDIO_BUILDER_MEMBER,
+  STUDIO_BUILDER_ANSWER_TTL_MS,
   studioBuilderInput,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
@@ -266,6 +267,9 @@ import {
   isCustomHostname,
   type SocialRelayOptions,
   firstBuilderAuth,
+  mintScopeBuilderToken,
+  scopeBuilderTokenAuth,
+  type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
   tenantTokenAuth,
@@ -6434,6 +6438,12 @@ export default {
           {
             admin: hostFor(c.env).admin,
             actor: SERVICE_ACTOR,
+            ...(c.env.TENANT_TOKEN_SECRET
+              ? {
+                  mintPushToken: (grant: ScopeBuilderGrant) =>
+                    mintScopeBuilderToken(c.env.TENANT_TOKEN_SECRET!, grant, Date.now(), STUDIO_BUILDER_ANSWER_TTL_MS),
+                }
+              : {}),
             ask: async (scope, operation, input) => {
               const client = await resolve(scope);
               if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
@@ -7375,6 +7385,11 @@ export default {
         authenticateBuilder: firstBuilderAuth(
           oidcBuilderReader(hostFor(env), env),
           ...(env.PUSH_TOKEN_SECRET ? [pushTokenBuilderAuth(env.PUSH_TOKEN_SECRET)] : []),
+          // D-94: a person the app holding a scope let build, pushing through the studio. Read only
+          // while the studio lets a tenant's people build at all.
+          ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
+            ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
+            : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves

@@ -447,7 +447,8 @@ app.use('*', async (c, next) => {
 			const answer = await builderAnswerOf(c.env, person);
 			if (new URL(c.req.url).pathname === SCOPE_ACCESS_PATH && c.req.method === 'GET') {
 				if (!answer) return refuse(503, 'the app could not say whether you may build here; try again in a moment');
-				return c.json({ tenantId: person.tenantId, scopeId: person.scopeId, ...answer });
+				// Named field by field: the answer also carries the studio's push credential, which stays here.
+				return c.json({ tenantId: person.tenantId, scopeId: person.scopeId, allowed: answer.allowed, ...(answer.reason ? { reason: answer.reason } : {}) });
 			}
 			const detail = !answer
 				? 'The app could not say whether you may build here. Try again in a moment.'

@@ -190,6 +190,8 @@ export class HeldSignIns {
 export interface BuilderAnswer {
 	allowed: boolean;
 	reason?: 'not_offered';
+	/** D-94: the studio's credential for this login's pushes to the scope. Never sent to the browser. */
+	pushToken?: string;
 }
 
 /** The most answers one tenant's object keeps; the oldest goes first. Losing one costs one ask. */

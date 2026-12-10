@@ -309,6 +309,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
+import { scopeBuildRefusal } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
@@ -3116,6 +3117,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           actor: builder.actor,
           tenantId: builder.tenantId,
           tenantSlug: builder.tenantSlug,
+          ...(builder.scope ? { scope: builder.scope } : {}),
         };
       }
     }
@@ -3277,9 +3279,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'GET', re: /\/observability\/tenant-log-volume$/ },
     { method: 'GET', re: /\/observability\/tenant-log-facets$/ },
   ];
+  // D-94: a person building for one scope (`ssb1.`, `scope-builder-token.ts`) pushes and follows
+  // that push, and nothing else of a builder's surface: the app they build for is not theirs to read.
+  const SCOPE_BUILDER_ROUTES: readonly { method: string; re: RegExp }[] = [
+    { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
+    { method: 'GET', re: /\/verticals\/[^/]+\/deploy\/[^/]+$/ },
+  ];
   app.use('*', async (c, next) => {
-    if (c.get('principal').kind === 'builder') {
-      const allowed = BUILDER_ROUTES.some((r) => r.method === c.req.method && r.re.test(c.req.path));
+    const p = c.get('principal');
+    if (p.kind === 'builder') {
+      const routes = p.scope ? SCOPE_BUILDER_ROUTES : BUILDER_ROUTES;
+      const allowed = routes.some((r) => r.method === c.req.method && r.re.test(c.req.path));
       if (!allowed) return refuse(c, 'forbidden', 'forbidden');
     }
     await next();
@@ -15138,6 +15148,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', 'forbidden');
       }
       ownerTenant = p.tenantId;
+      // D-94: a person building for one scope pushes only a plugin for it, bound to the app serving
+      // it, and changes no app but one recorded as built for that scope. Before anything is uploaded.
+      if (p.scope) {
+        const existing = existingOwner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), slug);
+        const refusal = await scopeBuildRefusal(c.var.admin, c.get('actor'), { tenantId: p.tenantId, scopeId: p.scope.scopeId }, slug, existing, raw);
+        if (refusal) return refuse(c, 'forbidden', refusal);
+      }
     } else if (pin) {
       const workspace = (await c.var.admin.listTenants(c.get('actor'))).find(
         (t) => t.slug === pin || t.id === pin,
@@ -15440,6 +15457,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         name: manifest.name ?? slug,
         source: 'cli',
         ownerTenant,
+        // D-94: the scope a scope builder's first push registers the app for. Written only when the
+        // row is created; a re-registration leaves it as it is.
+        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : {}),
         // The vertical's declared config surface rides to the registry, so the dashboard
         // renders a settings form for a pushed vertical exactly like a builtin.
         ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
@@ -15556,7 +15576,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
       const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
-      const acceptable = Boolean(sourceBuilds.accept) && asked;
+      // D-94: a scope builder's build is waited for, so its bounds are judged here, before the
+      // release publishes (`publishRelease`), never by a builder publishing an accepted build later.
+      const acceptable = Boolean(sourceBuilds.accept) && asked && !(p.kind === 'builder' && p.scope);
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));

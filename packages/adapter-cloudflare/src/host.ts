@@ -1213,7 +1213,7 @@ export interface ControlPlaneStub {
   ): Promise<HostnameRow[]>;
   readVertical(slug: string): Promise<VerticalRow | undefined>;
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit: AdminEntry): Promise<void>;
+    audit: AdminEntry, builtForScope?: string | null): Promise<void>;
   /** #2501: every period of a slug's ownership, oldest first. */
   listVerticalOwners(slug: string): Promise<VerticalOwnerPeriod[]>;
   updateVerticalManifestMeta(slug: string, envSpec: string | null, installSpec: string | null, listed?: number | null): Promise<void>;
@@ -9093,6 +9093,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
         ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
+        ...(r.built_for_scope ? { builtForScope: r.built_for_scope } : {}),
         createdAt: r.created_at,
       });
     // A listed version carries its surfaces as lifted JSON text, not its manifest (#1677):
@@ -10561,7 +10562,7 @@ export class CloudflareScopeHost implements ScopeHost {
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
         await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
-          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed));
+          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {
         const rows = await this.cp.listVerticals(page);
