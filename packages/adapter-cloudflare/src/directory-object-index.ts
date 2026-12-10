@@ -68,7 +68,7 @@ const STATE_DDL = [
     failures          INTEGER NOT NULL DEFAULT 0,
     last_error        TEXT
   )`,
-  `INSERT OR IGNORE INTO ${DIRECTORY_INDEX_STATE_TABLE} (id) VALUES (1)`,
+  `INSERT OR IGNORE INTO _substrat_directory_index (id) VALUES (1)`,
 ];
 
 interface StateRow {
