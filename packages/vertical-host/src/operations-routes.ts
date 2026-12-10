@@ -58,6 +58,7 @@ import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestId
 import { classifyError } from './errors.js';
 import { observeOutputFields, outputWalkOf } from './field-coverage.js';
 import { defOf, transparentInner } from './zod-structural.js';
+import { mountReads, type MountReadsOptions } from './reads-route.js';
 import { codeEndpointPath, mcpToolName, mountMcp, type MountMcpOptions } from './mcp.js';
 import { assertDistinctToolNames, assertMcpPathFree, carriesAct, routeAnsweringAt, servedPathOf } from './mcp-guard.js';
 
@@ -264,6 +265,12 @@ export interface MountOperationsOptions {
    * beside the HTTP one. The generated entry passes the modules its host registers.
    */
   readonly docs?: false | MountDocsOptions;
+  /**
+   * `POST ${basePath}/reads`: the declared `GET` operations, many in one request, over one moment of
+   * the scope (`reads-route.ts`). Off unless asked for, while K-78 is proposed. Not with `respond`:
+   * a batch answers the platform's shape and no other.
+   */
+  readonly reads?: true | MountReadsOptions;
 }
 
 /** What `docs` configures (§ `MountOperationsOptions.docs`). */
@@ -482,6 +489,32 @@ export function mountOperations(
           'registered module provides it — check the name against the module that owns it',
       );
     }
+  }
+
+  // Before every route below, so what stands on the app here is the app's own (`readsLeftOff`).
+  if (options.reads !== undefined) {
+    const at = `${base}/reads`;
+    if (options.respond) throw new Error('mountOperations: `reads` answers in the platform\'s shape, so it cannot be asked for together with `respond`');
+    for (const [name, op] of declared) {
+      if (op.http.method === 'POST' && `${base}${op.http.path}` === at) {
+        throw new Error(`mountOperations: '${name}' is bound to POST ${op.http.path}, which is where \`reads\` answers — move the operation, or mount without it`);
+      }
+    }
+    mountReads(
+      app,
+      at,
+      declared
+        .filter(([, op]) => op.http.method === 'GET')
+        .map(([operation, op]) => ({
+          operation,
+          path: `${base}${toHonoPath(op.http.path)}`,
+          paged: op.paged !== undefined,
+          pinned: pinnedFields(op.input),
+          takesInput: op.input !== undefined || pathParams(op.http.path).length > 0,
+        })),
+      resolveStub,
+      { ...(options.reads === true ? {} : options.reads), ...(options.onError ? { onError: options.onError } : {}) },
+    );
   }
 
   if (options.docs !== false) {

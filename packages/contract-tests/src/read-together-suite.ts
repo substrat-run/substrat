@@ -96,12 +96,14 @@ export function readTogetherContractSuite(adapterName: string, makeFixture: () =
 
     it('walks past a list’s random stop, so hidden rows never make two answers differ', async () => {
       const stub = await freshScope();
-      // Past the walk's private budget (#2074): one run of the operation ends before it meets a row.
-      await stub.invoke('together/add', { first: 0, count: 2_005, hidden: true });
+      // Past the walk's private budget (#2074): one run ends with one row, and the next brings two more.
+      await stub.invoke('together/add', { first: 0, count: 1 });
+      await stub.invoke('together/add', { first: 1, count: 2_005, hidden: true });
       await stub.invoke('together/add', { first: 3_000, count: 2 });
-      const visible = { id: 'v', operation: 'together/list-visible', input: { limit: 1 }, pages: 1 };
+      const visible = { id: 'v', operation: 'together/list-visible', input: { limit: 2 }, pages: 1 };
       const runs = await Promise.all([ask(stub, [visible]), ask(stub, [visible])]);
-      expect(idsOf(runs[0]![0]!)).toEqual(['003000']);
+      expect(idsOf(runs[0]![0]!)).toEqual(['000000', '003000']);
+      expect(runs[0]![0]).toMatchObject({ more: true });
       expect(runs[0]).toEqual(runs[1]);
       // A cursor outside a page has nobody to spend it once the batch is over.
       expect(await ask(stub, [{ id: 'f', operation: 'together/first-visible', input: { limit: 1 } }])).toEqual([{ id: 'f', alone: true }]);
