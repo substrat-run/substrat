@@ -7,7 +7,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerShadowContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
 import {
   BrokerStore,
@@ -25,7 +25,7 @@ import {
 } from '@substrat-run/kernel';
 import { kickControlPlane } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
-import { brokerShadowTest, DELIVERY_BROKER_APP, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
+import { brokerShadowTest, DELIVERY_BROKER_APP, ScopeDO, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
 
 declare const __PROBE_BROKER_SHADOW__: boolean;
 
@@ -214,6 +214,12 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
     const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
     await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
     expect(await recordedIn(broker)).toEqual([report]);
+  });
+
+  it('names the handoff by the mark the push route reads to let a version leave the drain (G, #3473)', () => {
+    // The control plane records `platformBrokerSweepHandOff` only for a bundle carrying this name; a
+    // rename here would keep every later version on the drain, with nothing else going red.
+    expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_BROKER_SWEEP_HANDOFF_MARK)).toBe('function');
   });
 });
 

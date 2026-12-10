@@ -13,9 +13,10 @@ import { ACCESS_LOG_LAKE_KEEP, ADMIN_LOG_LAKE_KEEP } from './directory-lake-keep
  * change names it here. Every other column ships as it is: ids, the action or method, the times,
  * `on_behalf_of` (principal and tenant ids, K-42's stamp) and `caused_by` (an event id).
  *
- * So the lake's copy of these two data sets is not the record. The directory keeps the whole row,
- * the access log's R2 batches (K-24) keep theirs, and neither data set may be pruned from the
- * directory on the strength of its lake copy (`DIRECTORY_LAKE_PROJECTED`).
+ * So the lake's copy of these two data sets is not the record. The directory keeps the whole row and
+ * the access log's R2 batches (K-24) keep theirs. The admin log is never pruned from the directory
+ * on the strength of its lake copy (`DIRECTORY_LAKE_PROJECTED`); the access log is, to the window,
+ * by the owner's decision of 2026-12-08 (#3481), which the control plane's prune switch applies.
  *
  * **A path** names object keys joined by `.`. Where the value at a key is an array, the rest of the
  * path applies to each element. A path that ends keeps the value there whole, whatever it is, so a

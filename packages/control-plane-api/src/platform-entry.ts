@@ -32,6 +32,7 @@
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
@@ -248,6 +249,23 @@ export function platformBrokerDecision(
   if (declared.bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === PLATFORM_BROKER_CLASS)) return { supply: false };
   if (platformEntrySkipReason(bundle) !== undefined) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_DELIVERY_BROKER_KEY)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-74, G (#3473): whether a version's scopes hand a sweeper's report to their broker (#4281), decided
+ * once at push and recorded with the version (`platformBrokerSweepHandOff`), as `platformBroker` is.
+ * Only a version supplied the broker can, and only one whose scope object carries
+ * {@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}: an older adapter-cloudflare writes a sweeper's report
+ * with no wake and no handoff, so with the drain retired that report would reach nobody. Never a
+ * refusal: such a version keeps the drain.
+ */
+export function platformBrokerSweepHandOffDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_SWEEP_HANDOFF_MARK)) return { supply: true };
   return { supply: false };
 }
 

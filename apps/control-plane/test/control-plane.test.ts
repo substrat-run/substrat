@@ -807,15 +807,15 @@ describe('router kick — /internal/drain-scope', () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     await host.admin.createTenant(actor, { id: tenant, slug, name: 'Broker wave' });
     await host.admin.registerVertical(actor, { slug: vertical, name: 'Broker wave', source: 'cli', ownerTenant: tenant });
-    const publish = async (version: string, platformBroker?: boolean) => {
+    const publish = async (version: string, platformBroker?: boolean, platformBrokerSweepHandOff?: boolean) => {
       const id = ulid();
       await host.admin.publishVersion(actor, {
         id, verticalSlug: vertical, version, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
-        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker }),
+        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker, platformBrokerSweepHandOff }),
       });
       return id;
     };
-    const [old, supported] = [await publish('1.0.0'), await publish('1.0.1', true)];
+    const [old, supported, handsOff] = [await publish('1.0.0'), await publish('1.0.1', true), await publish('1.0.2', true, true)];
     const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
     const switched = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant } as never;
 
@@ -834,15 +834,18 @@ describe('router kick — /internal/drain-scope', () => {
     const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
     expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
 
-    // G (#3473): the drain is retired only for a live install proven to carry the broker. One on a
-    // version without it, or a named environment, keeps the hour's hold, after which its old intent runs.
+    // G (#3473): the drain is retired only for a live install whose version carries the broker AND was
+    // recorded as handing a sweeper's report to it (#4281). One on a version without either, or a named
+    // environment, keeps the hour's hold, after which its old intent runs.
     const retired = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_DRAIN_RETIRED: tenant } as never;
-    expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: supported })).toEqual({ mode: 'live', drainRetired: true });
-    const unproven = await effectiveDeliveryOfScope(retired, install);
-    expect(unproven).toEqual({ mode: 'live' });
+    expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'live', drainRetired: true });
     const now = Date.now();
-    expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
-    expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: supported }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    for (const versionId of [old, supported]) {
+      const unproven = await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: versionId });
+      expect(unproven).toEqual({ mode: 'live' });
+      expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
+    }
+    expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: handsOff }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 
   it.each([

@@ -3584,6 +3584,14 @@ export const storedDeployManifest = deployManifest.extend({
    * version pushed before it, which keeps what it had: no broker.
    */
   platformBroker: z.boolean().optional(),
+  /**
+   * K-74, G (#3473): recorded at push beside `platformBroker`, whether this version's scopes hand a
+   * report their sweeper writes to the broker (#4281, adapter-cloudflare 0.255.0), read from the
+   * bundle ({@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}). Only such a version's scopes may leave the
+   * drain (`DELIVERY_DRAIN_RETIRED`): an older one's sweeper reports reach no broker, so a retired
+   * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
+   */
+  platformBrokerSweepHandOff: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),
