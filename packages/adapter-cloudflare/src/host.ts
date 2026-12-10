@@ -407,7 +407,9 @@ import {
   // #2995: the parent link a provision-child writes, and the doors it decides.
   childCallerActor,
   childDoorRefusal,
+  appStoreProofMinter,
   childStoreCallerActor,
+  isAppStoreProofMinter,
   type ChildDoorActor,
   childScopeRefusal,
   claimsHome,
@@ -7223,7 +7225,8 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * `ScopeHost.getChildScopeStore` (#2995, K-64): a child's store, for host code of its parent. The
    * link, the child's type, the parent's state and the child's lifecycle are judged as `getChildScope`
-   * judges them; then the store door, spending a proof minted in the child as the caller's person.
+   * judges them; then the store door, spending a proof minted in the child as the caller's person, or,
+   * for the app as itself where the child's type accepts `app`, one its module's system door minted.
    */
   async getChildScopeStore(
     caller: ChildScopeCaller,
@@ -7232,9 +7235,14 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    const actor = childStoreCallerActor(caller);
+    const actor = childStoreCallerActor(caller, options);
+    if (actor.kind === 'app' && !this.moduleIds.has(actor.moduleId)) {
+      throw substratError('not_found', `module not registered on this host: ${actor.moduleId}`);
+    }
     await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore', actor);
-    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
+    return actor.kind === 'app'
+      ? this.storeDoor(appStoreProofMinter(actor.moduleId) as PrincipalId, tenantId, scopeId, binding, options, 'system')
+      : this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /**
@@ -7298,6 +7306,10 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // K-64: a proof the app minted as itself is spent only at the child door, where the child's type accepts `app`.
+    if (isAppStoreProofMinter(principal)) {
+      throw substratError('validation_failed', "a store is reached directly for a person: the app reaches a child's store as itself through getChildScopeStore");
+    }
     // #2995: a direct request, so a child whose type accepts its parent only refuses it, as `getScope`
     // does. Its store is reached through `getChildScopeStore`.
     if (this.scopeTypePlan.declared) {
@@ -7315,6 +7327,8 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     binding: string,
     options?: ScopeStoreStubOptions,
+    /** Who the call is for: a person, or the app as itself through a module (`system`, K-64). */
+    subjectKind: 'principal' | 'system' = 'principal',
   ): Promise<StoreStub> {
     // #2996 (K-64): every path spends the proof on the scope's own queue before it sends the call,
     // whatever the transport. The scope object is in this worker's own namespace on each of them.
@@ -7325,7 +7339,7 @@ export class CloudflareScopeHost implements ScopeHost {
       return {
         tenantId,
         scopeId,
-        subjectKind: 'principal',
+        subjectKind,
         invoke: proofCheckedStoreInvoke({
           binding,
           redeem,
@@ -7374,7 +7388,7 @@ export class CloudflareScopeHost implements ScopeHost {
       return {
         tenantId,
         scopeId,
-        subjectKind: 'principal',
+        subjectKind,
         invoke: proofCheckedStoreInvoke({
           binding,
           redeem,
@@ -7389,7 +7403,7 @@ export class CloudflareScopeHost implements ScopeHost {
     return {
       tenantId,
       scopeId,
-      subjectKind: 'principal',
+      subjectKind,
       invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object, 'app'), onStoreCall: options?.onStoreCall }),
     };
   }
