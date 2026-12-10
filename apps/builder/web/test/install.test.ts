@@ -12,7 +12,7 @@ describe('the studio’s install of a plugin (D-94)', () => {
 
 	it('says what the team lacks and who adds it, and nothing when it has it all', () => {
 		expect(missingText([])).toBeNull();
-		expect(missingText(['invoicing', 'stickers'])).toMatch(/does not have invoicing, stickers yet.*Ask whoever runs the workspace/);
+		expect(missingText(['invoicing', 'stickers'])).toMatch(/does not have invoicing, stickers yet.*Ask the workspace’s owner/);
 	});
 
 	it('remembers a built version per project until it is installed, and reads nothing from a broken entry', () => {
