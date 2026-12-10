@@ -37,7 +37,9 @@ container time it ran on, so a build is not charged twice. Code reviews stay fre
 preview, and logs and traces are not priced.
 
 **Past the allowance, a team with no card on file cannot make changes.** Push, promote, deploy, a hosted
-build, a preview, an environment, a new install and a studio turn are each refused. The refusal is a
+build, a preview, an environment, a new install, a new site, a new project and a studio turn are each
+refused; resuming an install that stopped part-way is refused with them, since it runs the same install.
+The refusal is a
 problem document that tells the owner to add a card in Billing: `forbidden` (403), narrowed by the reason
 `payment_required`, since the problem taxonomy is closed and a refusal narrows a code rather than adding one. Apps that already
 run keep serving, up to the ceiling below. Reading, Billing itself and adding a card are never gated. The
@@ -51,9 +53,18 @@ platform a bounded amount each month. Serving resumes when a card is added or wh
 the gate, the ceiling compares a lower bound of the month's usage, so a team is never stopped on usage it
 may not have. A team with a card on file has no ceiling.
 
-**A person without a card may create one team.** A second team needs a card on file. Whose card lifts that
-limit, the person's on any team they own or the new team's own, is an open question for the owner. The
-limit is not built until it is answered.
+**A person without a card may create one team.** A second team needs a card on file on a team the person
+owns: one card is enough for any number of teams (owner decision, 2026-12-09). Each new team still has its
+own allowance and is refused changes past it until it has a card of its own. "Owns" is the team's roster
+naming the person `owner`, so a card on a team they are only a member of does not count, and a team a
+manager provisioned (D-80) is not counted. The limit is a check made when a team is created, not a lock:
+two teams created at the same moment can both pass it, and each is still held by its own allowance.
+
+**A card is added through the control plane, never the dashboard straight to Stripe** (owner decision,
+2026-12-09). Billing's "Add a card" asks the control plane, which opens Stripe's Checkout in setup mode,
+and later the customer portal, through the Stripe connector on the billing app's own connection, in test
+mode until the owner says otherwise. The billing app keeps the Stripe webhooks, the record of each team's
+customer and card, and the card fact it reports through `set-payment-standing`.
 
 **Usage over the allowance is charged monthly through Stripe, as invoice items.** Once the cost rollup has
 read every day of a month, the billing app sets each team's overage, the priced total minus 5 USD, as

@@ -67,6 +67,9 @@
 		"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net",
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		"AI_EXPLANATIONS": "1"
+		// Off until set (D-88, #3186): BILLING_TEAM_LIMIT=on refuses a new team to a login that owns a
+		// team and has no `payment-method` entitlement on any team it owns (forbidden, reason
+		// payment_required). Switch it on with the control plane's BILLING_GATE, once cards can be added.
 	},
 	// Cloudflare Email Service — transactional mail (team invites). The `send_email`
 	// binding needs no API key; onboard a dedicated SENDING SUBDOMAIN once with
