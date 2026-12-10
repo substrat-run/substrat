@@ -1165,6 +1165,9 @@ export {
 export type { SplitManifest } from './version-migrations.js';
 export {
   admitPeer,
+  boundMarker,
+  boundOfferedKeys,
+  collectOffers,
   collectPeers,
   peerGrantsStatus,
   peerSeats,
@@ -1218,7 +1221,7 @@ export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HO
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,

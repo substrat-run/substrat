@@ -661,10 +661,21 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
   };
   return {
     probe: async (host, connection) => {
+      // Opened once, before either clock starts: both samples probe the same credential. One that cannot
+      // be opened is answered as the placed side answers it: the in-process placement throws (the verify
+      // route's platform fault), the script placement answers a failed probe.
+      let opened: Awaited<ReturnType<typeof openFor>>;
       try {
-        // Opened once, before either clock starts: both samples probe the same credential.
-        const opened = await openFor(host, connection, spec.provider);
-        if (!opened.ok) return failure(opened.refused);
+        opened = await openFor(host, connection, spec.provider);
+      } catch (e) {
+        if (!remote) throw e;
+        return failure(`the probe could not run: ${message(e)}`);
+      }
+      if (!opened.ok) {
+        if (!remote) throw new Error(opened.refused);
+        return failure(opened.refused);
+      }
+      try {
         const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id));
         return await compare(
           'probe',

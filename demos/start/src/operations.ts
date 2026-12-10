@@ -50,7 +50,6 @@ export type Skiss = z.infer<typeof skiss>;
 
 /** The five parts, and the title. What an edit names. */
 export const utkastDel = z.enum(['titel', 'arbetssatt', 'roller', 'regler', 'kopplingar', 'nasta_ar']);
-export type UtkastDel = z.infer<typeof utkastDel>;
 
 /** A dialog as anyone sees it: no key hash. */
 export const dialogVy = startEntities.dialog.fields.omit({ nyckel_hash: true });
