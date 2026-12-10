@@ -17,8 +17,8 @@
  * compiled with the entry (`tsconfig.worker.json`) and left out of the node program.
  */
 import type { Context, Hono } from 'hono';
-import { getCookie, setCookie } from 'hono/cookie';
-import { substratError, type EntityRef } from '@substrat-run/contracts';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { errorCodeOf, substratError, type EntityRef } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { createModelHost } from '@substrat-run/vertical-host/model';
 import type { EntryRoutes, Env } from './worker.generated.js';
@@ -84,6 +84,25 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor,
       maxAge: COOKIE_DAGAR * 86_400,
     });
     return c.json(dialog, 201);
+  });
+
+  /**
+   * Forget the dialog the cookie names, then the cookie, so a reload starts blank. The cookie also
+   * goes when the dialog is already gone, or the key no longer opens it or is malformed, since it
+   * names nothing then. It stays on any other failure, so trying again can still forget. Set
+   * before the response is built: Hono adds headers set on the context to the response `c.json` or `onError` builds.
+   */
+  app.post('/api/start/dialog/glom', async (c) => {
+    const glom = () => deleteCookie(c, COOKIE, { path: '/api/', secure: true });
+    try {
+      const svar = await (await som(c, 'besokare')).invoke('start/glom', nyckelFran(c));
+      glom();
+      return c.json(svar);
+    } catch (e) {
+      const code = errorCodeOf(e);
+      if (code === 'not_found' || code === 'validation_failed') glom();
+      throw e;
+    }
   });
 
   app.get('/api/start/dialog', async (c) => c.json(await (await som(c, 'besokare')).invoke('start/dialog', nyckelFran(c))));

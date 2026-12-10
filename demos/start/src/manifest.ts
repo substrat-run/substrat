@@ -18,6 +18,7 @@ import { startOperations } from './operations.js';
 export const START_PERM = {
   starta: permissionKey.parse('dialog:starta'),
   svara: permissionKey.parse('dialog:svara'),
+  glomma: permissionKey.parse('dialog:glomma'),
   redigera: permissionKey.parse('utkast:redigera'),
   dela: permissionKey.parse('utkast:dela'),
   lasDelat: permissionKey.parse('utkast:las-delat'),
@@ -36,6 +37,8 @@ const surface = manifestOperations(startOperations, {
   permissions: {
     'dialog:starta': 'Start a dialog on the homepage',
     'dialog:svara': 'Answer in a dialog and read it, given its dialog key',
+    'dialog:glomma':
+      'Forget a dialog for good, given its dialog key: its turns, its draft and its share link are deleted. A claimed draft stays its owner’s; only the key stops working',
     'utkast:redigera': "Change a dialog's draft, given its dialog key",
     'utkast:dela': "Make a read-only share link to a dialog's draft, given its dialog key",
     'utkast:las-delat': 'Read a draft, given its share key. Nothing else',

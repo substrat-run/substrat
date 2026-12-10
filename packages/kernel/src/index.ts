@@ -406,7 +406,7 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
-export { STORE_PROOF_DDL, confirmStoreProof, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
+export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
   AttachmentVerbs,
