@@ -12,6 +12,7 @@ import {
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
+  lakeHoldOf,
   parseTenantSwitch,
 } from '../src/delivery-broker-switch.js';
 
@@ -154,5 +155,14 @@ describe('delivery broker switches (A5)', () => {
     for (const r of reports) tally.add(r);
     // H (#3473): a scope the guard kept on the hold is counted apart, and none of its intents are the broker's.
     expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, crowdedScopes: 1, crowdedIntents: 16, heldUnproven: 1 });
+  });
+
+  it("G: retires the lake's backstop with the drain: a retired scope's kick holds every event and marks the backstop's as overdue", () => {
+    const now = Date.parse('2026-11-28T10:00:00Z');
+    const backstop = new Date(now - BROKER_LIVE_HOLD_MS).toISOString();
+    expect(lakeHoldOf(false, false, now)).toEqual({ brokerHoldFrom: backstop });
+    expect(lakeHoldOf(true, false, now)).toEqual({ brokerHoldFrom: DRAIN_RETIRED_HOLD_FROM, brokerOverdueBefore: backstop });
+    // The broker's own ask ships its events unheld, retired or not.
+    expect([lakeHoldOf(false, true, now), lakeHoldOf(true, true, now)]).toEqual([{}, {}]);
   });
 });

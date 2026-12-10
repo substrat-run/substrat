@@ -39,7 +39,7 @@
 import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCutoverHolds, wireCutoverTally, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCutoverHolds, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -146,9 +146,9 @@ export async function readWireUpCallCounts(
   const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until, deploymentRefs });
-  } catch {
+  } catch (error) {
     // The log store's own text is not echoed: it is not ours to vouch for.
-    return { unread: WIRE_READINESS_REASONS.upCallsUnread };
+    return { unread: wireUnreadReason(WIRE_READINESS_REASONS.upCallsUnread, error) };
   }
 }
 
@@ -188,9 +188,9 @@ export async function readWireDeploymentCounts(
   const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until, deploymentRefs });
-  } catch {
+  } catch (error) {
     // The log store's own text is not echoed: it is not ours to vouch for.
-    return { unread: WIRE_READINESS_REASONS.trafficUnread };
+    return { unread: wireUnreadReason(WIRE_READINESS_REASONS.trafficUnread, error) };
   }
 }
 

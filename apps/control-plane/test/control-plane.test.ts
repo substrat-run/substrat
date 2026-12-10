@@ -7,9 +7,9 @@ import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
-import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
-import { BROKER_LIVE_HOLD_MS, brokerHoldFrom } from '../src/delivery-broker-switch.js';
+import { BROKER_LIVE_HOLD_MS, brokerHoldFrom, lakeHoldOf } from '../src/delivery-broker-switch.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -848,6 +848,11 @@ describe('router kick — /internal/drain-scope', () => {
       expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
     }
     expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: handsOff }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // G (#3473): where its broker owns the lake as well, the same verdict retires the lake's backstop.
+    const lake = { ...(retired as object), PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DELIVERY_BROKER_LAKE: tenant } as never;
+    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: handsOff }, false, now)).toEqual({ retired: true, hold: lakeHoldOf(true, false, now) });
+    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: supported }, false, now)).toEqual({ retired: false, hold: lakeHoldOf(false, false, now) });
+    expect(await lakeDrainOf(retired, { ...install, verticalVersionId: handsOff }, false, now)).toBeUndefined();
 
     // H (#3473): the census judges each production scope by the same verdict, once per app and version.
     const census = await brokerRetirementCensus(
