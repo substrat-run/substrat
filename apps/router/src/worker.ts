@@ -213,8 +213,9 @@ export interface Env {
   /**
    * K-64 (#2995): exactly `on` lets a store call name a child of the scope it was dispatched to, as
    * `getChildScopeStore` makes one, when the directory records the named scope as that scope's active
-   * child, of the same app and on the same script. Anything else, absent included, refuses every scope
-   * but the dispatched one, as before. Not set in any committed config: a person turns it on.
+   * child, of the same app and on the same script. Such a call is the app's: one carrying a person's
+   * token is refused. Anything else, absent included, refuses every scope but the dispatched one, as
+   * before. Not set in any committed config: a person turns it on.
    */
   CHILD_STORE_CALLS?: string;
   /**

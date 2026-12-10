@@ -87,6 +87,13 @@ it.each([undefined, 'off', 'true'])('reads nothing and refuses as before with th
   expect(read).not.toHaveBeenCalled();
 });
 
+it("refuses a child's call made for a person before anything is read: an erasure could not find them there (K-67)", async () => {
+  const { outcome, sent, read } = await call(async () => LINK, { request: { ...CALL, onBehalf: { token: 'a.person.token' } } });
+  expect(outcome).toMatchObject({ ok: false, status: 403, code: 'substrat.person_refused' });
+  expect(read).not.toHaveBeenCalled();
+  expect(sent).toEqual([]);
+});
+
 it("a call for the dispatched scope, and a child's call with no proof, read nothing", async () => {
   const own = await call(async () => undefined, { request: { ...CALL, scopeId: PARENT } });
   expect(own.outcome).toMatchObject({ ok: true });
