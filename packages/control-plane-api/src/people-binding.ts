@@ -94,11 +94,14 @@ export async function planPeopleBinding(
       ? { bind: { master, targetScopeId: chosen } }
       : { refused: `the chosen install is not a live install of '${master}', which this app takes its people from, in this tenant` };
   }
-  const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
-  if (resolution.outcome === 'resolved') return { bind: { master, targetScopeId: resolution.instance.scopeId } };
-  if (resolution.outcome === 'not-installed') return { done: { outcome: 'not-installed', master } };
   // The resolver prefers an exact spelling; the candidates a tenant chooses between are the same set.
   const live = scopes.filter((s) => isPeerInstanceOf(s, tenant, master));
   const exact = live.filter((s) => s.vertical === master);
-  return { done: { outcome: 'ambiguous', master, candidates: (exact.length > 0 ? exact : live).map((s) => s.id) } };
+  const candidates = exact.length > 0 ? exact : live;
+  // Several bind nothing, even where a call would reach the master's home scope (#3625): a binding is
+  // kept for good, so it is the tenant's choice, never the platform's.
+  if (candidates.length > 1) return { done: { outcome: 'ambiguous', master, candidates: candidates.map((s) => s.id) } };
+  const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
+  if (resolution.outcome === 'resolved') return { bind: { master, targetScopeId: resolution.instance.scopeId } };
+  return { done: { outcome: 'not-installed', master } };
 }
