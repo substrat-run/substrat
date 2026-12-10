@@ -148,6 +148,14 @@
 		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
 		// runs no cost rollup (CLOUDFLARE_COST_ROLLUP above), so its platform part reads no day. The
 		// platform part is checked here, where turning the switch on adds a read and changes nothing.
+		// Off until set (D-88, #3186): BILLING_GATE=on refuses a team's own push, deploy, promote,
+		// preview, environment, registration, install and new studio project, and the studio's turns, previews
+		// and releases, while the team is past its free allowance with no `payment-method` entitlement
+		// (forbidden, reason payment_required). Before setting it, staff grant `payment-method` to every
+		// platform-owned team whose apps are pushed with a team credential, or their deploys stop too.
+		// Unset until the billing app exists (D-88, #3186): BILLING_APP=<its registry slug> lets that app,
+		// from an install in its own tenant, grant or revoke a team's `payment-method` through the
+		// `set-payment-standing` request. Unset, the request is not handled. Stripe test mode only.
 		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
 		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
 		// that route answers 501. Checked on TEST first (#4197).
@@ -497,7 +505,13 @@
 				"DIRECTORY_VERIFY": "on",
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
-				"PASS_APPLICATION_RESTORE": "on"
+				"PASS_APPLICATION_RESTORE": "on",
+				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
+				// and its dispatch carries what this process opened for it, rather than being handed both live.
+				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
+				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
+				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

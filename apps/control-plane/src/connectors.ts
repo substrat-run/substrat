@@ -44,6 +44,7 @@ import {
   type ScriveReturnDoor,
 } from '@substrat-run/connector-scrive';
 import {
+  ConnectorCallFailed,
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
@@ -152,6 +153,7 @@ import {
   BOLAGSVERKET_CONNECTION_GRANTS,
   BOLAGSVERKET_LOOKUP_REQUESTED,
   BOLAGSVERKET_PROVIDER,
+  BOLAGSVERKET_SCRIPT_ROLES,
   bolagsverketCallConfig,
   bolagsverketCredentialSummary,
   bolagsverketCredentialHosts,
@@ -718,7 +720,8 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
   guard: guardFor(env, 'fortnox'),
   probeWrites: FORTNOX_PROBE_WRITES,
-  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
+  // A failed call answers its status and who refused (#3377), which `keyedInspection` rebuilds as the error.
+  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, options: fortnoxOptions(env) }),
 });
 
 /**
@@ -770,8 +773,8 @@ async function pollFortnox(env: ConnectorEnv, h: ScopeHost, connectionId: string
   );
   if (swept.outcome === 'not-bound') return { outcome: 'not-bound', pending: false, errors: [] };
   if (swept.outcome === 'unopened') return { outcome: 'failed', pending: false, errors: [swept.error] };
-  // In process the connector throws rather than answer a failure; an `ok: false` is still a failure.
-  if (!swept.response.ok) throw new Error(swept.response.error);
+  // A failure is answered, never thrown (#3377); the relay reads it by its message, as it read the throw.
+  if (!swept.response.ok) throw new ConnectorCallFailed(swept.response);
   return (swept.response.result as { poll: FortnoxScopePoll }).poll;
 }
 
@@ -824,8 +827,9 @@ const FORTNOX: ConnectorRegistration = {
  * the person pasting sees whose plan they just connected.
  */
 /** One Planima call of the contract, served in this process: a call the connector refuses to serve is the platform's failure. */
-async function servePlanima(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) {
-  const answer = await runPlanimaCall(request, io);
+async function servePlanima(request: unknown, io: { fetch: FetchLike }) {
+  // No `rethrow`: a failed call answers its status and who refused (#3377), which the probes rebuild as the error.
+  const answer = await runPlanimaCall(request, { fetch: io.fetch });
   if (answer.status !== 200) throw new Error(answer.body.error);
   return answer.body;
 }
@@ -1258,6 +1262,8 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
   const config = bolagsverketConfig(env);
   return {
     provider: BOLAGSVERKET_PROVIDER,
+    // D-73: the one connector with a script of its own, `substrat-connector-bolagsverket`; the roles are the script's.
+    script: { roles: BOLAGSVERKET_SCRIPT_ROLES },
     events: [BOLAGSVERKET_LOOKUP_REQUESTED],
     serve: async (request, io) => {
       // No `rethrow`: a failed call answers its status and who refused (#3377), which the
