@@ -9,8 +9,8 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN
 
 /**
  * D-88's gate (#3186): a team past its month's free allowance with no card on file is refused changes,
- * a team with a card or under its allowance is not, a managed tenant is not judged, and with the
- * switch off nothing is refused.
+ * a team with a card or under its allowance is not, a managed tenant is judged by the team that
+ * provisioned it (D-80), and with the switch off nothing is refused.
  */
 describe('the change gate (D-88)', () => {
   const secret = 'billing-gate-secret';
@@ -22,8 +22,12 @@ describe('the change gate (D-88)', () => {
   const UNDER = tenantId.parse(ulid());
   /** Over, with a card. */
   const CARD = tenantId.parse(ulid());
-  /** Over, provisioned by OVER (D-80). */
+  /** Over, provisioned by OVER (D-80): counted in OVER's month and judged by OVER. */
   const MANAGED = tenantId.parse(ulid());
+  /** Over, provisioned by CARD (D-80): judged by CARD's card. */
+  const MANAGED_BY_CARD = tenantId.parse(ulid());
+  /** Provisioned by MANAGED_BY_CARD, which holds no card: judged by the root, CARD. */
+  const NESTED_BY_CARD = tenantId.parse(ulid());
   // The first instant of the current month: inside the month the gate reads, whatever day this runs.
   const MONTH_START = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
 
@@ -53,9 +57,11 @@ describe('the change gate (D-88)', () => {
       await host.admin.registerVertical(staff, { slug: `${slug}/desk`, name: 'desk', source: 'cli', ownerTenant: id });
     }
     await host.admin.createTenant(staff, { id: MANAGED, slug: 'tenant-m', name: 'tenant-m', provisionedByTenant: OVER });
+    await host.admin.createTenant(staff, { id: MANAGED_BY_CARD, slug: 'tenant-n', name: 'tenant-n', provisionedByTenant: CARD });
+    await host.admin.createTenant(staff, { id: NESTED_BY_CARD, slug: 'tenant-o', name: 'tenant-o', provisionedByTenant: MANAGED_BY_CARD });
     await host.admin.grantEntitlement(staff, CARD, PAYMENT_METHOD_ENTITLEMENT, {});
     // $5 at list each: $6.50 at the model-calls markup, past the $5 allowance.
-    for (const tenant of [OVER, CARD, MANAGED]) {
+    for (const tenant of [OVER, CARD, MANAGED, MANAGED_BY_CARD]) {
       await host.admin.recordModelUsage({ requestId: ulid(), line: {
         attribution: { tenant, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
         model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
@@ -71,20 +77,30 @@ describe('the change gate (D-88)', () => {
 
   const standing = (t: TenantId, on = app) => on.request(`/tenants/${t}/billing/change-standing`, { headers: asStaff });
 
-  it('refuses a team past its allowance with no card, saying what it used and where to add one', async () => {
+  it('refuses a team past its allowance with no card, counting its managed tenant, saying what it used and where to add one', async () => {
     const res = await standing(OVER);
     expect(res.status).toBe(403);
     expect(res.headers.get('content-type')).toContain('application/problem+json');
     const body = (await res.json()) as { reason?: string; detail?: string };
     expect(body.reason).toBe('payment_required');
-    expect(body.detail).toContain('has used at least $6.50 of its $5.00 free allowance');
+    // $6.50 of its own and $6.50 of the tenant it provisioned (D-80).
+    expect(body.detail).toContain('has used at least $13.00 of its $5.00 free allowance');
     expect(body.detail).toContain('add a card in Billing');
+  });
+
+  it("refuses a managed tenant by its manager's month and card, naming the team that pays (D-80)", async () => {
+    const res = await standing(MANAGED);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { reason?: string; detail?: string };
+    expect(body.reason).toBe('payment_required');
+    expect(body.detail).toContain('the team that manages this tenant has used at least $13.00');
   });
 
   it.each([
     ['a team under its allowance', UNDER],
     ['a team with a card on file', CARD],
-    ['a managed tenant', MANAGED],
+    ['a managed tenant whose manager has a card', MANAGED_BY_CARD],
+    ['a nested tenant whose root has a card', NESTED_BY_CARD],
   ] as const)('lets %s change', async (_, t) => {
     const res = await standing(t);
     expect(res.status).toBe(200);
