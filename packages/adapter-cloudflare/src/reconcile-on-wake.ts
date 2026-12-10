@@ -44,7 +44,7 @@ import {
   platformRequestId,
   provisionReconcileResult,
 } from '@substrat-run/contracts';
-import { brokerLiveRoomRefusal, CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL, PENDING_INTENT_LOAD_SQL, pendingIntentLoadOf } from '@substrat-run/kernel';
+import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
@@ -103,8 +103,8 @@ export function reconcileOnWake(
   now: string,
   mintId: () => string,
   /**
-   * B18: the scope's caps are lifted (`intentCapsLifted`): the ask waits only at the ceiling and byte
-   * budget on every pending row (`brokerLiveRoomRefusal`), which bound the drain's unpaged read.
+   * B18: the scope's caps are lifted (`intentCapsLifted`): the ask never waits for room, since the
+   * drain reads the scope's pending intents in pages (#4183).
    */
   capsLifted = false,
 ): ReconcileOnWake {
@@ -138,10 +138,7 @@ export function reconcileOnWake(
   // The shared journal's room (platform-intents.md): a wake never takes the last slot a vertical's
   // own intent needs by more than one, and never writes past the cap.
   const payload = JSON.stringify({ wokeOn: version });
-  if (capsLifted) {
-    const load = pendingIntentLoadOf(sql.exec(PENDING_INTENT_LOAD_SQL).toArray()[0] as { c: unknown; b: unknown } | undefined);
-    if (brokerLiveRoomRefusal(load, PROVISION_RECONCILE_KIND + payload + RECONCILE_ON_WAKE_REQUESTED_BY) !== null) return 'full';
-  } else {
+  if (!capsLifted) {
     const held = (
       sql
         .exec(

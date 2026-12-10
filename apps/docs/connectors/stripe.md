@@ -215,6 +215,11 @@ billing app.
 - **The key needs more.** Besides the permissions above: Customers: Write, PaymentMethods: Read and
   Customer portal: Write. An endpoint registered before cards existed keeps the events it was
   registered with, so its card standings arrive only when they are asked for.
+- **A month past the free allowance is one invoice.** The platform charges a holder's overage as a
+  draft invoice with one line, finalized so Stripe charges the default card. Other pending lines on
+  the customer are left out, and each step carries an idempotency key for that holder and month, so
+  asking again finishes a charge that stopped half-way and never charges a month twice. The key also
+  needs Invoices: Write.
 
 ## Not in this release
 

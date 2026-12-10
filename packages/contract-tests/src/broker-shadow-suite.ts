@@ -26,7 +26,7 @@
  *
  * B18 (K-74, owner decision 2026-12-08): both fixtures run with the intent-caps switch on
  * (`SUBSTRAT_INTENT_CAPS=broker`, `intentCaps: 'broker'`), so a scope told `live` for production's
- * broker refuses at `MAX_PENDING_BROKER_LIVE_REQUESTS` rather than `MAX_PENDING_PLATFORM_REQUESTS`, while one in shadow, and one of a named
+ * broker refuses at nothing rather than at `MAX_PENDING_PLATFORM_REQUESTS` (the drain pages, #4183), while one in shadow, and one of a named
  * environment even when live, keeps the refusal as it always read.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';

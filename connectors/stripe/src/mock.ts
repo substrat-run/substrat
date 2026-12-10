@@ -104,6 +104,18 @@ interface MockSession {
   intent: { id: string; status: string; charge: { id: string; created: number } | null };
 }
 
+interface MockInvoice {
+  id: string;
+  customer: string;
+  status: string;
+  amountDue: number;
+  currency: string;
+  collection: string;
+  autoAdvance: boolean;
+  metadata: Record<string, string>;
+  items: string[];
+}
+
 export class StripeMock {
   private key: string;
   readonly accountId: string;
@@ -112,6 +124,15 @@ export class StripeMock {
   readonly customers = new Map<string, { id: string; email: string | null; metadata: Record<string, string>; defaultPaymentMethod: string | null; deleted: boolean }>();
   readonly paymentMethods = new Map<string, { id: string; customer: string | null; created: number; card: { brand: string; last4: string; exp_month: number; exp_year: number } }>();
   readonly events = new Map<string, Json>();
+  readonly invoiceItems = new Map<string, { id: string; customer: string; amount: number; currency: string; description: string | null; metadata: Record<string, string>; invoice: string | null }>();
+  readonly invoices = new Map<string, MockInvoice>();
+  /** Forget every idempotency key, as Stripe does a day after a key was first used. */
+  expireIdempotencyKeys(): void {
+    this.idempotency.clear();
+  }
+
+  /** The next this many invoice finalizations fail as a 500, as a Stripe outage would. */
+  failInvoiceFinalizes = 0;
   readonly endpoints: { id: string; url: string; secret: string; enabledEvents: string[]; apiVersion: string | null }[] = [];
   private readonly options: StripeMockOptions;
   private readonly idempotency = new Map<string, { body: string; answer: MockResponse }>();
@@ -249,6 +270,18 @@ export class StripeMock {
         .map((pm) => ({ id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: pm.customer, card: pm.card }));
       return respond(200, { object: 'list', data, has_more: false });
     }
+    m = /^\/v1\/invoices\/([^/]+)$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      return invoice ? respond(200, this.renderInvoice(invoice)) : stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+    }
+    m = /^\/v1\/invoices\/([^/]+)\/lines$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      if (!invoice) return stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      const data = invoice.items.map((id) => this.invoiceItems.get(id)!).map((i) => ({ id: `il_${i.id}`, object: 'line_item', amount: i.amount, currency: i.currency, metadata: i.metadata }));
+      return respond(200, { object: 'list', data, has_more: false });
+    }
     m = /^\/v1\/events\/([^/]+)$/.exec(path);
     if (m) {
       const event = this.events.get(decodeURIComponent(m[1]!));
@@ -323,6 +356,50 @@ export class StripeMock {
       }
       return respond(200, this.renderCustomer(customer));
     }
+    if (path === '/v1/invoiceitems') {
+      const customer = this.customers.get(form.get('customer') ?? '');
+      if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+      const amount = Number(form.get('amount'));
+      if (!Number.isInteger(amount) || !form.get('currency')) return stripeError(400, 'amount and currency are required');
+      const on = form.get('invoice') ?? null;
+      const invoice = on === null ? null : this.invoices.get(on);
+      if (on !== null && (!invoice || invoice.customer !== customer.id)) return stripeError(400, `No such invoice: '${on}'`);
+      if (invoice && invoice.status !== 'draft') return stripeError(400, `You can only add invoice items to draft invoices; ${on} is ${invoice.status}`);
+      const item = { id: this.next('ii'), customer: customer.id, amount, currency: form.get('currency')!, description: form.get('description') ?? null, metadata: metadataOf(form), invoice: on };
+      this.invoiceItems.set(item.id, item);
+      if (invoice) {
+        invoice.items.push(item.id);
+        invoice.amountDue += amount;
+        invoice.currency = item.currency;
+      }
+      return respond(200, { id: item.id, object: 'invoiceitem', amount, currency: item.currency, customer: customer.id, invoice: on });
+    }
+    if (path === '/v1/invoices') {
+      const customer = this.customers.get(form.get('customer') ?? '');
+      if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+      const pending = form.get('pending_invoice_items_behavior') === 'include' ? [...this.invoiceItems.values()].filter((i) => i.customer === customer.id && i.invoice === null) : [];
+      const id = this.next('in');
+      for (const i of pending) i.invoice = id;
+      const invoice: MockInvoice = {
+        id, customer: customer.id, status: 'draft', amountDue: pending.reduce((n, i) => n + i.amount, 0), currency: pending[0]?.currency ?? 'usd',
+        collection: form.get('collection_method') ?? 'charge_automatically', autoAdvance: form.get('auto_advance') === 'true', metadata: metadataOf(form), items: pending.map((i) => i.id),
+      };
+      this.invoices.set(id, invoice);
+      return respond(200, this.renderInvoice(invoice));
+    }
+    const mf = /^\/v1\/invoices\/([^/]+)\/finalize$/.exec(path);
+    if (mf) {
+      const invoice = this.invoices.get(decodeURIComponent(mf[1]!));
+      if (!invoice) return stripeError(404, `No such invoice: '${mf[1]}'`, 'invalid_request_error', 'resource_missing');
+      if (this.failInvoiceFinalizes > 0) {
+        this.failInvoiceFinalizes -= 1;
+        return stripeError(500, 'An unknown error occurred', 'api_error');
+      }
+      if (invoice.status !== 'draft') return stripeError(400, "This invoice is already finalized, you can't re-finalize a non-draft invoice.");
+      invoice.status = 'open';
+      if (form.has('auto_advance')) invoice.autoAdvance = form.get('auto_advance') === 'true';
+      return respond(200, this.renderInvoice(invoice));
+    }
     if (path === '/v1/billing_portal/sessions') {
       if (this.options.portalConfigured === false) {
         return stripeError(400, 'No configuration provided and your test mode default configuration has not been created. Provide a configuration or create your default by saving your customer portal settings in test mode.');
@@ -340,6 +417,10 @@ export class StripeMock {
       return respond(200, { id: endpoint.id, object: 'webhook_endpoint', url: endpoint.url, secret: endpoint.secret, status: 'enabled' });
     }
     return stripeError(404, `Unrecognized request URL (POST: ${path})`);
+  }
+
+  private renderInvoice(invoice: MockInvoice): Json {
+    return { id: invoice.id, object: 'invoice', status: invoice.status, customer: invoice.customer, amount_due: invoice.amountDue, currency: invoice.currency, auto_advance: invoice.autoAdvance, livemode: this.secretKey.includes('_live_') };
   }
 
   private render(session: MockSession, expanded: boolean): Json {

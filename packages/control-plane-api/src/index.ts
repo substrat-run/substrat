@@ -203,6 +203,7 @@ export {
   type ProvisionSiblingResult,
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
+export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   removeManagedSignIn,
   unlistManagedTenant,
