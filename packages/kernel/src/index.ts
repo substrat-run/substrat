@@ -1165,6 +1165,7 @@ export type { SplitManifest } from './version-migrations.js';
 export {
   admitPeer,
   boundMarker,
+  boundOfferedKeys,
   collectOffers,
   collectPeers,
   peerGrantsStatus,

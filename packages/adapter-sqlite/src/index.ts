@@ -644,6 +644,7 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitPeer,
+  boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
   peerCallerAt,
@@ -3030,7 +3031,11 @@ export class SqliteScopeHost implements ScopeHost {
           clock: () => this.clock(),
         }),
         () => this.peerDeclarations(),
-        () => this.offerDeclarations(),
+        // App contracts step 5: a bound install holds the keys its live markers open on the scope checked.
+        (caller, node) => {
+          const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
+          return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
+        },
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
