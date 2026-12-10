@@ -128,6 +128,7 @@ function fakeAuth() {
         // The drain's verbs are driven against the real issuer object (`test/workerd/platform-requests.test.ts`).
         listPlatformRequests: async (_t, _s, broker) => (told.push(broker), []),
         listPlatformRequestHistory: async () => [],
+        deliveryModeState: async () => ({ on: false, issuerMailLive: false }),
         settlePlatformRequest: async () => true,
       };
     },

@@ -9,9 +9,10 @@ const read = vi.hoisted(() => vi.fn());
 const readUsage = vi.hoisted(() => vi.fn());
 const readPlatform = vi.hoisted(() => vi.fn());
 const readAllowance = vi.hoisted(() => vi.fn());
+const cardApi = vi.hoisted(() => ({ readBillingCard: vi.fn(), refreshBillingCard: vi.fn(), addBillingCard: vi.fn(), manageBillingCard: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
-  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform, readBillingAllowance: readAllowance }),
+  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform, readBillingAllowance: readAllowance, ...cardApi }),
 }));
 
 let container: HTMLDivElement;
@@ -24,6 +25,9 @@ beforeEach(() => {
   readAllowance.mockReset();
   // A plane with the allowance switched off: Billing shows none (D-88).
   readAllowance.mockRejectedValue(new ApiError(501, 'Not Implemented', null));
+  for (const f of Object.values(cardApi)) f.mockReset();
+  // A plane with cards switched off: Billing offers none (D-88).
+  cardApi.readBillingCard.mockRejectedValue(new ApiError(501, 'Not Implemented', null));
   readPlatform.mockResolvedValue(platformReading({ state: 'not-read', readDays: 0, lastReadAt: null, days: [] }));
   readUsage.mockResolvedValue({
     readAt: '2026-10-29T00:00:00Z',
@@ -411,4 +415,43 @@ it('says how far over the free allowance a team is, and that nothing is charged 
   expect(section?.textContent).toContain('Over the free allowance');
   expect(section?.textContent).toContain('$2.30 over the free allowance. Nothing is charged yet.');
   expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
+});
+
+it('offers no card where the plane has cards switched off', async () => {
+  await render();
+  expect(cardApi.readBillingCard).toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Card on file"]')).toBeNull();
+});
+
+it('sends a team with no card to the page that saves one, coming back to this page', async () => {
+  cardApi.readBillingCard.mockResolvedValue({ hasCard: false });
+  cardApi.addBillingCard.mockResolvedValue({ url: 'https://checkout.example.com/c/pay/cs_test_1', live: false });
+  const assign = vi.fn();
+  vi.stubGlobal('location', { ...window.location, href: 'http://localhost/acme-x1/billing', pathname: '/acme-x1/billing', assign });
+  try {
+    await render();
+    const section = container.querySelector('[aria-label="Card on file"]');
+    expect(section?.textContent).toContain('changes to this team are paused until a card is added');
+    await act(async () => { (Array.from(section!.querySelectorAll('wa-button, button')).find((b) => b.textContent === 'Add a card') as HTMLElement).click(); });
+    expect(cardApi.addBillingCard).toHaveBeenCalledWith({ returnPath: '/acme-x1/billing' });
+    expect(assign).toHaveBeenCalledWith('https://checkout.example.com/c/pay/cs_test_1');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('reads the card from Stripe at once on the way back from saving it, and drops the marker from the address', async () => {
+  window.history.replaceState(null, '', '/acme-x1/billing?card=saved');
+  cardApi.refreshBillingCard.mockResolvedValue({ saved: true, hasCard: true });
+  try {
+    await render();
+    expect(cardApi.refreshBillingCard).toHaveBeenCalledTimes(1);
+    expect(cardApi.readBillingCard).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+    const section = container.querySelector('[aria-label="Card on file"]');
+    expect(section?.textContent).toContain('Card on file');
+    expect(Array.from(section!.querySelectorAll('wa-button, button')).map((b) => b.textContent)).toContain('Manage card');
+  } finally {
+    window.history.replaceState(null, '', '/');
+  }
 });

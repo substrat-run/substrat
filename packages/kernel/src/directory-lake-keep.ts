@@ -276,7 +276,7 @@ const FILTER: LakeKeep = [
   'operation', 'code', 'fingerprint', 'unit', 'finding', 'dataset', 'table', 'entityType', 'entityTypes', 'entityId', 'eventId',
   'invocationId', 'consumer', 'subjectId', 'subjects', 'type', 'groupBy', 'reach', 'active', 'latest', 'includeRevoked',
   'entity', 'permission', 'source', 'attribution', 'position', 'moduleIds',
-  'outstandingOnly', 'ownerScopeId', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
+  'outstandingOnly', 'ownerScopeId', 'provisionedByTenant', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
   'drainedBefore', 'since', 'until', 'after', 'limit', 'offset', 'order', 'operations', 'paged', 'byReference',
 ];
 
@@ -290,6 +290,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,
+  directoryLakeCensus: FILTER,
   directoryOutbox: FILTER,
   dueDependentErasures: FILTER,
   entityHistory: FILTER,

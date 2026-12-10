@@ -82,6 +82,34 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
       }
     });
 
+    it('censuses exactly the rows a prune to the cut would delete, keyed as the lake keys them, with the prune\'s verdict', async () => {
+      // Read-only, so a cut just past this case's own row is safe in a shared directory.
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      try {
+        const t = await newTenant(host, staff);
+        const [created] = await host.admin.auditLog(staff, { tenantId: t, action: 'createTenant' });
+        const cut = new Date(Date.parse(created!.at) + 1).toISOString();
+        let found: { rowKey: string; at: string } | undefined;
+        let first: Awaited<ReturnType<NonNullable<typeof host.admin.directoryLakeCensus>>> | undefined;
+        for (let after = 0; ;) {
+          const page = await host.admin.directoryLakeCensus!(staff, 'admin_log', cut, after, 500);
+          first ??= page;
+          for (const r of page.rows) expect(r.at < cut).toBe(true);
+          found ??= page.rows.find((r) => r.rowKey === created!.id);
+          if (page.done || page.next === null) break;
+          after = page.next;
+        }
+        expect(found).toEqual({ rowKey: created!.id, at: created!.at });
+        expect(first!.verdict).toMatchObject({ dataset: 'admin_log', cut, capturing: false, refused: 'not-capturing' });
+        const [read] = await host.admin.accessLog(staff, { actor: staff, method: 'directoryLakeCensus' });
+        const params = typeof read?.params === 'string' ? JSON.parse(read.params) : read?.params;
+        expect(params).toEqual({ dataset: 'admin_log', until: cut, after: 0, limit: 500 });
+      } finally {
+        await cleanup();
+      }
+    });
+
     it('builds every data set\'s capture against the tables this adapter creates, and backfills each in the outbox\'s shape', async () => {
       // The backfill and the capture of a data set both read its table as built, so a data set
       // whose table this adapter lacks, or spells differently, fails here and not on a real run.

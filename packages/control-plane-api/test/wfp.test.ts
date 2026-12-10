@@ -7,6 +7,10 @@ import {
   PASS_PUBLIC_READS_ENTRYPOINT,
   SUPERVISOR_RELAY_BINDING,
   SUPERVISOR_RELAY_ENTRYPOINT,
+  LAKE_SEALER_BINDING,
+  LAKE_SEALER_ENTRYPOINT,
+  OUTBOX_LAKE_BINDING,
+  OUTBOX_LAKE_TRACE_ID_BINDING,
 } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
@@ -40,6 +44,7 @@ async function metadataOf(
     brokerDeliveryLakeApps?: ReadonlySet<string>;
     issuerMailBroker?: { app: string; service: string };
     supervisorRelay?: { service: string };
+    lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean };
     purgeDue?: 'event';
     passRecords?: 'on';
     processResume?: 'on';
@@ -67,6 +72,7 @@ async function metadataOf(
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
     ...(extra.supervisorRelay ? { supervisorRelay: extra.supervisorRelay } : {}),
+    ...(extra.lakeWriter ? { lakeWriter: extra.lakeWriter } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
@@ -178,6 +184,31 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await relayBinding({ supplyBroker: true })).toMatchObject([{ props: { app: 'acme/shop', calls: [] } }]);
     expect(await relayBinding({ supplyBroker: true }, false)).toEqual([]);
     expect(await relayBinding({ supplyBroker: false, calls: ['acme/crm'] })).toEqual([]);
+  });
+
+  it("gives a listed app's broker-carrying script the outbox stream and the sealer, its app in the props only the upload sets (K-74)", async () => {
+    const writer = { stream: 'a'.repeat(32), service: 'substrat-control-plane', apps: new Set(['acme/shop']), traceId: true };
+    const names = new Set<string>([OUTBOX_LAKE_BINDING, LAKE_SEALER_BINDING, OUTBOX_LAKE_TRACE_ID_BINDING]);
+    const writerBindings = async (app: string, supplyBroker: boolean, w: typeof writer | null = writer, issuer?: { app: string; service: string }) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...scopeWorkBindings(app, 'live')], supplyBroker },
+        ...(w ? { lakeWriter: w } : {}),
+        ...(issuer ? { issuerMailBroker: issuer } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((x) => names.has(x.name));
+    };
+    expect(await writerBindings('acme/shop', true)).toEqual([
+      { type: 'pipelines', name: OUTBOX_LAKE_BINDING, stream: writer.stream },
+      { type: 'service', name: LAKE_SEALER_BINDING, service: writer.service, entrypoint: LAKE_SEALER_ENTRYPOINT, props: { app: 'acme/shop' } },
+      { type: 'plain_text', name: OUTBOX_LAKE_TRACE_ID_BINDING, text: 'on' },
+    ]);
+    expect(await writerBindings('acme/shop', true, { ...writer, traceId: false })).toHaveLength(2);
+    for (const none of [
+      writerBindings('acme/other', true),
+      writerBindings('acme/shop', false),
+      writerBindings('acme/shop', true, null),
+      writerBindings('acme/shop', true, writer, { app: 'acme/shop', service: 'cp' }),
+    ]) expect(await none).toEqual([]);
   });
 
   it("gives a pass-box script the egress worker's public-read budget, its app in the props only the upload sets (D-86)", async () => {

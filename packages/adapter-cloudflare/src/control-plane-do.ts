@@ -82,10 +82,12 @@ import {
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeCensusPage,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -4014,9 +4016,14 @@ export class ControlPlaneDO extends DurableObject {
     return row?.until ?? null;
   }
 
-  listTenants(page?: ListPage): Tenant[] {
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
+    // D-80: one manager's tenants only.
+    if (page?.provisionedByTenant) {
+      where.push('provisioned_by_tenant = ?');
+      params.push(page.provisionedByTenant);
+    }
     const tail = keysetTail(where, params, 'tenant_id', page);
     const sql =
       'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
@@ -6318,6 +6325,10 @@ export class ControlPlaneDO extends DurableObject {
    * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
    * object first, in one scope step with the hold's judgement here, and the hold is taken only once
    * it is: a clear that fails takes no hold, and the delivery is not made.
+   *
+   * W5b: with `unrecorded`, the hold is taken only while the scope has no record, and `recorded`
+   * answered otherwise, having cleared nothing: an adoption of what an instance already holds never
+   * clears a record a delivery made after it looked.
    */
   beginScopeSignIn(
     tenantId: string,
@@ -6325,11 +6336,13 @@ export class ControlPlaneDO extends DurableObject {
     signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
     versionId?: string,
+    unrecorded?: boolean,
   ): SignInBegun | Promise<SignInBegun> {
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
         const served = await this.recordedSignInFirst(tenantId, scopeId);
         if (served === undefined) return { refused: 'not_found' };
+        if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
         if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
         const before = served.signIn;
         const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
@@ -6346,6 +6359,7 @@ export class ControlPlaneDO extends DurableObject {
     }
     const served = this.recordedSignIn(tenantId, scopeId);
     if (served === undefined) return { refused: 'not_found' };
+    if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
     if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
     const before = served.signIn;
     const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
@@ -6508,17 +6522,19 @@ export class ControlPlaneDO extends DurableObject {
    * admitted one — except an AUTO-admitted version, which this upgrades to a manual vouch by
    * clearing the note (what the publish seam requires). A rejected one is refused.
    */
-  admitVersion(id: string, audit?: AdminEntryInput): void {
+  admitVersion(id: string, audit?: AdminEntryInput, review?: { digest: string }): void {
     let row: { before: unknown; after: unknown } = { before: null, after: null };
+    // #3613: the install review the admission was made on, beside the bundle digest.
+    const reviewed = review ? { review: { digest: review.digest } } : {};
     this.writeAndAudit(() => {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
         if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
       } else {
-        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       }
       return this.sql.exec("UPDATE vertical_versions SET admission = 'admitted', admission_note = NULL WHERE id = ?", id)
         .rowsWritten > 0;
@@ -8622,6 +8638,10 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
   }
 
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
+    return readDirectoryLakeCensus(doRedactionSql(this.sql), dataset, before, after, limit);
+  }
+
   advanceDirectoryLakeBackfill(
     dataset: DirectoryLakeDataset,
     page: { after: number; next: number | null; done: boolean },
@@ -9862,7 +9882,7 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
 
 /** K-67: two recorded sign-ins (or none) are the same. */
 /** K-67: a sign-in delivery's hold, or why none was taken. */
-type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
+type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
 
 /**
  * #4134: the admin row of a sign-in a move cleared because the version it serves now may still take a

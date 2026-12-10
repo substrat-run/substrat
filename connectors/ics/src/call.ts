@@ -1,4 +1,4 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { withoutAddress } from './feed-url.js';
 import { ICS_PROVIDER, probeIcsConnection, probeIcsSecret, sweepIcsScope, type IcsCallOptions } from './index.js';
@@ -34,8 +34,6 @@ export interface IcsCallDeps {
   scope?: IcsScopeDoor;
   /** The connection's state for the scope a `sweep` is for. Absent, a sweep is refused. */
   state?: ConnectionContext['state'];
-  /** Throw what the connector threw instead of answering `ok: false`. */
-  rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
@@ -76,9 +74,8 @@ export async function runIcsCall(body: unknown, deps: IcsCallDeps): Promise<Conn
     // State is written through the door the platform handed in, as the call runs: none in the answer.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
     const error = withoutAddress(e instanceof Error ? e.message : String(e), secretUrlOf(body)).slice(0, ERROR_MAX) || 'the connector call failed';
-    return { ok: false, refused: isConnectorRefusal(e), error, uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error, uses: [], ...connectorCallFailureOf(e) };
   }
 }
 

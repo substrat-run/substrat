@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/connector-planima",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Substrat connector: Planima planned facility maintenance (Swedish). Reads a maintenance plan — facilities, buildings, components and actions — on a poll and lands it into a scope through the vertical's own operation. Auth is a static API token, so there is no token to refresh. Host code — swept on a ScopeHost, never module code.",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -28,6 +28,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
+    "cf:deploy:test": "wrangler deploy --dispatch-namespace substrat-verticals-test",
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "devDependencies": {
@@ -36,10 +37,11 @@
     "@substrat-run/kernel": "workspace:*",
     "typescript": "catalog:",
     "vitest": "catalog:",
+    "wrangler": "catalog:",
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@substrat-run/contracts": ">=0.217.0 <1.0.0",
+    "@substrat-run/contracts": ">=0.234.0 <1.0.0",
     "@substrat-run/kernel": ">=0.217.0 <1.0.0",
     "zod": "^4.4.0"
   }
