@@ -83,7 +83,8 @@ describe("charging a closed month's overage (D-88)", () => {
     await host.admin.activateScope(staff, OWNER, install);
     await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: OWNER, vertical: APP, provider: 'stripe', label: 'platform', externalAccountRef: 'acct_platform', secret: { key: 'k' } });
     for (const t of [CARD, UNDER]) await host.admin.grantEntitlement(staff, t, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
-    // $5.123 at list each: $6.6599 at the model-calls markup, $1.6599 past the allowance.
+    // $5.123 at list each: $6.6599 at the model-calls markup. CARD's month counts MANAGED's too (D-80,
+    // the owner on 2026-12-09): $13.3198, so $8.3198 past the allowance, charged to CARD's card.
     for (const tenant of [CARD, NOCARD, MANAGED]) {
       await host.admin.recordModelUsage({ requestId: ulid(), line: {
         attribution: { tenant, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
@@ -115,10 +116,10 @@ describe("charging a closed month's overage (D-88)", () => {
       await host.admin.recordCostDay!(staff, { day: day.day, attemptedAt: `${day.day}T23:30:00.000Z`, usage: day });
     }
     const settled = await outcomes(await run());
-    expect(settled).toEqual({ [CARD]: 'charged 1.65', [NOCARD]: 'no-card', [UNDER]: 'within', [MANAGED]: 'managed' });
-    expect(asked).toEqual([{ holder: CARD, period: MONTH, amountUsd: '1.65', description: 'Usage past the free allowance, December 2026' }]);
+    expect(settled).toEqual({ [CARD]: 'charged 8.31', [NOCARD]: 'no-card', [UNDER]: 'within', [MANAGED]: 'managed' });
+    expect(asked).toEqual([{ holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, December 2026' }]);
     // Run again: the connector answers `already`, and nothing new is charged.
-    expect((await outcomes(await run()))[CARD]).toBe('already 1.65');
+    expect((await outcomes(await run()))[CARD]).toBe('already 8.31');
     expect(charged.size).toBe(1);
   });
 
