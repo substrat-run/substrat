@@ -20,9 +20,9 @@ description: "How every Substrat app gets pages that stay current without hand-w
    people see it one round trip later.
 2. **Do we go on to the socket, or stop at polling?** The first half of this design (PRs 4 and 5)
    polls, and is complete without a socket. *Recommended: go on.* A page that polls every 10 seconds
-   keeps its scope awake, about $1 per customer and month of office hours, where a sleeping socket costs
-   a few cents, and others' changes arrive in about a second instead of up to ten (§6). *If no:* §3.2, the
-   lease and PRs 6 to 9 go away, and no app code changes.
+   keeps its scope awake, about $1 a month for each scope used in office hours. With a socket the same
+   scope costs $0.05 to $0.20. Others' changes arrive in about a second instead of up to ten (§6). *If
+   no:* §3.2, the lease and PRs 6 to 9 go away, and no app code changes.
 3. **How long may an open page go on receiving after its person is signed out somewhere else?**
    *Recommended: five minutes.* A shorter time means more reconnects. Withdrawn access and a suspension
    the scope has been told about are not this question: they take effect on the next answer.
@@ -131,7 +131,8 @@ The same two messages travel as a `POST /api/watch` and over a socket on the sam
 ```
 
 - `have` is the token of the answer the page shows. A read whose answer is the same is left out. The
-  token is a hash the scope made; the page never computes one.
+  scope makes the token: a hash of the answer and the scope's write revision, sealed, so the page can
+  neither read nor compare it.
 - An answer is a `result`, a `problem` (the same problem document the HTTP route gives), or, on a
   socket only, `changed` with no result, when the result is over 256 kB. **The rule every client must
   keep: an answer it does not understand means "ask again with a POST".** That rule is what lets the
@@ -145,18 +146,28 @@ The same two messages travel as a `POST /api/watch` and over a socket on the sam
 sealed cursor with a random part and an expiry, so two runs over unchanged data differ. A watch therefore
 has no cursors. A page that wants more asks for one page more (`pages: 3`), the scope walks from the
 start, and the answer says only whether there is another. The token is taken over the rows, the count
-and that yes or no. So a hidden row that moves is not a change, and no cursor can expire under a page
-that has been open for an hour. The first time a watched read changes, it is run twice. If the two runs
-differ, the read is not a function of its data (it uses a random value, say), and it is polled (§4).
+and that yes or no. No cursor can expire under a page that has been open for an hour.
 
-On a socket, the scope keeps three things in the socket's attachment, which survives sleep: the watch
-list, each token, and the scope's write revision when they were last checked.
+Such a list also stops after a random number of rows looked at, today, so that a person cannot measure
+what is hidden. A watched run does not use that stop, because it would give two answers for the same
+data. It goes on until the pages are full or the data ends. If it reaches the run limit first (§6), the
+read is too heavy to watch and is polled. It never says "no more" because it gave up.
+
+The first time a watched read changes, it is run twice, with the same clock. If the two runs differ, the
+read is not a function of its data (it uses a random value, say), and it is polled (§4). A read that
+then changes in several passes in a row is tested again.
+
+On a socket, the scope keeps what it needs in the socket's attachment, which survives sleep: the watch
+list, and for each watch the hash, the write revision it was checked at, the clock it was run with and
+whether it was found unstable.
 
 ### 3.2 What happens after a commit
 
-1. Every write goes through the scope object's SQL handle, which already counts a durable revision in the
-   same transaction. This includes writes no operation made: a changed role, a projected grant, an
-   erasure. The handle also notes in memory which tables were written at which revision.
+1. Every write goes through the scope object's SQL handle, which counts a durable revision in the same
+   transaction. This includes writes no operation made: a changed role, a projected grant, an erasure.
+   The handle also notes in memory which tables were written at which revision, from which revision on.
+   The few writes that count no revision today are not the scope's data, with one exception: the platform
+   telling the scope that it is suspended, or no longer is. That delivery queues a pass itself.
 2. The writer gets its answer. Today's channel makes the writer wait for the fan-out; this does not.
 3. A pass is queued behind the writes that are waiting. A watch is clean if the revision has not moved
    since it was checked, or if the notes show that none of its tables were written since. Everything else
@@ -184,8 +195,10 @@ covers three needs:
 It does not cover what the write set off elsewhere: a message to another app, a job, a process. That
 arrives as its own change later.
 
-**A `sync` that gets no answer in ten seconds means the socket is dead**, whatever the keep-alive says.
-The page drops it and asks with a `POST`.
+**The scope says `received` at once, and `synced` when it is done.** Ten seconds without `received` means
+the socket is dead, whatever the keep-alive says. The page drops it and asks with a `POST`. A `synced`
+that takes long means only that the scope is busy, and the page waits: leaving then would add load
+exactly when there is too much of it.
 
 ## 4. What a read depends on
 
@@ -208,12 +221,13 @@ and none of the others.
 |---|---|
 | A list, a join, engine data, a count, a search | All of it is tables in the scope. Recorded. |
 | A read that narrows row by row | Its checks read the grant tables. Recorded, and run again for that person. |
-| A read that uses the time (`ctx.now()`, or SQLite's own clock), or a grant that expires | Marked `partly`. Nothing commits when time passes. |
-| A read that uses something outside the scope (a person's profile, entitlements read from the directory, a wait on another app under K-76) | Marked `partly`. |
+| A read that uses the time (`ctx.now()`), or a grant that expires | Marked `partly`. Nothing commits when time passes. |
+| A read that uses something outside the scope (a person's profile, entitlements read from the directory, a wait on another app under K-76), or SQLite's own clock | Marked `partly`, and never run on a commit. |
 
 The mark is set where the value is read, not per member of `OperationContext`. The same `ctx.check` reads
 the scope's own tables in one deployment and asks the directory in another, and only the second is
-`partly`. The person's verified address is kept with the watch, so a read that uses it answers as it
+`partly`. In that deployment a withdrawn grant shows within a minute, not on the next pass. The person's
+verified address is kept with the watch, so a read that uses it answers as it
 does over HTTP.
 
 **How a `partly` live read is kept current.**
@@ -221,19 +235,21 @@ does over HTTP.
 - *It uses the time.* On a commit it is run with the clock held where it stood at the last answer. A
   difference is then a difference in data, so it is run again with the real clock and sent. Otherwise a
   report that prints its own end time would "change" on every commit, and tell its reader when others
-  work.
+  work. The price: a report over "everything until now" does not see a row newer than its last answer
+  until the interval. It is live for changes to old rows and a minute late for new ones.
 - *It uses something outside the scope, or is not stable.* It is never run on a commit, only when the
   page asks. So a hundred pages never become a hundred outward calls per write.
 - The library sends `sync` for both every 60 seconds while the page is visible, and after focus. That is
   the freshness such a page has today, and the app can read the state (`items.live`). It is never silent.
 
-**A fully live read is checked too.** A visible page reconnects every five minutes (§5), and every read
-is then run once whatever the notes say. If that finds a change the notes had called clean, the scope
-logs a defect. That log is how we will know in production that the rule holds.
+**A fully live read is checked too.** Just before a socket's lease ends (§5), the scope runs its reads
+once whatever the notes say, as long as the person has allowance left (§6). The revision each was checked
+at is still at hand there. So if a read changed while the notes called it clean, the notes were wrong, and
+the scope logs a defect. That log is how we will know in production that the rule holds.
 
-Two reads cannot be watched, and say so instead of going stale. One that writes, since it would cause
-itself. One that reads over 50,000 rows; the SQL handle stops it at the limit, not after. Both are
-polled.
+Two kinds of read cannot be watched on a socket, and say so instead of going stale. One that writes,
+since it would cause itself. One that costs more than a turn (§6); the SQL handle stops it at the limit,
+not after. Both are polled.
 
 ## 5. Consistency and permissions
 
@@ -251,12 +267,12 @@ is not sent over the socket. The page asks for it with a `POST`, after its own w
 
 | Event | What the open page sees |
 |---|---|
-| Access withdrawn | The grant tables changed, so the read runs and is refused. The page gets that refusal and drops the data. The list it came from runs too, and loses its row. |
+| Access withdrawn | Where the scope holds its own grants, as a hosted one does, the grant tables changed, so the read runs and is refused. The page gets that refusal and drops the data. The list it came from runs too, and loses its row. |
 | Access given | The same, the other way. A refusal is an answer like any other, so a watch on a refused read stays and turns into data. |
 | The session ends | The socket is closed at the time the sign-in said. Already so today. |
 | Signed out in this browser | The library closes the socket and empties its store, in every tab of the app. |
-| Signed out elsewhere | **A lease.** Five minutes after the handshake the scope runs and sends nothing more on that socket, and says nothing about it. A visible page knows the time and reconnects before it, through the router and sign-in, which answer as they would for any request. |
-| The tenant is suspended | The platform already delivers a scope's lifecycle into the scope. Each pass reads it first, and a suspended scope answers nothing. If that delivery has not arrived, the lease and the router's own bound (D-77) add up to about ten minutes. |
+| Signed out elsewhere | **A lease** of at most five minutes from the handshake. After it the scope runs and sends nothing on that socket, and a socket past its lease does not count against the person's eight. A visible page knows the time and reconnects before it, through the router and sign-in, which answer as they would for any request. Nothing tells an old session that something changed. Leases in a scope end at shared moments, so one wake serves every tab. |
+| The tenant is suspended | The platform already delivers a scope's lifecycle into the scope. Each pass reads it first, and a suspended scope runs nothing and leaves every watch as it was. If that delivery has not arrived, the lease and the router's own bound (D-77) add up to about ten minutes. |
 | The person comes from another app (K-63) | Their standing may be 300 seconds old at the handshake. The lease ends when that answer does, so the two do not add up. |
 | A staff member impersonating | No socket. The page polls, and the session is checked again on every request. |
 | A person is erased | Erasure writes through the same handle. Pages showing their data get a new answer. |
@@ -266,12 +282,12 @@ is not sent over the socket. The page asks for it with a `POST`, after its own w
 **The rule, stated so it can be tested:** *for every message a person receives on a watch, the same read
 sent as a request at that moment would have given them at least as much.* What follows from it:
 
-- Only operations the app's own entry serves as `GET` can be watched. Both the routes and the scope
-  class take that list from the same declaration.
+- Only operations the app's own entry serves as `GET` can be watched. The worker sends that list with the
+  handshake, so the scope refuses what the routes do not serve.
 - A gate in front of the route must hold on a watch too. The scope applies the entitlement an operation
   needs, the guards, and the refusal for a trashed record, on every run. An app can also put its own
-  route or middleware in front of a declared `GET`. The mount then refuses to make that read watchable,
-  and says so at start.
+  route or middleware in front of a declared `GET`. The mount then leaves that read off the list and says
+  so at start. The platform's own middleware, such as the request log, does not count.
 - A change the person cannot see sends nothing. Not even "something changed", since that would tell them
   when others work.
 - The platform scrubs the answer exactly as the HTTP route does. An app that rewrites its HTTP answers
@@ -305,12 +321,16 @@ Done for every write, the first two rows would take 0.7 to 0.9 seconds of work e
 - **Writes are coalesced.** One pass covers every commit before it. A pass starts at most every 250 ms.
 - **Passes take at most a tenth of the scope.** The gap to the next one is nine times what the last one
   cost. In the second row that is one pass every 0.7 s, and the writers keep the rest.
-- **A pass works in turns of bounded size**, counted in rows and statements, about 20 ms. A writer waits
-  for one turn at most. The scope's queue has no priorities, so this bound is what protects writers.
-- **`sync` has a budget too.** It is answered outside the pass, so the person who wrote does not wait.
-  But it never passes the router, where requests are limited. So one is in flight per socket, later ones
-  are folded into it, and each person has an allowance of rows and statements a minute across all their
-  sockets. Past it they wait for the pass.
+- **A pass works in turns of bounded size**, counted in rows and statements, about 20 ms. One read is
+  never split, so a read that costs more than a turn by itself is not watched on a socket. That is what
+  makes it true that a writer waits for one turn at most. The scope's queue has no priorities, so this
+  bound is the writers' protection. A `POST` may cost more, up to 50,000 rows read, as a heavy read may
+  today.
+- **Every run a person asks for is charged to an allowance**, in rows and statements a minute, across all
+  their sockets: a new watch, a `sync`, a reconnect, a `POST`. Messages on a socket never pass the router,
+  where requests are limited. Past the allowance a `POST` gets a `429`, and a socket message is answered in
+  the next pass. One `sync` is in flight per socket, and later ones are folded into it. Within the
+  allowance a `sync` is answered outside the pass, so the person who wrote does not wait.
 - **Cost is counted, not timed.** In a deployed Worker the clock stands still during synchronous work,
   so code that times itself measures zero. It works locally, which is why it is written down here.
 - **One run for many readers** applies where the kernel composes the read itself (`derive: 'list'` or
@@ -339,18 +359,24 @@ Outgoing messages are free. Incoming ones count as a twentieth of a request.
 seconds without an event, and a sleeping one is not billed for time, its open sockets included. The
 keep-alive is answered without waking it.
 
-| One scope with a page open 8 hours a day, 22 days | Object awake | Estimate a month |
+| One scope, used 8 hours a day, 22 days | Object awake | Estimate a month |
 |---|---|---|
-| Poll every 10 s | all of it | about $1.00 |
-| Poll every 60 s | a sixth | about $0.17 |
-| Socket, reconnecting every 5 minutes | a thirtieth | about $0.04 |
+| Poll every 10 s, any number of tabs | all of it | about $1.00, and requests |
+| Poll every 60 s, one tab | a sixth | about $0.17 |
+| Socket, every read fully live | a thirtieth to a fifteenth | $0.04 to $0.07 |
+| Socket, one read `partly` live | about a fifth | about $0.20 |
+
+The socket rows hold for one tab or thirty, because leases end at shared moments and intervals are
+aligned the same way. With each tab on its own clock, thirty of them would keep the object awake all day,
+and the socket would cost what polling does. Both figures are for time awake only, and a busy scope is
+awake anyway.
 
 **A tenant at rest still costs storage only (D-79).** A tab hidden for five minutes closes its socket and
 comes back on focus with its tokens. The scope sets no timer for any of this. With no visible page there
 is nothing.
 
-**Limits**, each ending in polling and never in an error on the page: 8 sockets per person (as today), 32
-watches per socket, 2 kB of input per watch, 16 kB for a socket's whole list.
+**Limits**, each ending in polling and never in an error on the page: one turn per read, 8 sockets per
+person (as today), 32 watches per socket, 2 kB of input per watch, 16 kB for a socket's whole list.
 
 **Not measured:** anything deployed. Before the socket is on by default I would like to run this load in
 TEST, and will ask first.
@@ -365,8 +391,8 @@ rollback an older one.
   suspect, because new code may answer differently, and the page gets what changed.
 - **A rollback to code from before the socket is the dangerous one.** That code skips a socket it cannot
   read and still answers its keep-alive, so the socket looks alive and is dead. Two things cover it: the
-  attachment has a shape the old code cannot mistake for its own feed, and the ten-second rule for `sync`
-  (§3.3) makes the page leave. A page that only looks, and never writes, leaves at its next reconnect,
+  attachment has a shape the old code cannot mistake for its own feed, and old code never says `received`
+  (§3.3), so the page leaves. A page that only looks, and never writes, leaves at its next reconnect,
   within five minutes.
 - **The library learns that the app is newer** than the page and offers it to the app (`app.outdated`).
   It does not reload on its own: a person may be writing.
@@ -378,7 +404,8 @@ rollback an older one.
   its own and the one before. A tab older than that is told to reload, and keeps showing what it has.
 - **A worker without the route** answers 404, for an app that updated its page's library and not its
   `vertical-host`. The library says which version is needed. The CLI refuses the pair at push.
-- **Reconnects are spread** over ten seconds at random, so a restart does not meet 200 of them at once.
+- **Reconnects are spread** over ten seconds at random, so a restart or a shared lease does not meet 200 of
+  them at once. A reconnect with a token runs only what is suspect, as after a sleep.
 
 **When a scope runs as a facet**, which no deployed scope does yet, the supervisor holds the sockets and
 the facet runs the reads and knows what was written. A facet can restart while the sockets live on. So
@@ -438,8 +465,8 @@ an app gets it when it moves its pin.
 | **Polling alone** | PRs 4 and 5 and nothing more | The strongest alternative, below. |
 
 **The case for stopping at polling** is good, and it is why the plan is cut there. A 10-second poll and an
-immediate `sync` after one's own write need no passes, no lease, no attachments and no facet split. With
-the write revision sealed inside the token, a poll that finds nothing new runs no read. It survives every
+immediate `sync` after one's own write need no passes, no lease, no attachments and no facet split. The
+token holds the write revision, so a poll after no write runs no read. It survives every
 rollback. For the 200-tab hour it costs less than the socket: about $0.07. Two things speak for going on.
 The common case is the open and quiet page, and there polling is the dear one, since it never lets the
 object sleep; that is the cost which grows with every customer. And ten seconds is visible to two people
@@ -511,3 +538,14 @@ where the design fails. These are the changes that came out of it.
 | A watch skipped the entitlement gate, guards, an app's own routes, and the choice of site. | All four (§5, §6). |
 | The facet case was one line in a table. | Its own part and its own PR (§7, §12). |
 | A simpler design was dismissed in a sentence. | Argued, costed, and put to the owner as question 2 (§10). |
+
+The same reader then read the result, and found these in the corrections:
+
+| What was wrong | What changed |
+|---|---|
+| Lists that hide rows also stop at a random point, so they were still unstable, and a fixed stop would have cut them short. | A watched run goes on until it is done or too heavy (§3.1). |
+| One read could take ten turns, so "a writer waits for one turn" was false. | A read that costs more than a turn is not watched (§6). |
+| A busy scope would have been taken for a dead one, and everyone would have reconnected into it. | `received` and `synced` are two answers (§3.3). |
+| The budget covered `sync` and nothing else. | It covers every run a person asks for (§6). |
+| The sleep table showed the best case only. At thirty tabs the socket cost what polling does. | Shared lease ends, two more rows, and question 2 says the range (§6). |
+| The check on the filter could not tell a fault from an ordinary change. | It runs before the lease ends, where the revision is known (§4). |

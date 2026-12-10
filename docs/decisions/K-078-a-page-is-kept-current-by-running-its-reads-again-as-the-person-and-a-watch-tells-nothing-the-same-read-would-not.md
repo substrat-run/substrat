@@ -24,8 +24,8 @@ This replaces the rule that a live frame is a hint and never data (#938). A chan
 see sends nothing, not even that something changed. A refusal is an answer.
 
 **Every commit makes every watched read suspect.** Knowledge of which tables a read used may only skip
-runs, anything unknown is run, and every read is run without the filter at least every five minutes
-while its page is visible. A read that depends on time or on something outside the scope is marked
+runs, anything unknown is run, and the filter is checked against a run without it at least every five
+minutes while a page is visible. A read that depends on time or on something outside the scope is marked
 partly live, and the page asks for it again on an interval. No read is silently stale. The comparison is
 of data: a random cursor or the passing of time is not a change.
 
