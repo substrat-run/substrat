@@ -144,10 +144,11 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
+  row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   row('insertMarkupRowAndAudit', 'writeAndAudit → G', 'registry', 'none', 'The rfc counts it in G; a per-tenant markup row goes to D (§3.1), so a 3b caller routes by the row’s tenant.'),
   ...['setTenantName', 'putTenantStore', 'putBlobStore', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
-    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
+    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'selectConnectorReleaseAndAudit', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity', 'writeImpersonation', 'endImpersonation'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
     'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit'].map((m) =>

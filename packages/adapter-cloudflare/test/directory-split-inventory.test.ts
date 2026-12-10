@@ -51,8 +51,8 @@ describe('the directory split inventory (K-68)', () => {
     expect(sorted(inventoried(AUDITED_CALLERS))).toEqual(sorted(sitesBy(/this\.(audited|auditedConnectLink)\(/)));
   });
 
-  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406) and D-83’s 9 tenant ones (#3530 steps 3, 4 and 6, the peer recordings and pairs, and an environment’s own settings), and K-63’s 1 (#3624), and K-65’s 2 registry ones (#3539), and #3374 (c)’s 1 registry one, and K-67’s 2 tenant ones', () => {
+  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406) and D-83’s 9 tenant ones (#3530 steps 3, 4 and 6, the peer recordings and pairs, and an environment’s own settings), and K-63’s 1 (#3624), and K-65’s 2 registry ones (#3539), and #3374 (c)’s 1 registry one, and K-67’s 2 tenant ones, and #2614’s 1 of each', () => {
     const by = (lands: string, crossing = 'none') => WRITE_AND_AUDIT_CALLERS.filter((r) => r.lands === lands && r.crossing === crossing).length;
-    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19 + 2 + 1, 21 + 9 + 1 + 2, 2, 4, 4]);
+    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19 + 2 + 1 + 1, 21 + 9 + 1 + 2 + 1, 2, 4, 4]);
   });
 });

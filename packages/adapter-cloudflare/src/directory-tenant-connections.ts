@@ -260,6 +260,18 @@ export function updateConnectionSecretIn(store: ConnectionStore, id: string, key
   if (record > 0) store.touched?.(CONNECTIONS, [id]);
 }
 
+/** Move a live connection to a release if it still holds `from` (null: none chosen). Answers whether it moved. */
+export function selectConnectorReleaseIn(store: ConnectionStore, id: string, from: string | null, to: string): boolean {
+  const moved = store.sql.exec(
+    `UPDATE _substrat_connections SET release_digest = ? WHERE id = ? AND revoked_at IS NULL AND release_digest IS ?`,
+    to,
+    id,
+    from,
+  ).rowsWritten > 0;
+  if (moved) store.touched?.(CONNECTIONS, [id]);
+  return moved;
+}
+
 /**
  * Tombstone the connection and DELETE the sealed blob and the connector's state. The row is evidence
  * that a grant existed (K-21); the usable credential would only be a liability. Answers false when
@@ -488,6 +500,7 @@ export interface ConnectionAdminEntry {
 export type ConnectionOp =
   | { kind: 'insertConnection'; row: ConnectionInsert; audit: ConnectionAdminEntry | null }
   | { kind: 'updateConnectionSecret'; id: string; keyId: string; ciphertext: string; expiresAt: string | null; at: string; audit: ConnectionAdminEntry | null }
+  | { kind: 'selectConnectorRelease'; id: string; from: string | null; to: string; audit: ConnectionAdminEntry }
   | { kind: 'revokeConnection'; id: string; at: string; audit: ConnectionAdminEntry | null }
   | { kind: 'insertConnectionKey'; row: ConnectionKeyInsert }
   | { kind: 'recordConnectionUse'; id: string; error: string | null; at: string }
@@ -573,6 +586,12 @@ export function runConnectionOp(
       // As the directory: a re-seal is audited whether or not a row moved.
       if (op.audit) admin(op.audit);
       return { connection: { changed: true } };
+    case 'selectConnectorRelease': {
+      sameTenant(store.sql, tenantId, op.id);
+      const changed = selectConnectorReleaseIn(store, op.id, op.from, op.to);
+      if (changed) admin(op.audit);
+      return { connection: { changed } };
+    }
     case 'revokeConnection': {
       sameTenant(store.sql, tenantId, op.id);
       // An absent connection is answered as data, before any write, so the directory rethrows it as it

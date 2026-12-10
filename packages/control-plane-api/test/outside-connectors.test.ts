@@ -4,17 +4,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { OUTSIDE_CONNECTOR_MANIFEST_MODULE, platformActorId, type PlatformActorId } from '@substrat-run/contracts';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { OUTSIDE_CONNECTOR_MANIFEST_MODULE, connectionId, platformActorId, tenantId, type PlatformActorId } from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox, type HostAdmin } from '@substrat-run/kernel';
 import {
   DEV_ACTOR_HEADER,
+  OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
   OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_SELECTED_REASON,
+  OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
   PLATFORM_ENTRY_MODULE,
   UNSAFE_devPlatformActorAuth,
   bundleDigestOf,
   liveOutsideConnectorApproval,
+  outsideConnectorMoveProblems,
   outsideConnectorReleaseKey,
+  selectOutsideConnectorRelease,
   storeOutsideConnectorRelease,
 } from '../src/index.js';
 
@@ -68,7 +73,7 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-outside-connectors-'));
-    host = new SqliteScopeHost({ dir });
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k1', new Uint8Array(32).fill(7)) });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -179,6 +184,114 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
     expect(rows).toHaveLength(1);
     // Recorded now, the same upload again is a repeat.
     expect((await store()).stored).toBe(false);
+  });
+
+  // RFC §3, Q2: a connection chooses its release by digest, and moves between approved ones explicitly.
+  describe('a connection chooses the release it runs', () => {
+    const PROVIDER = 'pinbox';
+    const acme = tenantId.parse(ulid());
+    const bytes = { get: async (k: string) => stored.get(k), put: async (k: string, v: Uint8Array) => void stored.set(k, v) };
+    /** An approved release of this provider, its manifest as `over` says. */
+    const approvedRelease = async (over: Record<string, unknown>) => {
+      const put = await call('PUT', `/connectors/outside/${PROVIDER}/releases`, upload({ provider: PROVIDER, ...over }));
+      const { digest } = (await put.json()) as { digest: string };
+      expect((await call('POST', `/connectors/outside/${PROVIDER}/releases/${digest}/approvals`, review(true))).status).toBe(201);
+      return digest;
+    };
+    const connect = async (provider = PROVIDER) => {
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(person, { id, tenantId: acme, vertical: 'todo', provider, label: provider, externalAccountRef: id, secret: { apiKey: 'k' } });
+      return id;
+    };
+    const move = (id: string, from: string | null, to: string, actor: string = person, provider = PROVIDER) =>
+      call('PUT', `/connectors/outside/${provider}/connections/${id}/release`, { from, to }, actor);
+    const held = async (id: string) => (await host.admin.listConnections(person, { tenantId: acme })).find((c) => c.id === id)!.releaseDigest;
+    const revoke = (digest: string, body: Record<string, unknown>) => call('POST', `/connectors/outside/${PROVIDER}/releases/${digest}/revoke`, body);
+
+    beforeAll(async () => {
+      await host.admin.createTenant(person, { id: acme, slug: 'acme-pinned', name: 'Acme' });
+    });
+
+    it('chooses, upgrades, rolls back, holds back a normal revoke, and leaves a release revoked as an emergency', async () => {
+      const [v1, v2] = [await approvedRelease({ packageVersion: '1.0.0' }), await approvedRelease({ packageVersion: '1.1.0', outbound: ['api.docbox.example', 'eu.docbox.example'] })];
+      const id = await connect();
+      expect(await held(id)).toBeNull();
+
+      // A service token moves nothing.
+      expect((await move(id, null, v1, token)).status).toBe(403);
+      const chosen = await move(id, null, v1);
+      expect(chosen.status, await chosen.clone().text()).toBe(200);
+      expect(await chosen.json()).toMatchObject({ connectionId: id, digest: v1, moved: true });
+      // Asked again, it is already there, and nothing is written.
+      expect(await (await move(id, null, v1)).json()).toMatchObject({ moved: false });
+      // A caller that read another digest moves nothing.
+      const stale = await move(id, 'f'.repeat(64), v2);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ reason: OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON });
+
+      const blocked = await revoke(v1, { reason: 'superseded' });
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({ reason: OUTSIDE_CONNECTOR_SELECTED_REASON, detail: expect.stringContaining(id) });
+      expect((await call('POST', `/connectors/outside/${PROVIDER}/releases/${v1}/admission`)).status).toBe(200);
+
+      expect((await move(id, v1, v2)).status).toBe(200);
+      expect((await move(id, v2, v1)).status).toBe(200);
+      expect(await held(id)).toBe(v1);
+      expect(await host.admin.auditLog(person, { tenantId: acme, action: 'selectOutsideConnectorRelease' })).toHaveLength(3);
+
+      // Revoked as an emergency while held: refused at every use, and the connection can still leave it.
+      expect((await revoke(v1, { reason: 'leaks', emergency: true })).status).toBe(200);
+      expect((await call('POST', `/connectors/outside/${PROVIDER}/releases/${v1}/admission`)).status).toBe(403);
+      expect((await move(id, v1, v2)).status).toBe(200);
+      const back = await move(id, v2, v1);
+      expect(back.status).toBe(403);
+      expect(await back.json()).toMatchObject({ reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON });
+      expect(await held(id)).toBe(v2);
+    });
+
+    it('refuses a move whose release asks for other grants or credential fields, naming them', async () => {
+      const [v1, v2] = [await approvedRelease({ packageVersion: '2.0.0' }), await approvedRelease({ packageVersion: '3.0.0', grants: ['files:land', 'files:read'] })];
+      const id = await connect();
+      expect((await move(id, null, v1)).status).toBe(200);
+      const refused = await move(id, v1, v2);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ reason: OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON, detail: expect.stringContaining('the standing grants (files:land → files:land, files:read)') });
+      expect(await held(id)).toBe(v1);
+    });
+
+    it('finds no connection of another provider, none revoked, and none that does not exist', async () => {
+      const v1 = await approvedRelease({ packageVersion: '4.0.0' });
+      const [other, gone] = [await connect('docbox'), await connect()];
+      await host.admin.revokeConnection(person, gone);
+      for (const id of [other, gone, connectionId.parse(ulid())]) expect((await move(id, null, v1)).status).toBe(404);
+    });
+
+    it('answers 409 when the release is revoked between its admission and the move', async () => {
+      const v1 = await approvedRelease({ packageVersion: '5.0.0' });
+      const id = await connect();
+      const admin = new Proxy(host.admin, {
+        get: (target, key, receiver) =>
+          key === 'selectOutsideConnectorRelease'
+            ? async (...args: Parameters<NonNullable<HostAdmin['selectOutsideConnectorRelease']>>) => {
+                expect((await revoke(v1, { reason: 'withdrawn' })).status).toBe(200);
+                return target.selectOutsideConnectorRelease!(...args);
+              }
+            : Reflect.get(target, key, receiver),
+      });
+      await expect(selectOutsideConnectorRelease({ admin, actor: person, bytes, provider: PROVIDER, connectionId: id, from: null, to: v1 }))
+        .rejects.toMatchObject({ extensions: { reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON } });
+    });
+
+    it.each([
+      { what: 'the protocol major', over: { protocolMajor: 2 }, says: 'the protocol major (1 → 2)' },
+      { what: 'a role it drops', over: { roles: ['probe'] }, says: 'roles it no longer serves (sweep)' },
+      { what: 'a credential field', over: { credentialFields: [] }, says: 'the credential fields (apiKey → api.docbox.example → none)' },
+      { what: 'where a credential field is sent', over: { credentialFields: [{ name: 'apiKey', sentTo: ['evil.example'] }] }, says: 'the credential fields (apiKey → api.docbox.example → apiKey → evil.example)' },
+      { what: 'the file-source contract', over: { fileSourceContract: 1 }, says: 'the file-source contract (none → 1)' },
+      { what: 'nothing: a role added, a host added, the grants in another order', over: { roles: ['sweep', 'probe', 'bind'], outbound: ['eu.docbox.example'] }, says: null },
+    ])('reads a changed $what', ({ over, says }) => {
+      expect(outsideConnectorMoveProblems(manifest() as never, manifest(over) as never)).toEqual(says === null ? [] : [says]);
+    });
   });
 
   it('refuses (503) when the approvals cannot be read, never reading them as approved', async () => {
