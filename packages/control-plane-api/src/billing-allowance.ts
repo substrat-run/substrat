@@ -215,3 +215,79 @@ export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed =
     'Apps already running keep serving.'
   );
 }
+
+/** One line of a team-month's overage invoice, in whole cents; the free allowance is a negative line. */
+export interface OverageLine {
+  key: string;
+  description: string;
+  amountMinor: number;
+}
+
+/**
+ * The most managed tenants an overage invoice names one by one; the rest share one line. The Stripe
+ * connector takes at most 50 lines on one invoice, and this leaves room for the team's own line, that
+ * shared line and the allowance.
+ */
+export const OVERAGE_MANAGED_LINES_MAX = 40;
+
+/** A usage figure (at most six decimals) in whole micro-dollars. */
+function microOf(usd: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(usd);
+  if (!m) throw new Error(`'${usd}' is not a usage amount`);
+  return BigInt(m[1]!) * 1_000_000n + BigInt((m[2] ?? '').padEnd(6, '0'));
+}
+
+/**
+ * D-80: a team-month's overage itemised per managed tenant, as the invoice the team pays reads it. The
+ * month's used cents are shared between the team's own usage and each tenant it provisioned, by
+ * largest remainder, so the lines add up to the cents used exactly; the free allowance is one line
+ * taken off them, and the whole is `amountUsd`, the cents the team is charged. A tenant whose share is
+ * no cent gets no line, and past `OVERAGE_MANAGED_LINES_MAX` the smallest share one line between them.
+ * Null for a team with no managed usage: its invoice keeps its one line.
+ */
+export function overageLines(
+  allowance: Pick<TeamBillingAllowance, 'usedUsd' | 'platform' | 'models' | 'managed'>,
+  amountUsd: string,
+  label: string,
+  max: number = OVERAGE_MANAGED_LINES_MAX,
+): OverageLine[] | null {
+  const parts = [
+    { key: 'own', description: `This team's own usage, ${label}`, micro: microOf(allowance.platform.usedUsd) + microOf(allowance.models.usedUsd), name: '' },
+    ...(allowance.managed?.tenants ?? []).map((t) => ({
+      key: `managed:${t.id}`,
+      description: `Managed tenant ${t.name.slice(0, 200)} (${t.slug}), ${label}`,
+      micro: microOf(t.usedUsd),
+      name: t.name,
+    })),
+  ];
+  const usedCents = microOf(allowance.usedUsd) / 10_000n;
+  const charged = microOf(amountUsd) / 10_000n;
+  const cents = parts.map((p) => p.micro / 10_000n);
+  // The cents the floors leave over, one each to the largest remainders, the earlier first on a tie.
+  let short = usedCents - cents.reduce((a, b) => a + b, 0n);
+  const byRemainder = parts.map((p, i) => ({ i, rest: p.micro % 10_000n })).sort((a, b) => (a.rest === b.rest ? a.i - b.i : a.rest > b.rest ? -1 : 1));
+  for (const { i } of byRemainder) {
+    if (short <= 0n) break;
+    cents[i]! += 1n;
+    short -= 1n;
+  }
+  if (short !== 0n) throw new Error(`the month's parts do not add up to ${allowance.usedUsd}`);
+  const own = cents[0]!;
+  const managed = parts
+    .map((p, i) => ({ ...p, cents: cents[i]! }))
+    .slice(1)
+    .filter((p) => p.cents > 0n)
+    .sort((a, b) => (a.cents === b.cents ? a.name.localeCompare(b.name) : a.cents > b.cents ? -1 : 1));
+  if (managed.length === 0) return null;
+  const named = managed.slice(0, max);
+  const rest = managed.slice(max);
+  const lines: OverageLine[] = [];
+  if (own > 0n) lines.push({ key: 'own', description: parts[0]!.description, amountMinor: Number(own) });
+  for (const p of named) lines.push({ key: p.key, description: p.description, amountMinor: Number(p.cents) });
+  if (rest.length > 0) {
+    lines.push({ key: 'managed:others', description: `${rest.length} more managed tenant${rest.length === 1 ? '' : 's'}, ${label}`, amountMinor: Number(rest.reduce((a, p) => a + p.cents, 0n)) });
+  }
+  const allowanceCents = usedCents - charged;
+  if (allowanceCents > 0n) lines.push({ key: 'allowance', description: `Free allowance, ${label}`, amountMinor: -Number(allowanceCents) });
+  return lines;
+}

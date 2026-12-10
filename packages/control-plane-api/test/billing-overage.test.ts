@@ -126,7 +126,16 @@ describe("charging a closed month's overage (D-88)", () => {
     }
     const settled = await outcomes(await run());
     expect(settled).toEqual({ [CARD]: 'charged 8.31', [NOCARD]: 'no-card', [UNDER]: 'within', [MANAGED]: 'managed' });
-    expect(asked).toEqual([{ holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, December 2026' }]);
+    // D-80: the invoice names what the team's own month and MANAGED's each used, $6.6599 apiece: 1331
+    // cents between them, the cent left over to the first, less the $5.00 allowance.
+    expect(asked).toEqual([{
+      holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, December 2026',
+      lines: [
+        { key: 'own', description: "This team's own usage, December 2026", amountMinor: 666 },
+        { key: `managed:${MANAGED}`, description: 'Managed tenant tenant-m (tenant-m), December 2026', amountMinor: 665 },
+        { key: 'allowance', description: 'Free allowance, December 2026', amountMinor: -500 },
+      ],
+    }]);
     // Run again: the connector answers `already`, and nothing new is charged.
     expect((await outcomes(await run()))[CARD]).toBe('already 8.31');
     expect(charged.size).toBe(1);
@@ -176,7 +185,8 @@ describe("charging a closed month's overage (D-88)", () => {
     };
     // $6.6599 at the model-calls markup, $1.6599 past the allowance.
     expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
-    expect(asked.at(-1)).toMatchObject({ holder: BIG, amountUsd: '1.65' });
+    // A team that used nothing itself reads no line of its own.
+    expect(asked.at(-1)).toMatchObject({ holder: BIG, amountUsd: '1.65', lines: [{ key: `managed:${last}`, amountMinor: 665 }, { key: 'allowance', amountMinor: -500 }] });
     // Past the charge's own ceiling it is named, never left waiting to settle, and nothing is asked.
     const before = asked.length;
     const capped = createControlPlaneApi({
