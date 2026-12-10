@@ -95,17 +95,16 @@ describe('held files (#4196)', () => {
     expect(readdirSync(target)).toEqual(['kept.ts']);
   });
 
-  it('lists the index only behind its switch, and only an index it can read', async () => {
+  it('lists the index only when it can read it', async () => {
     const assets = (body: unknown, ok = true) => ({
       fetch: async (request: Request) => {
         expect(new URL(request.url).pathname).toBe(HELD_INDEX_ASSET);
         return ok ? Response.json(body) : new Response('not found', { status: 404 });
       },
     });
-    expect((await heldFilesAnswer({ ASSETS: assets(listed) })).status).toBe(404);
-    expect((await heldFilesAnswer({ SOURCE_HELD_FILES: 'on', ASSETS: assets(listed, false) })).status).toBe(404);
-    expect((await heldFilesAnswer({ SOURCE_HELD_FILES: 'on', ASSETS: assets({ files: ['not a hash'] }) })).status).toBe(404);
-    const served = await heldFilesAnswer({ SOURCE_HELD_FILES: 'on', ASSETS: assets(listed) });
+    expect((await heldFilesAnswer({ ASSETS: assets(listed, false) })).status).toBe(404);
+    expect((await heldFilesAnswer({ ASSETS: assets({ files: ['not a hash'] }) })).status).toBe(404);
+    const served = await heldFilesAnswer({ ASSETS: assets(listed) });
     expect(await served.json()).toEqual(listed);
   });
 });
