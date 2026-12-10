@@ -14,9 +14,13 @@
  * One relation does the work: every value the PRODUCER may send is a value the CONSUMER accepts.
  * Where the use sends (an operation's input), the use produces and the offer consumes. Where the use
  * reads (an operation's output, an event's payload), the offer produces and the use consumes. A
- * field the producer sends and the consumer does not declare is ignored on both sides, which is the
- * duck typing: a use is usually a subset of the definition, and `additionalProperties: false`, which
- * zod writes on every object it emits, is not read as a refusal of more.
+ * field the producer sends and the consumer does not declare is ignored where the use reads, which is
+ * the duck typing: a use is usually a subset of the definition, and `additionalProperties: false`,
+ * which zod writes on every object it emits as output, is not read as a refusal of more.
+ *
+ * Where the use sends, a CLOSED offer input is honoured: zod writes `additionalProperties: false` on
+ * an input only for a strict object, and the host parses an operation's input with that schema, so a
+ * field the use may send and the offer does not declare would be refused on every call that carries it.
  */
 
 /** Which way values travel between the use and the offer. */
@@ -91,6 +95,8 @@ interface ObjectBase {
   readonly kind: 'object';
   readonly fields: ReadonlyMap<string, Shape>;
   readonly required: ReadonlySet<string>;
+  /** `additionalProperties: false`: a field it does not declare is refused. Read where the use sends. */
+  readonly closed: boolean;
 }
 
 interface RecordBase {
@@ -293,7 +299,7 @@ function objectOf(schema: Record<string, unknown>, path: string): ObjectBase | R
   for (const k of required) {
     if (!fields.has(k)) throw new OutsideSubset(path, 'required', `requires '${k}', a field it does not declare`);
   }
-  return { kind: 'object', fields, required };
+  return { kind: 'object', fields, required, closed: extra === false };
 }
 
 /**
@@ -427,6 +433,13 @@ function compareBase(pb: Untagged, cb: Base, path: string, strict: boolean, out:
 }
 
 function compareObject(pb: ObjectBase, cb: ObjectBase, path: string, strict: boolean, out: ContractMisfit[]): void {
+  // Where the use sends, a closed offer input refuses what it does not declare (see the header).
+  if (!strict && cb.closed) {
+    for (const name of [...pb.fields.keys()].sort()) {
+      const field = at(path, name);
+      if (!cb.fields.has(name)) out.push({ path: field, reason: `${field} may be sent, and the offer does not accept it` });
+    }
+  }
   for (const [name, accepted] of [...cb.fields].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const field = at(path, name);
     const sent = pb.fields.get(name);

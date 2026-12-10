@@ -115,6 +115,9 @@ describe('contractSchemaFits — where the use sends (an input)', () => {
     ['a whole number listed where an integer is accepted', obj({ n: { enum: [2] } }), obj({ n: int }), []],
     ['a tag that may be left out where a union is accepted', { ...tag('a'), required: [] }, { oneOf: [tag('a'), tag('b')] }, ['']],
     ['a value where only null is accepted', str, { type: 'null' }, ['']],
+    // zod closes an input only for a strict object, and the host refuses what such an input does not declare.
+    ['a field the use may send that a strict offer input refuses', json(z.object({ a: z.string(), note: z.string().optional() }), 'input'), json(z.strictObject({ a: z.string() }), 'input'), ['note']],
+    ['the same field where the offer input is not strict', json(z.object({ a: z.string(), note: z.string().optional() }), 'input'), json(z.object({ a: z.string() }), 'input'), []],
   ])('%s', (_name, use, offer, expected) => {
     expect(paths(contractSchemaFits('sends', use, offer))).toEqual(expected);
   });
