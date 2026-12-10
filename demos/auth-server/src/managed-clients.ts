@@ -4,6 +4,9 @@ import {
   type ManagedClientEnsure,
   type ManagedClientRemove,
   type RemovedManagedClient,
+  type RemovedStudioClient,
+  type StudioClientEnsure,
+  type StudioClientRemove,
 } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 import { PreviewClientRefusal, type RegisterClientFn } from './preview-clients.js';
@@ -52,8 +55,11 @@ import { syncClientRedirects } from './client-redirects.js';
 
 const NOW_MS = "cast(unixepoch('subsecond') * 1000 as integer)";
 
+/** What a registration and a converge need of an ensure: the hostname the URIs derive from, and the name. */
+type ClientShape = Pick<ManagedClientEnsure, 'hostname' | 'clientName'>;
+
 /** The registration the plugin accepts from an unauthenticated caller, for the app's hostname. */
-function registration(input: ManagedClientEnsure): Record<string, unknown> {
+function registration(input: ClientShape): Record<string, unknown> {
   const uris = clientRedirectUris([input.hostname]);
   return {
     client_name: input.clientName,
@@ -98,6 +104,7 @@ function deleteClient(sql: SqlExec, clientId: string): void {
     sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
   }
   sql.exec('DELETE FROM managed_client WHERE client_id = ?', clientId);
+  sql.exec('DELETE FROM studio_client WHERE client_id = ?', clientId);
   sql.exec('DELETE FROM oauth_client WHERE client_id = ?', clientId);
 }
 
@@ -115,7 +122,7 @@ const list = (raw: unknown): string[] => {
  * that are missing and leaving every other URI as it is: the platform's redirects delivery owns
  * the other hostnames' URIs, and an operator may have added some of their own.
  */
-function converge(sql: SqlExec, clientId: string, input: ManagedClientEnsure): void {
+function converge(sql: SqlExec, clientId: string, input: ClientShape): void {
   const row = sql
     .exec('SELECT redirect_uris, post_logout_redirect_uris FROM oauth_client WHERE client_id = ?', clientId)
     .toArray()[0] as { redirect_uris: unknown; post_logout_redirect_uris: unknown };
@@ -128,6 +135,28 @@ function converge(sql: SqlExec, clientId: string, input: ManagedClientEnsure): v
     JSON.stringify(merge(list(row.post_logout_redirect_uris), wanted.postLogoutRedirectUris)),
     clientId,
   );
+}
+
+/**
+ * The recorded client takes the new registration's stored secret, keeping its id, and the
+ * registration itself goes.
+ */
+function lendSecret(
+  sql: SqlExec,
+  current: string,
+  fresh: { client_id: string; client_secret: string },
+  input: ClientShape,
+): EnsuredManagedClient {
+  converge(sql, current, input);
+  sql.exec(
+    `UPDATE oauth_client
+        SET client_secret = (SELECT client_secret FROM oauth_client WHERE client_id = ?), updated_at = ${NOW_MS}
+      WHERE client_id = ?`,
+    fresh.client_id,
+    current,
+  );
+  deleteClient(sql, fresh.client_id);
+  return { clientId: current, clientSecret: fresh.client_secret, registered: false };
 }
 
 /**
@@ -158,18 +187,7 @@ export async function ensureManagedClient(
         );
         return { clientId: fresh.client_id, clientSecret: fresh.client_secret, registered: true };
       }
-      // The recorded client takes the new registration's stored secret, keeping its id, and the
-      // registration itself goes.
-      converge(sql, current, input);
-      sql.exec(
-        `UPDATE oauth_client
-            SET client_secret = (SELECT client_secret FROM oauth_client WHERE client_id = ?), updated_at = ${NOW_MS}
-          WHERE client_id = ?`,
-        fresh.client_id,
-        current,
-      );
-      deleteClient(sql, fresh.client_id);
-      return { clientId: current, clientSecret: fresh.client_secret, registered: false };
+      return lendSecret(sql, current, fresh, input);
     });
   } catch (e) {
     // The transaction rolled back, so the registration is still an ordinary client nothing
@@ -200,4 +218,60 @@ export function removeManagedClient(sql: SqlExec, input: ManagedClientRemove, no
   syncClientRedirects(sql, { appScopeId: input.appScopeId, target: null }, nowMs);
   if (clientId) deleteClient(sql, clientId);
   return { removed: clientId, unlisted: place.length > 0 };
+}
+
+/**
+ * The studio's client recorded for a tenant (D-94), or null. A row whose client is gone is removed
+ * and read as none, as {@link recordedClient} does for a managed app.
+ */
+function recordedStudioClient(sql: SqlExec, appTenantId: string): string | null {
+  const row = sql
+    .exec(
+      `SELECT s.client_id AS recorded, c.client_id AS present
+         FROM studio_client s LEFT JOIN oauth_client c ON c.client_id = s.client_id
+        WHERE s.app_tenant_id = ?`,
+      appTenantId,
+    )
+    .toArray()[0] as { recorded: string; present: string | null } | undefined;
+  if (!row) return null;
+  if (row.present) return row.present;
+  sql.exec('DELETE FROM studio_client WHERE app_tenant_id = ?', appTenantId);
+  return null;
+}
+
+/**
+ * Ensure the studio's sign-in client for one tenant (D-94), and answer its secret: the same steps
+ * as {@link ensureManagedClient}, recorded in `studio_client` by the tenant whose people build.
+ * The studio is not a place, so nothing is listed for it.
+ */
+export async function ensureStudioClient(
+  sql: SqlExec,
+  register: RegisterClientFn,
+  input: StudioClientEnsure,
+  transaction: <T>(fn: () => T) => T,
+): Promise<EnsuredManagedClient> {
+  const fresh = await register(registration(input));
+  try {
+    return transaction(() => {
+      const current = recordedStudioClient(sql, input.appTenantId);
+      if (!current) {
+        sql.exec('INSERT INTO studio_client (app_tenant_id, client_id) VALUES (?, ?)', input.appTenantId, fresh.client_id);
+        return { clientId: fresh.client_id, clientSecret: fresh.client_secret, registered: true };
+      }
+      return lendSecret(sql, current, fresh, input);
+    });
+  } catch (e) {
+    transaction(() => deleteClient(sql, fresh.client_id));
+    throw e;
+  }
+}
+
+/**
+ * Remove the studio's client for one tenant (D-94), with its tokens and consents. Synchronous; the
+ * caller supplies the transaction. Repeating it changes nothing.
+ */
+export function removeStudioClient(sql: SqlExec, input: StudioClientRemove): RemovedStudioClient {
+  const clientId = recordedStudioClient(sql, input.appTenantId);
+  if (clientId) deleteClient(sql, clientId);
+  return { removed: clientId };
 }
