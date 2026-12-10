@@ -4,7 +4,7 @@
  * `BuildEvent` union the terminal does (§5.2: the union is the boundary).
  */
 import type { BuildEvent, PlanAssumption } from '@substrat-run/builder-generator';
-import type { InstallAnswer } from './install-review.js';
+import type { InstallAnswer } from './install.js';
 import type { GateRun } from '@substrat-run/builder-workspace';
 import type { ReleaseProgress } from './release-follow.js';
 

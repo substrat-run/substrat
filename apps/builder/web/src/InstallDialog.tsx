@@ -3,11 +3,17 @@
  * read what the built version does, and confirm it. The control plane installs nothing without the
  * review this dialog shows, and answers a newer one when the version or what runs today has changed,
  * so a confirmation is always of what is on the screen.
+ *
+ * Drawn with Web Awesome. `App.tsx` loads this module when the dialog opens, so nobody else's studio
+ * carries the elements; the registration has to run before the first render, hence here.
  */
+import '@substrat-run/ui/wa/register';
+import '@substrat-run/ui/wa.css';
+import { Button, Dialog, Input, InstallReview } from '@substrat-run/ui/wa';
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { browserStore } from './followed-build.js';
-import { installedText, rememberBuilt, rememberedBuilt, reviewSections, type BuiltVersion, type InstallAnswer } from './install-review.js';
+import { installedText, rememberBuilt, rememberedBuilt, type BuiltVersion, type InstallAnswer } from './install.js';
 
 export function InstallDialog(props: { project: string; name: string; app: string; base: string; onClose: () => void }) {
 	const [version, setVersion] = useState('1.0.0');
@@ -50,65 +56,60 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [built]);
 
-	const close = () => !working && props.onClose();
-	const review = answer?.outcome === 'review' ? answer : null;
+	const again = () => {
+		rememberBuilt(browserStore(), props.project, null);
+		setBuilt(null);
+		setAnswer(null);
+		setError('');
+	};
+	const failed = error && <p role="alert" className="install-error">{error}</p>;
+	const shown = { open: true, busy: working !== null, onCancel: props.onClose, width: 560 };
+
+	if (answer?.outcome === 'installed') {
+		const at = answer.hostname;
+		return (
+			<Dialog {...shown} title={`“${props.name}” is installed`} cancelLabel="Done" confirmLabel="Open it" onConfirm={at ? () => window.open(`https://${at}`, '_blank', 'noreferrer') : undefined}>
+				<p role="status">{installedText(answer)}</p>
+			</Dialog>
+		);
+	}
+	if (!built) {
+		return (
+			<Dialog
+				{...shown}
+				title={`Build “${props.name}”`}
+				description={`Build what is on ${props.base}. A chat’s work is in it once merged. You read what it does before anything is installed.`}
+				cancelLabel="Close"
+				confirmLabel="Build"
+				confirmDisabled={!version.trim()}
+				onConfirm={() => void build()}
+			>
+				<Input label="Version" value={version} disabled={working !== null} onChange={(e) => setVersion(e.target.value)} />
+				{failed}
+			</Dialog>
+		);
+	}
+	const review = answer;
 	return (
-		<div className="picker-backdrop" onClick={close}>
-			<div className="picker prompt-dialog install-dialog" role="dialog" aria-label="Build and install" onClick={(e) => e.stopPropagation()}>
-				{answer?.outcome === 'installed' ? (
-					<>
-						<h2>“{props.name}” is installed</h2>
-						<p role="status">{installedText(answer)}</p>
-						{answer.hostname && <p><a href={`https://${answer.hostname}`} target="_blank" rel="noreferrer">Open it ↗</a></p>}
-					</>
-				) : built ? (
-					<>
-						<h2>Install “{props.name}” {built.version}?</h2>
-						<div className="sub">
-							{review?.replaces ? `It replaces ${review.replaces.version.version}, which runs now.` : `It is added to ${props.app}, for your place only.`}
-						</div>
-						{changed && <p role="alert">Something changed since you read this. Read it again before you install.</p>}
-						{!review && !error && <p role="status">Reading what it does…</p>}
-						{review && (
-							<div className="install-review">
-								{reviewSections(review).map((s) => (
-									<section key={s.title}>
-										<h3>{s.title}</h3>
-										<ul>
-											{s.lines.map((l, i) => (
-												<li key={i} className={`${l.change ?? ''} ${l.warn ? 'warn' : ''}`}>
-													{l.change && <span className="install-change">{l.change === 'new' ? 'New' : 'No longer'}</span>}
-													{l.text}
-												</li>
-											))}
-										</ul>
-									</section>
-								))}
-							</div>
-						)}
-					</>
-				) : (
-					<>
-						<h2>Build “{props.name}”</h2>
-						<p>Build what is on {props.base}. A chat’s work is in it once merged. You read what it does before anything is installed.</p>
-						<label>Version<input className="prompt-input" value={version} onChange={(e) => setVersion(e.target.value)} disabled={working !== null} /></label>
-					</>
-				)}
-				{error && <p role="alert">{error}</p>}
-				<div className="prompt-actions">
-					<button className="pill" disabled={working !== null} onClick={close}>{answer?.outcome === 'installed' ? 'Done' : 'Close'}</button>
-					{answer?.outcome !== 'installed' && (built ? (
-						<>
-							<button className="pill" disabled={working !== null} onClick={() => { rememberBuilt(browserStore(), props.project, null); setBuilt(null); setAnswer(null); setError(''); }}>Build again</button>
-							{review
-								? <button className="primary" disabled={working !== null} onClick={() => void confirm()}>{working === 'installing' ? 'Installing…' : 'Install'}</button>
-								: <button className="primary" disabled={working !== null} onClick={() => void read(built)}>{working === 'reading' ? 'Reading…' : 'Try again'}</button>}
-						</>
-					) : (
-						<button className="primary" disabled={working !== null || !version.trim()} onClick={() => void build()}>{working === 'building' ? 'Building…' : 'Build'}</button>
-					))}
-				</div>
-			</div>
-		</div>
+		<Dialog
+			{...shown}
+			title={`Install “${props.name}” ${built.version}?`}
+			description={review?.replaces ? `It replaces ${review.replaces.version.version}, which runs now.` : `It is added to ${props.app}, for your place only.`}
+			cancelLabel="Close"
+			confirmLabel={review ? 'Install' : 'Try again'}
+			onConfirm={() => void (review ? confirm() : read(built))}
+		>
+			{!review && !error && <p role="status">Reading what it does…</p>}
+			{review && (
+				<InstallReview
+					review={review.review}
+					replaces={review.replaces}
+					entitlements={review.confirm.entitlements}
+					notice={error || (changed ? 'Something changed since you read this. Read it again before you install.' : undefined)}
+				/>
+			)}
+			{!review && failed}
+			<Button variant="ghost" size="sm" disabled={working !== null} onClick={again}>Build again</Button>
+		</Dialog>
 	);
 }

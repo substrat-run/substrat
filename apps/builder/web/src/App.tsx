@@ -9,7 +9,7 @@
  * Same for "Create preview PR", which needs the push seam.
  */
 import { Badge, Button } from '@substrat-run/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, setApiTeam, streamTurn, type BuildPhase, type MeInfo, type PlanAssumption, type SessionInfo, type TeamInfo } from './api.js';
 import { appendEvent, Chat, type ChatItem } from './Chat.js';
 import { ChatBar } from './ChatBar.js';
@@ -17,12 +17,30 @@ import { CodePane } from './CodePane.js';
 import { ConceptPane } from './ConceptPane.js';
 import { GatesPane } from './GatesPane.js';
 import { ModelPane } from './ModelPane.js';
-import { InstallDialog } from './InstallDialog.js';
 import { ModelPicker } from './ModelPicker.js';
 import { PreviewPane } from './PreviewPane.js';
 import { ProjectMenu } from './ProjectMenu.js';
 import { rememberedTeam, rememberTeam, TeamMenu } from './TeamMenu.js';
 import { UsagePane } from './UsagePane.js';
+
+// Only a person building for one place installs from here (D-94): nobody else loads its elements.
+// A tab opened before a deploy asks for a file that is gone, and an unhandled failure here blanks the studio.
+const InstallDialog = lazy(() => import('./InstallDialog.js').then((m) => ({ default: m.InstallDialog }), () => ({ default: StudioMoved })));
+
+function StudioMoved(props: { onClose: () => void }) {
+	return (
+		<div className="picker-backdrop" onClick={props.onClose}>
+			<div className="picker prompt-dialog" role="alertdialog" aria-label="The studio was updated" onClick={(e) => e.stopPropagation()}>
+				<h2>The studio was updated</h2>
+				<p>Reload the page to build and install. Your work is saved.</p>
+				<div className="prompt-actions">
+					<button className="pill" onClick={props.onClose}>Close</button>
+					<button className="primary" onClick={() => window.location.reload()}>Reload</button>
+				</div>
+			</div>
+		</div>
+	);
+}
 
 type Tab = 'preview' | 'concept' | 'model' | 'code' | 'database' | 'gates' | 'usage';
 
@@ -79,6 +97,7 @@ function BuilderMark(props: { size?: number }) {
 function toggleTheme(): void {
 	const next = document.documentElement.dataset['theme'] === 'dark' ? 'light' : 'dark';
 	document.documentElement.dataset['theme'] = next;
+	document.documentElement.classList.toggle('wa-dark', next === 'dark');
 	localStorage.setItem('builder-theme', next);
 }
 
@@ -455,14 +474,14 @@ export function App() {
 			</div>
 
 			{installing && me?.place && session && (
-				<InstallDialog
+				<Suspense fallback={null}><InstallDialog
 					key={session.project.id}
 					project={session.project.id}
 					name={session.project.name}
 					app={me.place.app}
 					base={session.base ?? 'main'}
 					onClose={() => setInstalling(false)}
-				/>
+				/></Suspense>
 			)}
 
 			{pickerOpen && session && (
