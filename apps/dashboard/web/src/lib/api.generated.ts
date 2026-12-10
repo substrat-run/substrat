@@ -718,7 +718,7 @@ export interface DashboardClient {
    *
    * `POST /studio-approvals` — `dashboard/approve-studio-plugin`
    */
-  approveStudioPlugin(input: { vertical: string; entitlements: string[] }): Promise<{ approved: true }>;
+  approveStudioPlugin(input: { vertical: string; entitlements: string[] }): Promise<{ approved: string[] }>;
 
   /**
    * Ask the dashboard assistant a question about this team, read-only, as the assistant stream protocol

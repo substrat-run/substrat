@@ -5209,8 +5209,10 @@
                   "type": "object",
                   "properties": {
                     "approved": {
-                      "type": "boolean",
-                      "const": true
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [

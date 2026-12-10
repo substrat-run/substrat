@@ -198,8 +198,11 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     const admin = principalId.parse(ulid());
     const { invitationId } = await dash.invoke<{ invitationId: string }>('dashboard/invite-member', { email: 'jane@acme.test', roleKey: 'admin' });
     await (await host.getScope(admin, tenant, dashScope)).invoke('dashboard/accept-invite', { invitationId, identifier: 'jane@acme.test' });
+    await host.admin.assignRole(staff, { principalId: admin, roleKey: 'admin', node: { tenantId: tenant, scopeId: null } });
     await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: tenant, scopeId: dashScope });
-    expect((await approve({ vertical: 'first/stickers', entitlements: ['stickers'] }, 'sub-admin')).status).toBe(403);
+    const refused = await approve({ vertical: 'first/stickers', entitlements: ['stickers'] }, 'sub-admin');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/Only the team owner/) });
     // A push asked for more since the owner looked, and an app that waits for nothing.
     expect((await approve({ vertical: 'first/stickers', entitlements: ['other'] })).status).toBe(409);
     expect((await approve({ vertical: 'first/desk', entitlements: ['desk'] })).status).toBe(404);

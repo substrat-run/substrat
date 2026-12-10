@@ -33,7 +33,7 @@ it('draws nothing when no plugin waits', async () => {
 
 it('approves exactly the entitlements it showed, then says what happens next', async () => {
   api.listStudioApprovals.mockResolvedValueOnce([{ slug: 'acme/stickers', name: 'Stickers', entitlements: ['labels', 'stickers'] }]).mockResolvedValue([]);
-  api.approveStudioPlugin.mockResolvedValue({ approved: true });
+  api.approveStudioPlugin.mockResolvedValue({ approved: ['labels', 'stickers'] });
   await render();
   expect(container.textContent).toContain('adds labelsstickers');
   const button = [...container.querySelectorAll<HTMLElement>('wa-button, button')].find((b) => b.textContent?.includes('Allow Stickers'))!;

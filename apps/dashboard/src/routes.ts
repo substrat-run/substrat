@@ -1525,7 +1525,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/approve-studio-plugin': {
     summary: 'Add the entitlements a plugin built in the studio needs, as they were shown (owner; 409 when they changed). Installs nothing',
     input: z.object({ vertical: z.string().min(1), entitlements: z.array(z.string().min(1)).min(1) }),
-    output: z.object({ approved: z.literal(true) }),
+    output: z.object({ approved: z.array(z.string()) }),
     http: { method: 'POST', path: '/studio-approvals' },
   },
 

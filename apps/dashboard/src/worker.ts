@@ -6431,7 +6431,7 @@ const routeHandlers = {
     const answer = await approveStudioPlugin(teamPlane(ctx), vertical, entitlements);
     if (answer === 'not-waiting') throw new HTTPException(404, { message: `'${vertical}' is not waiting for an approval` });
     if (answer === 'changed') throw new HTTPException(409, { message: `'${vertical}' needs something else than what you were shown. Look again before approving.` });
-    return { approved: true as const };
+    return { approved: entitlements };
   },
   'dashboard/read-metered-usage': async (ctx) => {
     await assertMayReadBilling(ctx);
