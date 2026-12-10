@@ -3073,9 +3073,9 @@ export function mountPlatformSurface<Env extends object>(
     const body = brokerDeadLetterActionRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    const move = broker[verb];
-    if (!move) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
-    return externalJson(c, { moved: await move.call(broker, body.messageId, body.receiver) });
+    if (!broker[verb]) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
+    // Called on the broker itself: a hosted one is an RPC stub, where `.call` on a method names a remote method `call`.
+    return externalJson(c, { moved: await broker[verb](body.messageId, body.receiver) });
   }
 
   app.post('/internal/vertical-invoke', async (c) => {
