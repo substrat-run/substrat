@@ -105,6 +105,7 @@ Substrat is pre-release (0.x). What exists today:
 | ticket0 (support desk) — a public, unauthenticated surface; the assistant as a member of staff | [`demos/ticket0`](/verticals/ticket0) | Working |
 | Tock (measured file loads) — a runtime schema the data may disagree with; corrections that supersede without destroying | [`demos/tock`](/verticals/tock) | Runs locally — not deployed |
 | Notes (a plugin of Todo) — an app that takes its people from another app of the tenant | [`demos/notes`](/verticals/notes) | Runs locally — not deployed |
+| Start (the homepage dialog) — an app most of whose users never sign in; a visitor leaves with a draft before signing in | [`demos/start`](/verticals/start) | Runs locally — not deployed |
 
 Interfaces change without notice until the first app ships.
 

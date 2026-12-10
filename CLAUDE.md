@@ -102,7 +102,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/elements` | Web components for a vertical's screens — Lit on Web Awesome's free core, themed by its `--wa-*` tokens: `<sub-entity-table>`, `<sub-user-menu>`, `<sub-avatar>`, `<sub-assistant>` (over `AssistantModel`, loading no Web Awesome component), and the session read they share. Framework-free, so a vertical's app need not be React | Apache-2.0 |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
-| `demos/*` | Nine directories: the eight demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
+| `demos/*` | Ten directories: the nine demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
 | `apps/router` | The environment-wide router — hostname → (tenant, scope, surface), then dispatch | private |
 | `apps/control-plane` | The control plane, and the worker that serves the console | private |
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
@@ -323,7 +323,8 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   sits just above it at `8880`/`5280`, and `notes` after it at `8881`, with the copy of Todo it is
   a plugin of on `8882` (`substrat serve --peer ../todo` serves both, each on its generated entry). Notes has
   no web app: its dev command runs Todo's own on `5278` against that copy,
-  so it cannot run beside `pnpm todo-demo dev`. The Vite
+  so it cannot run beside `pnpm todo-demo dev`. `start` is at `8883`, with no web app of its own: its
+  pages are static assets its worker serves on the same port, so it has no Vite proxy either. The Vite
   proxy must set **`changeOrigin: false`, written out**: the API derives its OIDC
   `redirect_uri` from the forwarded Host header, and rewriting it sends the login callback
   to the wrong port. Writing nothing is not the same as writing `false` — Vite's string
