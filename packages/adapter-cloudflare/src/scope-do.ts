@@ -99,8 +99,11 @@ import {
   refuseEntitlement,
   platformRequestHistoryQuery,
   platformRequestOf,
+  type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -9758,6 +9761,23 @@ function scopeClass(
              FROM _substrat_platform_requests WHERE status = 'pending' ORDER BY id`,
         )
         .toArray() as unknown as PlatformRequestRawRow[];
+    }
+
+    /**
+     * #4183: one bounded page of `pendingPlatformRequests`, oldest first, after `after` (the `next`
+     * of the page before, or null). What the drain reads, so one RPC carries one page however many
+     * intents the scope holds. The kernel's reader, as the pure host runs it.
+     */
+    pendingPlatformRequestPage(after: string | null): PendingPlatformRequestRawPage {
+      return readPendingPlatformRequestPage(
+        (query, ...params) => this.sql.exec(query, ...params).toArray(),
+        after,
+      );
+    }
+
+    /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
+    pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
     }
 
     /**

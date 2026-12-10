@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.16.0
+
+### Minor Changes
+
+- 618cc9b: A failed call answers `ok: false` with its status, who refused and the platform's code (contracts' `connectorCallFailureOf`) and is never thrown: `rethrow` is gone from the call's deps. The contracts peer floor rises to 0.234.0.
+
 ## 0.15.0
 
 ### Minor Changes

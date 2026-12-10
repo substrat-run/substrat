@@ -54,6 +54,7 @@ export type {
   ScopedSql,
   ScopeFilter,
   ScopeHost,
+  TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
   ScopeStub,
@@ -687,11 +688,16 @@ export {
   type ConnectLinkKeyRow,
 } from './connect-links.js';
 export {
+  PENDING_PAGE_BYTES,
+  PENDING_PAGE_ROWS,
   PLATFORM_REQUEST_COLUMNS,
+  PLATFORM_REQUEST_ROW_BYTES_SQL,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
 } from './platform-request-query.js';
-export type { PlatformRequestRawRow } from './platform-request-query.js';
+export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
   assertBrokerLiveRoom,
   assertPlatformRequestRoom,
@@ -1480,6 +1486,7 @@ export {
   runConnectorSweep,
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   drainScopeEvents,
+  type EventDrainHost,
   UNREADABLE_SCOPE_ROWS_NAMED,
   startPlatformSweeper,
   StorageReadUnsupported,
@@ -1895,11 +1902,14 @@ export {
   parseDirectoryLakeCapture,
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
+  type DirectoryLakePruneVerdict,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeCensusPage,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -1958,3 +1968,11 @@ export {
 } from './directory-crossing.js';
 // K-73 (amends K-24; #3326): the platform's bookkeeping reads, one access-log row per pass.
 export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSummaryResult } from './access-summary.js';
+// K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
+export {
+  createPipelinesEventSink,
+  MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  byteLength as pipelineRowBytes,
+  sendPacked,
+  type EventRowShape,
+} from './pipelines-sink.js';

@@ -1,6 +1,6 @@
-// D-80: a manager reads the usage of a tenant it provisioned, as amounts only, behind
-// `managedTenantUsage`. The manager is the path's pin; the managed tenant is judged against the
-// directory's `provisionedByTenant`.
+// D-80: a manager lists the tenants it provisioned and reads the usage of each, as amounts only,
+// behind `managedTenantList` and `managedTenantUsage`. The manager is the path's pin; the managed
+// tenant is judged against the directory's `provisionedByTenant`.
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,10 +29,11 @@ const apiWith = (on: boolean) => createControlPlaneApi({
     const pinned = req.headers.get(BUILDER_HEADER);
     return pinned ? { actor: builderActor, tenantId: tenantId.parse(pinned), tenantSlug: 'acme' } : null;
   },
-  ...(on ? { managedTenantUsage: 'on' as const } : {}),
+  ...(on ? { managedTenantUsage: 'on' as const, managedTenantList: 'on' as const } : {}),
 });
 const credential = async (tenant: string) => ({ [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: tenantId.parse(tenant) }) });
 const usagePath = (pin: string, of: string) => `/tenants/${pin}/managed-tenants/${of}/metered-usage`;
+const listPath = (pin: string) => `/tenants/${pin}/managed-tenants`;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'cp-managed-usage-'));
@@ -64,6 +65,26 @@ it('answers 501 while the setting is off, to the manager and to staff alike', as
   const off = apiWith(false);
   expect((await off.request(usagePath(manager, managed), { headers: await credential(manager) })).status).toBe(501);
   expect((await off.request(usagePath(manager, managed), { headers: { [DEV_ACTOR_HEADER]: actor } })).status).toBe(501);
+  expect((await off.request(listPath(manager), { headers: await credential(manager) })).status).toBe(501);
+});
+
+it('lists the manager\'s provisioned tenants, and only those, to the manager and staff', async () => {
+  const on = apiWith(true);
+  const response = await on.request(listPath(manager), { headers: await credential(manager) });
+  expect(response.status, await response.clone().text()).toBe(200);
+  const body = await response.json();
+  expect(body.entries).toEqual([{ id: managed, slug: 'tenant-a', name: 'Tenant A', status: 'active', createdAt: expect.any(String) }]);
+  expect(body.nextCursor).toBeNull();
+  const cases: [string, string, Record<string, string>, number][] = [
+    ['staff', listPath(manager), { [DEV_ACTOR_HEADER]: actor }, 200],
+    ['the managed tenant naming its manager\'s path', listPath(manager), await credential(managed), 403],
+    ['the manager\'s builder', listPath(manager), { [BUILDER_HEADER]: manager }, 403],
+  ];
+  for (const [who, path, headers, status] of cases) {
+    expect((await on.request(path, { headers })).status, who).toBe(status);
+  }
+  const own = await on.request(listPath(managed), { headers: await credential(managed) });
+  expect((await own.json()).entries, 'a tenant that provisioned none lists none').toEqual([]);
 });
 
 it('gives the manager its managed tenant\'s amounts per meter and per day, naming no app, model or scope', async () => {

@@ -112,7 +112,7 @@ export async function world(mock: ShopifyMock, opts: { grant?: boolean; onLand?:
       const contract = { scopeId: binding.scopeId, operation: binding.operation, permission: binding.permission, options: {}, declared: {}, boundAt: instant.parse(binding.boundAt) };
       const answer = await runShopifyCall(
         { role: 'sweep', provider: 'shopify', connection, binding: contract, state: [] },
-        { fetch: fetch as FetchLike, options: rest, scope: door, state: stateDoor(host, connId, binding), rethrow: true },
+        { fetch: fetch as FetchLike, options: rest, scope: door, state: stateDoor(host, connId, binding) },
       );
       if (!answer.ok) throw new Error(answer.error);
       const { landed, outcome } = answer.result as { landed: number; outcome: ShopifySweepOutcome };

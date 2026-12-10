@@ -143,21 +143,47 @@ export async function platformCallRefusalFor(
   values: DeploymentValues,
   nowMs: number = Date.now(),
 ): Promise<Response | undefined> {
-  const refusal = platformCallRefusal(request, env, { proofSuffices });
-  if (!refusal) return undefined;
+  const admission = await platformCallAdmissionFor(request, env, { proofSuffices }, named, values, nowMs);
+  return 'refusal' in admission ? admission.refusal : undefined;
+}
+
+/**
+ * How `platformCallRefusalFor` let a call in (K-58 step 7, W3): on the gateway's `proof`, on the
+ * shared `credential`, or on a `per-deployment` value, with the script holding it. What an up-call
+ * line counts (`up-call-line.ts`); it decides nothing.
+ */
+export type PlatformCallAdmission =
+  | { readonly refusal: Response }
+  | { readonly admitted: 'proof'; readonly caller: RelayCaller }
+  | { readonly admitted: 'credential' }
+  | { readonly admitted: 'per-deployment'; readonly holder: DeploymentScript };
+
+/** `platformCallRefusalFor`, answering how the call was let in, or the refusal. */
+export async function platformCallAdmissionFor(
+  request: Request,
+  env: { PLATFORM_SECRET?: string },
+  { proofSuffices }: { proofSuffices: boolean },
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  nowMs: number = Date.now(),
+): Promise<PlatformCallAdmission> {
+  const caller = proofSuffices ? relayCallerOf(request) : undefined;
+  if (caller) return { admitted: 'proof', caller };
+  const refusal = platformCallRefusal(request, env, { proofSuffices: false });
+  if (!refusal) return { admitted: 'credential' };
   const presented = request.headers.get(PLATFORM_SECRET_HEADER);
-  if (!presented) return refusal;
+  if (!presented) return { refusal };
   const digest = await deploymentCredentialDigest(presented);
   const holder = (await heldDigests(values, nowMs)).get(digest);
-  if (!holder) return refusal;
+  if (!holder) return { refusal };
   const key = `${named.tenantId}/${named.scopeId}/${digest}`;
   const until = accepted.get(key);
-  if (until !== undefined && until > nowMs) return undefined;
+  if (until !== undefined && until > nowMs) return { admitted: 'per-deployment', holder };
   const serving = await values.servingScript(named);
-  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return refusal;
+  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return { refusal };
   if (accepted.size >= ACCEPTED_MAX) accepted.clear();
   accepted.set(key, nowMs + HELD_FOR_MS);
-  return undefined;
+  return { admitted: 'per-deployment', holder };
 }
 
 export interface RelayCallerEnv {

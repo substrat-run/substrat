@@ -7,10 +7,20 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  dataSubjectId,
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  type LakeSealerCallsBinding,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { brokerLakeContractSuite, type LakeShipHandler } from '@substrat-run/contract-tests';
 import { brokerName, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
 import { askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
+import { lakeWriterBound, sealCallsOf, shipLakeFromScript } from '../src/lake-writer.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
 
@@ -85,3 +95,70 @@ describe('the lake receiver’s ask of the control plane (A6)', () => {
     await expect(askControlPlaneToShip({}, ask)).rejects.toMatchObject({ status: 503 });
   });
 });
+
+describe('the lake writer on the app’s own script (K-74)', () => {
+  const staff = platformActorId.parse(ulid());
+  const host = new CloudflareScopeHost({ scope: env.SHADOW_BROKER_SCOPE, controlPlane: env.CONTROL_PLANE });
+
+  /** A scope with one event about a subject whose payload holds a secret. */
+  const scopeWithEvent = async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `writer-${t.slice(-6).toLowerCase()}`, name: 'Writer' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'broker-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    const alice = principalId.parse(ulid());
+    await (await host.getScope(alice, t, s)).invoke('test/emit-event', { subject: dataSubjectId.parse(ulid()), secret: 'held-in-the-scope' });
+    const [event] = await host.admin.readUndrainedEvents(staff, t, s, 10);
+    return { t, s, id: event!.id };
+  };
+  /** The platform's sealer, sealing every payload and stamping through the host's audited door. */
+  const sealerOf = (admit = true) => ({
+    seal: vi.fn<LakeSealerCallsBinding['seal']>(async (_t, _s, items) =>
+      admit ? { ok: true, seal: 'on', cells: items.map(() => ({ keyId: 'k1', ciphertext: 'sealed' })) } : { ok: false, reason: 'not listed' },
+    ),
+    markShipped: vi.fn<LakeSealerCallsBinding['markShipped']>(async (t, s, ids) => ({
+      ok: true,
+      drained: await host.admin.markEventsDrained(staff, tenantId.parse(t), scopeId.parse(s), ids),
+    })),
+  });
+
+  it('ships the scope’s events sealed to its own stream, and stamps them through the platform', async () => {
+    const { t, s, id } = await scopeWithEvent();
+    const rows: Record<string, unknown>[] = [];
+    const sealer = sealerOf();
+    const writer = { SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_OUTBOX_LAKE: { send: async (batch: Record<string, unknown>[]) => void rows.push(...batch) }, SUBSTRAT_LAKE_SEALER: sealer };
+    expect(lakeWriterBound(writer)).toBe(true);
+    expect(await shipLakeFromScript(writer, { id, tenantId: t, scopeId: s })).toBe('shipping');
+    expect(rows.map((r) => r['id'])).toEqual([id]);
+    expect(JSON.stringify(rows)).not.toContain('held-in-the-scope');
+    expect(sealer.markShipped).toHaveBeenCalledWith(t, s, [id]);
+    expect(await host.admin.readUndrainedEvents(staff, t, s, 10)).toEqual([]);
+  });
+
+  it('leaves the ship to the control plane when the platform does not admit the writer, reading nothing', async () => {
+    const { t, s, id } = await scopeWithEvent();
+    const send = vi.fn();
+    const sealer = sealerOf(false);
+    expect(await shipLakeFromScript({ SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_OUTBOX_LAKE: { send }, SUBSTRAT_LAKE_SEALER: sealer }, { id, tenantId: t, scopeId: s })).toBeNull();
+    expect([send.mock.calls.length, sealer.markShipped.mock.calls.length]).toEqual([0, 0]);
+    expect(lakeWriterBound({ SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_LAKE_SEALER: sealer })).toBe(false);
+  });
+
+  it('splits a batch the sealer would refuse as one call into calls under both of its bounds, in order', () => {
+    const item = (id: string, chars: number) => ({ subjectId: id, plaintext: 'x'.repeat(chars) });
+    const bounds = { items: 3, chars: 10 };
+    const ids = (calls: { subjectId: string }[][]) => calls.map((call) => call.map((i) => i.subjectId));
+    // Over the char bound: a call closes before the payload that would take it past 10.
+    expect(ids(sealCallsOf([item('a', 4), item('b', 4), item('c', 4), item('d', 6)], bounds))).toEqual([['a', 'b'], ['c', 'd']]);
+    // Over the item bound with small payloads; a payload over the char bound alone travels alone.
+    expect(ids(sealCallsOf([item('a', 1), item('b', 1), item('c', 1), item('d', 1), item('e', 11), item('f', 1)], bounds))).toEqual([
+      ['a', 'b', 'c'],
+      ['d'],
+      ['e'],
+      ['f'],
+    ]);
+    expect(sealCallsOf([], bounds)).toEqual([]);
+  });
+});
+

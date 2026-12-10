@@ -15,6 +15,7 @@ import {
   reconcileScriveRecord,
   scriveCallState,
   scriveConnectionActivity,
+  scriveCallbackPath,
   scriveConnector,
   type ScriveConnectorOptions,
 } from './index.js';
@@ -80,9 +81,14 @@ const ERROR_MAX = 600;
 /** What a call answers: the contract's response, or a refusal of the call itself. */
 export type ScriveCallAnswer = { status: 200; body: ConnectorCallResponse } | { status: 400; body: { error: string } };
 
-/** The configuration a probe call carries, from the control plane's own options. */
-export function scriveCallConfig(options: { baseUrl: string }): Record<string, string> {
-  return { baseUrl: options.baseUrl };
+/**
+ * The configuration a call carries, from the control plane's own options: the provider base, and the
+ * deployment's public origin its callbacks are addressed to (`callbackBase`), when it has one. A dispatch
+ * reads both from the call (#3377), so it is answered from the call alone; without `callbackBase` its
+ * document is sent poll-only, as a deployment that does not know its own origin always sent it.
+ */
+export function scriveCallConfig(options: { baseUrl: string; callbackBase?: string }): Record<string, string> {
+  return { baseUrl: options.baseUrl, ...(options.callbackBase ? { callbackBase: options.callbackBase } : {}) };
 }
 
 /** The doors a reconcile is handed in process, into the call's one scope: see {@link runScriveCall}. */
@@ -123,8 +129,9 @@ export interface ScriveCallDeps {
   /** The fetch the provider is called through. Each call is collected as a use in the answer. */
   fetch: FetchLike;
   /**
-   * The dispatch's options. Built by the caller per call, because `callbackUrl` is a function of the
-   * deployment's own origin and a missing provider base must fail this call, not every other.
+   * The dispatch's options, for a caller that does not carry them in the call. The call's own `config`
+   * wins: its `baseUrl`, and its `callbackBase`, which addresses each document's callback to
+   * `scriveCallbackPath` under that origin (#3377).
    */
   options?: ScriveConnectorOptions;
   /**
@@ -298,7 +305,9 @@ async function runRole(req: ConnectorScriptCallRequest, baseUrl: string, fetch: 
     unseal: deps.delivery.unseal,
     openAttachmentStream: deps.delivery.openAttachmentStream,
   };
-  await scriveConnector({ ...deps.options, baseUrl })(ctx, req.event);
+  const callbackBase = 'config' in req ? req.config?.callbackBase : undefined;
+  const callback = callbackBase ? { callbackUrl: (ref: Parameters<typeof scriveCallbackPath>[0]) => `${callbackBase.replace(/\/+$/, '')}${scriveCallbackPath(ref)}` } : {};
+  await scriveConnector({ ...deps.options, baseUrl, ...callback })(ctx, req.event);
   return null;
 }
 

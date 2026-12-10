@@ -279,6 +279,14 @@ most a setting or a vertical, never a key, a key id or a tenant.
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
+- **The up-calls that arrive** (K-58 step 7, W3). The control plane writes an `up-call` line for every
+  call a credential-gated route lets in. Each page reads, over the cutover window, the calls let in on
+  the shared credential from a public origin, by the script serving the scope each named and by family
+  (`upCallsArrived` on each script; `upCallCounts` on the page). A script's up-call reason then says
+  which of its families `arrived` and which are `named, not called`, and a script whose text names
+  none is still named when calls arrived for it. Calls that named a scope no script was found serving
+  hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
+  (a service binding's origin) and calls on a script's own Q10 values are not counted.
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
@@ -344,6 +352,19 @@ setting existed, line for line. No committed config and no env file carries the 
   flag off refuses every peer call, relay and connector call.
 - **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
   version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
+- **The MCP line's caller row (#4159).** The router's `MCP_LINE_CALLER` makes a delivery on the
+  internal MCP line name its caller (K-66 amended, #4149). An entry built before the amendment
+  verifies version 2 and refuses that row as `caller`, which fails the delivery, so it waits until
+  every entry takes the row. The readiness report lists what blocks it under `mcpLineCaller`: every
+  `version2` blocker, and each script whose record does not say its entry admits the row. A fleet
+  walk changes no code, so only a new push clears one. Fold the same saved pages with the flag:
+
+  ```sh
+  pnpm wire-keys version2-preflight --mcp-line page-1.json page-2.json …
+  ```
+
+  It holds on a page saved before the report listed the row. Set it only after `activate`, with
+  version 2 already on; unset it to revert.
 
 ## The control plane signing version 2
 
@@ -399,10 +420,16 @@ up-channel still uses it, and only step 7 withdraws it.
   in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
-  the last week clean: at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
+  the window clean (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below): at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
   no fault and no refusal outside the noise of a client that sent nothing (no envelope and no legacy
   credential). Counts that are sampled, cut short or unread hold it. A held pass gives `dual`, and its
   answer and its `walkWireAuth` row say why (`downChannel`, `downChannelHeld`).
+- **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
+  168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
+  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
+  `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
+  window. A short window proves less: set it only when the rollout's soak says the hour is enough, with
+  the counts over it read clean on the report first.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
   the pass names it (`signedOnlyHeld`). The fix is a push on a current release.
@@ -410,7 +437,7 @@ up-channel still uses it, and only step 7 withdraws it.
   and never reads the counts itself. Once a pass gave it, later passes and uploads keep giving it
   without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
 - **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
-  walk with its confirming pass, test first and production after a week (#3373).
+  walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
 - **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
   `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
   deploy the control plane and walk: every upload gives

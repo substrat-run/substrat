@@ -1048,7 +1048,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  */
 export const ACCESS_LOG_METHODS = [
   'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
-  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
+  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
@@ -2929,6 +2929,16 @@ export const wireAuthRecord = z
      * on a record written before it was read. Only beside an envelope version.
      */
     nonceStore: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded entry admits the caller row a route delivered on the internal MCP line
+     * carries (K-66 as amended by #4149): the master app, its scope and the person, at the fleet MCP
+     * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
+     * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
+     * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
+     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
+     * (#4159). Only beside an entry that verifies version 2.
+     */
+    mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -3018,6 +3028,9 @@ export const wireAuthRecord = z
     }
     if (r.nonceStore !== undefined && r.envelope === null) {
       ctx.addIssue({ code: 'custom', path: ['nonceStore'], message: 'the nonce store is spent only by an entry that verifies an envelope' });
+    }
+    if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
+      ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
     }
     if (r.envelopeMin !== undefined && r.withheld !== null) {
       ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
