@@ -17,6 +17,7 @@ import { CodePane } from './CodePane.js';
 import { ConceptPane } from './ConceptPane.js';
 import { GatesPane } from './GatesPane.js';
 import { ModelPane } from './ModelPane.js';
+import { InstallDialog } from './InstallDialog.js';
 import { ModelPicker } from './ModelPicker.js';
 import { PreviewPane } from './PreviewPane.js';
 import { ProjectMenu } from './ProjectMenu.js';
@@ -98,8 +99,11 @@ export function App() {
 	const [phase, setPhase] = useState<BuildPhase | null>(null);
 	const [items, setItems] = useState<ChatItem[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [tab, setTab] = useState<Tab>('preview');
+	const [chosenTab, setTab] = useState<Tab>('preview');
+	// A plugin built for one place has no preview (scope-studio.ts), so its studio opens on the concept.
+	const tab: Tab = me?.place && chosenTab === 'preview' ? 'concept' : chosenTab;
 	const [pickerOpen, setPickerOpen] = useState(false);
+	const [installing, setInstalling] = useState(false);
 	const [refreshKey, setRefreshKey] = useState(0);
 	/** Assumption chips the builder tapped — applied later as ONE follow-up turn. */
 	const [queued, setQueued] = useState<PlanAssumption[]>([]);
@@ -310,7 +314,7 @@ export function App() {
 				{me && team && (
 					<>
 						<span className="sep">·</span>
-						<TeamMenu teams={me.teams} current={team} busy={busy} />
+						{me.place ? <span className="slug" title={`Plugins of ${me.place.app}, for your place`}>{team.name}</span> : <TeamMenu teams={me.teams} current={team} busy={busy} />}
 					</>
 				)}
 				<span className="sep">·</span>
@@ -319,6 +323,7 @@ export function App() {
 						name={session.project.name}
 						project={session.project.id}
 						sourceProjects={session.sourceProjects ?? false}
+						place={me?.place !== undefined}
 						dir={session.vertical}
 						base={session.base}
 						busy={busy}
@@ -336,9 +341,13 @@ export function App() {
 				{session?.modelError && <Badge status="danger">model unavailable</Badge>}
 				<span className="spacer" />
 				<button className="icon-btn" onClick={toggleTheme} title="Toggle light/dark theme">◐</button>
-				<span title="Requires the push seam (self-serve-deploy.md) — not wired yet">
-					<Button size="sm" disabled>Create preview PR</Button>
-				</span>
+				{me?.place ? (
+					<Button size="sm" disabled={busy || !session} onClick={() => setInstalling(true)}>Build and install…</Button>
+				) : (
+					<span title="Requires the push seam (self-serve-deploy.md) — not wired yet">
+						<Button size="sm" disabled>Create preview PR</Button>
+					</span>
+				)}
 			</header>
 
 			{session && session.foreign.length > 0 && (
@@ -390,9 +399,11 @@ export function App() {
 				</div>
 				<div className="right-col">
 					<nav className="tabs">
-						<button className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}>
-							Preview
-						</button>
+						{!me?.place && (
+							<button className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}>
+								Preview
+							</button>
+						)}
 						<button className={tab === 'concept' ? 'active' : ''} onClick={() => setTab('concept')}>
 							Concept
 						</button>
@@ -442,6 +453,17 @@ export function App() {
 					</div>
 				</div>
 			</div>
+
+			{installing && me?.place && session && (
+				<InstallDialog
+					key={session.project.id}
+					project={session.project.id}
+					name={session.project.name}
+					app={me.place.app}
+					base={session.base ?? 'main'}
+					onClose={() => setInstalling(false)}
+				/>
+			)}
 
 			{pickerOpen && session && (
 				<ModelPicker
