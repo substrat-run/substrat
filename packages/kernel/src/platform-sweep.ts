@@ -3354,8 +3354,14 @@ export async function crossVerticalHealth(
  * new enough to hold it themselves. An event that fails is treated exactly as the read's
  * own skips are: not shipped, not stamped, and folded into `skipped`.
  */
+/**
+ * The three directory calls one event drain makes. A `ScopeHost` is one; so is a script-side lake
+ * writer's (K-74), which reads and ships its own scope and seals and stamps through the platform.
+ */
+export type EventDrainHost = { admin: Pick<HostAdmin, 'readUndrainedEvents' | 'markEventsDrained' | 'sealSubjectPayloads'> };
+
 export async function drainScopeEvents(
-  host: ScopeHost,
+  host: EventDrainHost,
   options: Pick<PlatformSweepOptions, 'actor' | 'sealEventPayloads'>,
   sink: EventSink,
   /**
@@ -3411,7 +3417,7 @@ export async function drainScopeEvents(
  * shipped with no payload rather than in the clear.
  */
 async function sealLakePayloads(
-  host: ScopeHost,
+  host: EventDrainHost,
   actor: PlatformActorId,
   scope: { tenantId: TenantId; scopeId: ScopeId },
   events: readonly DrainedEvent[],

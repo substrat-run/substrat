@@ -36,10 +36,10 @@
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
-import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCutoverHolds, wireCutoverTally, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCutoverHolds, wireCutoverTally, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -105,7 +105,55 @@ export interface WireReadinessScript {
    * `signed-only`, on a page whose per-deployment counts were read whole.
    */
   readonly traffic?: { readonly routed: number; readonly judged: number };
+  /**
+   * K-58 step 7 (W3): over the cutover window, the up-calls that arrived on the shared credential from
+   * a public origin and named a scope this script serves, by family (a path no family lists, by its
+   * path). Present only on a page whose up-call counts were read whole and unsampled; `{}` is none.
+   */
+  readonly upCallsArrived?: Readonly<Record<string, number>>;
 }
+
+/** K-58 step 7 (W3): up-calls on the shared credential from a public origin, for one script and one path. */
+export interface WireUpCallCountRow {
+  readonly deploymentRef: string;
+  readonly path: string;
+  readonly count: number;
+}
+
+/** K-58 step 7 (W3): the up-call counts for the scripts asked about, over a window, and the fleet's unattributed ones. */
+export interface WireUpCallCounts {
+  readonly since: string;
+  readonly until: string;
+  readonly rows: readonly WireUpCallCountRow[];
+  /** Up-calls on the credential from a public origin, fleet-wide, whose scope no script was found serving. */
+  readonly unattributed: number;
+  readonly sampled: boolean;
+  readonly complete: boolean;
+}
+
+/** Reads the up-call counts of the scripts named, over a window. */
+export type WireUpCallCountsReader = (input: { readonly since: string; readonly until: string; readonly deploymentRefs: readonly string[] }) => Promise<WireUpCallCounts>;
+
+/** The up-call counts of the scripts named, over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
+export async function readWireUpCallCounts(
+  reader: WireUpCallCountsReader | undefined,
+  deploymentRefs: readonly string[],
+  now: Date,
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
+): Promise<WireUpCallCounts | { readonly unread: string }> {
+  if (!reader) return { unread: WIRE_READINESS_REASONS.upCallsNoReader };
+  const until = now.toISOString();
+  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
+  try {
+    return await reader({ since, until, deploymentRefs });
+  } catch {
+    // The log store's own text is not echoed: it is not ours to vouch for.
+    return { unread: WIRE_READINESS_REASONS.upCallsUnread };
+  }
+}
+
+/** The family a route path belongs to (`WIRE_UP_CALLS`), or the path itself for one no family lists. */
+const FAMILY_OF: ReadonlyMap<string, string> = new Map(Object.entries(WIRE_UP_CALLS).flatMap(([family, paths]) => (paths as readonly string[]).map((p) => [p, family] as const)));
 
 /** #3373: one deployment over a window: the requests the router dispatched to it, and the `wire` lines its entry wrote. */
 export interface WireDeploymentCountRow {
@@ -128,15 +176,16 @@ export interface WireDeploymentCounts {
 /** Reads the per-deployment counts of the scripts named, over a window. */
 export type WireDeploymentCountsReader = (input: { readonly since: string; readonly until: string; readonly deploymentRefs: readonly string[] }) => Promise<WireDeploymentCounts>;
 
-/** The per-deployment counts of the scripts named, over the cutover window ending at `now`, or why they could not be read. Never throws. */
+/** The per-deployment counts of the scripts named, over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
 export async function readWireDeploymentCounts(
   reader: WireDeploymentCountsReader | undefined,
   deploymentRefs: readonly string[],
   now: Date,
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
 ): Promise<WireDeploymentCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_READINESS_REASONS.trafficNoReader };
   const until = now.toISOString();
-  const since = new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString();
+  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until, deploymentRefs });
   } catch {
@@ -173,6 +222,10 @@ export interface WireReadinessReport {
   readonly traffic?:
     | { readonly since: string; readonly until: string; readonly sampled: boolean; readonly complete: boolean }
     | { readonly unread: string };
+  /** K-58 step 7 (W3): the window the page's up-call counts were read over, or why they were not. */
+  readonly upCallCounts?:
+    | { readonly since: string; readonly until: string; readonly unattributed: number; readonly sampled: boolean; readonly complete: boolean }
+    | { readonly unread: string };
   /** The key drop asked about, echoed: its issuer and `since`. */
   readonly keyDrop?: { readonly issuer: WireKeyDrop['issuer']; readonly since: string };
   readonly scripts: readonly WireReadinessScript[];
@@ -189,6 +242,14 @@ export interface WireReadinessReport {
      * the control plane's), which nothing here sets.
      */
     readonly version2: readonly WireBlocker[];
+    /**
+     * What blocks the router naming the caller on a route the internal MCP line delivers (K-66 amended,
+     * #4149; the router's `MCP_LINE_CALLER`, #4159): everything that blocks version 2, since the row is a
+     * version 2 row, and every script whose record does not say its entry admits the row. An entry built
+     * before the amendment verifies version 2 and refuses that row as `caller`, which fails the delivery.
+     * Every script is listed, not only those an MCP line reaches, since no record says which are.
+     */
+    readonly mcpLineCaller: readonly WireBlocker[];
   };
 }
 
@@ -217,10 +278,18 @@ export const WIRE_READINESS_REASONS = {
   stillTrusted: 'it still trusts the key',
   lacksKeyInUse: 'it does not carry every key its issuer lists now',
   versionOneOnly: 'its entry verifies version 1 only, and refuses a version 2 envelope as malformed: push it again, since a fleet walk changes no code and records the same entry',
+  noMcpLineCaller:
+    'its record does not say its entry admits the caller row of a route the MCP line delivers, so it refuses that delivery as caller once the router names it: push it again, since a fleet walk changes no code and records the same entry',
   noStreamMarker:
     'its record does not say its entry verifies the stream marker, so it refuses the signed streamed attachment upload as malformed, which in signed-only fails every streamed connector upload into it: push it again, since a fleet walk changes no code and records the same entry',
   unjudged:
     'the router dispatched requests to it and its entry wrote no wire line for any of them, though an entry writes one for every request it judges: most likely its default export has no fetch, which the entry hands on ungated, so no envelope is checked and the legacy credential still serves it: push it again with a default export that has fetch',
+  upCallsNoReader: 'this control plane reads no up-call lines, so whether up-calls still arrive on the shared credential is unknown',
+  upCallsUnread: 'the up-call counts could not be read',
+  upCallsIncomplete: 'the up-call counts do not hold every script of this page',
+  upCallsSampled: 'the up-call counts are estimated from sampled lines, so a zero may hide a call',
+  upCallsArrived: 'up-calls arrived for it on the shared credential',
+  upCallsUnattributed: 'up-calls arrived on the shared credential naming a scope no script was found serving',
   trafficNoReader: 'this control plane reads no per-deployment counts, so a version whose entry wrote nothing where the router routed traffic cannot be named',
   trafficUnread: 'the per-deployment counts could not be read',
   trafficIncomplete: 'the per-deployment counts do not hold every script of this page',
@@ -315,6 +384,11 @@ export async function wireReadinessReport(
      * per page; absent, they read as unread, and hold `signed-only`.
      */
     readonly traffic?: (deploymentRefs: readonly string[]) => Promise<WireDeploymentCounts | { readonly unread: string }>;
+    /**
+     * K-58 step 7 (W3): the up-calls on the shared credential for the scripts named
+     * (`readWireUpCallCounts`), asked once per page; absent, they read as unread, and hold the withdrawal.
+     */
+    readonly upCalls?: (deploymentRefs: readonly string[]) => Promise<WireUpCallCounts | { readonly unread: string }>;
   },
   input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
 ): Promise<WireReadinessReport> {
@@ -325,14 +399,19 @@ export async function wireReadinessReport(
   const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);
 
-  /** What blocks the credential's withdrawal alone, script by script: the up-calls each can make. */
+  /** What blocks the credential's withdrawal alone, script by script: the up-calls each can make, or made. */
   const upCallBlockers: WireBlocker[] = [];
+  /** Each judged script's up-call families as its record states them, read beside the arrivals after the page. */
+  const upCallTexts = new Map<string, { readonly perDeployment: boolean; readonly upCalls: readonly WireUpCall[] | undefined }>();
   const signedOnly: WireBlocker[] = [
     ...WIRE_UNSIGNED_ROUTES.map((r) => ({ kind: 'standing' as const, reason: `${r.method} ${r.path}: ${r.reason}` })),
   ];
   // RFC §8: the cutover criterion, judged as the flip's gate judges it, until a walk admitted the flip.
   const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
-  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
+  // The window the counts were read over (`WIRE_CUTOVER_WINDOW_HOURS`); a refused setting holds the flip.
+  const cutover = wireCutoverWindowOf(settings?.cutoverWindowHours);
+  if (cutover.refused && !deps.downChannel?.admitted) signedOnly.push({ kind: 'settings', reason: cutover.refused });
+  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts, cutover.hours)) signedOnly.push({ kind: 'counters', reason });
   /**
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
    * a walk flipped it, each script still `dual`, by name.
@@ -342,6 +421,8 @@ export async function wireReadinessReport(
   const drop: WireBlocker[] | undefined = input.keyDrop ? [] : undefined;
   /** What blocks version 2: only what the records say about each entry, and whether they are current. */
   const version2: WireBlocker[] = [];
+  /** What blocks the MCP line's caller row beyond version 2 itself: each entry built before it. */
+  const mcpLineOnly: WireBlocker[] = [];
   const settingsBlocker: WireBlocker | null = refused ? { kind: 'settings', reason: `the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}` } : null;
   if (settingsBlocker) {
     signedOnly.push(settingsBlocker);
@@ -397,11 +478,10 @@ export async function wireReadinessReport(
     // RFC §7's first test for the withdrawal: step 6 is complete for it. Unknown is never read as none.
     // A script holding Q10's per-deployment values makes its up-calls with those, so they no longer
     // need the shared credential (#3374 decision (c)); its record says it, so nothing is inferred.
-    if (!record.perDeployment) {
-      if (record.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
-      else if (record.upCalls.length > 0) upCallBlockers.push(named(`${R.upCalls} (${record.upCalls.join(', ')})`));
-    }
+    upCallTexts.set(script.deploymentRef, { perDeployment: record.perDeployment !== undefined, upCalls: record.upCalls });
     if (record.envelope === 1) version2.push(named(R.versionOneOnly));
+    // #4159: the MCP line's caller row, which only an entry built after the amendment admits.
+    if (record.envelope === 2 && record.mcpLineCaller === undefined) mcpLineOnly.push(named(R.noMcpLineCaller));
     if (record.envelope === null) {
       signedOnly.push(named(R.noEntry));
     } else if (record.withheld !== null) {
@@ -477,11 +557,63 @@ export async function wireReadinessReport(
               kind: 'script',
               deploymentRef: script.deploymentRef,
               vertical: script.vertical,
-              reason: `${R.unjudged} (${routed} routed in the last ${WIRE_CUTOVER_WINDOW_DAYS} days)`,
+              reason: `${R.unjudged} (${routed} routed in the last ${wireCutoverWindowText(cutover.hours)})`,
             });
           }
         }
       }
+    }
+  }
+  // K-58 step 7 (W3): what arrived on the shared credential, beside what each record says can. The
+  // text scan still blocks on its own; the arrivals say which of its families were called, and block a
+  // script whose text no longer does. Unread, partial or sampled counts hold the withdrawal.
+  let upCallCounts: WireReadinessReport['upCallCounts'];
+  let arrivedOf: ((deploymentRef: string) => Record<string, number>) | null = null;
+  if (scripts.length > 0) {
+    const read = deps.upCalls ? await deps.upCalls(scripts.map((s) => s.deploymentRef)) : { unread: R.upCallsNoReader };
+    if ('unread' in read) {
+      upCallCounts = read;
+      upCallBlockers.push({ kind: 'counters', reason: read.unread });
+    } else {
+      upCallCounts = { since: read.since, until: read.until, unattributed: read.unattributed, sampled: read.sampled, complete: read.complete };
+      if (!read.complete) upCallBlockers.push({ kind: 'counters', reason: R.upCallsIncomplete });
+      else if (read.sampled) upCallBlockers.push({ kind: 'counters', reason: R.upCallsSampled });
+      else {
+        const byScript = new Map<string, Record<string, number>>();
+        for (const row of read.rows) {
+          if (!Number.isFinite(row.count) || row.count <= 0) continue;
+          const family = FAMILY_OF.get(row.path) ?? row.path;
+          const arrived = byScript.get(row.deploymentRef) ?? {};
+          arrived[family] = (arrived[family] ?? 0) + row.count;
+          byScript.set(row.deploymentRef, arrived);
+        }
+        arrivedOf = (ref) => byScript.get(ref) ?? {};
+      }
+      if (Number.isFinite(read.unattributed) && read.unattributed > 0) {
+        upCallBlockers.push({ kind: 'counters', reason: `${R.upCallsUnattributed} (${read.unattributed} in the last ${wireCutoverWindowText(cutover.hours)})` });
+      }
+    }
+  }
+  for (let i = 0; i < scripts.length; i++) {
+    const script = scripts[i]!;
+    const text = upCallTexts.get(script.deploymentRef);
+    const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
+    const arrived = arrivedOf?.(script.deploymentRef);
+    if (arrived) scripts[i] = { ...script, upCallsArrived: arrived };
+    const called = arrived ? Object.entries(arrived).map(([family, n]) => `${family} ${n}`) : [];
+    const over = `in the last ${wireCutoverWindowText(cutover.hours)}`;
+    // A script with no record is already named unknown, and blocks every gate on that.
+    if (!text) continue;
+    if (!text.perDeployment && text.upCalls === undefined) upCallBlockers.push(named(R.upCallsUnknown));
+    else if (!text.perDeployment && text.upCalls && text.upCalls.length > 0) {
+      const notCalled = arrived ? text.upCalls.filter((f) => !(f in arrived)) : [];
+      const detail = [
+        ...(called.length > 0 ? [`arrived ${over}: ${called.join(', ')}`] : []),
+        ...(notCalled.length > 0 ? [`named, not called: ${notCalled.join(', ')}`] : []),
+      ];
+      upCallBlockers.push(named(`${R.upCalls} (${text.upCalls.join(', ')})${detail.length > 0 ? `; ${detail.join('; ')}` : ''}`));
+    } else if (called.length > 0) {
+      upCallBlockers.push(named(`${R.upCallsArrived} (${over}: ${called.join(', ')})`));
     }
   }
   // Everything that blocks signed-only but its standing blockers blocks the withdrawal too: a script
@@ -502,8 +634,9 @@ export async function wireReadinessReport(
       : {}),
     counts: 'unread' in counts ? counts : { since: counts.since, until: counts.until, tally: wireCutoverTally(counts.rows), sampled: counts.sampled, complete: counts.complete },
     ...(traffic ? { traffic } : {}),
+    ...(upCallCounts ? { upCallCounts } : {}),
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
-    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2 },
+    blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2, mcpLineCaller: [...version2, ...mcpLineOnly] },
   };
 }

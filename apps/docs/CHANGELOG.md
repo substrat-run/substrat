@@ -1,5 +1,13 @@
 # @substrat-run/docs
 
+## 0.1.46
+
+### Patch Changes
+
+- 3d0fd7a: A team's free allowance (D-88): Billing shows this month's usage at the platform's price against 5 USD free, with what is left or over. The control plane answers it at `GET /tenants/:tenantId/billing/allowance`, behind `BILLING_ALLOWANCE=on`. Nothing is charged yet.
+- 7849297: Changes past the free allowance (D-88): a team past this month's 5 USD with no card on file is refused pushes, deploys, promotes, previews, environments, new apps and studio changes, with a message telling the owner to add a card in Billing. Running apps keep serving. Behind `BILLING_GATE=on`, off by default.
+- 252161a: Saved cards (D-88): `paymentCardChange` is the provider-neutral shape a payment connector lands when a card holder adds, replaces or removes a card: the holder, whether they have a card now, and its brand, last four digits and expiry.
+
 ## 0.1.45
 
 ### Patch Changes

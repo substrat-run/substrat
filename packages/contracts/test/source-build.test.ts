@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunExternalId, inlineSourceBytes, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
+import { checkRunExternalId, deployClientHeader, deployClientOf, inlineSourceBytes, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
 
 const file = (path: string) => ({ path, base64: 'e30=' });
 describe('source trust boundary', () => {
@@ -40,5 +40,20 @@ describe('a check run\'s external id', () => {
     expect(parseCheckRunExternalId(checkRunExternalId('01JBUILD', 'test'))).toEqual({ buildId: '01JBUILD', stage: 'test' });
     expect(parseCheckRunExternalId(checkRunExternalId('a:b', 'build'))).toEqual({ buildId: 'a:b', stage: 'build' });
     for (const id of ['', 'build', ':test', 'build-1:lint', 'build-1:']) expect(parseCheckRunExternalId(id)).toBeNull();
+  });
+});
+
+describe('a deploy client\'s name (D-66)', () => {
+  it('reads what a CLI and the studio send, and labels anything else without trusting it', () => {
+    expect(deployClientOf(deployClientHeader('cli', '0.42.1-beta.2'))).toEqual({ client: 'cli', version: '0.42.1-beta.2' });
+    expect(deployClientOf(deployClientHeader('studio'))).toEqual({ client: 'studio', version: null });
+    expect(deployClientOf('cli')).toEqual({ client: 'cli', version: null });
+    expect(deployClientOf('studio/1.0')).toEqual({ client: 'studio', version: null });
+    // A released CLI sends nothing; any other value is kept out of the line as one word.
+    expect(deployClientOf(undefined)).toEqual({ client: 'unnamed', version: null });
+    expect(deployClientOf(' ')).toEqual({ client: 'unnamed', version: null });
+    for (const v of ['curl/8', 'cli/1 0', `cli/${'1'.repeat(65)}`]) {
+      expect(deployClientOf(v), v).toEqual({ client: 'unrecognised', version: null });
+    }
   });
 });

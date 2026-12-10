@@ -699,11 +699,17 @@ const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
  * - `code` — the taxonomy code of a `platform` refusal, so it can be said precisely.
  * - `permission` — the permission key a `platform` refusal names (a landing or a delivery door the
  *   vertical refused), so the drain need not recover it from the message.
+ * - `retryAfterSeconds` — how long the refuser asked to be left alone (a throttle's `Retry-After`),
+ *   so a caller that retries waits at least that long (the email relay, #2102). At most a day:
+ *   {@link connectorCallFailureOf} clamps a longer wait to it.
  *
  * All are optional and absent on an answer written before they existed, which the platform reads
  * as it always did: a failure with no status, attributed by no one. {@link connectorCallFailureOf}
  * reads them off a throw by the drain's own rules.
  */
+/** The longest wait a failed call may ask for: a day. */
+export const CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS = 86_400;
+
 export const connectorCallFailure = z
   .object({
     ok: z.literal(false),
@@ -714,6 +720,7 @@ export const connectorCallFailure = z
     origin: platformRequestFailureOrigin.optional(),
     code: errorCode.optional(),
     permission: permissionKey.optional(),
+    retryAfterSeconds: z.number().positive().max(CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS).optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
@@ -727,7 +734,16 @@ export const connectorCallFailure = z
 export type ConnectorCallFailure = z.infer<typeof connectorCallFailure>;
 
 /** What {@link connectorCallFailureOf} reads off a throw: the failure's fields beside its message. */
-export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission'> & { origin: PlatformRequestFailureOrigin };
+export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission' | 'retryAfterSeconds'> & {
+  origin: PlatformRequestFailureOrigin;
+};
+
+/** The wait a throw asks for (`retryAfter`, seconds, as a sender sets it), clamped to a day; none when it asks for none. */
+function retryAfterFieldOf(e: unknown): Pick<ConnectorCallFailure, 'retryAfterSeconds'> {
+  const raw = (e as { retryAfter?: unknown } | null)?.retryAfter;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return {};
+  return { retryAfterSeconds: Math.min(raw, CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS) };
+}
 
 /** The permission key a throw carries as a field (`permission`, or a problem's `extensions.permission`). */
 function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
@@ -747,19 +763,21 @@ function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
  * anything else is `unknown`. Only an HTTP status (100–599) is carried: a transport failure's 0 was
  * never terminal either. A platform refusal also carries the permission key it names, when the
  * throw holds one as a field; one spelled only in its message is left for the drain to read there.
+ * Whoever refused, a throw's `retryAfter` (seconds) is carried as `retryAfterSeconds`.
  */
 export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
   const raw = (e as { status?: unknown } | null)?.status;
   const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
   const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
   const code: ErrorCode | undefined = errorCodeOf(e);
+  const wait = retryAfterFieldOf(e);
   const platform = code !== undefined || (e as { name?: unknown } | null)?.name === 'ControlPlaneError';
   if (platform) {
     const permission = permissionFieldOf(e);
-    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}) };
+    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}), ...wait };
   }
-  if (status !== undefined) return { ...http, origin: 'provider' };
-  return { origin: 'unknown' };
+  if (status !== undefined) return { ...http, origin: 'provider', ...wait };
+  return { origin: 'unknown', ...wait };
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [

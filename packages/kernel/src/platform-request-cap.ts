@@ -22,6 +22,7 @@
  * and nothing else reads the refusal. So it is not guarded against.
  */
 import { MAX_PENDING_PLATFORM_REQUESTS } from '@substrat-run/contracts';
+import { PLATFORM_REQUEST_ROW_BYTES_SQL } from './platform-request-query.js';
 
 const refusals = new WeakSet<object>();
 
@@ -85,10 +86,11 @@ export const INTENT_CAPS_BROKER = 'broker';
 /**
  * B18: the one ceiling a scope whose caps are lifted ({@link intentCapsLifted}) still refuses at,
  * counted over EVERY pending row it holds: module intents, routed connector deliveries and
- * `sweep-runs` reports together. The broker and the pass both drain through one pending read that
- * is not paged (the drain lists every pending row and its payload before it settles one), so an
- * unbounded journal could exhaust that read and stall both recovery paths. 256 is the bound that
- * read already serves for the issuer's own journal. The ceiling goes once the drain reads in pages.
+ * `sweep-runs` reports together. The broker and the pass both drain through one pending read, which
+ * a control plane or a deployment from before #4183 does not page (it lists every pending row and
+ * its payload before it settles one), so an unbounded journal could exhaust that read and stall both
+ * recovery paths. 256 is the bound that read already serves for the issuer's own journal. The
+ * ceiling goes once both ends read in pages (`readPendingPlatformRequestPage`).
  */
 export const MAX_PENDING_BROKER_LIVE_REQUESTS = 256;
 
@@ -120,9 +122,7 @@ export const MAX_PENDING_BROKER_LIVE_BYTES = 4 * 1024 * 1024;
  * exact statement.
  */
 export const PENDING_INTENT_LOAD_SQL = `SELECT COUNT(*) AS c, COALESCE(SUM(
-    LENGTH(CAST(kind AS BLOB)) + LENGTH(CAST(payload AS BLOB)) + LENGTH(CAST(requested_by AS BLOB))
-    + COALESCE(LENGTH(CAST(impersonation AS BLOB)), 0) + COALESCE(LENGTH(CAST(last_error AS BLOB)), 0)
-    + COALESCE(LENGTH(CAST(last_failure AS BLOB)), 0) + COALESCE(LENGTH(CAST(result AS BLOB)), 0)
+    ${PLATFORM_REQUEST_ROW_BYTES_SQL}
   ), 0) AS b
   FROM _substrat_platform_requests WHERE status = 'pending'`;
 

@@ -1,4 +1,5 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
+import type { WireUpCallCountRow } from './wire-readiness.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -360,8 +361,23 @@ const MAX_FILL_QUERIES = 8;
  */
 const GROUP_PAGE = 2000;
 
-/** The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8). */
-const WIRE_COUNT_GROUPS = ['outcome', 'reason', 'fault', 'legacy'] as const;
+/**
+ * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
+ * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
+ */
+const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane', 'substrat-control-plane-test'];
+
+/**
+ * The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8), in two queries.
+ * `outcome` and `legacy` are on every line. `reason` is null on every accepted line and `fault` on
+ * every line but a fault, and a group-by over a null field drops the line: grouped by all four,
+ * production read no line at all in a week its entries wrote thousands. So the first query groups by
+ * the two keys every line carries, the second adds `reason` and keeps only the rows that have one, and
+ * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
+ * its outcome.
+ */
+const WIRE_COUNT_GROUPS = ['outcome', 'legacy'] as const;
+const WIRE_REASON_GROUPS = ['outcome', 'reason', 'legacy'] as const;
 const GROUP_PAGE_CAP = 20;
 /** How many times a full span is halved before a single grain is paged instead. */
 const SPLIT_DEPTH_CAP = 6;
@@ -1250,29 +1266,49 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * the whole window, so each group is one point; `complete` is false when the answer was full.
      */
     async wireCounts({ since, until }) {
-      const calc = await queryCalculation(
-        [{ key: 'substrat', operation: 'eq', type: 'string', value: 'wire' }],
-        { from: Date.parse(since), to: Date.parse(until) },
-        { groupBys: WIRE_COUNT_GROUPS.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE },
-      );
-      const byGroup = new Map<string, WireCountRow>();
       let estimated = false;
-      for (const point of calc.series ?? []) {
-        for (const d of point.data ?? []) {
-          const n = countOf(d);
-          if (n === 0) continue;
-          estimated ||= sampled(d);
-          const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
-          const text = (key: string) => {
-            const v = groups.get(key);
-            return typeof v === 'string' && v !== '' ? v : null;
-          };
-          const row = { outcome: text('outcome'), reason: text('reason'), fault: text('fault'), legacy: text('legacy') };
-          const key = JSON.stringify(row);
-          byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
+      const grouped = async (keys: readonly string[]) => {
+        const calc = await queryCalculation(
+          [{ key: 'substrat', operation: 'eq', type: 'string', value: 'wire' }],
+          { from: Date.parse(since), to: Date.parse(until) },
+          { groupBys: keys.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE },
+        );
+        const byGroup = new Map<string, { outcome: string | null; reason: string | null; legacy: string | null; count: number }>();
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const text = (key: string) => {
+              const v = groups.get(key);
+              return typeof v === 'string' && v !== '' ? v : null;
+            };
+            const row = { outcome: text('outcome'), reason: keys.includes('reason') ? text('reason') : null, legacy: text('legacy') };
+            const key = JSON.stringify(row);
+            byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
+          }
         }
+        return { rows: [...byGroup.values()], complete: points < GROUP_PAGE };
+      };
+      const [all, withReason] = await Promise.all([grouped(WIRE_COUNT_GROUPS), grouped(WIRE_REASON_GROUPS)]);
+      // The lines with a reason, as the second query counted them; the rest of each (outcome, legacy)
+      // group carries none. A backend that answered a null reason as its own group is read the same way.
+      const rows: WireCountRow[] = [];
+      const reasoned = new Map<string, number>();
+      const pairOf = (r: { outcome: string | null; legacy: string | null }) => JSON.stringify([r.outcome, r.legacy]);
+      for (const r of withReason.rows) {
+        if (r.reason === null) continue;
+        rows.push({ outcome: r.outcome, reason: r.reason, fault: null, legacy: r.legacy, count: r.count });
+        reasoned.set(pairOf(r), (reasoned.get(pairOf(r)) ?? 0) + r.count);
       }
-      return { since, until, rows: [...byGroup.values()], sampled: estimated, complete: byGroup.size < GROUP_PAGE };
+      for (const r of all.rows) {
+        const rest = r.count - (reasoned.get(pairOf(r)) ?? 0);
+        if (rest > 0) rows.push({ outcome: r.outcome, reason: null, fault: null, legacy: r.legacy, count: rest });
+      }
+      return { since, until, rows, sampled: estimated, complete: all.complete && withReason.complete };
     },
     /**
      * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that
@@ -1317,6 +1353,58 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         sampled: judged.estimated || routed.estimated,
         complete: judged.complete && routed.complete,
       };
+    },
+    /**
+     * K-58 step 7 (W3): the control plane's `up-call` lines admitted on the shared credential from a
+     * public origin, over the window. Per script named and path (a `deploymentRef` the line names), and
+     * the fleet's lines naming none: a group-by drops a line whose field is null, so those are the
+     * fleet's total less what the fleet's per-script groups hold, never a group of their own.
+     */
+    async wireUpCallCounts({ since, until, deploymentRefs }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const anyOf = (key: string, values: readonly string[]): TelemetryFilter => {
+        const leaves = values.map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+        return leaves.length === 1 ? leaves[0]! : { kind: 'group', filterCombination: 'or', filters: leaves };
+      };
+      const onCredential: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
+        { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' },
+        { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
+        anyOf('$metadata.service', CONTROL_PLANE_SCRIPT_NAMES),
+      ];
+      let estimated = false;
+      const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
+        const calc = await queryCalculation(filters, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const rows: { groups: Map<string, unknown>; count: number }[] = [];
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            rows.push({ groups: new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value])), count: n });
+          }
+        }
+        return { rows, complete: points < GROUP_PAGE };
+      };
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      const [page, total, attributed] = await Promise.all([
+        deploymentRefs.length > 0 ? grouped([...onCredential, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path']) : Promise.resolve({ rows: [], complete: true }),
+        grouped(onCredential, ['admitted']),
+        grouped(onCredential, ['deploymentRef']),
+      ]);
+      const rows: WireUpCallCountRow[] = [];
+      for (const r of page.rows) {
+        const deploymentRef = text(r.groups.get('deploymentRef'));
+        const path = text(r.groups.get('path'));
+        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count });
+      }
+      const sum = (g: { rows: { groups: Map<string, unknown>; count: number }[] }, keep: (groups: Map<string, unknown>) => boolean) =>
+        g.rows.reduce((n, r) => (keep(r.groups) ? n + r.count : n), 0);
+      // A backend that answered a null `deploymentRef` as its own group is read the same way.
+      const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
+      return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
