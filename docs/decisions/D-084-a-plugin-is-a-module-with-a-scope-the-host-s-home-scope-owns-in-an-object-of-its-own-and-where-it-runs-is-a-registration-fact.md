@@ -19,6 +19,10 @@ tracking: ["#3535"]
 > The placement inside the host app is not built: it needs scope types, which are not built, and
 > scopes as facets, which are spiked.
 >
+> **Amended by [D-94](./D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) on 2026-12-10**: a plugin is installed into the scope it is for,
+> the host's home scope or one of its child scopes, and one built by a store owner signed in at the
+> host app is admitted by that store owner for that scope only.
+>
 > **Owner decision 2026-12-10: the host link is contracts ([rfc/app-contracts.md](../rfc/app-contracts.md)).**
 > A plugin declares that it is one with a `plugin: true` marker beside the contracts it offers and
 > uses, declared as `offers` and `uses` in its model and carried by its manifest. It names no host:
