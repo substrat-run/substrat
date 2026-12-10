@@ -24,6 +24,10 @@ describe('the registry staff reads (K-68)', () => {
     expect(await reads.hostnameClaim(hostname)).toMatchObject({ hostname, tenantId, scopeId: 'S1', state: 'leased' });
     await registry.releaseClaim({ namespace: 'hostname', key: hostname, claimId });
     expect(await reads.hostnameClaim(hostname)).toBeNull();
+    // A lease that ran out names nobody, though no other claim has replaced its row yet.
+    const lapsed = `lapsed-${ulid().toLowerCase()}.example.com`;
+    await registry.claim({ namespace: 'hostname', key: lapsed, claimId: ulid(), holder: tenantOwnerOf(tenantId), scopeId: 'S1', leaseMs: 0 });
+    expect(await reads.hostnameClaim(lapsed)).toBeNull();
     expect(durableRegistryReads({})).toBeNull();
   });
 });

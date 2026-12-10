@@ -324,7 +324,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   is implemented but remains unverified against the real lake; this is not yet a history browser.
 - **The directory registry's staff reads** (K-68) — `GET /directory-registry/tenants` lists tenants
   for staff from the summary each tenant's directory object projects into the registry, never by
-  walking them: `?q=` matches a slug prefix or any part of the name, `?status=` and
+  walking them. Nothing projects a summary yet (that is a later change, off by default), so until it
+  does the list is empty, `asOf` is null, and `GET /tenants` stays the staff list: `?q=` matches a slug prefix or any part of the name, `?status=` and
   `?provisionedByTenant=` narrow it, and `?after=&limit=` pages it (at most 200). A removed tenant is
   left out unless `?status=deleted` asks for it. The page says when its rows were true (`asOf`, the
   oldest row's, and `consistency: 'eventual'`). `GET /directory-registry/hostnames/:hostname` answers

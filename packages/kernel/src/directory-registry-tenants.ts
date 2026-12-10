@@ -8,7 +8,9 @@
  * lower version than the row holds changes nothing, and the same version again changes nothing. So a
  * lost or repeated send is safe to send again, and the order sends land in does not matter. A tenant
  * that is gone stays as a `deleted` row carrying its version, so a stale summary sent before the
- * removal cannot bring it back. A version is the projecting object's own counter.
+ * removal cannot bring it back. A removal that arrives before any summary of its tenant is kept as a
+ * tombstone too, with an empty slug and name, for the same reason. A version is the projecting
+ * object's own counter.
  *
  * Every read says when its rows were true (`asOf`, `consistency: 'eventual'`): an object sends its
  * summary at most every few minutes, inside D-77's five, so the list trails the objects by that much.
@@ -23,6 +25,7 @@ export const REGISTRY_TENANTS_DDL: readonly string[] = [
     tenant_id             TEXT PRIMARY KEY,
     slug                  TEXT NOT NULL,
     name                  TEXT NOT NULL,
+    name_search           TEXT NOT NULL,
     status                TEXT NOT NULL,
     jurisdiction          TEXT NOT NULL,
     created_at            TEXT NOT NULL,
@@ -63,6 +66,12 @@ export interface RegistryTenantSummary {
   tenant: RegistryTenant | null;
 }
 
+/**
+ * How a name is stored for the search (`name_search`), and how the search text is read: one fold, so
+ * the two meet. SQLite's own `lower` folds ASCII only.
+ */
+const searchFold = (text: string): string => text.normalize('NFC').toLowerCase();
+
 function assertSummary(s: RegistryTenantSummary): void {
   if (!s.tenantId) throw new Error('registry tenants: a summary names its tenant');
   if (!Number.isSafeInteger(s.version) || s.version < 1) throw new Error(`registry tenants: a version is a positive integer, got ${s.version}`);
@@ -70,31 +79,45 @@ function assertSummary(s: RegistryTenantSummary): void {
 }
 
 /**
- * Apply one summary. Returns whether it changed the list: false for an older or repeated one, and for
- * the removal of a tenant the list never held (nothing to keep a tombstone of).
+ * Apply one summary. Returns whether it changed the list: false for an older or repeated one. A
+ * removal always leaves a tombstone at its version, so a summary older than it that arrives late is
+ * refused, whether or not the list held the tenant before.
  */
 export function applyRegistryTenantSummaryIn(sql: SwitchSql, s: RegistryTenantSummary): { applied: boolean } {
   assertSummary(s);
+  // Stored in UTC, so the page's oldest `asOf` is the oldest instant, whatever offset was sent.
+  const asOf = new Date(s.asOf).toISOString();
   const before = sql.all('SELECT version FROM _substrat_registry_tenants WHERE tenant_id = ?', s.tenantId)[0] as { version: number } | undefined;
   if (before && Number(before.version) >= s.version) return { applied: false };
   if (s.tenant === null) {
-    // A tombstone keeps the last name and slug it had, so a staff read can still say what was removed.
-    if (!before) return { applied: false };
-    sql.run(
-      `UPDATE _substrat_registry_tenants SET status = ?, scope_count = 0, hostname_count = 0, version = ?, as_of = ? WHERE tenant_id = ?`,
-      REGISTRY_TENANT_DELETED, s.version, s.asOf, s.tenantId,
-    );
+    if (before) {
+      // A tombstone keeps the last name and slug it had, so a staff read can still say what was removed.
+      sql.run(
+        `UPDATE _substrat_registry_tenants SET status = ?, scope_count = 0, hostname_count = 0, version = ?, as_of = ? WHERE tenant_id = ?`,
+        REGISTRY_TENANT_DELETED, s.version, asOf, s.tenantId,
+      );
+    } else {
+      // A removal ahead of every summary of its tenant: no name to keep, but its version still holds.
+      sql.run(
+        `INSERT INTO _substrat_registry_tenants
+           (tenant_id, slug, name, name_search, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, version, as_of)
+         VALUES (?, '', '', '', ?, '', ?, NULL, 0, 0, ?, ?)`,
+        s.tenantId, REGISTRY_TENANT_DELETED, asOf, s.version, asOf,
+      );
+    }
     return { applied: true };
   }
   const t = s.tenant;
   sql.run(
     `INSERT INTO _substrat_registry_tenants
-       (tenant_id, slug, name, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, version, as_of)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (tenant_id) DO UPDATE SET slug = excluded.slug, name = excluded.name, status = excluded.status,
-       jurisdiction = excluded.jurisdiction, created_at = excluded.created_at, provisioned_by_tenant = excluded.provisioned_by_tenant,
-       scope_count = excluded.scope_count, hostname_count = excluded.hostname_count, version = excluded.version, as_of = excluded.as_of`,
-    s.tenantId, t.slug, t.name, t.status, t.jurisdiction, t.createdAt, t.provisionedByTenant, t.scopeCount, t.hostnameCount, s.version, s.asOf,
+       (tenant_id, slug, name, name_search, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, version, as_of)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (tenant_id) DO UPDATE SET slug = excluded.slug, name = excluded.name, name_search = excluded.name_search,
+       status = excluded.status, jurisdiction = excluded.jurisdiction, created_at = excluded.created_at,
+       provisioned_by_tenant = excluded.provisioned_by_tenant, scope_count = excluded.scope_count,
+       hostname_count = excluded.hostname_count, version = excluded.version, as_of = excluded.as_of`,
+    s.tenantId, t.slug, t.name, searchFold(t.name), t.status, t.jurisdiction, t.createdAt, t.provisionedByTenant,
+    t.scopeCount, t.hostnameCount, s.version, asOf,
   );
   return { applied: true };
 }
@@ -128,7 +151,7 @@ export interface RegistryTenantQuery {
 
 /**
  * A page of the list, in tenant id order. The search is a slug prefix (a range, so the slug index
- * serves it) or a part of the name (`instr`, never `LIKE`: a Durable Object's SQLite refuses a
+ * serves it) or a part of the name (`instr` over the folded name, never `LIKE`: a Durable Object's SQLite refuses a
  * pattern past 50 bytes).
  */
 export function listRegistryTenantsIn(sql: SwitchSql, q: RegistryTenantQuery): RegistryTenantPage {
@@ -148,9 +171,9 @@ export function listRegistryTenantsIn(sql: SwitchSql, q: RegistryTenantQuery): R
     where.push('provisioned_by_tenant = ?');
     params.push(q.provisionedByTenant);
   }
-  const search = q.search?.trim().toLowerCase();
+  const search = q.search === undefined ? undefined : searchFold(q.search.trim());
   if (search) {
-    where.push('((slug >= ? AND slug < ?) OR instr(lower(name), ?) > 0)');
+    where.push('((slug >= ? AND slug < ?) OR instr(name_search, ?) > 0)');
     params.push(search, search + String.fromCharCode(0xffff), search);
   }
   if (q.after !== undefined) {
