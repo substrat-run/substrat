@@ -1906,6 +1906,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../../packages/app-client
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
@@ -1918,6 +1921,9 @@ importers:
       '@substrat-run/model-emit':
         specifier: workspace:*
         version: link:../../packages/model-emit
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
@@ -1942,12 +1948,18 @@ importers:
 
   demos/todo/app:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../../../packages/app-client
       '@substrat-run/elements':
         specifier: workspace:*
         version: link:../../../packages/elements
       '@substrat-run/ui':
         specifier: workspace:*
         version: link:../../../packages/ui
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -2320,6 +2332,36 @@ importers:
       hono:
         specifier: ^4.13.13
         version: 4.13.24
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/app-client:
+    devDependencies:
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
+      '@types/react':
+        specifier: ^18.3.0
+        version: 18.3.32
+      '@types/react-dom':
+        specifier: ^18.3.0
+        version: 18.3.7(@types/react@18.3.32)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      lit:
+        specifier: ^3.3.0
+        version: 3.3.3
+      react:
+        specifier: ^18.3.0
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.0
+        version: 18.3.1(react@18.3.1)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -4931,6 +4973,9 @@ packages:
 
   '@swc/helpers@0.5.24':
     resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
+
+  '@tanstack/query-core@5.108.7':
+    resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
 
   '@tanstack/virtual-core@3.19.17':
     resolution: {integrity: sha512-oPqgWxdEaEVPdksi76yQ0IuLWA/mPv/ThES3pbTVicrnHOhDAYJMWOrigfPwgTZO0LrebMM/TEW8/VqZWpNCrw==}
@@ -10471,6 +10516,8 @@ snapshots:
   '@standard-schema/spec@1.1.0': {}
 
   '@swc/helpers@0.5.24': {}
+
+  '@tanstack/query-core@5.108.7': {}
 
   '@tanstack/virtual-core@3.19.17': {}
 

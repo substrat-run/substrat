@@ -1,0 +1,70 @@
+# @substrat-run/app-client
+
+Pages that stay current. A page names the declared reads it shows; this library asks for them
+together, keeps them fresh, and shows a write before the server has answered.
+
+```ts
+// main.ts, once
+import { connect, start } from '@substrat-run/app-client';
+import { queryStore } from '@substrat-run/app-client/query';
+import { api } from './api.js'; // the generated client, with the app's own fetch
+
+start(queryStore(connect(api)));
+```
+
+```ts
+// a Lit element
+import { act, live } from '@substrat-run/app-client/lit';
+import { api, reads } from './api.js';
+
+items = live(this, () => reads.listItems({ listId: this.listId }));
+// this.items.status, this.items.data, this.items.hasMore, this.items.more()
+```
+
+```tsx
+// a React component
+import { act, useLive } from '@substrat-run/app-client/react';
+
+const items = useLive(reads.listItems({ listId }));
+```
+
+```ts
+// a write, shown at once
+await act(() => api.addItem({ listId, text }), {
+  show: [[reads.listItems({ listId }), (rows) => [...rows, draft]]],
+});
+```
+
+`api` and `reads` come from the client that `substrat client` writes from the model.
+
+## What a page shows
+
+| `status` | `data` | Means |
+|---|---|---|
+| `idle` | none | The page gave no read, because nothing is picked yet, say |
+| `loading` | none | Asked for, not answered |
+| `ready` | yes | `refreshing` while a new answer is on its way. `error` when the latest refresh failed, and `data` is then what the page had |
+| `refused` | none | The app said no: signed out, no access, gone. What the page had is dropped, and shown again if access is given back |
+| `failed` | none | No answer has ever come. It is asked for again by itself |
+
+## When a read is asked for again
+
+After every `act`, whichever way it ended. When the tab is looked at again, or the network is back.
+Every minute while the tab is visible. A hidden tab is quiet. An answer that did not change comes
+back as "the same", so most of these requests are small.
+
+**A write outside `act` refreshes nothing** until the next of those moments.
+
+## Layers
+
+- `.` is the core, with no dependency: one request for everything asked in the same tick, and when to
+  ask again. It keeps no data.
+- `/query` is the store, on `@tanstack/query-core`.
+- `/lit` and `/react` are `live`, `useLive` and `act`.
+
+Each dependency is an optional peer: an app installs those it uses. Together they are 12 kB
+compressed for a Lit app, beside Lit itself.
+
+An app that does not serve `POST /api/reads` still works. Each read is then made by its own route.
+
+The design is [docs/rfc/live-client.md](../../docs/rfc/live-client.md).
