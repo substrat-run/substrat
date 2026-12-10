@@ -604,9 +604,6 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
-      '@substrat-run/kernel':
-        specifier: workspace:^
-        version: link:../../packages/kernel
       hono:
         specifier: ^4.13.13
         version: 4.13.24
@@ -1032,12 +1029,6 @@ importers:
         specifier: ^18.3.0
         version: 18.3.1(react@18.3.1)
     devDependencies:
-      '@fontsource-variable/geist':
-        specifier: ^5.3.0
-        version: 5.3.1
-      '@fontsource-variable/geist-mono':
-        specifier: ^5.3.0
-        version: 5.3.1
       '@types/qrcode':
         specifier: ^1.5.5
         version: 1.5.6
@@ -1306,9 +1297,6 @@ importers:
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
-      drizzle-orm:
-        specifier: ^0.45.2
-        version: 0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6)
       hono:
         specifier: ^4.13.13
         version: 4.13.24
@@ -1655,9 +1643,6 @@ importers:
       '@substrat-run/adapter-cloudflare':
         specifier: workspace:^
         version: link:../../packages/adapter-cloudflare
-      '@substrat-run/adapter-email':
-        specifier: workspace:^
-        version: link:../../packages/adapter-email
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../../packages/adapter-sqlite
@@ -1887,9 +1872,6 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
-      '@substrat-run/oidc-rp':
-        specifier: workspace:^
-        version: link:../../packages/oidc-rp
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -2398,9 +2380,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
-      ai:
-        specifier: 7.1.1
-        version: 7.1.1(zod@4.6.7)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -3887,12 +3866,6 @@ packages:
     resolution: {integrity: sha512-043dyEKD9TDSfz080YH2vobubgg+NIo/9Fw4RAl7sEMpD8Am1DNrrSTl/GpMBjyGHoD/FbJY2QLawY+HSQsEIA==}
     peerDependencies:
       vue: '>=3.3.0'
-
-  '@fontsource-variable/geist-mono@5.3.1':
-    resolution: {integrity: sha512-v56FPkAweNYp/9XlfU2pTs+8nDAKDuP8VGyXty/95BDJjEuGftAY7sWQ58C7iQF2MXM4rL2zGlpzPDIEGJWebw==}
-
-  '@fontsource-variable/geist@5.3.1':
-    resolution: {integrity: sha512-s87HOQJ5W0CjbcUleorSPFCZHs/P8i/a3Pl/OWU6U0LAKJAY01HuwVe2JRshu0agZCQnuf8SYDZDp0RuBWN38w==}
 
   '@fontsource/geist-mono@5.3.1':
     resolution: {integrity: sha512-Zln23k+Zpo++dJfjTYZ0rJ9fBmWoNBP2b2F60kkeViwTzx1J0EmpEvSMpP4IBrpxJvNTnp3AVCCjgZA4hffS5g==}
@@ -9257,10 +9230,6 @@ snapshots:
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
       vue: 3.5.47(typescript@7.0.2)
-
-  '@fontsource-variable/geist-mono@5.3.1': {}
-
-  '@fontsource-variable/geist@5.3.1': {}
 
   '@fontsource/geist-mono@5.3.1': {}
 
