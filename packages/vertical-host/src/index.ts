@@ -174,6 +174,7 @@ import {
   type OwnerTransferRecord,
   type OwnerTransferResult,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestId,
   type PlatformRequestStatus,
@@ -622,6 +623,8 @@ export interface VerticalScopeHost {
   /** The far end of the operator's revoke (#1686): the record as it stood before, or null. */
   revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null>;
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+  /** #4183: one bounded page of the same read; what the control plane's drain asks for. */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
   listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -2596,6 +2599,13 @@ export function mountPlatformSurface<Env extends object>(
   app.get('/internal/platform-requests', async (c) => {
     const t = tenantIdOf.parse(c.req.query('tenantId'));
     const s = scopeIdOf.parse(c.req.query('scopeId'));
+    // #4183: a drain that pages asks for one page (`page=1`, then `after` the page's `next`) and is
+    // answered `{ requests, next, pending }`. Without `page` the whole list, as a deployment from
+    // before pages answers it, so a control plane from before still drains this one.
+    if (c.req.query('page') !== undefined) {
+      const after = c.req.query('after');
+      return c.json(await deps.hostFor(c.env).listPlatformRequestPage(t, s, after === undefined || after === '' ? null : after));
+    }
     return c.json(await deps.hostFor(c.env).listPlatformRequests(t, s));
   });
 
