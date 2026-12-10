@@ -46,9 +46,6 @@ export const ROLES: RoleDefinition[] = [
 /** The installing owner's role: Substrat's own staff, who see the counters. */
 export const OWNER_ROLE_KEY = 'start-personal';
 
-/** The role open sign-up gives a person the dashboard's login admits. */
-export const SIGN_UP_ROLE = 'utkastagare';
-
 /**
  * The service accounts the door mints at provision, one principal each, holding the role its
  * name says. Every unauthenticated request acts as one of them (`src/entry-routes.ts`).
