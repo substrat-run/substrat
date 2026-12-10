@@ -96,7 +96,10 @@ describe('billing: a team’s card on file', () => {
     connection = await host.getConnectorScope(connId as never, scope);
   });
 
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   it('lands a team’s first card and reports the team’s standing once', async () => {
     const first = await land();
