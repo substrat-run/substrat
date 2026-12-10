@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { installedText, rememberBuilt, rememberedBuilt } from '../src/install.js';
+import { installedText, missingText, rememberBuilt, rememberedBuilt } from '../src/install.js';
 
 describe('the studio’s install of a plugin (D-94)', () => {
 	it('says where the installed plugin is, and when nobody can sign in there', () => {
@@ -8,6 +8,11 @@ describe('the studio’s install of a plugin (D-94)', () => {
 		expect(installedText({ ...done, signsIn: false })).toContain('no sign-in');
 		expect(installedText({ ...done, hostname: null, signsIn: false })).toContain('no address');
 		expect(installedText({ ...done, seated: 'pending' })).toContain('within a few minutes');
+	});
+
+	it('says what the team lacks and who adds it, and nothing when it has it all', () => {
+		expect(missingText([])).toBeNull();
+		expect(missingText(['invoicing', 'stickers'])).toMatch(/does not have invoicing, stickers yet.*Ask whoever runs the workspace/);
 	});
 
 	it('remembers a built version per project until it is installed, and reads nothing from a broken entry', () => {

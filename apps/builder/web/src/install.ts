@@ -19,6 +19,12 @@ export function installedText(answer: Extract<InstallAnswer, { outcome: 'install
 	return answer.seated === 'pending' ? `${where} The app it adds to takes it in within a few minutes.` : where;
 }
 
+/** What the team has to have before this can be installed, as the person reads it; null when it has it all. */
+export function missingText(entitlements: readonly string[]): string | null {
+	if (entitlements.length === 0) return null;
+	return `The workspace does not have ${entitlements.join(', ')} yet, and you cannot add it. Ask whoever runs the workspace to install this there first. Then check again.`;
+}
+
 /** The last version this page built of a project and did not install, so a reload can still offer it. */
 export interface BuiltVersion {
 	id: string;

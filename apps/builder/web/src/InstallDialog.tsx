@@ -13,7 +13,7 @@ import { Button, Dialog, Input, InstallReview } from '@substrat-run/ui/wa';
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { browserStore } from './followed-build.js';
-import { installedText, rememberBuilt, rememberedBuilt, type BuiltVersion, type InstallAnswer } from './install.js';
+import { installedText, missingText, rememberBuilt, rememberedBuilt, type BuiltVersion, type InstallAnswer } from './install.js';
 
 export function InstallDialog(props: { project: string; name: string; app: string; base: string; onClose: () => void }) {
 	const [version, setVersion] = useState('1.0.0');
@@ -90,22 +90,22 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 		);
 	}
 	const review = answer;
+	const missing = review && missingText(review.confirm.entitlements);
 	return (
 		<Dialog
 			{...shown}
 			title={`Install “${props.name}” ${built.version}?`}
 			description={review?.replaces ? `It replaces ${review.replaces.version.version}, which runs now.` : `It is added to ${props.app}, for your place only.`}
 			cancelLabel="Close"
-			confirmLabel={review ? 'Install' : 'Try again'}
-			onConfirm={() => void (review ? confirm() : read(built))}
+			confirmLabel={missing ? 'Check again' : review ? 'Install' : 'Try again'}
+			onConfirm={() => void (review && !missing ? confirm() : read(built))}
 		>
 			{!review && !error && <p role="status">Reading what it does…</p>}
 			{review && (
 				<InstallReview
 					review={review.review}
 					replaces={review.replaces}
-					entitlements={review.confirm.entitlements}
-					notice={error || (changed ? 'Something changed since you read this. Read it again before you install.' : undefined)}
+					notice={error || missing || (changed ? 'Something changed since you read this. Read it again before you install.' : undefined)}
 				/>
 			)}
 			{!review && failed}
