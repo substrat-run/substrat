@@ -240,7 +240,9 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     const more = await ask(read.confirm);
     expect(more).toMatchObject({ outcome: 'review', confirm: { digest: read.confirm.digest, entitlements: ['invoicing', 'stickers'] } });
     if (more.outcome !== 'review') return;
-    expect(await ask({ ...more.confirm, entitlements: ['stickers', 'models'] })).toMatchObject({ outcome: 'review' });
+    for (const entitlements of [['stickers', 'booking'], ['booking', ...more.confirm.entitlements]]) {
+      expect(await ask({ ...more.confirm, entitlements })).toMatchObject({ outcome: 'review' });
+    }
     expect(await installs()).toEqual([]);
     expect(await host.admin.listEntitlements(staff, tenant)).toEqual([]);
     expect(await ask(more.confirm)).toMatchObject({ outcome: 'installed' });
@@ -274,7 +276,8 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     expect(await installs()).toEqual([]);
     // Once removed it comes back only as an install the workspace makes, which the person's next version goes to.
     expect(await install(next).catch(status)).toBe(409);
-    const again = scopeId.parse(ulid());
+    // An id that lists before the removed one's, so which of the two is live is what decides.
+    const again = scopeId.parse(`00${ulid().slice(2)}`);
     await host.provisionScope(staff, { tenantId: tenant, scopeId: again, vertical: PLUGIN });
     await host.admin.activateScope(staff, tenant, again);
     expect(await confirm(next)).toMatchObject({ outcome: 'installed', scopeId: again, versionId: next });
