@@ -1,5 +1,43 @@
 # @substrat-run/builder
 
+## 0.16.30
+
+### Patch Changes
+
+- 7849297: Changes past the free allowance (D-88): a team past this month's 5 USD with no card on file is refused pushes, deploys, promotes, previews, environments, new apps and studio changes, with a message telling the owner to add a card in Billing. Running apps keep serving. Behind `BILLING_GATE=on`, off by default.
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [a7444b8]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [54e9ba1]
+- Updated dependencies [fafebb0]
+- Updated dependencies [85d9a95]
+- Updated dependencies [bdd1d5c]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [d040d6a]
+- Updated dependencies [c58a2ee]
+- Updated dependencies [f7cdcd4]
+- Updated dependencies [e6ec6c9]
+- Updated dependencies [780e97f]
+  - @substrat-run/contracts@0.249.0
+  - @substrat-run/control-plane-api@0.255.0
+  - @substrat-run/kernel@0.255.0
+  - @substrat-run/adapter-cloudflare@0.255.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.30
+  - @substrat-run/cli@0.86.2
+  - @substrat-run/model-providers@0.6.34
+  - @substrat-run/builder-generator@0.12.66
+
 ## 0.16.29
 
 ### Patch Changes
