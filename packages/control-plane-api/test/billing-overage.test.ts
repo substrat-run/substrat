@@ -35,23 +35,30 @@ describe("charging a closed month's overage (D-88)", () => {
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
-  const charged = new Map<string, { invoiceId: string; amountUsd: string }>();
+  // Each connection keeps its own record of what it charged, as the Stripe connector does.
+  const charged = new Map<string, { invoiceId: string; amountUsd: string; finalized: boolean }>();
   const asked: unknown[] = [];
   const doors: BillingCardDoors = {
     setup: async () => ({ url: 'https://checkout.example.com/x', live: false }),
     portal: async () => ({ url: 'https://billing.example.com/x' }),
     refresh: async () => null,
-    charge: async (_h, _c, _s, req) => {
+    charge: async (_h, conn, _s, req) => {
       asked.push(req);
-      const key = `${req.holder}:${req.period}`;
+      const key = `${conn.id}:${req.holder}:${req.period}`;
       const held = charged.get(key);
       if (held) return { invoiceId: held.invoiceId, already: true, live: false };
-      charged.set(key, { invoiceId: `in_${charged.size + 1}`, amountUsd: req.amountUsd });
+      charged.set(key, { invoiceId: `in_${charged.size + 1}`, amountUsd: req.amountUsd, finalized: true });
       return { invoiceId: `in_${charged.size}`, already: false, live: false };
     },
+    chargeRecords: async (_h, conn, holder, period) => {
+      const held = charged.get(`${conn.id}:${holder}:${period}`);
+      return held ? [{ scopeId: install, invoiceId: held.invoiceId, amountMinor: Number(held.amountUsd.replace('.', '')), finalized: held.finalized, live: false }] : [];
+    },
   };
+  /** The one connection bound to the billing app's install: the one cards are saved and charged through. */
+  let boundTo: string;
   const binder: ConnectionBinder = {
-    list: async () => [{ scopeId: install, operation: 'billing/land-card', permission: 'billing:land-card' }],
+    list: async (_h, conn) => (conn.id === boundTo ? [{ scopeId: install, operation: 'billing/land-card', permission: 'billing:land-card' }] : []),
     bind: async () => undefined,
     unbind: async () => undefined,
     options: () => ({}),
@@ -82,7 +89,8 @@ describe("charging a closed month's overage (D-88)", () => {
     install = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: OWNER, scopeId: install, vertical: APP });
     await host.admin.activateScope(staff, OWNER, install);
-    await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: OWNER, vertical: APP, provider: 'stripe', label: 'platform', externalAccountRef: 'acct_platform', secret: { key: 'k' } });
+    boundTo = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id: connectionId.parse(boundTo), tenantId: OWNER, vertical: APP, provider: 'stripe', label: 'platform', externalAccountRef: 'acct_platform', secret: { key: 'k' } });
     for (const t of [CARD, UNDER]) await host.admin.grantEntitlement(staff, t, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
     // $5.123 at list each: $6.6599 at the model-calls markup. CARD's month counts MANAGED's too (D-80,
     // the owner on 2026-12-09): $13.3198, so $8.3198 past the allowance, charged to CARD's card.
@@ -178,6 +186,37 @@ describe("charging a closed month's overage (D-88)", () => {
     });
     expect(await outcomeOf(capped)).toEqual({ tenantId: BIG, outcome: 'too-many-managed', detail: expect.stringContaining('charge it by hand') });
     expect(asked.slice(before).filter((r) => (r as { holder: TenantId }).holder === BIG)).toEqual([]);
+  });
+
+  it('charges a month once for the team when staff move the billing app to another Stripe connection', async () => {
+    const first = boundTo;
+    const second = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id: second, tenantId: OWNER, vertical: APP, provider: 'stripe', label: 'platform-2', externalAccountRef: 'acct_platform_2', secret: { key: 'k2' } });
+    const cardOutcome = async (on = app) => {
+      const body = (await (await run(MONTH, on)).json()) as { results: { tenantId: TenantId; outcome: string; invoiceId?: string; detail?: string }[] };
+      return body.results.find((r) => r.tenantId === CARD);
+    };
+    boundTo = second;
+    try {
+      const before = asked.length;
+      // December went through the first connection: it is charged, on the invoice made there.
+      expect(await cardOutcome()).toMatchObject({ outcome: 'already', invoiceId: charged.get(`${first}:${CARD}:${MONTH}`)!.invoiceId });
+      expect(asked.length).toBe(before);
+      // Started there and never finished: refused until staff move back or void the draft.
+      charged.get(`${first}:${CARD}:${MONTH}`)!.finalized = false;
+      expect(await cardOutcome()).toMatchObject({ outcome: 'failed', detail: expect.stringContaining(`started through connection ${first}`) });
+      // A plane whose doors cannot read the other connection charges nobody while it exists.
+      const blind = createControlPlaneApi({
+        host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
+        connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders: { stripe: binder } },
+        billingCard: { app: APP, doors: { ...doors, chargeRecords: undefined } }, billingOverage: { now: () => NOW },
+      });
+      expect(await cardOutcome(blind)).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('charge it by hand') });
+      expect(asked.length).toBe(before);
+    } finally {
+      charged.get(`${first}:${CARD}:${MONTH}`)!.finalized = true;
+      boundTo = first;
+    }
   });
 
   it('cuts an amount down to whole cents, never up', () => {

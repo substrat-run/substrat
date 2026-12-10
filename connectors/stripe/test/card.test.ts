@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { paymentCardChange } from '@substrat-run/contracts';
-import { STRIPE_WEBHOOK_EVENTS, StripeApi, chargeStripeOverage, createStripeCardSetup, openStripeCardPortal, refreshStripeCard } from '../src/index.js';
+import { STRIPE_WEBHOOK_EVENTS, StripeApi, chargeStripeOverage, createStripeCardSetup, openStripeCardPortal, refreshStripeCard, stripeOverageRecords } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { world, type World } from './world.js';
 
@@ -218,6 +218,32 @@ describe('stripe connector — the monthly overage (D-88)', () => {
     expect(charged).toMatchObject({ amountMinor: 230, status: 'open', already: false });
     expect(mock.invoices.get(charged.invoiceId)).toMatchObject({ amountDue: 230, items: [expect.any(String)] });
     expect(mock.requests.filter((r) => r.endsWith('/finalize'))).toHaveLength(1);
+  });
+
+  it('charges a month once for the team, not once per install of the billing app', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    mock.saveCard((await createStripeCardSetup(w.door(), w.scopeId, ask, w.options)).checkoutId);
+    const first = await chargeStripeOverage(w.door(), w.scopeId, charge, w.options);
+    // The month as an earlier install of the app recorded it: its record under that install's scope.
+    const state = w.door().state;
+    const moveTo = async (scope: string, edit: (row: Record<string, unknown>) => Record<string, unknown> = (r) => r) => {
+      const { key, value } = (await state.list('stripe:overage:')).find((r) => r.value != null && r.key.includes(`:${HOLDER}:${charge.period}`))!;
+      await state.put(key, null);
+      await state.put(`stripe:overage:${scope}:${HOLDER}:${charge.period}`, edit(value as Record<string, unknown>));
+    };
+    await moveTo('earlier-install');
+    expect(await stripeOverageRecords(state, HOLDER, charge.period)).toEqual([
+      { scopeId: 'earlier-install', invoiceId: first.invoiceId, amountMinor: 230, finalized: true, live: false },
+    ]);
+    const before = mock.requests.length;
+    expect(await chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).toMatchObject({ invoiceId: first.invoiceId, already: true });
+    expect(mock.requests.length).toBe(before);
+    // Started there and never finished: refused here, rather than opening a second invoice.
+    await moveTo('unfinished-install', (r) => ({ ...r, finalized: false }));
+    await expect(chargeStripeOverage(w.door(), w.scopeId, charge, w.options)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/started under install unfinished-install/) });
+    expect([mock.invoices.size, mock.requests.length]).toEqual([1, before]);
   });
 
   it('leaves a draft due anything but the month\'s amount for staff, unfinalized', async () => {
