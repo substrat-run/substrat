@@ -404,6 +404,7 @@ import {
   connectorSweepEveryMinutesFor,
   connectionBindersFor,
   paymentCheckoutsFor,
+  stripeBillingCardDoors,
   scopeOwnable,
   environmentOwnable,
   type ConnectorEnv,
@@ -451,6 +452,7 @@ import {
   GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
+  PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
@@ -1459,6 +1461,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_APP?: string;
   /**
+   * D-88 (#3186): `on` opens a team's card pages (`/tenants/:id/billing/card`) through the Stripe
+   * connection bound to `BILLING_APP`'s running install. Needs `BILLING_APP`. Unset: the routes answer
+   * 501 and Billing offers no card.
+   */
+  BILLING_CARD?: string;
+  /**
+   * D-88 (#3186): `on` lets staff charge a closed month's overage (`POST /billing/overage/:month`)
+   * through the same connection as `BILLING_CARD`, which it needs. Unset: the route answers 501 and
+   * nothing is charged.
+   */
+  BILLING_OVERAGE?: string;
+  /**
    * The gateway pair the review reader and `substrat dev`'s model access (#3420) call Workers AI
    * over. Secrets (scripts/secrets.mjs); absent, neither reaches a model.
    */
@@ -1727,8 +1741,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at one ceiling of 256 pending rows or 4 MiB of them (`brokerLiveRoomRefusal`) instead
-   * of the pending-intent caps (`intentCapsLifted`). Unset ⇒ none; there is
+   * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
+   * drain reads its pending intents in pages (#4183). Unset ⇒ none; there is
    * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
    * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
@@ -5598,7 +5612,11 @@ export default {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
-        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
+        // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
+        const r = await drainOneScope(env, t, s, {
+          ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
+          deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+        });
         intentCheck?.add(r);
         retiredCheck?.add(r);
         return r;
@@ -7311,6 +7329,8 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
+        ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),

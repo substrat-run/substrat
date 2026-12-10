@@ -88,6 +88,17 @@ function zeroPrices(): PlatformPrices {
  */
 export const MANAGED_MONTHS_MAX = 50;
 
+/**
+ * The most managed tenants the overage charge folds for one team (D-88). A charged month is closed, so
+ * the charge reads every tenant below the team rather than the view's `MANAGED_MONTHS_MAX`; this is
+ * only a safety ceiling on one request's directory reads. A team past it reads `too-many-managed` and
+ * is charged by hand.
+ */
+export const OVERAGE_MANAGED_MAX = 500;
+
+/** How many of one manager's tenants one directory read lists while the team's month is walked. */
+export const MANAGED_LIST_PAGE = 50;
+
 /** One managed tenant's month, as the team that provisioned it is billed for it (D-80). */
 export interface ManagedMonth {
   id: string;
