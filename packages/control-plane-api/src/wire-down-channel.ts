@@ -163,6 +163,20 @@ export function wireCutoverHolds(counts: WireCounts | { readonly unread: string 
   return held;
 }
 
+/**
+ * Why a count could not be read, with the kind of failure when the log store's client said it (its
+ * `ControlPlaneError`: timed out, busy, or refused with the upstream status), and never its text: that
+ * is not ours to vouch for, and a refusal's detail can quote the query.
+ */
+export function wireUnreadReason(base: string, error: unknown): string {
+  const status = typeof error === 'object' && error !== null && typeof (error as { status?: unknown }).status === 'number' ? (error as { status: number }).status : null;
+  const message = error instanceof Error ? error.message : '';
+  if (status === 504) return `${base}: the log store timed out`;
+  if (status === 503) return `${base}: the log store was busy`;
+  const refused = status === 502 ? /\(HTTP (\d{3})\)/.exec(message) : null;
+  return refused ? `${base}: the log store refused the query (HTTP ${refused[1]})` : base;
+}
+
 /** The counts over the `hours` ending at `now`, or why they could not be read. Never throws. */
 export async function readWireCounts(
   reader: WireCountsReader | undefined,
@@ -174,9 +188,9 @@ export async function readWireCounts(
   const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until });
-  } catch {
+  } catch (error) {
     // The log store's own text is not echoed: it is not ours to vouch for.
-    return { unread: WIRE_DOWN_CHANNEL_HOLDS.unread };
+    return { unread: wireUnreadReason(WIRE_DOWN_CHANNEL_HOLDS.unread, error) };
   }
 }
 

@@ -107,9 +107,6 @@ export function toggleFacet(q: ObsQuery, key: RequestFacetKey, value: string): P
   return toggleIn(q, facetOf(key), value);
 }
 
-/** The URL keys every request facet lives under — what `Clear` removes in this mode. */
-export const REQUEST_URL_KEYS: (keyof ObsQuery)[] = REQUEST_FACETS.map((f) => f.url);
-
 /** The query bar's chips for the Requests mode: one per facet, its values joined. */
 export function requestChips(q: ObsQuery): { key: string; value: string; clears: (keyof ObsQuery)[] }[] {
   const search: { key: string; value: string; clears: (keyof ObsQuery)[] }[] = q.search ? [{ key: 'search', value: q.search, clears: ['search'] }] : [];
