@@ -1291,11 +1291,11 @@ export function verticalEventsContractSuite(
 
     // -- edge health (#1705 PR 3) --------------------------------------------------------------
 
-    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}) =>
+    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}, opts: { homeScopeEnds?: boolean } = {}) =>
       crossVerticalHealth(fx.consumer, {
         actor: staff,
         tenantId: t,
-        crossVertical: { reach: { ...reach, ...override } },
+        crossVertical: { reach: { ...reach, ...override }, ...opts },
         ...(fx.door ? { door: fx.door } : {}),
       });
     const healthOf = async (t: TenantId, c: ScopeId, override: Partial<CrossVerticalReach> = {}) =>
@@ -1943,6 +1943,31 @@ export function verticalEventsContractSuite(
       // The second install is no end: the producer's grant names the app, whose home scope takes its events.
       expect(into(report, secondBoard)).toMatchObject({ state: 'unresolved', reason: expect.stringContaining(`home scope of '${BOARD_VERTICAL}'`) });
       expect((await board(t, secondBoard)).associations).toEqual([]);
+    });
+
+    it.each([
+      ['producer', CRM_VERTICAL],
+      ['consumer', BOARD_VERTICAL],
+    ])('with homeScopeEnds, a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
+      const t = await newTenant();
+      const home = await install(t, app);
+      const later = [await install(t, app), await install(t, app)];
+      const other = await install(t, app === CRM_VERTICAL ? BOARD_VERTICAL : CRM_VERTICAL);
+      const [crms, boards] = app === CRM_VERTICAL ? [later, [other]] : [[other], later];
+      for (const c of crms) await create(t, c, 'Waiting');
+      await hostFor(app).admin.suspendScope(staff, t, home);
+
+      // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`more than one primary instance of '${app}'`) };
+      const { report } = await sweep({ homeScopeEnds: true });
+      const seen = await health(t, {}, { homeScopeEnds: true });
+      for (const b of boards) {
+        expect(into(report, b)).toMatchObject(waits);
+        expect(seen.edges.find((e) => e.consumer.scopeId === b)).toMatchObject(waits);
+        expect((await board(t, b)).associations).toEqual([]);
+      }
+      // A suspended scope is judged, never asked.
+      expect(seen.edges.map((e) => e.consumer.scopeId)).not.toContain(home);
     });
   });
 }
