@@ -23,6 +23,8 @@ const TENANT_ID = ulid() as TenantId;
 const TENANT = { id: TENANT_ID, slug: 't-abc' };
 const CALLER = 'acme/board-room';
 
+/** Each scope a second after the last, so which install is earliest (the home scope, #3625) is fixed. */
+let provisioned = Date.parse('2026-12-01T00:00:00.000Z');
 const scope = (over: Partial<Scope> = {}): Scope =>
   ({
     id: ulid(),
@@ -31,6 +33,8 @@ const scope = (over: Partial<Scope> = {}): Scope =>
     status: 'active',
     kind: 'primary',
     forkedFrom: null,
+    parentScopeId: null,
+    createdAt: new Date((provisioned += 1000)).toISOString(),
     ...over,
   }) as unknown as Scope;
 
@@ -63,8 +67,17 @@ describe('targetScopeOf', () => {
     expect(targetScopeOf([scope({ status: 'suspended' })], TENANT, 'acme/crm')).toBeNull();
   });
 
-  it('two live instances are ambiguous, not a pick', () => {
-    expect(targetScopeOf([scope(), scope()], TENANT, 'acme/crm')).toEqual({ ambiguous: true, count: 2 });
+  it('two live instances reach the home scope, the earliest install (K-64, #3625)', () => {
+    const home = scope();
+    const later = scope();
+    expect(targetScopeOf([later, home], TENANT, 'acme/crm')).toEqual({ scopeId: home.id });
+  });
+
+  it('a suspended home leaves the other installs ambiguous, as a call reads them, and is never offered as a choice', () => {
+    const home = scope({ status: 'suspended' });
+    const [b, c] = [scope(), scope()];
+    expect(targetScopeOf([home, b, c], TENANT, 'acme/crm')).toEqual({ ambiguous: true, count: 2 });
+    expect(peerChoicesOf([home, b, c], TENANT, 'acme/crm').map((x) => x.scopeId)).toEqual([b.id, c.id]);
   });
 
   it('another tenant’s scope is not this tenant’s instance', () => {

@@ -2495,6 +2495,18 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Every LIVE scope of this tenant (provisioning, active or suspended; not archived or reaped),
+   * whatever its vertical — what the peer panel resolves a target from (#3625): the app's home
+   * scope among several installs is judged with its suspended installs too, as the control plane
+   * judges a call, so a suspended home leaves the others ambiguous on the panel as it does there.
+   */
+  listLiveScopes(): Promise<Scope[]> {
+    const q = new URLSearchParams({ tenantId: this.tenantId });
+    for (const status of ['provisioning', 'active', 'suspended']) q.append('status', status);
+    return this.listAll<Scope>(`/scopes?${q}`);
+  }
+
+  /**
    * Which of the tenant's OTHER apps may call into this scope, and where each stands
    * (#1706). Tenant-pinned like every call here, so a scope of another tenant fails closed
    * below the seam (K-3).
