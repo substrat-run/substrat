@@ -206,19 +206,29 @@ describe('#2263 boundToPeerDeclarations', () => {
     expect((await bounded.check(peer, WRITE, node)).allowed).toBe(true);
   });
 
-  it('app contracts step 5: an offered key is held through its seated tuple, until no running offer opens it', async () => {
+  it('app contracts step 5: a bound install holds the keys its live markers open on that scope, and nothing once unbound', async () => {
     const bound: CheckSubject = { kind: 'vertical', id: 'acme/notes', scope: peerScope };
     const READ = permissionKey.parse('a:read');
-    const offer = (keys: string[]) =>
-      collectOffers([{ offers: [offerSpec.parse({ contract: '@acme/directory.person@1', operations: ['p/list'], permissions: keys })] }]);
-    let running = offer(['a:read']);
+    // What the scope's markers bind this install for, read per check as the adapters read their tuples.
+    let opened: ReadonlySet<string> = new Set(['a:read']);
+    const asked: unknown[] = [];
     const inner = scripted(new Map([[refOf(bound), new Set<string>(['a:read', 'a:write'])]]));
-    const bounded = boundToPeerDeclarations(inner, () => new Map(), () => running);
+    const bounded = boundToPeerDeclarations(inner, () => new Map(), (caller, at) => {
+      asked.push([caller, at.scopeId]);
+      return opened;
+    });
     expect((await bounded.check(bound, READ, node)).allowed).toBe(true);
-    // Held only what an offer opens, whatever else the tuples say.
+    expect(asked).toEqual([[{ vertical: 'acme/notes', scope: peerScope }, node.scopeId]]);
+    // Held only what a binding opens, whatever else the tuples say.
     expect((await bounded.check(bound, permissionKey.parse('a:write'), node)).allowed).toBe(false);
-    running = offer(['b:read']);
+    // Unbound (the marker tombstoned) or the offer narrowed: the seated tuple is inert.
+    opened = new Set();
     expect((await bounded.check(bound, READ, node)).allowed).toBe(false);
+    // A reader that throws holds nothing beyond the peer declaration.
+    const throwing = boundToPeerDeclarations(inner, () => new Map(), () => {
+      throw new Error('unreadable');
+    });
+    expect((await throwing.check(bound, READ, node)).allowed).toBe(false);
   });
 
   it('a covers answer keeps the order the keys were asked in', async () => {

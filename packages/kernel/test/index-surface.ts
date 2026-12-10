@@ -511,6 +511,8 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
+  // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
+  'appStoreProofMinter',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -585,6 +587,8 @@ export const INDEX_VALUE_EXPORTS = [
   'boundEverOf',
   // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
   'boundMarker',
+  // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
+  'boundOfferedKeys',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
@@ -879,6 +883,7 @@ export const INDEX_VALUE_EXPORTS = [
   'intentStateQuery',
   'invocationLine',
   'isActiveContentType',
+  'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
   'isCheckedWithin',
   'isConnectorRefusal',

@@ -644,6 +644,7 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitPeer,
+  boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
   peerCallerAt,
@@ -1134,7 +1135,9 @@ import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kerne
 import {
   childCallerActor,
   childDoorRefusal,
+  appStoreProofMinter,
   childStoreCallerActor,
+  isAppStoreProofMinter,
   childScopeRefusal,
   directAccessRefusal,
   HOME_SCOPE_TYPE,
@@ -3034,7 +3037,11 @@ export class SqliteScopeHost implements ScopeHost {
           clock: () => this.clock(),
         }),
         () => this.peerDeclarations(),
-        () => this.offerDeclarations(),
+        // App contracts step 5: a bound install holds the keys its live markers open on the scope checked.
+        (caller, node) => {
+          const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
+          return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
+        },
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -5847,6 +5854,10 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // K-64: a proof the app minted as itself is spent only at the child door, where the child's type accepts `app`.
+    if (isAppStoreProofMinter(principal)) {
+      throw substratError('validation_failed', "a store is reached directly for a person: the app reaches a child's store as itself through getChildScopeStore");
+    }
     // The directory check is the same one `getScope` makes, a parent-only child's refusal of a
     // direct request included (#2995). With no runners configured, the binding is refused after it.
     await this.getScope(principal, tenantId, scopeId);
@@ -5866,9 +5877,12 @@ export class SqliteScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    const actor = childStoreCallerActor(caller);
+    const actor = childStoreCallerActor(caller, options);
+    // The app as itself: `getChildScope` judges the link, the type's `accepts: ['app']` and the module.
     await this.getChildScope(caller, tenantId, scopeId);
-    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
+    return actor.kind === 'app'
+      ? this.storeDoor(appStoreProofMinter(actor.moduleId) as PrincipalId, tenantId, scopeId, binding, options, 'system')
+      : this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /** The store door past the reach check: the binding, the runner, and the proof spent on the scope's queue. */
@@ -5878,6 +5892,8 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     binding: string,
     options?: ScopeStoreStubOptions,
+    /** Who the call is for: a person, or the app as itself through a module (`system`, K-64). */
+    subjectKind: 'principal' | 'system' = 'principal',
   ): Promise<StoreStub> {
     // K-67: no router stands in front of an in-process runner to verify a person's token.
     if (options?.onBehalf) throw storeOnBehalfUnverifiable('the SQLite host');
@@ -5894,7 +5910,7 @@ export class SqliteScopeHost implements ScopeHost {
     return {
       tenantId,
       scopeId,
-      subjectKind: 'principal',
+      subjectKind,
       // #2996 (K-64): the proof is spent on the scope's own queue, then the runner is called.
       invoke: proofCheckedStoreInvoke({
         binding,

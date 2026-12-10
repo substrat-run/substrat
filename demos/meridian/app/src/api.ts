@@ -160,13 +160,6 @@ export interface OnboardingItem {
   label: string;
   type: string;
 }
-export interface OnboardingInstance {
-  id: string;
-  status: 'open' | 'signed' | 'voided';
-  answered: number;
-  total: number;
-  items: { key: string; label: string; done: boolean }[];
-}
 export interface RosterMember {
   id: string;
   number: string;
@@ -301,7 +294,5 @@ export const api = {
 };
 
 /** Money/decimal formatting per country. */
-export const fmtDays = (d: string): string =>
-  Number(d).toLocaleString('en', { maximumFractionDigits: 2 });
 export const fmtMoney = (amount: string, currency: string): string =>
   `${Number(amount).toLocaleString('en', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${currency}`;

@@ -561,3 +561,80 @@ describe('start: an unclaimed dialog expires after 30 days and is deleted a day 
     expect(x.rows('SELECT dialog_id FROM start_utkast')).toEqual([{ dialog_id: agd.id }]);
   });
 });
+
+describe('start: a visitor forgets their dialog, and it is gone', () => {
+  const clock = manualClock('2026-12-10T09:00:00.000Z');
+  let x: Awaited<ReturnType<typeof world>>;
+  let s: Awaited<ReturnType<Awaited<ReturnType<typeof world>>['svc']>>;
+  let a: Dialog;
+  let b: Dialog;
+  let delnyckel: string;
+
+  beforeAll(async () => {
+    x = await world({}, clock);
+    s = await x.svc();
+    a = await s.besokare.invoke<Dialog>('start/starta', { sprak: 'sv', besokare: '203.0.113.1' });
+    await s.besokare.invoke('start/svara', { dialogId: a.id, nyckel: a.nyckel, text: 'Vi lagar cyklar i Malmö.' });
+    ({ delnyckel } = await s.besokare.invoke<{ delnyckel: string }>('start/dela', { dialogId: a.id, nyckel: a.nyckel }));
+    b = await s.besokare.invoke<Dialog>('start/starta', { sprak: 'sv', besokare: '203.0.113.2' });
+    await s.besokare.invoke('start/svara', { dialogId: b.id, nyckel: b.nyckel, text: 'Vi städar kontor.' });
+  });
+  afterAll(async () => {
+    await x.host.close();
+    rmSync(x.dir, { recursive: true, force: true });
+  });
+
+  it("another visitor's key cannot forget A's dialog", async () => {
+    expect(await refusal(s.besokare.invoke('start/glom', { dialogId: a.id, nyckel: b.nyckel }))).toEqual({
+      code: 'not_found',
+      message: 'dialog not found',
+    });
+    const egen = await s.besokare.invoke<{ turer: unknown[] }>('start/dialog', { dialogId: a.id, nyckel: a.nyckel });
+    expect(egen.turer.length).toBeGreaterThan(0);
+  });
+
+  it('forgetting deletes the turns, the draft and the share link, and a new dialog starts empty', async () => {
+    expect(await s.besokare.invoke('start/glom', { dialogId: a.id, nyckel: a.nyckel })).toEqual({ id: a.id, glomd: true });
+
+    expect(x.rows('SELECT id FROM start_dialoger WHERE id = ?', [a.id])).toEqual([]);
+    expect(x.rows('SELECT seq FROM start_turer WHERE dialog_id = ?', [a.id])).toEqual([]);
+    expect(x.rows('SELECT id FROM start_utkast WHERE dialog_id = ?', [a.id])).toEqual([]);
+    expect(await refusal(s.besokare.invoke('start/dialog', { dialogId: a.id, nyckel: a.nyckel }))).toEqual({
+      code: 'not_found',
+      message: 'dialog not found',
+    });
+    expect((await refusal(s.lanklasare.invoke('start/las-delat', { delnyckel })))?.code).toBe('not_found');
+    // Forgetting twice finds nothing to forget.
+    expect((await refusal(s.besokare.invoke('start/glom', { dialogId: a.id, nyckel: a.nyckel })))?.code).toBe('not_found');
+
+    // The event says which dialog was forgotten, and nothing the visitor wrote.
+    const [ev] = x.rows("SELECT payload FROM _substrat_outbox WHERE type = 'start.dialog-glomd'");
+    expect(JSON.parse(String(ev!.payload))).toEqual({ id: a.id, glomd: true });
+    expect(x.rows('SELECT COUNT(*) AS n FROM _substrat_outbox WHERE payload LIKE ?', ['%cyklar%'])).toEqual([{ n: 0 }]);
+
+    // The neighbour: B's dialog is untouched.
+    const bs = await s.besokare.invoke<{ turer: { text: string }[] }>('start/dialog', { dialogId: b.id, nyckel: b.nyckel });
+    expect(bs.turer.map((t) => t.text)).toContain('Vi städar kontor.');
+
+    // Starting over: a new dialog holds the opening question and an empty draft, nothing of A's.
+    const ny = await s.besokare.invoke<Dialog>('start/starta', { sprak: 'sv', besokare: '203.0.113.1' });
+    const nyVy = await s.besokare.invoke<{ turer: { sida: string }[]; utkast: Utkast }>('start/dialog', {
+      dialogId: ny.id,
+      nyckel: ny.nyckel,
+    });
+    expect(nyVy.turer.map((t) => t.sida)).toEqual(['guide']);
+    expect(nyVy.utkast).toMatchObject({ titel: null, arbetssatt: '', delad: false, version: 1 });
+  });
+
+  it("forgetting a claimed dialog retires the key and leaves the owner's draft", async () => {
+    const ada = await x.as(x.w.ada);
+    await ada.invoke('start/ta-over', { dialogId: b.id, nyckel: b.nyckel });
+    expect(await s.besokare.invoke('start/glom', { dialogId: b.id, nyckel: b.nyckel })).toEqual({ id: b.id, glomd: false });
+    expect(await refusal(s.besokare.invoke('start/dialog', { dialogId: b.id, nyckel: b.nyckel }))).toEqual({
+      code: 'not_found',
+      message: 'dialog not found',
+    });
+    expect(x.rows('SELECT status FROM start_dialoger WHERE id = ?', [b.id])).toEqual([{ status: 'overtagen' }]);
+    expect(x.rows('SELECT COUNT(*) AS n FROM start_utkast WHERE dialog_id = ?', [b.id])).toEqual([{ n: 1 }]);
+  });
+});

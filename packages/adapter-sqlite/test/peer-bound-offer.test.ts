@@ -15,7 +15,7 @@ import { SqliteScopeHost } from '../src/index.js';
  * so the scope's file is written between two hosts, as that step will write it.
  */
 describe('a bound install of an undeclared app (pure adapter, app contracts step 5)', () => {
-  it('is refused until bound, then admitted to the offer alone, from its own install only', async () => {
+  it('is refused until bound, then admitted to the offer alone, from its own install only, and refused again once unbound', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-offer-'));
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());
@@ -61,6 +61,20 @@ describe('a bound install of an undeclared app (pure adapter, app contracts step
       expect(await refusal((await after.getVerticalScope(otherInstall, t, s)).invoke('peer/list'))).toBe('forbidden');
     } finally {
       await after.close();
+    }
+
+    // Unbound: the marker is tombstoned and the seated key stays, as evidence, and inert.
+    const unbind = new Database(join(dir, `${t}__${s}.sqlite`));
+    unbind.prepare('UPDATE _substrat_tuples SET revoked_at = ? WHERE relation = ?').run('2026-12-11T00:00:00.000Z', marker.relation);
+    unbind.close();
+    const unbound = hostOf();
+    try {
+      expect(await refusal((await unbound.getVerticalScope(notes, t, s)).invoke('peer/list'))).toBe('forbidden');
+      expect(await unbound.peerCovers(t, s, notes.vertical, [peerMod.manifest.permissions[0]!.key])).toEqual([
+        { permission: peerMod.manifest.permissions[0]!.key, held: false },
+      ]);
+    } finally {
+      await unbound.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

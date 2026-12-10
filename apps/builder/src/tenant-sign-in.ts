@@ -9,8 +9,11 @@
  *
  * - **The held sign-in** (`HeldSignIns`): every answer from the control plane carries a NEW secret,
  *   which ends the one before it. So the tenant's one `BuilderAgent` keeps the answer, per issuer,
- *   with which issuer each scope signs in at, and asks again only when it holds none for the scope
- *   or the issuer refused the one it held. Asks run one at a time, and each first reads again what
+ *   with which issuer each scope signs in at, and asks again when it holds none for the scope, the
+ *   issuer refused the one it held, or the scope last asked `HELD_SIGN_IN_TTL_MS` ago. That age is
+ *   what recovers a client the issuer no longer knows (any reap of a tenant's scope deletes it): the
+ *   issuer stops such a round at its own page, so no refusal ever reaches the studio. It also moves a
+ *   scope that signs in somewhere else now. Asks run one at a time, and each first reads again what
  *   the one before it kept, so two sign-ins for one scope share an ask. Scopes at one issuer share
  *   its one secret. Two first sign-ins for two scopes at once still ask twice, and the first of them
  *   then fails once and is asked again.
@@ -146,19 +149,29 @@ export interface HeldSignInStorage {
 	delete(key: string): Promise<boolean>;
 }
 
+/** How long a held answer is used before the control plane is asked again. */
+export const HELD_SIGN_IN_TTL_MS = 10 * 60_000;
+
+/** Where a scope signs in, and when it asked. The issuer's own answer is never older: every ask writes both. */
+type ScopeIssuer = { issuer: string; askedAt: number };
+
 const scopeKey = (scope: ScopeId) => `studio-sign-in:scope:${scope}`;
 const issuerKey = (issuer: string) => `studio-sign-in:issuer:${issuer}`;
 
 /**
  * One tenant's held sign-ins, in that tenant's one object: per issuer, with the issuer each scope
- * signs in at. `held` answers the kept one for a scope, or asks the control plane; asks run one at a
- * time, and each reads again first. `refused` drops an issuer's kept secret only if it is still the
- * one the issuer refused, so a newer one is never dropped.
+ * signs in at and when it asked. `held` answers the kept one for a scope until that is too old, or
+ * asks the control plane; asks run one at a time, and each reads again first. `refused` drops an
+ * issuer's kept secret only if it is still the one the issuer refused, so a newer one is never
+ * dropped.
  */
 export class HeldSignIns {
 	#queue: Promise<unknown> = Promise.resolve();
 
-	constructor(private readonly storage: HeldSignInStorage) {}
+	constructor(
+		private readonly storage: HeldSignInStorage,
+		private readonly now: () => number = Date.now,
+	) {}
 
 	async held(scope: ScopeId, ask: () => Promise<HeldSignIn>): Promise<HeldSignIn> {
 		const kept = await this.#kept(scope);
@@ -168,7 +181,7 @@ export class HeldSignIns {
 			if (again) return again;
 			const fresh = await ask();
 			await this.storage.put(issuerKey(fresh.issuer), fresh);
-			await this.storage.put(scopeKey(scope), fresh.issuer);
+			await this.storage.put<ScopeIssuer>(scopeKey(scope), { issuer: fresh.issuer, askedAt: this.now() });
 			return fresh;
 		});
 		this.#queue = run.catch(() => undefined);
@@ -181,8 +194,9 @@ export class HeldSignIns {
 	}
 
 	async #kept(scope: ScopeId): Promise<HeldSignIn | undefined> {
-		const issuer = await this.storage.get<string>(scopeKey(scope));
-		return issuer ? await this.storage.get<HeldSignIn>(issuerKey(issuer)) : undefined;
+		const at = await this.storage.get<ScopeIssuer>(scopeKey(scope));
+		if (!at || this.now() - at.askedAt >= HELD_SIGN_IN_TTL_MS) return undefined;
+		return this.storage.get<HeldSignIn>(issuerKey(at.issuer));
 	}
 }
 
