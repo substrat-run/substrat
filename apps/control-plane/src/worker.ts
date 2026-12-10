@@ -404,6 +404,7 @@ import {
   connectorSweepEveryMinutesFor,
   connectionBindersFor,
   paymentCheckoutsFor,
+  stripeBillingCardDoors,
   scopeOwnable,
   environmentOwnable,
   type ConnectorEnv,
@@ -1459,6 +1460,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * `payment-method`. Unset: the kind is not handled, and no app can set a team's standing.
    */
   BILLING_APP?: string;
+  /**
+   * D-88 (#3186): `on` opens a team's card pages (`/tenants/:id/billing/card`) through the Stripe
+   * connection bound to `BILLING_APP`'s running install. Needs `BILLING_APP`. Unset: the routes answer
+   * 501 and Billing offers no card.
+   */
+  BILLING_CARD?: string;
   /**
    * The gateway pair the review reader and `substrat dev`'s model access (#3420) call Workers AI
    * over. Secrets (scripts/secrets.mjs); absent, neither reaches a model.
@@ -7316,6 +7323,7 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),

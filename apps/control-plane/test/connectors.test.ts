@@ -18,6 +18,7 @@ import {
   connectorSweepEveryMinutesFor,
   mailSendersFor,
   paymentCheckoutsFor,
+  stripeBillingCardDoors,
   scopeOwnable,
 } from '../src/connectors.js';
 import { drainOwnConnectionKind, environmentPeerCallsFor, ownConnectionKind } from '../src/worker.js';
@@ -374,6 +375,21 @@ describe('connector registry', () => {
     const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' } as never;
     const checkout = paymentCheckoutsFor({ ...ENV, CONNECTOR_CHECKOUT_CALL: 'stripe' })['stripe']!;
     await expect(checkout(host, row, scope, request)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/nowhere to land/) });
+    expect(opened).toEqual([]);
+  });
+
+  it("refuses a team's card setup and portal through an unbound billing install before opening the connection (D-88)", async () => {
+    const id = connectionId.parse('01JZ0000000000000000000034');
+    const t = tenantId.parse('01JZ0000000000000000000035');
+    const scope = scopeId.parse('01JZ0000000000000000000036');
+    const opened: string[] = [];
+    const host = { admin: { getConnectorState: async () => undefined, listConnectorState: async () => [], openConnection: async () => void opened.push('opened') } } as unknown as ScopeHost;
+    const row = { id, tenantId: t, vertical: 'platform/billing', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const doors = stripeBillingCardDoors(ENV);
+    const back = { holder: t, successUrl: 'https://dash.example.com/billing', cancelUrl: 'https://dash.example.com/billing' };
+    await expect(doors.setup(host, row, scope, back)).rejects.toMatchObject({ name: 'ConnectionRelayError', status: 409, message: expect.stringMatching(/nowhere to land/) });
+    await expect(doors.portal(host, row, scope, { holder: t, returnUrl: back.cancelUrl })).rejects.toMatchObject({ name: 'ConnectionRelayError', status: 409 });
+    expect(await doors.refresh(host, row, scope, t)).toBeNull();
     expect(opened).toEqual([]);
   });
 

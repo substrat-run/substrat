@@ -515,6 +515,26 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/billing/allowance${month === undefined ? '' : `?month=${encodeURIComponent(month)}`}`);
   }
 
+  /** D-88: whether the team has a card on file (the `payment-method` entitlement the billing app reports). */
+  readBillingCard(): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/card`);
+  }
+
+  /** D-88: open Stripe's page that saves a card for the team; the answer carries where to send the person. */
+  openBillingCardSetup(input: { successUrl: string; cancelUrl: string; email?: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card`, input);
+  }
+
+  /** D-88: open the portal where the team replaces or removes its card. */
+  openBillingCardPortal(input: { returnUrl: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/portal`, input);
+  }
+
+  /** D-88: read the team's card from Stripe now, for a return from the card page that no webhook has reported yet. */
+  refreshBillingCard(): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/refresh`, {});
+  }
+
   /**
    * Write the directory row for a new scope (`provisioning`) in the pinned tenant. `install` (#3625):
    * the scope installs the app, refused while the tenant already has the app's home scope.

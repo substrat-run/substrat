@@ -9,7 +9,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
-import type { ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
+import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
   bindingOptionsRefusal,
@@ -172,9 +172,12 @@ import {
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
+  createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
+  openStripeCardPortal,
   prepareStripeCandidate,
+  refreshStripeCard,
   runStripeCall,
   stripeConnectionActivity,
   stripeCredentialSummary,
@@ -183,6 +186,7 @@ import {
   stripeReturnCalls,
   stripeSweepPass,
   sweepStripe,
+  type StripeConnectionDoor,
   type StripeConnectorOptions,
 } from '@substrat-run/connector-stripe';
 import {
@@ -1247,6 +1251,37 @@ const STRIPE: ConnectorRegistration = {
     },
   },
 };
+
+/**
+ * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
+ * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
+ * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ */
+export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
+  const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
+    try {
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+      const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
+      return await run({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) });
+    } catch (err) {
+      if (err instanceof ConnectionRelayError) throw err;
+      if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
+    }
+  };
+  return {
+    setup: (h, row, scopeId, request) =>
+      through('setup', h, row, scopeId, (door) => createStripeCardSetup(door, scopeId, request, stripeOptions(env))),
+    portal: (h, row, scopeId, request) => through('portal', h, row, scopeId, (door) => openStripeCardPortal(door, scopeId, request, stripeOptions(env))),
+    refresh: (h, row, scopeId, holder) =>
+      through('refresh', h, row, scopeId, async (door) => {
+        const change = await refreshStripeCard(door, scopeId, holder, stripeOptions(env));
+        return change ? { hasCard: change.hasCard } : null;
+      }),
+  };
+}
 
 /**
  * Bolagsverket (#2855): organisation-number validation over the free value-datasets API. The
