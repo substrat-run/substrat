@@ -323,6 +323,7 @@ export function guideSidebar() {
         { text: 'ticket0 (support desk)', link: '/verticals/ticket0' },
         { text: 'Tock (measured file loads)', link: '/verticals/tock' },
         { text: 'Notes (a plugin of Todo)', link: '/verticals/notes' },
+        { text: 'Start (the homepage dialog)', link: '/verticals/start' },
       ],
     },
     {
