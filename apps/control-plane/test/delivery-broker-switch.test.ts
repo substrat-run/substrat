@@ -58,6 +58,14 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom(rolledBack.modeFor(a, drive), false, now)).toBeUndefined();
   });
 
+  it('takes `all` beside exact pairs, which still name their app, and refuses `off` beside anything', () => {
+    const app = 'team/app';
+    const both = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `all,${a}:${app}` });
+    expect([both.modeFor(a, app), both.modeFor(b, 'team/other')]).toEqual(['live', 'live']);
+    expect([both.hasLiveApp(a, app), both.hasLiveApp(b, 'team/other'), deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: 'all' }).hasLiveApp(a, app)]).toEqual([true, false, false]);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `off,${a}:${app}` }).modeFor(a, app)).toBe('off');
+  });
+
   it('can add and roll back a tenant independently of the existing live and shadow lists', () => {
     const app = 'acme/todo';
     const untouched = ulid();

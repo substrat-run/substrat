@@ -195,6 +195,16 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
     }
   });
 
+  it('under the hop probe, answers a credential it cannot open as the placed side does', async () => {
+    const unopenable = { admin: { openConnection: async () => null } } as unknown as ScopeHost;
+    const hop = { PROBE_CONNECTOR_HOP: 'bolagsverket' };
+    // Placed in process: the verify route's platform fault, as with the hop probe off.
+    await expect(bolagsverket(hop).probe!(unopenable, await connection())).rejects.toThrow(/no live 'bolagsverket' connection/);
+    // Placed on the script: a failed probe, as with the hop probe off.
+    expect(await bolagsverket({ ...REMOTE, ...hop }).probe!(unopenable, await connection())).toMatchObject({ ok: false, refused: false });
+    expect(await harness()).toMatchObject({ dispatches: [], provider: [] });
+  });
+
   it('records health only once both hop samples are done and compared, and only the placed side', async () => {
     const real = host();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});

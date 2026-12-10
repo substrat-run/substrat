@@ -1,5 +1,5 @@
 import { SIGN_IN_SETUP_REMEDY } from '@substrat-run/contracts';
-import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, ReleaseComparison, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, ObservabilityLogEvent, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
+import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
 
 /**
  * Dev-preview mode — the Dashboard's analogue of the console's `VITE_DEV_ACTOR`
@@ -393,28 +393,6 @@ export const MOCK_TRAFFIC: TrafficSeries = (() => {
   };
 })();
 
-/** Running vs update (#1236): the update fixes the error rate but costs some p99. */
-export const MOCK_RELEASE_COMPARISON: ReleaseComparison = {
-  running: {
-    versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR01',
-    version: '0.0.10',
-    requests: 122,
-    errors: 61,
-    cpuTimeP50: 4.1,
-    cpuTimeP99: 18.2,
-  },
-  update: {
-    versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR02',
-    version: '0.0.11',
-    requests: 1810,
-    errors: 2,
-    cpuTimeP50: 4.4,
-    cpuTimeP99: 24.9,
-  },
-  metricsAvailable: true,
-  owned: true,
-};
-
 /** The release ledger (#1236): prod trails the newest push; one scope still pinned back. */
 export const MOCK_RELEASES: ReleasesView = {
   releases: [
@@ -697,16 +675,6 @@ export const MOCK_BUSINESS_VOLUMES: BusinessVolumesView = (() => {
     apps: [{ scopeId, unavailable: null }, { scopeId: MOCK_INSTALLED_APP_SCOPE, unavailable: 'no-moves' }],
   };
 })();
-
-const svc = 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v300';
-/** The older version still serving — so the dev preview of "all versions" merges two. */
-const svcPrev = 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v200';
-export const MOCK_OBSERVABILITY_LOGS: ObservabilityLogEvent[] = [
-  { timestamp: now - 4 * 60e3, level: 'error', message: 'TypeError: cannot read properties of undefined (reading "status") at /operations/close-ticket', service: svc, outcome: 'exception', trigger: 'default.closeTicket', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'YAU1U795U1IUWWRM', cpuTimeMs: 3.2, wallTimeMs: 5, raw: { $metadata: { trigger: 'default.closeTicket', level: 'error' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'exception', cpuTimeMs: 3.2 } } },
-  { timestamp: now - 11 * 60e3, level: 'log', message: '{"op":"createTicket","durationMs":34}', service: svc, outcome: 'ok', trigger: 'default.createTicket', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'ZBV2V806V2JVXXSN', cpuTimeMs: 0.4, wallTimeMs: 34, raw: { $metadata: { trigger: 'default.createTicket', level: 'log' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'ok', cpuTimeMs: 0.4 } } },
-  { timestamp: now - 19 * 60e3, level: 'log', message: '{"op":"listTickets","durationMs":11}', service: svcPrev, outcome: 'ok', trigger: 'default.listTickets', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'QPD9D3939D9QDDPL', cpuTimeMs: 0.3, wallTimeMs: 11, raw: { $metadata: { trigger: 'default.listTickets', level: 'log' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'ok', cpuTimeMs: 0.3 } } },
-  { timestamp: now - 26 * 60e3, level: 'warn', message: 'retrying webhook delivery (attempt 2)', service: svc, outcome: 'ok', trigger: 'POST /internal/webhook', invocation: 'fetch', entrypoint: null, requestId: 'ACW3W917W3KWYYTO', cpuTimeMs: 1.1, wallTimeMs: 12, raw: { $metadata: { trigger: 'POST /internal/webhook', level: 'warn' }, $workers: { eventType: 'fetch', outcome: 'ok', cpuTimeMs: 1.1 } } },
-];
 
 /** Fleet verdicts for the Apps table (#1767): one of each state the table sorts on. */
 export const MOCK_FLEET_HEALTH: AppHealthRow[] = [

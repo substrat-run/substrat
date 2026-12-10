@@ -515,7 +515,14 @@
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
 				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
 				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
-				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive", // differs
+				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
+				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
+				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
+				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
+				// remove BOTH lines (the hop probe alone still calls the script).
+				"REMOTE_CONNECTORS": "bolagsverket", // differs
+				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
