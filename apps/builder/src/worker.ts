@@ -63,6 +63,7 @@ import {
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
 import { teamsFor, type Team } from './teams.js';
+import { studioAgentName } from './scope-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -78,7 +79,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -263,10 +264,15 @@ app.all('/internal/*', async (c) => {
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
+	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
+	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
+	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
 	const request = new Request(url, c.req.raw);
-	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant));
+	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
 		const acceptId = ulid();
 		request.headers.set(BUILD_ID_HEADER, acceptId);
@@ -293,7 +299,7 @@ app.all('/internal/*', async (c) => {
 		// A new stub, since the one that threw stays broken. The answer does not wait on it: the
 		// caller's failure row carries the same text if the agent is still down (#2931).
 		c.executionCtx.waitUntil(
-			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant))
+			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName))
 				.fetch(new Request('https://builder/internal/build-interrupted', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json', 'x-substrat-tenant': tenant },
