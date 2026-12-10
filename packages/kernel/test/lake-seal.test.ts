@@ -134,8 +134,8 @@ describe('drainScopeEvents with sealEventPayloads (#3464)', () => {
       },
     } as unknown as ScopeHost;
     const sink: EventSink = { ship: async (_scope, batch) => (shipped.push(batch), { ref: 'r' }) };
-    const drain = (brokerHoldFrom?: string) =>
-      drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: true }, sink, { tenantId, scopeId, budget: 200, brokerHoldFrom });
+    const drain = (brokerHoldFrom?: string, brokerOverdueBefore?: string) =>
+      drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: true }, sink, { tenantId, scopeId, budget: 200, brokerHoldFrom, brokerOverdueBefore });
     return { shipped, marked, sealCalls, drain };
   }
 
@@ -155,6 +155,17 @@ describe('drainScopeEvents with sealEventPayloads (#3464)', () => {
     expect((await drain()).shipped).toBe(1);
     expect(shipped).toEqual([[old], [young]]);
     expect(marked).toEqual([[old.id], [young.id]]);
+  });
+
+  it('a retired scope ships nothing, and counts as overdue only the events the backstop would have shipped (#3473)', async () => {
+    const cutoff = instant.parse('2026-11-27T10:00:00.000Z');
+    const young = event({ occurredAt: cutoff });
+    const old = event({ occurredAt: instant.parse('2026-11-27T09:59:59.999Z') });
+    const { shipped, marked, drain } = fixture([young, old], async () => []);
+
+    expect(await drain(new Date(0).toISOString(), cutoff)).toEqual({ shipped: 0, skipped: undefined, held: 2, overdue: 1 });
+    expect(shipped).toEqual([]);
+    expect(marked).toEqual([]);
   });
 
   it('seals classified payloads in one call, ships a refused one as null, and leaves the rest', async () => {
