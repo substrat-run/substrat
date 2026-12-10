@@ -16048,25 +16048,43 @@ export class CloudflareScopeHost implements ScopeHost {
    * Like `versionImports`, this reads platform code metadata without an access row per wake.
    */
   async scopeSupportsTenantBrokerRollout(scope: Scope): Promise<boolean> {
-    if (!scope.vertical || scope.vertical.split('/').at(-1) === 'auth-server') return false;
+    return (await this.provenBrokerManifest(scope)) !== null;
+  }
+
+  /**
+   * K-74, G (#3473): whether this scope may leave the drain (`DELIVERY_DRAIN_RETIRED`): it passes
+   * {@link scopeSupportsTenantBrokerRollout}, and its running version was recorded at push as one
+   * whose scopes hand a sweeper's report to their broker (`platformBrokerSweepHandOff`, #4281). A
+   * version pushed before that record, or built on an older adapter-cloudflare, keeps the drain.
+   */
+  async scopeLeavesDrain(scope: Scope): Promise<boolean> {
+    const manifest = await this.provenBrokerManifest(scope);
+    if (manifest === null) return false;
+    const recorded = storedDeployManifest.shape.platformBrokerSweepHandOff.safeParse(Reflect.get(manifest, 'platformBrokerSweepHandOff'));
+    return recorded.success && recorded.data === true;
+  }
+
+  /** The stored manifest of the version this scope runs, where it is proven to carry the platform's broker; else null. */
+  private async provenBrokerManifest(scope: Scope): Promise<object | null> {
+    if (!scope.vertical || scope.vertical.split('/').at(-1) === 'auth-server') return null;
     const vertical = await this.cp.readVertical(scope.vertical);
-    if (!vertical) return false;
+    if (!vertical) return null;
     if (vertical.install_spec) {
       const provides = registerVerticalInput.shape.provides.parse(JSON.parse(vertical.install_spec).provides);
-      if (provides?.includes('oidc-issuer')) return false;
+      if (provides?.includes('oidc-issuer')) return null;
     }
     const serving = this.servingPointerFromVertical(vertical);
     if (scope.servingRef && serving?.ref !== scope.servingRef && !serving?.earlier?.some((major) => major.ref === scope.servingRef)) {
-      return false;
+      return null;
     }
     const versionId = runningVersionOf(scope, serving);
-    if (!versionId) return false;
+    if (!versionId) return null;
     const version = await this.cp.readVersion(versionId);
-    if (!version?.manifest_json || version.vertical_slug !== scope.vertical || (!scope.servingRef && !version.deployment_ref)) return false;
+    if (!version?.manifest_json || version.vertical_slug !== scope.vertical || (!scope.servingRef && !version.deployment_ref)) return null;
     const manifest: unknown = JSON.parse(version.manifest_json);
-    const field = manifest !== null && typeof manifest === 'object' ? Reflect.get(manifest, 'platformBroker') : undefined;
-    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field);
-    return parsed.success && parsed.data === true;
+    if (manifest === null || typeof manifest !== 'object') return null;
+    const broker = storedDeployManifest.shape.platformBroker.safeParse(Reflect.get(manifest, 'platformBroker'));
+    return broker.success && broker.data === true ? manifest : null;
   }
 
   /**
