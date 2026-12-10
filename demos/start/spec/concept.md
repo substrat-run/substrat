@@ -1,4 +1,4 @@
-Status: approved v0.3 · Last updated: 2026-12-10 · v0.2 approved by the owner 2026-12-09; v0.3 records what the build decided (own turn table, section 9b)
+Status: approved v0.3, v0.4 for review · Last updated: 2026-12-10 · v0.2 approved by the owner 2026-12-09; v0.3 records what the build decided (own turn table, section 9b); v0.4 adds forgetting the conversation, which the owner asked for 2026-12-10 (section 7)
 
 # Start: dialogen på hemsidan
 
@@ -146,6 +146,14 @@ Allt besökaren skriver räknas som text som kommer utifrån, och kan innehålla
 
 **Rensning:** en dialog som ingen tagit över läggs i papperskorgen efter 30 dagar och raderas ett dygn senare med kärnans rensning, tillsammans med sina turer och sitt utkast. Ett övertaget utkasts samtal raderas inte.
 
+**Glömma samtalet:** besökaren kan när som helst välja "Glöm samtalet" och bekräfta det. Då raderas dialogen, dess turer, utkastet och delningslänken direkt, och kakan med dialognyckeln tas bort, så att en omladdning börjar tomt. Har någon redan tagit över utkastet är det den personens, och det står kvar. Då slutar bara nyckeln gälla, så att samtalet försvinner från webbläsaren. Det här är en vanlig radering av raderna, inte plattformens radering av en person: besökaren är ett anonymt delat konto, så det är dialogen som raderas, inte en person.
+
+Det som finns kvar efteråt:
+
+- **Händelserna.** Varje steg lämnar en händelse i loggen, och den står kvar. Ingen av start-händelserna bär något besökaren skrev, bara id, nummer, läge, status och version. Glömningen lämnar själv en händelse med dialogens id.
+- **Räknarna.** Timkvot, dygnskostnad och besökarkvot påverkas inte. Besökarkvotens hash försvinner efter två dygn som vanligt.
+- **Loggar.** Plattformens anropsloggar och modellvärdens loggar har sin egen lagringstid. De bär inte samtalets text.
+
 Migreringarna kan bara byggas på i efterhand, aldrig ändras. Det här är det billiga tillfället att ändra formen.
 
 ## 8. Scenariot testet ska spela upp
@@ -171,6 +179,8 @@ Migreringarna kan bara byggas på i efterhand, aldrig ändras. Det här är det 
 - När dygnstaket nås mitt i en dialog går den över till guidat läge och blir klar.
 - Ingen i tenanten `acme` ser något hos Substrat.
 - Ett utkast som ingen tagit över är borta efter 30 dagar.
+- När besökaren glömt samtalet finns varken turer, utkast eller delningslänk kvar, nyckeln öppnar ingenting, och en ny dialog börjar tom. Besökare B:s nyckel kan inte glömma A:s samtal.
+- Att glömma ett övertaget samtal tar bara bort nyckeln. Ägarens utkast står kvar.
 
 Tester som väntar på en tidsgräns ska inte vänta på riktigt. De använder en klocka i testet.
 
