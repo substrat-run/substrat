@@ -210,8 +210,8 @@ Lovable's realtime service 88 % of the evaluations after a write find nothing ne
 3. A pass is queued behind waiting writes. It reads the scope's own lifecycle first, and a suspended scope
    closes its sockets. A watched read is clean if the notes show that none of its tables were written since it was
    checked. The others are run as the person and rolled back. A read that is never run on a commit (§5) is left alone.
-4. An answer that is not the one the page holds sends `stale`. A run that gives the read another mark (§5) sends
-   `watching` with the new one, also when the answer is the same.
+4. An answer that is not the one the page holds sends `stale`. A mark (§5) that is not the one kept with the socket
+   replaces it and sends `watching`, also when the answer is the same.
 5. The page sends one `POST` for everything the signal named, and then `have` with the tokens it now holds.
 
 **The scope compares with the answer the page holds, and only the page says which that is.** The page asks at other
@@ -220,9 +220,10 @@ change that was made and undone between two passes could leave a page on the ans
 So the page sends `have` for every answer with a new token, whatever made it ask.
 
 **`have` seldom costs a run.** The scope has just given that answer itself, and remembers it for a while: whose it was,
-the token, the revision, the clock and the mark. The watch takes all of them over. If none of the read's tables were
-written since, there is nothing to do, and otherwise the next pass runs it. A token the scope does not remember leaves
-the watch checked at no revision at all, so it is run, also if the object sleeps first.
+the token, the revision, the clock and the mark. The watch takes all of them over, and another mark than before sends
+`watching`, as after a run. If none of the read's tables were written since, nothing is left to do, and otherwise the
+next pass runs it. A token the scope does not remember leaves the watch checked at no revision at all, so it is run,
+also if the object sleeps first.
 
 **Nothing rests on memory.** The socket's attachment survives sleep, and it holds, per watch: the read and its input,
 the token the page holds, the mark, the revision it was checked at and, for a read that uses the time, the clock of the
@@ -278,9 +279,10 @@ The mark is set where the value is read, not per member of `OperationContext`. T
 scope's own tables in one deployment and asks the directory in another, and only the second is `partly`.
 
 **Every run sets the mark again**, because it can change with the data: a grant without an end is replaced by one that
-runs out tomorrow. The answer is the same, and from now on time alone can change it. The new mark is kept with the
-socket and sent. This misses nothing for a `full` read: what it does follows from its tables alone, so its mark
-can change only with a commit that makes it run. A read that is no longer run on commits can get a better mark with
+runs out tomorrow. The answer is the same, and from now on time alone can change it. The run may be a pass's, or the
+one behind an answer that `have` names. Either way the page is told whenever the mark kept with the socket changes.
+This misses nothing for a `full` read: what it does follows from its tables alone, so its mark can change only with a
+commit that makes it run. A read that is no longer run on commits can get a better mark from a later `have`, or with
 the next socket.
 
 **The floor.** A visible page asks for every read it shows every 60 seconds, and on focus. One thing takes a read off
@@ -295,6 +297,9 @@ the notes say. If one changed while the notes called it clean, the notes were wr
 defect. And before we rely on signals at all they run in the shadow of the poll (§7).
 
 ### The whole loop in two tables
+
+**Each value has one owner, and the other side is told every time it changes.** The token is the page's, and `have`
+tells the scope. The mark is the scope's, and `watching` tells the page. Nothing else is kept on both sides.
 
 What each side holds for one read, and the only things that change it:
 
@@ -313,9 +318,9 @@ And each thing that can happen:
 |---|---|---|
 | A commit | Nothing, until told | Runs the suspect reads. Not the page's token: `stale`. Another mark: `watching`. |
 | `stale` arrives | Owes itself an answer and asks. One already on its way does not settle it. | Keeps the old token until the page names a new one |
-| An answer with a new token, whatever made the page ask | Shows it, sends `have` | Takes the token. Settled if it remembers the answer and no table of the read was written since. Otherwise runs it. |
+| An answer with a new token, whatever made the page ask | Shows it, sends `have` | Takes the token, and the mark if it remembers the answer: `watching` if that is another one. Settled if no table of the read was written since the answer. Otherwise, or if it does not remember, the next pass runs it. |
 | The answer `same` | Settled. Sends nothing. | Nothing |
-| The person's own write | Asks at once | A commit like any other |
+| The person's own write | Asks at once, and then the row above. A new item with a due date makes the list `partly` here, before any pass. | A commit like any other |
 | A change made and undone between two passes | If it asked in between it shows the middle answer, and has said so | `have` names an answer older than the last commit, so the read is run, differs, `stale` |
 | Focus, or the interval | Asks for everything, or for what is on the interval | As for any answer |
 | A grant is replaced and the answer stays the same | Goes to the interval if the mark is no longer `full` | The grant tables were written: a run, the new mark, `watching` |
@@ -329,6 +334,10 @@ And each thing that can happen:
 
 So a visible page is behind for more than about a minute only if a signal was lost, new code came or the notes were
 wrong, and then for five at most. A read the app has set to `live: false` is outside all of this.
+
+The tables were run as a small model, with the events in four million random orders: no page was left behind. With
+any of six faults put back, the three a reviewer found among them, it finds one. PR 6 carries such a test against the
+real code, since a fault here sits in an order nobody thought of.
 
 ## 6. The library, and TanStack
 
@@ -670,6 +679,6 @@ Two independent readers looked for the case where an earlier version fails, and 
 | A token held the scope's write revision, and an unmoved one meant "the same". Time, new code, a rewind and a move all break that. | The token is a hash of the answer, and an ask always runs the read (§3). The revision stays inside the object (§4). |
 | A `full` read was left off the poll even where no socket watched it, and a read over the row limit was told "later" for ever. | Only a confirmed watch leaves the poll (§5). Such a read answers `alone` (§3). |
 | The scope compared with the answer it last ran itself, so a change made and undone between two passes left a page on the one in between. | The page says which answer it holds, and that is what is compared (§4). |
-| A read confirmed as `full` kept that mark when its data made it depend on time or on something outside. | Every run sets the mark again, and the page is told (§5). |
+| A read confirmed as `full` kept that mark when its data made it depend on time or on something outside. | Every run sets the mark again, and the page is told whenever it changes, from a pass or from `have` (§5). |
 | The loop was told in pieces, and both faults above sat between two of them. | Two tables with every holder and every event (§5). |
 | The facet case was one line. A simpler design was dismissed in a sentence. | Its own PR (§9, §14), and question 1 (§12). |
