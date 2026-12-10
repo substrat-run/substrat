@@ -2,9 +2,10 @@ import { env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { peerCallEntryOf } from '../src/route-read-model-publisher.js';
+import { createScopeLinkReader } from '../src/route-resolver.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -226,4 +227,30 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   // A suspended environment's scope is inactive, not a preview.
   await host.admin.suspendScope(actor, tenant, deskStaging);
   expect((await read(deskStaging)).caller).toMatchObject({ state: 'inactive', environment: 'staging' });
+});
+
+it("the router's link read answers a child's parent, app, status and script, and nothing to another tenant (K-64)", async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const otherTenant = tenantId.parse(ulid());
+  const [parent, child] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+  for (const id of [tenant, otherTenant]) await host.admin.createTenant(actor, { id, slug: `link-${id.toLowerCase()}`, name: 'Link' });
+  // The directory's rows alone: no scope object is asked.
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const plant = async (id: typeof parent, link: object = {}) => {
+    await dir.provisionScope(tenant, id, { ...resolveScopeRecord({ tenantId: tenant, scopeId: id, vertical: 'acme/clinic' }), ...link }, new Date().toISOString());
+    await host.admin.activateScope(actor, tenant, id);
+    await dir.setScopeServingRef(id, 'clinic-serving');
+  };
+  await plant(parent);
+  await plant(child, { scopeType: 'record', parentScopeId: parent });
+
+  const link = createScopeLinkReader(env.CONTROL_PLANE);
+  const record = { vertical: 'acme/clinic', status: 'active', servingRef: 'clinic-serving' };
+  expect(await link(tenant, child)).toEqual({ ...record, parentScopeId: parent });
+  expect(await link(tenant, parent)).toEqual({ ...record, parentScopeId: null });
+  expect(await link(otherTenant, child)).toBeUndefined();
+  await host.admin.suspendScope(actor, tenant, child);
+  expect(await link(tenant, child)).toMatchObject({ status: 'suspended' });
 });

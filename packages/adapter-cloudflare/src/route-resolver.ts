@@ -711,6 +711,39 @@ export function createRelaySubscribersReader(
   };
 }
 
+/** The one method `createScopeLinkReader` needs from the control-plane DO, and what it reads of its row. */
+interface ScopeRecordReader {
+  getScopeRecord(
+    tenantId: string,
+    scopeId: string,
+  ): Promise<{ parent_scope_id: string | null; vertical: string | null; status: string; serving_ref: string | null } | undefined>;
+}
+
+/** What a scope's directory record says about its link (#2995, K-64): its parent, its app, and where it runs. */
+export interface ScopeLink {
+  /** The scope this one is a child of; null for a scope that is nobody's child. */
+  parentScopeId: string | null;
+  vertical: string | null;
+  status: string;
+  /** The script the scope's data lives in; null for one dispatched per version. */
+  servingRef: string | null;
+}
+
+/**
+ * A scope's link, read from the directory (K-64): what the router judges a store call naming a child
+ * of the dispatched scope by. Undefined for a scope the tenant does not hold. The stub is made per
+ * call, as `createPeerCallResolver`'s is.
+ */
+export function createScopeLinkReader(
+  controlPlane: DurableObjectNamespace,
+): (tenantId: string, scopeId: string) => Promise<ScopeLink | undefined> {
+  return async (tenantId, scopeId) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as ScopeRecordReader;
+    const row = await cp.getScopeRecord(tenantId, scopeId);
+    return row && { parentScopeId: row.parent_scope_id, vertical: row.vertical, status: row.status, servingRef: row.serving_ref };
+  };
+}
+
 /**
  * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in

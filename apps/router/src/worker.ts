@@ -211,6 +211,13 @@ export interface Env {
    */
   STORE_PROOF_CONFIRM?: string;
   /**
+   * K-64 (#2995): exactly `on` lets a store call name a child of the scope it was dispatched to, as
+   * `getChildScopeStore` makes one, when the directory records the named scope as that scope's active
+   * child, of the same app and on the same script. Anything else, absent included, refuses every scope
+   * but the dispatched one, as before. Not set in any committed config: a person turns it on.
+   */
+  CHILD_STORE_CALLS?: string;
+  /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
    * Anything else is off, and the router sends exactly what it sent before signing existed.
