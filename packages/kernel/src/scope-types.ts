@@ -409,13 +409,18 @@ export function childCallerActor(
 }
 
 /**
- * The actor `getChildScopeStore` is asked to act as: a person only. A store proof the app mints as
- * itself in a child, and the door that spends it, are not built (#2995).
+ * The actor `getChildScopeStore` is asked to act as (#2995, K-64): a person, or the app itself through
+ * one of its modules, as for `getChildScope`. The app's call spends a proof its module's system door
+ * minted in the child, and is refused where the child's type does not accept `app`. It carries no
+ * person's token: a store call as the app is made as the app.
  */
-export function childStoreCallerActor(caller: { readonly actor?: unknown } | undefined): Extract<ChildDoorActor, { kind: 'person' }> {
+export function childStoreCallerActor(
+  caller: { readonly actor?: unknown } | undefined,
+  options?: { readonly onBehalf?: unknown },
+): ChildDoorActor {
   const actor = childCallerActor(caller);
-  if (actor.kind !== 'person') {
-    throw substratError('validation_failed', "a child's store is reached for a person: the app reaching a child's store as itself is not built (#2995)");
+  if (actor.kind === 'app' && options?.onBehalf !== undefined) {
+    throw substratError('validation_failed', "a store call into a child as the app acts for no person: it takes no person's token");
   }
   return actor;
 }

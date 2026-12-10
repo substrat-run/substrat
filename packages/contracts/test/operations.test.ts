@@ -14,10 +14,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineEntities } from '../src/model.js';
 import { mcpImage } from '../src/mcp-image.js';
+import { moduleManifest } from '../src/manifest.js';
 import {
   defineEngineRoutes,
   defineOperations,
   eventsEmittedBy,
+  offersDeclaredBy,
   operationInputsOf,
   peersDeclaredBy,
   permissionsUsedBy,
@@ -817,6 +819,60 @@ describe('peersDeclaredBy (#1706)', () => {
     expect(() => peersDeclaredBy(noCheck, { 'acme/board-room': ['ping/run'] })).toThrow(
       /would hold no permission/,
     );
+  });
+});
+
+describe('offersDeclaredBy (app contracts step 5)', () => {
+  const operations = ops({
+    'person/list': {
+      summary: 'List people',
+      permission: 'customer:manage',
+      input: z.object({}),
+      output: z.object({ rows: z.array(z.string()) }),
+    },
+    'person/get': {
+      summary: 'Read one person',
+      permission: 'customer:manage',
+      input: z.object({ id: z.string() }),
+      output: z.object({ id: z.string() }),
+    },
+  });
+  const served = (operation: string) => ({ operation, input: {}, output: {} });
+
+  it('reads each offer’s operations and their keys off the model; an events-only offer admits no call', () => {
+    expect(
+      offersDeclaredBy(operations, {
+        offers: {
+          '@acme/directory.person@1': { operations: { list: served('person/list'), get: served('person/get') } },
+          '@acme/directory.changes@1': { events: { changed: { type: 'person.changed', payload: {} } } },
+        },
+      }),
+    ).toEqual({
+      offers: [{ contract: '@acme/directory.person@1', operations: ['person/get', 'person/list'], permissions: ['customer:manage'] }],
+    });
+    expect(() =>
+      offersDeclaredBy(operations, { offers: { '@acme/directory.person@1': { operations: { gone: served('person/delete') } } } }),
+    ).toThrow(/person\/delete, which this module does not declare/);
+  });
+
+  it('the manifest takes one entry per contract, spelled canonically', () => {
+    const manifest = (offers: unknown) =>
+      moduleManifest.safeParse({
+        id: '@test/target',
+        version: '1.0.0',
+        kernelContract: '^0.0.1',
+        permissions: [],
+        events: { emits: [], consumes: [] },
+        migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+        attachmentTargets: [],
+        entitlementKey: 'target',
+        offers,
+      });
+    const entry = { contract: '@acme/directory.person@1', operations: ['person/list'], permissions: ['person:read'] };
+    expect(manifest([entry]).success).toBe(true);
+    expect(manifest([entry, entry]).success).toBe(false);
+    expect(manifest([{ ...entry, contract: 'directory.person' }]).success).toBe(false);
+    expect(manifest([{ ...entry, operations: [] }]).success).toBe(false);
   });
 });
 

@@ -540,6 +540,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       ({
         tenantId: acme.tenantId,
         scopeStatus: async () => ({ status: 'active' }),
+        assertNothingBoundTo: async () => {},
         // Archived in the host too, as the control plane's archive is, so the twin below may install
         // the app again (#3625: an app has one home scope per tenant).
         archiveScope: async (sid: string) => {
@@ -1050,6 +1051,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       [bound, { host: offering }, { status: 'done', error: null }],
       // Refused at the step (something moved since the install route judged it): recorded, and the app still installs.
       [new ControlPlaneError(409, 'binding_held: this app is already bound to another install'), undefined, { status: 'failed', error: /binding_held/ }],
+      // The offering install stopped being active between the plan and the write.
+      [new ControlPlaneError(409, `binding_unavailable: shelf (${offering}): target is not a live primary instance`), undefined, { status: 'failed', error: /binding_unavailable/ }],
       [{ outcome: 'no-uses', bindings: [] }, undefined, null],
       // A control plane without the route binds nothing, which says nothing about the app.
       [new ControlPlaneError(404, 'not found'), undefined, null],
@@ -1260,6 +1263,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status }),
+      assertNothingBoundTo: async () => {},
       archiveScope: async (sid: string) => { calls.push(`archive ${sid}`); status = 'archived'; },
       unbindScopeHostnames: async (sid: string) => void calls.push(`unbind ${sid}`),
       listSnapshots: async () => forks.map((id) => ({ id })),

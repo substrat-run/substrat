@@ -143,6 +143,15 @@ switch would have moved every peer call at deploy. In `compare` the directory se
 to publish, since an answer exists only once asked for. Both switches are gone now (Rollout,
 above).
 
+**A login's teams (K-68 follow-up, behind a host option).** The directory's answer to "which teams is
+this login in" (`listIdentityMemberships`, central pools only) is published as `route/v1/m/<digest>`
+by the same writer and ledger, the digest taken over the login so the namespace names nobody. Like a
+peer answer it is published only once asked for (a host built with `publishLoginTeams`, off by
+default), and its triggers (the login's links, its teams' rows and scopes, the pool) re-dirty only
+published or queued logins. A login in a team that keeps a scope in a pinned jurisdiction has no
+entry (K-36), nor has a login with no team: the reader asks the directory. The entry is eventual, so
+a reader that authorizes with it confirms the team it lands in with that tenant's own read.
+
 ## Why
 
 **The object cannot be on every request at the target scale.** One single-threaded object, in one

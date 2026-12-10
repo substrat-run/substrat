@@ -295,6 +295,7 @@ export {
   type RouteReadModelKey,
   type RouteSourceFields,
 } from './route-read-model-publisher.js';
+export { loginTeamsKvKey, readLoginTeams, type LoginTeamsEntry } from './login-teams-read-model.js';
 export type { RouteResolver } from './route-resolver.js';
 export type { ControlPlaneReader, DoCheckerDeps } from './checker.js';
 export { cloudflareClientContext, cloudflareGeo, cloudflareRoutedGeo } from './client-context.js';

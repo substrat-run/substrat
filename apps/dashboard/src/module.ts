@@ -117,8 +117,6 @@ export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
 };
 
-export type MemberRole = keyof typeof MEMBER_ROLES;
-
 export const dashboardManifest = moduleManifest.parse({
   id: '@substrat-run/dashboard',
   version: '0.0.1',

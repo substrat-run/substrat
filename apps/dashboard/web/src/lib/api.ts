@@ -43,7 +43,6 @@ export interface ContractChoice {
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
 export type OverlaySpan = AppOverlays['spans'][number];
-export type AppFailure = AppFailuresView['entries'][number];
 export type TeamTrafficLine = TeamTrafficSeries['series'][number];
 export type RequestVolumeBucket = RequestVolume['buckets'][number];
 export type LogPattern = LogPatterns['patterns'][number];
@@ -342,9 +341,6 @@ export type BoundScopesView = Out<'listBoundScopes'>;
 export type MoveScopesResult = Out<'moveScopes'>;
 export type RetireScopesResult = Out<'retireScopes'>;
 
-/** The result of updating an app to its vertical's prod version. */
-export type UpdateResult = Out<'updateInstalledApp'>;
-
 /** K-65 (#3539 part 3): what an app is told about its vertical's releases — an update within its major, a newer major. */
 export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
 
@@ -356,13 +352,8 @@ export type AppDataDump = Out<'exportInstalledApp'>;
 export type DumpTable = AppDataDump['tables'][number];
 export type DumpStore = NonNullable<AppDataDump['stores']>[number];
 
-/** What an import did, including the fork to back out to. */
-export type RestoreResult = Out<'restoreInstalledApp'>;
-
 /** `GET /api/teams/:teamId/github/repos` — the Git-import card's live state. */
 export type GitReposResult = Out<'listGithubRepos'>;
-/** One importable repo the tenant's GitHub connection can see. */
-export type GitRepo = GitReposResult['repos'][number];
 
 /** `GET /api/teams/:teamId/github/workflow-preview` — the manual path's copy-paste workflow. */
 export type WorkflowPreview = Out<'githubWorkflowPreview'>;
@@ -722,10 +713,6 @@ export type DeclaredSurface = AppHostnamesView['surfaces'][number];
 
 /** The stored identity choice; `auth: null` means the vertical's builtin sign-in. The clientSecret is write-only, never echoed. */
 export type AppAuthView = Out<'getAppAuth'>;
-export type AppAuthRecord = NonNullable<AppAuthView['auth']>;
-
-/** The save result; `delivered` says whether the running app got it. */
-export type AppAuthUpdateResult = Out<'setAppAuth'>;
 
 /** A DNS record the tenant must publish for a custom domain (§4.7). `type` is the plane's: known are hostname and txt; a newer plane may name another (#2401). */
 export type DnsRecord = NonNullable<Out<'addDomain'>['validationRecords']>[number];
