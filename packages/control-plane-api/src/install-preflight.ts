@@ -37,6 +37,9 @@ export type NamedVia = 'calls' | 'people';
 /** The scope statuses that count as a live install: neither archived nor on the way there. */
 export const LIVE_INSTALL_STATUSES: readonly ScopeStatus[] = ['provisioning', 'active', 'suspended'];
 
+/** The statuses a contract binding may point at or be written from: what `setPeerBinding` accepts. */
+export const BINDABLE_INSTALL_STATUSES: readonly ScopeStatus[] = ['active'];
+
 /** One live install of a named app in the tenant: its scope, its status, the major its script serves and the version it runs. */
 export interface InstalledAs {
   readonly scopeId: string;
@@ -185,7 +188,7 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId))) : null,
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES))) : null,
   };
 }
 
@@ -210,17 +213,22 @@ export interface ContractInstall {
 }
 
 /**
- * Every live, primary install of the tenant whose running version declares a contract, with the
- * declaration. No fork and no preview, as `liveInstallsOf` reads them. Each version's manifest is
- * read once. What the binding plan and the retire guard both walk, so they see the same installs.
+ * Every primary install of the tenant in one of `statuses` whose running version declares a contract,
+ * with the declaration. No fork and no preview, as `liveInstallsOf` reads them. Each version's
+ * manifest is read once. The binding plan asks for `BINDABLE_INSTALL_STATUSES`; the retire guard for
+ * `LIVE_INSTALL_STATUSES`, since a suspended install still holds its binding.
  */
-export async function contractInstallsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, tenantId: TenantId): Promise<ContractInstall[]> {
+export async function contractInstallsOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
+  tenantId: TenantId,
+  statuses: readonly ScopeStatus[],
+): Promise<ContractInstall[]> {
   const scopes: Scope[] = [];
   let cursor: string | undefined;
   for (;;) {
     const page = await deps.admin.listScopes(deps.actor, {
       tenantId,
-      status: [...LIVE_INSTALL_STATUSES],
+      status: [...statuses],
       limit: LIST_PAGE_MAX,
       ...(cursor ? { cursor } : {}),
     });
@@ -266,7 +274,7 @@ export async function installsBoundTo(
   // over the tenant's installs is then never made.
   const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
   if (offered.length === 0) return [];
-  const installs = await contractInstallsOf(deps, target.tenantId);
+  const installs = await contractInstallsOf(deps, target.tenantId, LIVE_INSTALL_STATUSES);
   const bound: string[] = [];
   for (const { scope, declared } of installs) {
     if (scope.id === target.id || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
@@ -274,6 +282,13 @@ export async function installsBoundTo(
     if (held && !held.invalidated && held.targetScopeId === target.id) bound.push(scope.id);
   }
   return bound.sort();
+}
+
+/** The retire guard's sentence for `installsBoundTo`'s answer; null when nothing is bound to the install. */
+export function installBoundRefusal(bound: readonly string[]): string | null {
+  if (bound.length === 0) return null;
+  const [are, them] = bound.length === 1 ? ['is', 'it'] : ['are', 'them'];
+  return `install_bound: ${bound.join(', ')} ${are} bound to this install by a contract it uses; bind ${them} elsewhere first`;
 }
 
 /** One bound use a new version of the offering app would break: where, and how it no longer fits. */
@@ -293,7 +308,9 @@ export interface BoundUseBreak {
  * `offers`. A use is bound when an install's running version uses a contract an install of `slug`
  * offers today and its peer binding for that install's app names it, not invalidated, as the binding
  * wrote it and the retire guard reads it. It breaks when the new version no longer offers the contract,
- * or offers it with a shape the use does not fit. Every live, primary install of `slug` is judged, in
+ * or offers it with a shape the use does not fit, and the version running now did fit it: a use that
+ * already misfits is not this push's doing, and its own app's publisher is the one who can mend it, so
+ * it never holds up the offering app. Every live, primary install of `slug` is judged, in
  * every tenant: a contract's name carries its own major, so an offer under it is the same promise in
  * whichever version of the app carries it. Each install's own offers are read first, and a tenant's
  * other installs only where an install of `slug` offers something.
@@ -303,9 +320,10 @@ export async function boundUseBreaksOf(
   slug: string,
   offers: Readonly<Record<string, EmittedContractOffer>> | undefined,
 ): Promise<BoundUseBreak[]> {
-  const offering = new Map<TenantId, { scope: Scope; offered: string[] }[]>();
+  type Offers = Readonly<Record<string, EmittedContractOffer>>;
+  const offering = new Map<TenantId, { scope: Scope; running: Offers }[]>();
   // Installs of one version share its manifest, read once.
-  const offeredBy = new Map<string, Promise<string[]>>();
+  const offeredBy = new Map<string, Promise<Offers>>();
   let cursor: string | undefined;
   for (;;) {
     const page = await deps.admin.listScopes(deps.actor, {
@@ -320,21 +338,21 @@ export async function boundUseBreaksOf(
       if (!offeredBy.has(versionId)) {
         offeredBy.set(
           versionId,
-          deps.admin.versionManifest(deps.actor, slug, versionId).then((m) => Object.keys(appContractsOfManifestJson(m)?.offers ?? {})),
+          deps.admin.versionManifest(deps.actor, slug, versionId).then((m) => appContractsOfManifestJson(m)?.offers ?? {}),
         );
       }
-      const offered = await offeredBy.get(versionId)!;
-      if (offered.length > 0) offering.set(scope.tenantId, [...(offering.get(scope.tenantId) ?? []), { scope, offered }]);
+      const running = await offeredBy.get(versionId)!;
+      if (Object.keys(running).length > 0) offering.set(scope.tenantId, [...(offering.get(scope.tenantId) ?? []), { scope, running }]);
     }
     if (page.length < LIST_PAGE_MAX) break;
     cursor = page.at(-1)!.id;
   }
   const breaks: BoundUseBreak[] = [];
   for (const [tenantId, targets] of offering) {
-    const installs = await contractInstallsOf(deps, tenantId);
-    for (const { scope: target, offered } of targets) {
+    const installs = await contractInstallsOf(deps, tenantId, LIVE_INSTALL_STATUSES);
+    for (const { scope: target, running } of targets) {
       for (const { scope, declared } of installs) {
-        const used = Object.keys(declared.uses ?? {}).filter((c) => offered.includes(c));
+        const used = Object.keys(declared.uses ?? {}).filter((c) => running[c] && useMisfits(declared.uses![c]!, running[c]).length === 0);
         if (scope.id === target.id || used.length === 0) continue;
         const held = await deps.admin.peerBinding(deps.actor, tenantId, scope.id, target.vertical!);
         if (!held || held.invalidated || held.targetScopeId !== target.id) continue;

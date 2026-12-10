@@ -83,7 +83,7 @@ export function parseTenantSwitch(name: string, value: unknown): TenantSwitch {
 
 const holds = (s: TenantSwitch, tenant: string) => s.all || s.tenants.has(tenant);
 
-/** Legacy tenant entries and exact `<tenant id>:<registry app slug>` entries can share a list. */
+/** Legacy tenant entries, `all`, and exact `<tenant id>:<registry app slug>` entries can share a list. */
 function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
   if (typeof value !== 'string' || !value.includes(':')) {
     return { tenants: parseTenantSwitch(name, value), apps: new Set() };
@@ -102,8 +102,11 @@ function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; 
     }
     apps.add(entry);
   }
-  if (apps.size && tenantEntries.some((entry) => entry === 'all' || entry === 'off')) {
-    throw new Error(`${name}: all and off must stand alone`);
+  // `all` may stand beside exact pairs: every tenant is selected, and a pair still names its app where only
+  // an exact entry counts (`hasLiveApp`: the issuer whose mail the broker carries, K-74). `off` beside an
+  // entry says two things at once.
+  if (apps.size && tenantEntries.some((entry) => entry === 'off')) {
+    throw new Error(`${name}: off must stand alone`);
   }
   return { tenants: parseTenantSwitch(name, tenantEntries.join(',')), apps };
 }
@@ -124,7 +127,7 @@ export function deliveryBrokerSwitchesOf(
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
   /** Whether live depends solely on the new tenant opt-in and needs a serving capability check. */
   liveFromAdditionalTenant(tenantId: string, app?: string | null): boolean;
-  /** A tenant/app pair named explicitly in the live switch. Broad entries do not count. */
+  /** A tenant/app pair named explicitly in the live switch. Broad entries (a tenant, `all`) do not count. */
   hasLiveApp(tenantId: string, app: string | null): boolean;
   /**
    * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
