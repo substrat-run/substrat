@@ -1222,8 +1222,8 @@ export interface ChildScopeCaller {
    * Who the call acts as. A person, as the parent's own door named them: every check in the child is
    * their own grants there. Or the app itself (K-64), where the child's type declares `accepts:
    * ['app']`: the call runs through `moduleId`'s system door in the child, so every check is that
-   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes a
-   * person only.
+   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes either:
+   * the app's store call spends a proof that module's system door minted in the child.
    */
   readonly actor:
     | { readonly kind: 'person'; readonly principal: PrincipalId }
@@ -6343,8 +6343,11 @@ export interface ScopeHost {
    * It checks what `getChildScope` checks, before anything else: the caller's scope is the child's own
    * parent in the same tenant (`not_found` otherwise), the child's type accepts `parent`, the parent
    * is active, and the child's lifecycle gates. Then it is `getScopeStore`'s door, with the proof
-   * redeemed as `caller.actor`'s person. It grants nothing: a proof minted by anyone else, or in any
-   * other scope, is refused as it is at the direct door.
+   * redeemed as `caller.actor`'s person. For the app as itself (K-64), where the child's type accepts
+   * `app`, the proof is one `actor.moduleId`'s system door minted in the child, checked against that
+   * module's own `system:` grants there; such a call carries no person's token. It grants nothing: a
+   * proof minted by anyone else, or in any other scope, is refused as it is at the direct door, and the
+   * direct door spends no proof the app minted.
    *
    * OPTIONAL, like `getChildScope`: a caller feature-detects it.
    */

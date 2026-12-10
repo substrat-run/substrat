@@ -35,7 +35,7 @@ export const ROLES: RoleDefinition[] = [
   { key: 'start-personal', permissions: [START_PERM.raknare], source: 'vertical' },
   {
     key: 'besokare',
-    permissions: [START_PERM.starta, START_PERM.svara, START_PERM.redigera, START_PERM.dela],
+    permissions: [START_PERM.starta, START_PERM.svara, START_PERM.glomma, START_PERM.redigera, START_PERM.dela],
     source: 'vertical',
   },
   { key: 'lanklasare', permissions: [START_PERM.lasDelat], source: 'vertical' },
@@ -45,9 +45,6 @@ export const ROLES: RoleDefinition[] = [
 
 /** The installing owner's role: Substrat's own staff, who see the counters. */
 export const OWNER_ROLE_KEY = 'start-personal';
-
-/** The role open sign-up gives a person the dashboard's login admits. */
-export const SIGN_UP_ROLE = 'utkastagare';
 
 /**
  * The service accounts the door mints at provision, one principal each, holding the role its

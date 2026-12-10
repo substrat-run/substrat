@@ -3380,9 +3380,11 @@ export async function drainScopeEvents(
   /**
    * `holdFrom` (K-69 check mode) holds the batch if every event is that young. `brokerHoldFrom`
    * (K-74 backstop) holds each young event for its broker, including beside older events.
+   * `brokerOverdueBefore` (G, #3473) counts the held events older than it (`overdue`): those the
+   * backstop's own hold would have shipped, which a retired scope leaves to its broker instead.
    */
-  input: { tenantId: TenantId; scopeId: ScopeId; budget: number; holdFrom?: string; brokerHoldFrom?: string },
-): Promise<{ shipped: number; skipped?: UndrainedSkipped; held?: number }> {
+  input: { tenantId: TenantId; scopeId: ScopeId; budget: number; holdFrom?: string; brokerHoldFrom?: string; brokerOverdueBefore?: string },
+): Promise<{ shipped: number; skipped?: UndrainedSkipped; held?: number; overdue?: number }> {
   const read = await host.admin.readUndrainedEvents(
     options.actor,
     input.tenantId,
@@ -3406,7 +3408,12 @@ export async function drainScopeEvents(
   if (holdFrom !== undefined && events.every((event) => event.occurredAt >= holdFrom)) return { shipped: 0, skipped, held: events.length };
   const due = brokerHoldFrom === undefined ? events : events.filter((event) => event.occurredAt < brokerHoldFrom);
   const held = events.length - due.length;
-  if (due.length === 0) return { shipped: 0, skipped, held };
+  const overdueBefore = input.brokerOverdueBefore;
+  const overdue = brokerHoldFrom === undefined || overdueBefore === undefined
+    ? 0
+    : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
+  const late = overdue > 0 ? { overdue } : {};
+  if (due.length === 0) return { shipped: 0, skipped, held, ...late };
   // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
   // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
   const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
@@ -3417,7 +3424,7 @@ export async function drainScopeEvents(
     input.scopeId,
     due.map((e) => e.id),
   );
-  return { shipped: due.length, skipped, ...(held > 0 ? { held } : {}) };
+  return { shipped: due.length, skipped, ...(held > 0 ? { held } : {}), ...late };
 }
 
 /**

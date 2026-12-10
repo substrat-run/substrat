@@ -91,7 +91,7 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
@@ -1314,12 +1314,12 @@ export async function handlePeerCall(
   // which is why the last resort is a structured `unavailable` rather than a throw.
   let response: Response;
   try {
-    response = await target.fetch(await invocation());
+    response = await sendRouterCall(decision.deploymentRef, target, invocation);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
@@ -1572,10 +1572,10 @@ export async function carryRelay(
   let response: Response;
   try {
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (e) {
       if (!isTransientDispatchFailure(e)) throw e;
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     }
   } catch (e) {
     // Not sent at all: the sending broker retries, and meets the same setting until it changes.
@@ -1713,12 +1713,12 @@ export async function handleConnectorCall(
   // that reached the vertical may have landed rows.
   let response: Response;
   try {
-    response = await deployment.fetch(await call());
+    response = await sendRouterCall(target.deploymentRef, deployment, call);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await deployment.fetch(await call());
+      response = await sendRouterCall(target.deploymentRef, deployment, call);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;

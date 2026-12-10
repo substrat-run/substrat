@@ -189,6 +189,7 @@ import {
 import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
+  gateAllowanceCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   type ScopeCopyObserver,
@@ -444,6 +445,7 @@ import {
   BROKER_LAKE_KICK,
   brokerAskedFor,
   brokerHoldFrom,
+  lakeHoldOf,
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
@@ -651,6 +653,9 @@ function scopeWakeAnswerFor(env: Env) {
  * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
+ * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
+ * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
@@ -662,16 +667,35 @@ function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape 
   return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
 }
 
+/**
+ * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
+ * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ */
+export async function lakeDrainOf(
+  env: Env,
+  rec: Scope,
+  byBroker: boolean,
+  now: number,
+): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+  const owner = await brokerLakeOwnerOf(env, rec);
+  if (!owner) return undefined;
+  const retired = owner.drainRetired === true;
+  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+}
+
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
-  const owned = await brokerOwnsLakeFor(env, t, s);
-  if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
-  const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
-  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
+  if (!owner && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  const retired = owner?.retired === true;
+  const hold = owner?.hold ?? {};
+  const { shipped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
-    ...(holdFrom ? { brokerHoldFrom: holdFrom } : {}),
+    ...hold,
   });
+  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
+  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
   return shipped;
 }
 
@@ -1711,6 +1735,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * control-plane-api). Unset, only its dry run answers.
    */
   VERSION_REWRAP?: string;
+  /**
+   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' serving uploads values of their own
+   * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
+   * `off`, every upload carries the shared ones.
+   */
+  WIRE_CREDENTIAL_WITHDRAW?: string;
   /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
@@ -3505,6 +3535,14 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
 const VERSION_IMPORTS = new Map<string, ManifestImports>();
 
 /**
+ * D-88's gate (#3186): each team's month, kept by this isolate for `GATE_ALLOWANCE_TTL_MS` so a team's
+ * changes do not each read it. Settled figures only, never a read in flight and no I/O object, so it is
+ * safe across requests as `VERSION_IMPORTS` is. A stale month is a lower one, so it can only let a change
+ * through; the card is read on every change.
+ */
+const BILLING_GATE_CACHE = gateAllowanceCache();
+
+/**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
  * router kick (`/internal/drain-scope` with `exports`). Every edge's two scopes live in vertical
  * deployments, so the reach goes over their `/internal` surface, resolved by the same ladder
@@ -4948,11 +4986,12 @@ function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTR
  * A6: whether the broker owns this scope's lake, read from the directory only where the switch names
  * anyone: off (the default) costs no read. A failed read is not owned, so the drain keeps the lake.
  */
-async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+/** `lakeDrainOf` for a scope by id; a switch that names nobody costs no directory read. */
+async function brokerLakeOwnerFor(env: Env, t: TenantId, s: ScopeId, byBroker: boolean): Promise<Awaited<ReturnType<typeof lakeDrainOf>>> {
   const text = env.DELIVERY_BROKER_LAKE?.trim();
-  if (!text || text === 'off') return false;
+  if (!text || text === 'off') return undefined;
   const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
-  return rec ? brokerOwnsLakeOf(env, rec) : false;
+  return rec ? lakeDrainOf(env, rec, byBroker, Date.now()) : undefined;
 }
 
 /**
@@ -4964,11 +5003,16 @@ async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boo
  * broker's ask, so the pass and the ask never disagree about who ships a scope.
  */
 async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
+  return (await brokerLakeOwnerOf(env, rec)) !== undefined;
+}
+
+async function brokerLakeOwnerOf(env: Env, rec: Scope): Promise<Awaited<ReturnType<typeof effectiveDeliveryOfScope>> | undefined> {
   const reach =
     !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
       ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
       : undefined;
-  return (await effectiveDeliveryOfScope(env, rec, reach)).lake === true;
+  const delivery = await effectiveDeliveryOfScope(env, rec, reach);
+  return delivery.lake === true ? delivery : undefined;
 }
 
 /**
@@ -7393,7 +7437,7 @@ export default {
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
-        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
@@ -7406,6 +7450,7 @@ export default {
         }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
+        ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
