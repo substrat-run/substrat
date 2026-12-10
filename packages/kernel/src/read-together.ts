@@ -13,6 +13,8 @@
  *   full or the data ends, so the same data gives the same answer.
  * - What does not fit answers `later`, and the caller asks again. What cannot be answered here at
  *   all answers `alone`, and the caller uses the read's own route.
+ * - Where the row allowance ends is drawn anew for each batch. Were it fixed, a caller could pad a
+ *   batch with reads of known size and count the rows of a list that hides them from it.
  *
  * **A read that writes is `alone`.** Its write would be rolled back in silence: a page that records
  * who looked at a record would stop recording. The host counts changed rows, so this is found out by
@@ -21,7 +23,10 @@
 import { LIST_PAGE_DEFAULT, PAGE_CURSOR_RESTART, serializeWithoutRowCursors, substratError } from '@substrat-run/contracts';
 import type { OperationContext } from './scope-host.js';
 
-declare const crypto: { subtle: { digest(name: 'SHA-256', bytes: Uint8Array): Promise<ArrayBuffer> } };
+declare const crypto: {
+  subtle: { digest(name: 'SHA-256', bytes: Uint8Array): Promise<ArrayBuffer> };
+  getRandomValues<T extends Uint32Array>(array: T): T;
+};
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 
 /** One read of a batch, as the mount hands it over: named, and its input not yet parsed. */
@@ -62,7 +67,10 @@ export interface ReadTogetherLimits {
   readonly reads: number;
   /** Pages one read may ask for. More is the caller's error. */
   readonly pages: number;
-  /** Rows looked at before the rest answers `later`. Judged between runs, so one run may pass it. */
+  /**
+   * Rows looked at before the rest answers `later`: at most this many, and at least half, drawn for
+   * each batch. Judged between runs, so one run may pass it.
+   */
   readonly rows: number;
   /** Size of the answers, as JSON text, before the rest answers `later`. The first always fits. */
   readonly bytes: number;
@@ -157,6 +165,9 @@ async function tokenOf(text: string): Promise<string> {
 
 const OUT_OF_ROOM = Symbol('out of room');
 
+/** Between half of `rows` and all of it, both included. */
+const drawnAllowance = (rows: number): number => rows - (crypto.getRandomValues(new Uint32Array(1))[0]! % (Math.floor(rows / 2) + 1));
+
 export async function runReadsTogether(
   door: ReadTogetherDoor,
   reads: readonly TogetherRead[],
@@ -168,7 +179,8 @@ export async function runReadsTogether(
   let bytes = 0;
   /** Whether a read has had its turn. Until one has, "later" would be said for ever. */
   let started = false;
-  const full = () => door.rowsRead() >= limits.rows;
+  const allowance = drawnAllowance(limits.rows);
+  const full = () => door.rowsRead() >= allowance;
 
   const walk = async (read: TogetherRead, cursors: HeldCursors) => {
     const first = await door.run(read.operation, read.input, cursors);

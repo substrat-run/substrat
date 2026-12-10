@@ -112,9 +112,10 @@ export function readTogetherContractSuite(adapterName: string, makeFixture: () =
     it('says `later` when the allowance is used, and `alone` for a walk that needs more than all of it', async () => {
       const stub = await freshScope();
       await stub.invoke('together/add', { first: 0, count: 30 });
-      const list = (id: string, pages: number) => ({ id, operation: 'together/list', input: { limit: 5 }, pages });
+      const list = (id: string, pages: number, limit = 5) => ({ id, operation: 'together/list', input: { limit }, pages });
+      // The allowance is drawn between 5 and 10, so `a` uses all of it whatever the draw, in one run.
       const tight = { rows: 10 };
-      const [a, b, c] = await ask(stub, [list('a', 2), list('b', 1), count('c')], tight);
+      const [a, b, c] = await ask(stub, [list('a', 1, 10), list('b', 1), count('c')], tight);
       expect(idsOf(a!)).toHaveLength(10);
       expect([b, c]).toEqual([{ id: 'b', later: true }, { id: 'c', later: true }]);
       expect(await ask(stub, [list('big', 6)], tight)).toEqual([{ id: 'big', alone: true }]);
