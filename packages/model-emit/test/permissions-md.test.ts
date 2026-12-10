@@ -79,4 +79,21 @@ describe('renderPermissionsMd', () => {
       renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: withJob(['ticket:delete']), roles, entityGrants } }),
     ).toThrow(/job `encode-episode` → `ticket:delete`/);
   });
+
+  it('renders what an install bound for an offered contract may do here, and refuses an undeclared key or operation (app contracts step 5)', () => {
+    const offering = (offer: { operations: string[]; permissions: string[] }) => [
+      { ...modules[0]!, manifest: { ...modules[0]!.manifest, offers: [{ contract: '@acme/desk.ticket@1', ...offer }] } },
+    ];
+    const md = renderPermissionsMd({
+      pkg: 'acme-desk',
+      entry: 'src/provision.ts',
+      permissions: { modules: offering({ operations: ['desk/open'], permissions: ['ticket:write'] }), roles, entityGrants },
+    });
+    expect(md).toContain('Offered to bound installs');
+    expect(md).toContain('| `@acme/desk.ticket@1` | `desk` | `desk/open` | `ticket:write` |');
+    const render = (offer: { operations: string[]; permissions: string[] }) => () =>
+      renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(offer), roles, entityGrants } });
+    expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);
+    expect(render({ operations: ['desk/gone'], permissions: ['ticket:write'] })).toThrow(/operation `desk\/gone` \(not registered\)/);
+  });
 });

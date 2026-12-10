@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   entityRef,
   objectRef,
+  offerSpec,
   peerSpec,
   permissionKey,
   principalId,
@@ -13,7 +14,7 @@ import {
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
-import { boundToPeerDeclarations, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
+import { boundToPeerDeclarations, collectOffers, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
 import type { GrantedEntitiesPage } from '../src/grant-scoped-read.js';
 import * as kernelIndex from '../src/index.js';
 import { createTupleEvaluator, grantedEntitiesForContext, type PermissionTupleRow, type ScopeTupleReader } from '../src/permission-eval.js';
@@ -203,6 +204,21 @@ describe('#2263 boundToPeerDeclarations', () => {
     // A key declared again is held again, through the tuple the inner checker still holds.
     running = collectPeers([{ peers: [peerSpec.parse({ vertical: peer.id, operations: [], permissions: ['a:read', 'a:write'] })] }]);
     expect((await bounded.check(peer, WRITE, node)).allowed).toBe(true);
+  });
+
+  it('app contracts step 5: an offered key is held through its seated tuple, until no running offer opens it', async () => {
+    const bound: CheckSubject = { kind: 'vertical', id: 'acme/notes', scope: peerScope };
+    const READ = permissionKey.parse('a:read');
+    const offer = (keys: string[]) =>
+      collectOffers([{ offers: [offerSpec.parse({ contract: '@acme/directory.person@1', operations: ['p/list'], permissions: keys })] }]);
+    let running = offer(['a:read']);
+    const inner = scripted(new Map([[refOf(bound), new Set<string>(['a:read', 'a:write'])]]));
+    const bounded = boundToPeerDeclarations(inner, () => new Map(), () => running);
+    expect((await bounded.check(bound, READ, node)).allowed).toBe(true);
+    // Held only what an offer opens, whatever else the tuples say.
+    expect((await bounded.check(bound, permissionKey.parse('a:write'), node)).allowed).toBe(false);
+    running = offer(['b:read']);
+    expect((await bounded.check(bound, READ, node)).allowed).toBe(false);
   });
 
   it('a covers answer keeps the order the keys were asked in', async () => {

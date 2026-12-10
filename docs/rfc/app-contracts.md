@@ -276,5 +276,11 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    first pair is Todo offering `@substrat/identity.person@1` and Notes using it.
 4. **The push check against bound installs.** After 2 and 3.
 5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
-   its plugins in `peers`. After 3.
+   its plugins in `peers`. After 3. Built in two parts. The first is the door: a module manifest's
+   `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its
+   section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
+   by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
+   the control plane seating that marker and the offered keys when it binds, and taking both back
+   when it unbinds or retires the caller, with Todo offering and Notes using
+   `@substrat/identity.person@1`.
 6. **The install review row** (#3613). After 3.

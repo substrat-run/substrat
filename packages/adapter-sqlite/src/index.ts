@@ -74,6 +74,7 @@ import {
   verticalSlug as verticalSlugOf,
   type Coverage,
   type PeerCoverage,
+  type OfferSpec,
   type PeerSpec,
   type PeerSwitch,
   type PeerSwitchResult,
@@ -644,6 +645,7 @@ import {
   type DeclaredPermissions,
   admitPeer,
   boundToPeerDeclarations,
+  collectOffers,
   peerCallerAt,
   collectPeers,
   peerSeats,
@@ -653,6 +655,7 @@ import {
   samePeerVertical,
   type PeerTenant,
   type VerticalInstanceCandidate,
+  type OfferDeclarations,
   type PeerDeclarations,
   peerGrantsStatus,
   systemGrantsStatus,
@@ -1517,6 +1520,8 @@ interface RegisteredModule {
   freshness: FreshnessSpec[];
   /** The module's declared peers (#1706), empty if it declares none. */
   peers: PeerSpec[];
+  /** The contracts it offers (app contracts step 5), empty if it offers none. */
+  offers: OfferSpec[];
   /** Keys its system principal holds only for its purge schedules (#119) — `purgeOnlyKeysOf`. */
   purgeOnlyKeys: ReadonlySet<string> | undefined;
   /** #3752: keys its declared jobs' passes hold as its system principal — `jobSystemKeysOf`. */
@@ -3025,6 +3030,7 @@ export class SqliteScopeHost implements ScopeHost {
           clock: () => this.clock(),
         }),
         () => this.peerDeclarations(),
+        () => this.offerDeclarations(),
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -4174,6 +4180,7 @@ export class SqliteScopeHost implements ScopeHost {
     // #1705: validated whole and kept only if it passes, so a refused module leaves nothing.
     this.crossVertical.register(manifest, registration.imports);
     this.peerUnion = undefined; // #2263: the next check reads the new module set's declarations
+    this.offerUnion = undefined;
     this.senderManifests.push(manifest);
     this.senders = senders;
     this.modules.set(manifest.id, {
@@ -4186,6 +4193,7 @@ export class SqliteScopeHost implements ScopeHost {
       schedules: manifest.schedules ?? [],
       freshness: manifest.freshness ?? [],
       peers: manifest.peers ?? [],
+      offers: manifest.offers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
       jobKeys: jobSystemKeysOf(registration.jobs),
     });
@@ -6423,6 +6431,7 @@ export class SqliteScopeHost implements ScopeHost {
           this.peerDeclarations(),
           { vertical: source.vertical, scope: source.scopeId },
           null,
+          this.offerDeclarations(),
         );
       } catch (err) {
         return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
@@ -6941,6 +6950,11 @@ export class SqliteScopeHost implements ScopeHost {
     return (this.peerUnion ??= collectPeers(this.modules.values()));
   }
   private peerUnion: PeerDeclarations | undefined;
+  /** App contracts step 5: every registered module's `offers`, one per contract — `peerDeclarations`' twin. */
+  private offerDeclarations(): OfferDeclarations {
+    return (this.offerUnion ??= collectOffers(this.modules.values()));
+  }
+  private offerUnion: OfferDeclarations | undefined;
   /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
   private senders: SenderDeliveryIndex = new Map();
   private readonly senderManifests: ModuleManifest[] = [];
@@ -8209,7 +8223,7 @@ export class SqliteScopeHost implements ScopeHost {
           // allowlist is refused `forbidden` before anything opens; no key was checked.
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
-          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null);
+          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8217,7 +8231,7 @@ export class SqliteScopeHost implements ScopeHost {
                   id: resolveCapabilitySession(spineSql(rt.db), authority.hash, this.clock(), operation),
                 }
               : authority.kind === 'vertical-peer'
-                ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation)
+                ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation, this.offerDeclarations())
                 : authority;
           // Fresh per operation: the context carries the K-34 authorization accumulator,
           // which must not leak across operations (invokes are serialized per scope).

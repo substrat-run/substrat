@@ -352,6 +352,7 @@ import {
 } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
+  OfferSpec,
   PeerSpec,
   VerticalCaller,
   BecomeCapabilityInput,
@@ -455,11 +456,13 @@ import {
   actorOf,
   admitPeer,
   boundToPeerDeclarations,
+  collectOffers,
   collectPeers,
   switchPeer,
   peerSubjectRef,
   subjectGrantState,
   type RecordedOffCarry,
+  type OfferDeclarations,
   type PeerDeclarations,
   assertNoSecret,
   CAPABILITY_DDL,
@@ -2226,6 +2229,15 @@ function scopeClass(
     private get peers(): PeerDeclarations {
       return (this.peerUnion ??= collectPeers(this.peerSources));
     }
+    /**
+     * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
+     * (a live `bound:<contract>` marker naming its install) is admitted to its operations.
+     */
+    private readonly offerSources: { offers?: readonly OfferSpec[] }[] = [];
+    private offerUnion: OfferDeclarations | undefined;
+    private get offers(): OfferDeclarations {
+      return (this.offerUnion ??= collectOffers(this.offerSources));
+    }
     private readonly guards = new Map<string, DeclaredGuard[]>();
     private readonly predicates = new Map<string, { module: string; handler: GuardPredicate }>();
     private readonly withdrawn = new Map<string, string>();
@@ -2470,7 +2482,11 @@ function scopeClass(
       const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = boundToPeerDeclarations(createDoTupleChecker({ scopeSql: this.sql, controlPlane }), () => this.peers);
+      this.checker = boundToPeerDeclarations(
+        createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
+        () => this.peers,
+        () => this.offers,
+      );
     }
 
     // -- module registration (port of SqliteScopeHost.registerModule) ---------
@@ -2510,6 +2526,7 @@ function scopeClass(
       // #2068: refused before anything is recorded, as on the pure host.
       const erasure = moduleErasurePlan(registration);
       if (manifest.peers?.length) this.peerSources.push({ peers: manifest.peers });
+      if (manifest.offers?.length) this.offerSources.push({ offers: manifest.offers });
       // #827: the FTS indexes `searchables` declares, appended after the module's
       // own migrations so the content table exists when the trigger references it.
       // Same derivation as the pure adapter — both call the kernel, neither owns
@@ -3216,7 +3233,7 @@ function scopeClass(
         // is a declared peer with its switch on, or nothing runs and the edge pauses.
         let peerSubject: CheckSubject;
         try {
-          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null);
+          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null, this.offers);
         } catch (err) {
           return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
         }
@@ -4372,14 +4389,14 @@ function scopeClass(
         if (verticalCaller !== undefined) {
           // #2029: pinned to the instance the peer door's gate read against the rewind hold.
           this.assertPeerDoor(verticalCaller.vertical, systemDoorInstance);
-          peerSubject = admitPeer(this.switchSql(), this.peers, verticalCaller, operation);
+          peerSubject = admitPeer(this.switchSql(), this.peers, verticalCaller, operation, this.offers);
           idempotencySubjectRef = peerSubject;
         }
         // #3161: a person's call arriving through a peer passes that peer's door too, on the same
         // terms: the pin, then declared and switched on. No allowlist: the ceiling governs.
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
-          admitPeer(this.switchSql(), this.peers, delegated.via, null);
+          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
         }
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.

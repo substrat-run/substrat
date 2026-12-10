@@ -1,0 +1,67 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { describe, expect, it } from 'vitest';
+import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
+import { boundMarker, seatScopeTuple, ulid } from '@substrat-run/kernel';
+import { peerMod } from '@substrat-run/contract-tests';
+import { SqliteScopeHost } from '../src/index.js';
+
+/**
+ * App contracts step 5: an app no `peers` entry names, bound here by a tenant for a contract this
+ * app offers. The door admits that install, and only it, to the offer's operations, holding what
+ * the binding seated. The control plane's half (seating the marker and the keys) is the next step,
+ * so the scope's file is written between two hosts, as that step will write it.
+ */
+describe('a bound install of an undeclared app (pure adapter, app contracts step 5)', () => {
+  it('is refused until bound, then admitted to the offer alone, from its own install only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-offer-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const CONTRACT = '@acme/board.notes@1';
+    const notes: VerticalCaller = { vertical: 'acme/notes', scope: scopeId.parse(ulid()) };
+    const offering = {
+      ...peerMod,
+      manifest: {
+        ...peerMod.manifest,
+        peers: undefined,
+        offers: [{ contract: CONTRACT, operations: ['peer/list'], permissions: [peerMod.manifest.permissions[0]!.key] }],
+      },
+    };
+    const hostOf = () => {
+      const host = new SqliteScopeHost({ dir });
+      host.registerModule(offering);
+      return host;
+    };
+    const refusal = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+
+    const before = hostOf();
+    await before.admin.createTenant(staff, { id: t, slug: 'peer-offer', name: 'Peer offer' });
+    await before.admin.grantEntitlement(staff, t, 'peer');
+    await before.provisionScope(staff, { tenantId: t, scopeId: s });
+    await before.admin.activateScope(staff, t, s);
+    expect(await refusal((await before.getVerticalScope(notes, t, s)).invoke('peer/list'))).toBe('forbidden');
+    await before.close();
+
+    const db = new Database(join(dir, `${t}__${s}.sqlite`));
+    const marker = boundMarker({ vertical: notes.vertical, contract: CONTRACT, callerScopeId: notes.scope });
+    for (const seat of [marker, { subject: marker.subject, relation: 'granted:peer:read', object: `scope:${s}` }]) {
+      const st = seatScopeTuple(seat.subject, seat.relation, seat.object, null);
+      db.prepare(st.sql).run(...st.params);
+    }
+    db.close();
+
+    const after = hostOf();
+    try {
+      await expect((await after.getVerticalScope(notes, t, s)).invoke('peer/list')).resolves.toEqual([]);
+      expect(await refusal((await after.getVerticalScope(notes, t, s)).invoke('peer/note', { body: 'x' }))).toBe('forbidden');
+      const otherInstall: VerticalCaller = { vertical: notes.vertical, scope: scopeId.parse(ulid()) };
+      expect(await refusal((await after.getVerticalScope(otherInstall, t, s)).invoke('peer/list'))).toBe('forbidden');
+    } finally {
+      await after.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
