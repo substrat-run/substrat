@@ -77,6 +77,7 @@ import type {
   PlatformRequestInput,
   PlatformRequestId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestStatus,
   PlatformRequestFailure,
@@ -268,6 +269,7 @@ import type { AccessSummaryResult } from './access-summary.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
+  DirectoryLakeCensusPage,
   DirectoryLakeCaptureResult,
   DirectoryLakeCaptureState,
   DirectoryLakeDataset,
@@ -3091,6 +3093,9 @@ export interface HostAdmin {
    * nothing is held and nobody is refused. The hold answered is then detached, so the scope rebound
    * to that version before the record records null, and so does every other delivery into that version
    * while this one may still land there: until it records, and for ten minutes after it is abandoned.
+   *
+   * W5b: with `unrecorded`, null too while the scope has a record, and nothing is cleared: an adoption
+   * of the sign-in an instance already holds records only into a scope with none.
    */
   beginScopeSignIn?(
     actor: PlatformActorId,
@@ -3098,6 +3103,7 @@ export interface HostAdmin {
     scopeId: ScopeId,
     signIn: ScopeSignIn | null,
     versionId?: string,
+    options?: { readonly unrecorded?: boolean },
   ): Promise<string | null>;
 
   /**
@@ -3618,8 +3624,10 @@ export interface HostAdmin {
   /**
    * The tenant registry — the directory's inventory (control-plane.md §4.5 console
    * item 1). Ordered by tenant id (ULID = chronological); the cursor is a tenant id.
+   * `provisionedByTenant` narrows it to the tenants one manager provisioned (D-80), read
+   * the same way on every host.
    */
-  listTenants(actor: PlatformActorId, page?: ListPage): Promise<Tenant[]>;
+  listTenants(actor: PlatformActorId, filter?: TenantFilter): Promise<Tenant[]>;
   getTenant(actor: PlatformActorId, tenantId: TenantId): Promise<Tenant | undefined>;
 
   // -- the scope directory, read side (control-plane.md §3.2/§4.5) -----------
@@ -5526,6 +5534,14 @@ export interface HostAdmin {
   directoryLakeBackfill?(actor: PlatformActorId, dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
 
   /**
+   * K-70's census (the owner's decision of 2026-12-08, #3481): one page of the keys of the rows a
+   * prune of `dataset` to `before` would delete, after rowid `after`, with the prune's verdict
+   * (`readDirectoryLakeCensus`). Read-only: writes nothing but its access row. The caller checks
+   * each key against the lake.
+   */
+  directoryLakeCensus?(actor: PlatformActorId, dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
+
+  /**
    * Record that a real backfill shipped one page of a CAPTURING data set (`after` → `next`),
    * refused unless `after` is where the last recorded page ended; `done` records `backfilledAt`.
    * One `backfillDirectoryLake` admin row per recorded page, in the same transaction.
@@ -5882,6 +5898,12 @@ export interface RoleFilter extends ListPage {
    * possible until something can create one.
    */
   source?: string;
+}
+
+/** Narrow `listTenants`: a page of the registry, optionally one manager's tenants only (D-80). */
+export interface TenantFilter extends ListPage {
+  /** The tenants this tenant provisioned: the directory's `provisionedByTenant`. */
+  provisionedByTenant?: TenantId;
 }
 
 /** Narrow `listScopes` (control-plane.md §4.5 console items 1 and 6). */
@@ -7198,6 +7220,22 @@ export interface ScopeHost {
    * never thrown for the queue; the drain runs no handler on one.
    */
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+
+  /**
+   * #4183: the same pending read, one bounded page at a time, oldest first: what the platform's
+   * drain reads, so no call it makes carries more than a page however many intents a scope holds.
+   * `after` is the `next` of the page before, or null for the first. Both adapters page through
+   * the kernel's `readPendingPlatformRequestPage`. Same class and same tolerance as
+   * `listPlatformRequests`, which stays the whole list for a caller that wants it.
+   */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
+
+  /**
+   * One pending intent by its id, or null when none is pending under it (settled, or never there).
+   * What a caller after one request reads, so it never carries a scope's whole backlog: the kernel's
+   * `readPendingPlatformRequest` on both adapters. Same class as `listPlatformRequests`.
+   */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
 
   /**
    * The scope's intent JOURNAL — every intent in whatever state it settled, newest first (#618).

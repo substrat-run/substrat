@@ -1,5 +1,11 @@
 # @substrat-run/connector-scrive
 
+## 0.23.0
+
+### Minor Changes
+
+- 158a4d5: A dispatch reads the origin its callbacks are addressed to from the call's `config` (`callbackBase`, laid under `scriveCallbackPath`), so it is answered from the call alone; `scriveCallConfig` takes it.
+
 ## 0.22.0
 
 ### Minor Changes

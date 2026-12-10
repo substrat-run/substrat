@@ -74,6 +74,14 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_
 
 const alarmAt = (t: string) => runInDurableObject(brokerOf(t), (_instance, state) => state.storage.getAlarm());
 
+/**
+ * The supervisor's alarm, once it reads armed. A firing alarm reads null from the moment workerd runs
+ * it until its handler pre-arms again (about 2 ms locally, longer on a loaded runner or when a reset
+ * lands in it), and a retry here is due every `RETRY_MS`, so a single read can fall in that gap with
+ * nothing lost (main, 2026-12-09). A lost alarm stays null, and this returns null after `ms`.
+ */
+const armedAt = (t: string, ms = 1_000) => until(() => alarmAt(t), (at) => at !== null, ms);
+
 /** A pending intent committed in its scope, as a scope's handoff carries it. */
 async function intent(t: string, s: string): Promise<BrokerMessage> {
   const id = ulid();
@@ -142,12 +150,12 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     await reloadFacet(t);
     expect((await broker.probe()).instance).not.toBe(first);
     expect((await broker.marks(t, s)).intent).toBe(m.id);
-    expect(await alarmAt(t)).not.toBeNull();
+    expect(await armedAt(t)).not.toBeNull();
 
     // Then the whole object resets (every stub to it breaks; each read below takes a fresh one): the
     // retry is still owed, and the supervisor's alarm still armed.
     await reset(t);
-    expect(await alarmAt(t)).not.toBeNull();
+    expect(await armedAt(t)).not.toBeNull();
 
     // The retries run from that alarm; the third attempt's drain settles the intent, and it is acked.
     const counts = await until(() => live(t), (c) => c.delivered === 1, 5_000);
