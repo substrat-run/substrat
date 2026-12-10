@@ -144,7 +144,7 @@ describe("the install form's choice of master (K-63)", () => {
     expect(await choices('unknown-app')).toEqual({ master: null, candidates: [] });
   });
 
-  it('refuses, before anything is made, an install whose contract uses the binding would refuse (app-contracts §6)', async () => {
+  it('offers the contract choice the install owes, and refuses, before anything is made, an install the binding would refuse (app-contracts §6)', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
     await served('shelf', { model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
@@ -163,10 +163,26 @@ describe("the install form's choice of master (K-63)", () => {
       return [res.status, await res.text()] as const;
     };
 
-    // No install of the team offers what the plugin uses.
+    const contractChoices = async () => {
+      const res = await app.request(
+        `/api/teams/${tenant}/install/contracts?verticalSlug=label`,
+        { headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}` } },
+        env,
+        { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { plugin: boolean; hosts: Array<{ scopeId: string; name: string }>; uses: unknown[]; refusal: string | null };
+    };
+
+    // No install of the team offers what the plugin uses: the form says so, and the install is refused.
+    expect(await contractChoices()).toMatchObject({ plugin: true, hosts: [], refusal: expect.stringContaining('no live install') });
     expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
-    // Two could host it: the person chooses, never the platform.
-    const [a] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    // Two could host it: the form offers both by name, and the person chooses, never the platform.
+    const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    const offered = await contractChoices();
+    expect(offered).toMatchObject({ plugin: true, uses: [], refusal: null });
+    expect(offered.hosts.map((h) => h.scopeId).sort()).toEqual([a, b].sort());
+    expect(offered.hosts.every((h) => h.name.startsWith('shelf '))).toBe(true);
     expect(await installLabel()).toEqual([409, expect.stringContaining('choice_required')]);
     expect(await installLabel({ contracts: { uses: { [person]: a } } })).toEqual([409, expect.stringContaining('choice_invalid')]);
     // Nothing was made: the team holds no install of the plugin.

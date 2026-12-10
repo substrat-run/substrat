@@ -1,4 +1,4 @@
-import { contractBindingTargets, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { contractBindingTargets, refusalText, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -34,7 +34,7 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -4547,6 +4547,34 @@ async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: str
   return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
 }
 
+/**
+ * App-contracts §5 guard 2: what a new install of `verticalSlug` would bind its contract uses to, for
+ * the install form to ask, read from the control plane's install preflight, whose plan the install
+ * route refuses on and the binding step writes from. Each install is named as the team's Apps list
+ * names it. A control plane without the preflight (404, 501), or an app this team may not read,
+ * offers no choice, and the install then binds as it can.
+ */
+async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof contractChoices>> {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const none = { plugin: false, hosts: [], uses: [], refusal: null };
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  const plan = preflight?.contracts;
+  if (!plan) return none;
+  const names = new Map<string, string>((await cp.listActiveScopes()).map((s) => [s.id, s.name]));
+  const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
+  return {
+    plugin: plan.plugin,
+    hosts: plan.hosts.map(named),
+    uses: plan.plugin
+      ? []
+      : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
+    refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
+  };
+}
+
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
 async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<void> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
@@ -6673,6 +6701,7 @@ const routeHandlers = {
   'dashboard/app-log-facets': async (ctx, input) => appLogCountsIn(ctx, input, 'facets') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-facets']['output']>>,
   'dashboard/list-catalog': async (ctx) => teamCatalogIn(ctx),
   'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
+  'dashboard/contract-choices': async (ctx, { verticalSlug }) => contractChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
   'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),
