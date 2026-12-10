@@ -277,6 +277,9 @@ describe('the directory’s contract bindings converge a target scope’s marker
     // A suspended caller stays listed: no call of its reaches this door, and it is bound when resumed.
     db.prepare("UPDATE scopes SET status = 'suspended' WHERE scope_id = ?").run(live);
     expect(contractBindingsToIn(sql, T, S)).toEqual(listed);
+    // Moved onto another app, the same install is listed under the name it has now, for what it was bound to.
+    db.prepare("UPDATE scopes SET vertical = 'acme/notes-own' WHERE scope_id = ?").run(live);
+    expect(contractBindingsToIn(sql, T, S)).toEqual([{ ...listed[0], vertical: 'acme/notes-own' }]);
     db.prepare('UPDATE peer_bindings SET invalidated = 1').run();
     expect(contractBindingsToIn(sql, T, S)).toEqual([]);
   });
