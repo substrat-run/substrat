@@ -120,8 +120,9 @@
       return;
     }
     const flow = el('div', 'sk-flow');
+    // Each chip carries the arrow after it, so a wrapped line never starts with an arrow.
     skiss.steg.forEach((steg, i) => {
-      if (i) flow.append(el('span', 'ar', '→'));
+      const group = el('span', 'sk-step');
       if (onEdit) {
         const input = el('input');
         input.value = steg;
@@ -135,10 +136,12 @@
           steg2[i] = v;
           onEdit({ steg: steg2, roller: skiss.roller });
         });
-        flow.append(input);
+        group.append(input);
       } else {
-        flow.append(el('span', 'st', steg));
+        group.append(el('span', 'st', steg));
       }
+      if (i < skiss.steg.length - 1) group.append(el('span', 'ar', '→'));
+      flow.append(group);
     });
     box.append(flow);
     if (skiss.roller.length) {
@@ -155,12 +158,32 @@
     top.append(el('span', 'draft-kicker', T.kicker), el('span', 'draft-ver', T.version(utkast.version)));
     card.append(top);
     if (edit) {
-      const title = el('input', 'draft-title');
+      // A textarea so a long title wraps on a phone; it is still one line of text: Enter leaves
+      // the field and a pasted line break becomes a space.
+      const title = el('textarea', 'draft-title');
+      title.rows = 1;
       title.value = utkast.titel || '';
       title.placeholder = T.titlePh;
       title.maxLength = 80;
+      title.setAttribute('aria-label', T.titlePh);
+      const fit = () => {
+        if (CSS.supports?.('field-sizing', 'content')) return;
+        title.style.height = 'auto';
+        title.style.height = `${title.scrollHeight}px`;
+      };
+      title.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          title.blur();
+        }
+      });
+      title.addEventListener('input', () => {
+        if (/\n/.test(title.value)) title.value = title.value.replace(/\s*\n\s*/g, ' ');
+        fit();
+      });
       title.addEventListener('change', () => edit({ del: 'titel', text: title.value.trim() }));
       card.append(title);
+      requestAnimationFrame(fit);
     } else {
       card.append(el('h2', 'draft-title', utkast.titel || T.titlePh));
     }
@@ -314,9 +337,11 @@
       chat.replaceChildren(list, note);
       const last = () => list.lastElementChild;
       // The newest turn into view: inside the list when it scrolls on its own (wide), else on the page.
-      const reveal = () => {
+      // `force` on a send: the visitor's turn and the typing dots come into view while the reply is
+      // pending, not only once it has arrived.
+      const reveal = (force = false) => {
         if (list.scrollHeight > list.clientHeight + 1) list.scrollTop = list.scrollHeight;
-        else if (refocus) last()?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        else if (refocus || force) last()?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       };
 
       if (d.status !== 'overtagen') {
@@ -336,16 +361,17 @@
             if (d.lage === 'ai') list.append(typing);
             ta.value = '';
             fit();
-            reveal();
+            reveal(true);
             try {
               state = await api('POST', '/api/start/dialog/svar', { text });
               refocus = true;
               render();
             } catch (e) {
-              // What they wrote goes back in the field, so nothing is lost.
+              // What they wrote goes back in the field, so nothing is lost, ahead of anything they
+              // typed while waiting.
               mine.remove();
               typing.remove();
-              ta.value = text;
+              ta.value = ta.value.trim() ? `${text}\n\n${ta.value}` : text;
               fit();
               fail(e);
             } finally {
