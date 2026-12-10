@@ -39,23 +39,29 @@ describe('the registry tenant list (K-68)', () => {
     expect(listRegistryTenantsIn(sql, { status: 'deleted', limit: 10 }).tenants).toEqual([
       expect.objectContaining({ tenantId: 'T1', name: 'Acme Two', status: 'deleted', scopeCount: 0 }),
     ]);
-    // A removal of a tenant the list never held has nothing to keep.
-    expect(applyRegistryTenantSummaryIn(sql, summary('T9', 1, null))).toEqual({ applied: false });
+    // A removal that arrives before any summary of its tenant still holds its version: the delayed
+    // summary it overtook does not bring the tenant back.
+    expect(applyRegistryTenantSummaryIn(sql, summary('T9', 3, null))).toEqual({ applied: true });
+    expect(applyRegistryTenantSummaryIn(sql, summary('T9', 2, tenant({ slug: 'late' })))).toEqual({ applied: false });
+    expect(listRegistryTenantsIn(sql, { limit: 10 }).tenants).toEqual([]);
   });
 
   it('searches by slug prefix or name, narrows, pages, and says when the page was true', () => {
     const sql = registry();
-    applyRegistryTenantSummaryIn(sql, summary('T1', 1, tenant({ slug: 'acme', name: 'Acme' }), '2026-12-10T10:00:00.000Z'));
-    applyRegistryTenantSummaryIn(sql, summary('T2', 1, tenant({ slug: 'beta', name: 'Beta Holdings', provisionedByTenant: 'T1' }), '2026-12-10T09:00:00.000Z'));
+    applyRegistryTenantSummaryIn(sql, summary('T1', 1, tenant({ slug: 'acme', name: 'École Acme' }), '2026-12-10T10:00:00.000Z'));
+    applyRegistryTenantSummaryIn(sql, summary('T2', 1, tenant({ slug: 'beta', name: 'Beta Holdings', provisionedByTenant: 'T1' }), '2026-12-10T10:30:00+02:00'));
     applyRegistryTenantSummaryIn(sql, summary('T3', 1, tenant({ slug: 'gamma', name: 'Gamma', status: 'suspended' }), '2026-12-10T11:00:00.000Z'));
 
     expect(listRegistryTenantsIn(sql, { search: 'AC', limit: 10 }).tenants.map((t) => t.tenantId)).toEqual(['T1']);
     expect(listRegistryTenantsIn(sql, { search: 'holdings', limit: 10 }).tenants.map((t) => t.tenantId)).toEqual(['T2']);
+    // Case folded past ASCII, the same way on both sides: SQLite's `lower` would miss it.
+    expect(listRegistryTenantsIn(sql, { search: 'ÉCOLE', limit: 10 }).tenants.map((t) => t.tenantId)).toEqual(['T1']);
     expect(listRegistryTenantsIn(sql, { provisionedByTenant: 'T1', limit: 10 }).tenants.map((t) => t.tenantId)).toEqual(['T2']);
     expect(listRegistryTenantsIn(sql, { status: 'suspended', limit: 10 }).tenants.map((t) => t.tenantId)).toEqual(['T3']);
 
     const first = listRegistryTenantsIn(sql, { limit: 2 });
-    expect(first).toMatchObject({ asOf: '2026-12-10T09:00:00.000Z', consistency: 'eventual', nextCursor: 'T2' });
+    // The oldest row's time, by instant: T2 was sent as 10:30+02:00, which is before T1's 10:00Z.
+    expect(first).toMatchObject({ asOf: '2026-12-10T08:30:00.000Z', consistency: 'eventual', nextCursor: 'T2' });
     expect(listRegistryTenantsIn(sql, { after: first.nextCursor!, limit: 2 })).toMatchObject({ tenants: [{ tenantId: 'T3' }], nextCursor: null });
   });
 
