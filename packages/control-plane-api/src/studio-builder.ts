@@ -1,4 +1,5 @@
 import {
+  PLATFORM_CALLED_CONTRACTS,
   STUDIO_BUILDER_CONTRACT,
   STUDIO_BUILDER_MEMBER,
   appContractsOfManifestJson,
@@ -6,6 +7,7 @@ import {
   studioBuilderOutput,
   type PlatformActorId,
   type Scope,
+  type EmittedAppContracts,
   type StudioBuilderInput,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -48,8 +50,19 @@ export interface StudioBuilderDeps {
 /** Why the app's answer lets nobody in, when the platform decided it without asking. */
 export type StudioBuilderRefusal = 'not_offered';
 
+/**
+ * What the studio builds for, told with an allowed answer: the tenant holding the scope, the app
+ * serving it, and the contracts that app's running version offers, which are all a plugin built here
+ * may use (`scope-build.ts` judges the push by the same). An offer only the platform calls is left out.
+ */
+export interface StudioPlace {
+  tenant: { slug: string; name: string };
+  app: string;
+  offers: NonNullable<EmittedAppContracts['offers']>;
+}
+
 /** `pushToken`: the studio's credential for this login's pushes to this scope, never shown to the person. */
-export type StudioBuilderAnswer = { allowed: true; pushToken?: string } | { allowed: false; reason?: StudioBuilderRefusal };
+export type StudioBuilderAnswer = { allowed: true; place: StudioPlace; pushToken?: string } | { allowed: false; reason?: StudioBuilderRefusal };
 
 export async function studioBuilderAnswerFor(
   deps: StudioBuilderDeps,
@@ -70,8 +83,8 @@ export async function studioBuilderAnswerFor(
   }
   const { versionId } = await runningVersionOf(admin, actor, scope);
   if (!versionId) throw new ControlPlaneError(503, `the version scope ${input.scopeId} runs could not be named`);
-  const offer = appContractsOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))
-    ?.offers?.[STUDIO_BUILDER_CONTRACT]?.operations?.[STUDIO_BUILDER_MEMBER];
+  const offers = appContractsOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.offers ?? {};
+  const offer = offers[STUDIO_BUILDER_CONTRACT]?.operations?.[STUDIO_BUILDER_MEMBER];
   if (!offer) return { allowed: false, reason: 'not_offered' };
   const answered = studioBuilderOutput.safeParse(await deps.ask(scope, offer.operation, input));
   if (!answered.success) {
@@ -89,7 +102,12 @@ export async function studioBuilderAnswerFor(
     issuer: input.issuer,
     sub: input.sub,
   });
-  if (!deps.mintPushToken) return { allowed: true };
+  const place: StudioPlace = {
+    tenant: { slug: tenant.slug, name: tenant.name },
+    app: scope.vertical,
+    offers: Object.fromEntries(Object.entries(offers).filter(([contract]) => !PLATFORM_CALLED_CONTRACTS.includes(contract))),
+  };
+  if (!deps.mintPushToken) return { allowed: true, place };
   const pushToken = await deps.mintPushToken({ tenantId, tenantSlug: tenant.slug, scopeId: scope.id, issuer: input.issuer, sub: input.sub });
-  return { allowed: true, pushToken };
+  return { allowed: true, place, pushToken };
 }

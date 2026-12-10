@@ -44,6 +44,7 @@ describe('a scope builder’s push (D-94)', () => {
   const store = scopeId.parse(ulid());
   const secret = 'scope-builder-test';
   const deploy = vi.fn(async () => {});
+  const record = vi.fn<SourceBuildService['record']>(async () => null);
   let model: EmittedAppContracts | null;
   let calls: string[];
   let imports: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[];
@@ -79,7 +80,7 @@ describe('a scope builder’s push (D-94)', () => {
     model = pluginModel();
     calls = ['acme/shop'];
     imports = [];
-    build.mockClear(); deploy.mockClear();
+    build.mockClear(); deploy.mockClear(); record.mockClear();
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'acme/shop', name: 'Shop', source: 'cli', ownerTenant: tenant });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: store, vertical: 'acme/shop' });
@@ -97,7 +98,7 @@ describe('a scope builder’s push (D-94)', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateBuilder: scopeBuilderTokenAuth(secret, staff, () => now),
-      sourceBuilds: { build, projects: vi.fn(), record: vi.fn(), changes: vi.fn() },
+      sourceBuilds: { build, projects: vi.fn(), record, changes: vi.fn() },
       deployVertical: deploy,
     });
   });
@@ -113,6 +114,10 @@ describe('a scope builder’s push (D-94)', () => {
     expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'acme/board')?.builtForScope).toBe(store);
     expect((await push('board', '1.0.1')).status).toBe(201);
     expect(deploy).toHaveBeenCalledTimes(2);
+    // Built from the scope's own studio workspace, never the tenant's, and followed there too.
+    expect(build.mock.calls.map((call) => call[4])).toEqual([store, store]);
+    expect((await app.request('/verticals/board/deploy/b1', { headers: { 'x-service-token': await token() } })).status).toBe(404);
+    expect(record).toHaveBeenCalledWith(tenant, 'b1', store);
   });
 
   it.each([

@@ -1,4 +1,4 @@
-import { principalId, scopeId, slug, studioInstallReview, tenantId, z } from '@substrat-run/contracts';
+import { emittedContractOffer, principalId, scopeId, slug, studioInstallReview, tenantId, verticalSlug, z } from '@substrat-run/contracts';
 
 /**
  * A tenant a login builds for, as the control plane's studio membership read states it
@@ -59,6 +59,17 @@ export const studioBuilderResponse = z.object({
    * as long as the answer holds. The studio's own: never shown to the person.
    */
   pushToken: z.string().min(1).optional(),
+  /**
+   * With an allowed answer: the tenant holding the scope, the app serving it, and the contracts that
+   * app offers, which are all a plugin built for the scope may use.
+   */
+  place: z
+    .object({
+      tenant: z.object({ slug, name: z.string().min(1) }),
+      app: verticalSlug,
+      offers: z.record(z.string(), emittedContractOffer),
+    })
+    .optional(),
 });
 
 export type StudioBuilderResponse = z.infer<typeof studioBuilderResponse>;
