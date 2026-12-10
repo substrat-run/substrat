@@ -1606,6 +1606,35 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
               )),
       )}
       {section(
+        'Contracts',
+        review.contracts === null ? (
+          quiet('Declares none.')
+        ) : (
+          <>
+            {review.contracts.plugin && <div>A plugin: every contract it uses binds to one host install.</div>}
+            {(
+              [
+                ['Uses', review.contracts.uses],
+                ['Offers', review.contracts.offers],
+                ['Defines', review.contracts.contracts],
+              ] as const
+            ).map(([label, declared]) =>
+              declared && Object.keys(declared).length > 0 ? (
+                <div key={label}>
+                  {label}:{' '}
+                  {Object.entries(declared).map(([name, members]) => (
+                    <div key={name} style={{ marginLeft: 12 }}>
+                      <Tag mono>{reviewLine(name)}</Tag>{' '}
+                      {tags([...Object.keys(members.operations ?? {}), ...Object.keys(members.events ?? {})].sort())}
+                    </div>
+                  ))}
+                </div>
+              ) : null,
+            )}
+          </>
+        ),
+      )}
+      {section(
         'Reaches outside the platform',
         <>
           <div>

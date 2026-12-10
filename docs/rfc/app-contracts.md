@@ -297,4 +297,6 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
 4. **The push check against bound installs.** After 2 and 3.
 5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
    its plugins in `peers`. After 3.
-6. **The install review row** (#3613). After 3.
+6. **The install review row** (#3613). After 3. Built 2026-12-10: the review shows the contracts a
+   version defines, offers and uses, in its digest (`install-review/2`), and a tenant's read adds the
+   binding plan over its live installs, outside the digest.
