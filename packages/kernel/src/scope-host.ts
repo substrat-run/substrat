@@ -7210,6 +7210,13 @@ export interface ScopeHost {
   listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
 
   /**
+   * One pending intent by its id, or null when none is pending under it (settled, or never there).
+   * What a caller after one request reads, so it never carries a scope's whole backlog: the kernel's
+   * `readPendingPlatformRequest` on both adapters. Same class as `listPlatformRequests`.
+   */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
+
+  /**
    * The scope's intent JOURNAL — every intent in whatever state it settled, newest first (#618).
    *
    * `listPlatformRequests` answers the drain's question and so returns only `pending`; that made
