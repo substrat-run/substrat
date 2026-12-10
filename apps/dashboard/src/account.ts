@@ -1,4 +1,4 @@
-import { PLATFORM_IDENTITY_PROVIDER, type IdentityMembership, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, tenantId as tenantIdSchema, type IdentityMembership, type PlatformActorId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { VERTICAL, reconcileRoles, type DashboardNode } from './provision.js';
 
@@ -108,13 +108,25 @@ export async function resolveNode(
   const candidates = active(memberships);
   const m = candidates.find((x) => x.tenant.id === selectedTeamId) ?? candidates[0];
   if (!m) return null;
-  const tenantId = m.tenant.id;
-  // Both places that link a login (`createTeam`, invite accept) name the team's
-  // dashboard scope, so the membership already says where to land. The directory
-  // read stays as the fallback for a link that named no scope, or some other one —
-  // trusted only when the joined row says it runs THIS vertical.
-  const scopeId =
-    m.scope?.vertical === VERTICAL
+  return landIn(host, staff, memo, m.tenant.id, m, m.principal);
+}
+
+/**
+ * The node for one team once the caller is known to be in it. Both places that link a login
+ * (`createTeam`, invite accept) name the team's dashboard scope, so the membership already says
+ * where to land. The directory read stays as the fallback for a link that named no scope, or some
+ * other one — trusted only when the joined row says it runs THIS vertical.
+ */
+async function landIn(
+  host: ScopeHost,
+  staff: PlatformActorId,
+  memo: ResolveMemo,
+  tenantId: TenantId,
+  m: Pick<IdentityMembership, 'scope'> | undefined,
+  principal: PrincipalId,
+): Promise<DashboardNode | null> {
+  const scopeId: ScopeId | undefined =
+    m?.scope?.vertical === VERTICAL
       ? m.scope.id
       : (await host.admin.listScopes(staff, { tenantId, vertical: VERTICAL }))[0]?.id;
   if (!scopeId) return null;
@@ -126,7 +138,87 @@ export async function resolveNode(
     await reconcileRoles(host, staff, tenantId);
     memo.roles.add(tenantId);
   }
-  return { tenantId, scopeId, principal: m.principal };
+  return { tenantId, scopeId, principal };
+}
+
+/**
+ * The login's teams as the directory last PUBLISHED them (K-68: `readLoginTeams` over the route
+ * read model's KV namespace), or null when nothing is published. Eventually consistent: a team
+ * joined, left or suspended a moment ago may still read the old way.
+ */
+export type PublishedTeams = () => Promise<IdentityMembership[] | null>;
+
+/** What `/api/me` draws, and what every handler lands in. */
+export interface AccountView {
+  /** The switcher's list. */
+  teams: Team[];
+  /** Where the caller lands: the selected team when they are in it, else their first. */
+  node: DashboardNode | null;
+  /** Every team the login is linked into, active or not — none means onboarding. */
+  linked: TenantId[];
+}
+
+/**
+ * Who the login is: from the published list where one is given and it settles the question, else
+ * the one directory read.
+ *
+ * The published list is trusted for the SWITCHER only. The team the caller lands in — the
+ * authorization every control-plane read of the request rides on — is confirmed by that tenant's
+ * own answers before it is returned: the login still resolves in it (`resolveIdentity`, the auth
+ * adapter's per-tenant read) and the tenant is still active (`getTenant`). A list that went stale
+ * (a removal, a suspension, a deletion) therefore costs a fallback to the directory, never a
+ * landing the directory would refuse — so revocation is as strong as without it. A selected team
+ * the list does not hold yet (one created a moment ago) is confirmed the same way and added to
+ * the list.
+ */
+export async function resolveAccountView(
+  host: ScopeHost,
+  staff: PlatformActorId,
+  memo: ResolveMemo,
+  userId: string,
+  selectedTeamId: string | undefined,
+  published?: PublishedTeams,
+): Promise<AccountView> {
+  const list = published ? await published().catch(() => null) : null;
+  if (list && list.length > 0) {
+    const view = await landFromPublished(host, staff, memo, userId, list, selectedTeamId);
+    if (view) return view;
+  }
+  const memberships = await loginMemberships(host, staff, memo, userId);
+  return {
+    teams: teamsOf(memberships),
+    node: await resolveNode(host, staff, memo, memberships, selectedTeamId),
+    linked: memberships.map((m) => m.tenant.id),
+  };
+}
+
+/** `resolveAccountView`'s published half: null whenever the list cannot settle it. */
+async function landFromPublished(
+  host: ScopeHost,
+  staff: PlatformActorId,
+  memo: ResolveMemo,
+  userId: string,
+  list: readonly IdentityMembership[],
+  selectedTeamId: string | undefined,
+): Promise<AccountView | null> {
+  const teams = teamsOf(list);
+  const parsed = tenantIdSchema.safeParse(selectedTeamId ?? teams[0]?.id);
+  if (!parsed.success) return null;
+  const chosen = parsed.data;
+  await ensureIdentityPool(host, staff, memo);
+  const [who, tenant] = await Promise.all([
+    host.admin.resolveIdentity(chosen, PROVIDER, userId),
+    host.admin.getTenant(staff, chosen),
+  ]);
+  if (!who || tenant?.status !== 'active') return null;
+  const m = list.find((x) => x.tenant.id === chosen);
+  // The link's own scope is the landing; the published row only vouches for its vertical.
+  const node = await landIn(host, staff, memo, chosen, m?.scope?.id === who.scopeId ? m : undefined, who.principal);
+  if (!node) return null;
+  const fresh: Team = { id: tenant.id, name: tenant.name, slug: tenant.slug };
+  const shown = teams.some((t) => t.id === chosen) ? teams.map((t) => (t.id === chosen ? fresh : t)) : [...teams, fresh];
+  const linked = list.map((x) => x.tenant.id);
+  return { teams: shown, node, linked: linked.includes(chosen) ? linked : [...linked, chosen] };
 }
 
 /**
@@ -151,7 +243,7 @@ const NODE_CACHE_MAX = 1_000;
 const nodeKey = (userId: string, selectedTeamId: string | undefined): string => `${userId}\n${selectedTeamId ?? ''}`;
 
 /**
- * The per-request resolve: a live cached node, else the one directory read. A `null`
+ * The per-request resolve: a live cached node, else `resolveAccountView`. A `null`
  * is never cached — a login with no team is about to create or join one, and must
  * resolve the moment it has.
  */
@@ -162,11 +254,12 @@ export async function resolveAccountNode(
   userId: string,
   selectedTeamId: string | undefined,
   now: number,
+  published?: PublishedTeams,
 ): Promise<DashboardNode | null> {
   const key = nodeKey(userId, selectedTeamId);
   const hit = memo.nodes.get(key);
   if (hit && hit.until > now) return hit.node;
-  const node = await resolveNode(host, staff, memo, await loginMemberships(host, staff, memo, userId), selectedTeamId);
+  const { node } = await resolveAccountView(host, staff, memo, userId, selectedTeamId, published);
   rememberNode(memo, userId, selectedTeamId, node, now);
   return node;
 }

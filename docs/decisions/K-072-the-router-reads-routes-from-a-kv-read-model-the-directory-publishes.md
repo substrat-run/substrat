@@ -150,7 +150,9 @@ peer answer it is published only once asked for (a host built with `publishLogin
 default), and its triggers (the login's links, its teams' rows and scopes, the pool) re-dirty only
 published or queued logins. A login in a team that keeps a scope in a pinned jurisdiction has no
 entry (K-36), nor has a login with no team: the reader asks the directory. The entry is eventual, so
-a reader that authorizes with it confirms the team it lands in with that tenant's own read.
+a reader that authorizes with it confirms the team it lands in with that tenant's own read. The
+dashboard is that reader (`LOGIN_TEAMS_FROM_KV`, off): its directory is its own, so it publishes to a
+namespace of its own, never the router's.
 
 ## Why
 
