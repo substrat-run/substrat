@@ -73,13 +73,3 @@ export function payerSql(tenantIdExpr: string): string {
   const nearestLast = [...ancestors].reverse().map((n) => `payer_a${n}.tenant_id`);
   return `(SELECT COALESCE(${[...nearestLast, 'payer_a0.tenant_id'].join(', ')}) FROM tenants payer_a0 ${joins} WHERE payer_a0.tenant_id = ${tenantIdExpr})`;
 }
-
-/**
- * `HostAdmin.servingPayersDue` over the directory's `tenants` table, one statement for both adapters.
- * Binds the tenant ids as ONE JSON array (a Durable Object takes 100 parameters at most), then the
- * instant a payer must not have been checked after. SQLite sorts a NULL, a payer never checked, first.
- */
-export const SERVING_PAYERS_DUE_SQL = `SELECT tenant_id FROM tenants
-  WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
-    AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
-  ORDER BY serving_checked_at, tenant_id`;
