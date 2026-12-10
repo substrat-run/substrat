@@ -62,6 +62,12 @@ export const utkastVy = startEntities.utkast.fields
   .omit({ skiss: true, dela_hash: true, overtagen_av: true, overtagen_at: true })
   .extend({ skiss, delad: z.boolean(), overtagen: z.boolean() });
 
+/**
+ * What the dialog key learns of a draft once it is claimed: that it was, and its id. The content is
+ * its owner's from then on, read through `start/utkast` by whoever holds the `utkast` shape on it.
+ */
+export const overtagetVy = z.object({ id: z.string(), overtagen: z.literal(true) });
+
 /** A draft as the person who claimed it sees it. */
 export const agarVy = utkastVy.extend({ overtagen_at: z.string() });
 
@@ -105,10 +111,10 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
   },
 
   'start/dialog': {
-    summary: 'The visitor’s own dialog: its turns and its draft',
+    summary: 'The visitor’s own dialog: its turns and its draft. Once the draft is claimed, only that it was',
     permission: 'dialog:svara',
     input: z.object(nyckelInput),
-    output: z.object({ dialog: dialogVy, turer: z.array(turVy), utkast: utkastVy }),
+    output: z.object({ dialog: dialogVy, turer: z.array(turVy), utkast: z.union([utkastVy, overtagetVy]) }),
   },
 
   'start/svara': {

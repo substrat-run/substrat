@@ -348,6 +348,22 @@ describe('start: a visitor talks their way to a draft, and the doors around it h
     });
     expect((await bo.invoke<Page<unknown>>('start/mina-utkast', {})).entries).toEqual([]);
 
+    // The dialog key, which may sit in a cookie on a shared computer, learns that the draft was
+    // claimed and its id: neither the owner's edit above nor the conversation behind it.
+    const efter = await besokare.invoke<{ dialog: { status: string }; turer: unknown[]; utkast: unknown }>(
+      'start/dialog',
+      { dialogId: a.id, nyckel: a.nyckel },
+    );
+    expect(efter).toEqual({
+      dialog: expect.objectContaining({ id: a.id, status: 'overtagen' }),
+      turer: [],
+      utkast: { id: a.utkast_id, overtagen: true },
+    });
+    // The control: the owner reads the edit through her own door.
+    expect((await ada.invoke<Utkast>('start/utkast', { utkastId: a.utkast_id })).nasta_ar).toBe(
+      'Bokning på nätet och SMS när cykeln är klar.',
+    );
+
     // The visitor hands the draft over by claiming it: their writes stop there.
     expect(await refusal(besokare.invoke('start/svara', { dialogId: a.id, nyckel: a.nyckel, text: 'En sak till' }))).toEqual({
       code: 'conflict',

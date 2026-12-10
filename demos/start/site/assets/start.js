@@ -310,7 +310,9 @@
           fail(e);
         }
       };
-      draftCard(card, utkast, d.status === 'overtagen' ? null : editor);
+      // A claimed draft is its owner's: the key gets only its id, so the card is just the way to it.
+      if (d.status === 'overtagen') card.replaceChildren();
+      else draftCard(card, utkast, editor);
       actions(d, utkast);
     }
 

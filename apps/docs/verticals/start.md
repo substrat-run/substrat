@@ -20,8 +20,10 @@ visitor does happens before there is a person to grant anything to. It proves:
   cannot pose as the assistant even with the dialog key in hand.
 - **Signing in is a claim, by grant.** A person who signs in while holding a dialog key may claim
   its draft. The claim writes who claimed it and gives them the `utkast` grant shape (read and
-  change) on that one draft. It also closes the draft's share link. The visitor's own key stops
-  working.
+  change) on that one draft. It also closes the draft's share link. From then on the dialog key
+  can change nothing and reads only that the draft was claimed and its id: not the draft, not the
+  conversation. The key stays in a cookie, perhaps on a shared computer, and what the owner writes
+  next is theirs.
 - **Every limit ends in a working dialog, never in an error.** A per-visitor daily allowance, an
   hourly allowance for the whole site, a daily cost cap in kronor and a maximum number of
   assistant turns each switch the dialog to **guided** mode, which asks the same five questions

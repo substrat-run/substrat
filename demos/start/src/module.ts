@@ -319,6 +319,13 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
   const dialog: Op<'start/dialog'> = async (ctx, input) => {
     assertAllowed(await ctx.check(START_PERM.svara));
     const row = await egenDialog(ctx, input.dialogId, input.nyckel);
+    // Claimed: the draft is its owner's, and the key still sits in a cookie, perhaps on a shared
+    // computer. It learns that the draft was claimed and where it went, never what the owner writes
+    // into it from then on, nor the conversation that made it.
+    if (row.status === 'overtagen') {
+      const { id } = utkastForDialog(ctx, row.id);
+      return { dialog: dialogVy(row), turer: [], utkast: { id, overtagen: true as const } };
+    }
     return { dialog: dialogVy(row), turer: turerFor(ctx, row.id), utkast: vy(utkastForDialog(ctx, row.id)) };
   };
 

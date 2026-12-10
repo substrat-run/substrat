@@ -163,6 +163,7 @@ Migreringarna kan bara byggas på i efterhand, aldrig ändras. Det här är det 
 - Besökare B, med sin egen dialognyckel, kan inte läsa eller ändra A:s dialog eller utkast.
 - Kollegan med länk kan inte ändra, svara eller ta över.
 - När utkastet är övertaget visar den gamla länken ingenting längre, och besökaren kan inte dela det igen.
+- När utkastet är övertaget får dialognyckeln bara veta att det är övertaget och vart det gick. Den läser varken utkastet, det ägaren skriver i det efteråt, eller samtalet. Nyckeln ligger kvar i en kaka, kanske på en delad dator.
 - En annan inloggad person kan inte ta över A:s utkast, varken med eller utan delningslänken.
 - Ett utkast som redan är övertaget kan inte tas över igen.
 - Besökarrollen kan inte skriva assistentens sida. Nyckeln är reserverad för systemkonton, och behörighetslintningen nekar en roll som försöker ta den.
