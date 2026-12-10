@@ -14,18 +14,17 @@
  * Unset or `off` (the default): every ask is refused, and no uploader binds it.
  */
 import {
+  LAKE_SEALER_MAX_CHARS,
   LAKE_SEALER_MAX_ITEMS,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   verticalSlug,
+  type LakeMarkAnswer,
   type LakeSealAnswer,
   type LakeSealedCell,
   type LakeSealItem,
   type Scope,
 } from '@substrat-run/contracts';
-
-/** The most plaintext one seal call takes, in UTF-16 code units: a batch's payloads, bounded. */
-export const LAKE_SEALER_MAX_CHARS = 4 * 1024 * 1024;
 
 /**
  * `DELIVERY_BROKER_LAKE_WRITER_APPS` → the listed app IDs. `off` or unset is none; anything that is
@@ -76,6 +75,34 @@ export async function sealForLakeWriter(deps: LakeSealerDeps, rawTenant: unknown
   const cells = await deps.seal(t.data, s.data, items);
   if (cells.length !== items.length) throw new Error(`the sealer answered ${cells.length} of ${items.length} payloads`);
   return { ok: true, seal: 'on', cells: cells.map((c) => (c ? { keyId: c.keyId, ciphertext: c.ciphertext } : null)) };
+}
+
+export interface LakeMarkDeps {
+  apps: ReadonlySet<string>;
+  props: unknown;
+  record: LakeSealerDeps['record'];
+  /** The directory's `markEventsDrained`: delegated to the scope's deployment, and admin-logged. */
+  markDrained(tenantId: string, scopeId: string, eventIds: readonly string[]): Promise<number>;
+}
+
+/**
+ * Stamps a batch the writer shipped. Admitted for the listed app's own scope, whether or not its lake
+ * is still its broker's: the bytes are already in the stream, and a refused stamp would only ship them
+ * again.
+ */
+export async function markShippedForLakeWriter(deps: LakeMarkDeps, rawTenant: unknown, rawScope: unknown, rawIds: unknown): Promise<LakeMarkAnswer> {
+  const app = (deps.props as { app?: unknown } | undefined)?.app;
+  if (typeof app !== 'string' || !deps.apps.has(app)) return { ok: false, reason: 'this app does not write its own lake here' };
+  const t = tenantIdSchema.safeParse(rawTenant);
+  const s = scopeIdSchema.safeParse(rawScope);
+  if (!t.success || !s.success) return { ok: false, reason: 'not a tenant and scope id' };
+  if (!Array.isArray(rawIds) || rawIds.length > LAKE_SEALER_MAX_ITEMS || rawIds.some((id) => typeof id !== 'string' || id === '' || id.length > 64)) {
+    return { ok: false, reason: `event ids, at most ${LAKE_SEALER_MAX_ITEMS} per call` };
+  }
+  const rec = await deps.record(t.data, s.data);
+  if (!rec || rec.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app) return { ok: false, reason: "not a scope of this app's" };
+  if (rawIds.length === 0) return { ok: true, drained: 0 };
+  return { ok: true, drained: await deps.markDrained(t.data, s.data, rawIds as string[]) };
 }
 
 function itemsOf(raw: unknown): LakeSealItem[] | string {
