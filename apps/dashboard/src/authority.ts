@@ -929,6 +929,20 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
+   * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
+   * (the plane writes a binding for an active caller only) does not stop the rest.
+   */
+  async releaseBoundTo(scopeId: ScopeId): Promise<void> {
+    const { vertical } = (await this.scopeStatus(scopeId)) ?? {};
+    if (!vertical) return;
+    const { installs } = await this.call<{ installs: ScopeId[] }>(`/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`);
+    const cleared = await Promise.allSettled(installs.map((caller) => this.setPeerBinding(caller, vertical, null)));
+    const failed = cleared.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  /**
    * Wipe an ARCHIVED scope's storage — the terminal, irreversible half of retiring an
    * install. The plane refuses anything not archived and anything still resolving a
    * hostname (release the names first, `unbindScopeHostnames`), so the order that keeps a

@@ -27,7 +27,7 @@ import {
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
-import { majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { contractBindingPlan, useMisfits, type ContractBindingPlan, type OfferingInstall } from './contract-binding.js';
 
@@ -283,6 +283,10 @@ export async function installsBoundTo(
   }
   return bound.sort();
 }
+
+/** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
+export const retireBlockersOf = async (deps: Parameters<typeof installsBoundTo>[0], scope: Scope): Promise<string[]> =>
+  isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo(deps, scope) : [];
 
 /** The retire guard's sentence for `installsBoundTo`'s answer; null when nothing is bound to the install. */
 export function installBoundRefusal(bound: readonly string[]): string | null {
