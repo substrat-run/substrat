@@ -89,6 +89,7 @@ import {
   type ErrorCode,
 } from '@substrat-run/contracts';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
@@ -180,6 +181,7 @@ import {
   type LifecycleRetryOwner,
   analyticsEngineConnectorCallRecorder,
   type AnalyticsEngineDatasetLike,
+  type BrokerRetirementVerdict,
   defineCopyJobDO,
 } from '@substrat-run/adapter-cloudflare';
 import {
@@ -402,6 +404,7 @@ import {
   connectorSweepEveryMinutesFor,
   connectionBindersFor,
   paymentCheckoutsFor,
+  stripeBillingCardDoors,
   scopeOwnable,
   environmentOwnable,
   type ConnectorEnv,
@@ -449,6 +452,7 @@ import {
   GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
+  PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
@@ -971,8 +975,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-70: which data sets the pass prunes to the window once the lake holds them, spelled as
    * `DIRECTORY_LAKE_CAPTURE` is. Off by default. A data set is pruned only if its history readers
-   * read the lake and `DIRECTORY_LAKE_READS` is `on` (`prunableDirectoryDatasets`); the others are
-   * logged and left alone.
+   * read the lake and `DIRECTORY_LAKE_READS` is `on`, or it is the access log, windowed on its lake
+   * copy by the owner's decision of 2026-12-08 (`prunableDirectoryDatasets`); the others are logged
+   * and left alone. Read the census (`GET /directory-lake/census`) before naming one. `all` leaves
+   * the access log out: it is pruned only when named.
    */
   DIRECTORY_LAKE_PRUNE?: string;
   /**
@@ -1455,6 +1461,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_APP?: string;
   /**
+   * D-88 (#3186): `on` opens a team's card pages (`/tenants/:id/billing/card`) through the Stripe
+   * connection bound to `BILLING_APP`'s running install. Needs `BILLING_APP`. Unset: the routes answer
+   * 501 and Billing offers no card.
+   */
+  BILLING_CARD?: string;
+  /**
+   * D-88 (#3186): `on` lets staff charge a closed month's overage (`POST /billing/overage/:month`)
+   * through the same connection as `BILLING_CARD`, which it needs. Unset: the route answers 501 and
+   * nothing is charged.
+   */
+  BILLING_OVERAGE?: string;
+  /**
    * The gateway pair the review reader and `substrat dev`'s model access (#3420) call Workers AI
    * over. Secrets (scripts/secrets.mjs); absent, neither reaches a model.
    */
@@ -1723,8 +1741,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at one ceiling of 256 pending rows or 4 MiB of them (`brokerLiveRoomRefusal`) instead
-   * of the pending-intent caps (`intentCapsLifted`). Unset ⇒ none; there is
+   * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
+   * drain reads its pending intents in pages (#4183). Unset ⇒ none; there is
    * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
    * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
@@ -3242,7 +3260,8 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
     console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
     return [];
   }
-  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env));
+  const spelledAll = env.DIRECTORY_LAKE_PRUNE?.trim() === 'all';
+  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll);
   for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed;
 }
@@ -4837,7 +4856,11 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
  * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
  * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
  */
-export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
+export async function effectiveDeliveryOfScope(
+  env: Env,
+  rec: Scope | null | undefined,
+  reach?: ConnectionReach,
+): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true }> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
@@ -4847,10 +4870,20 @@ export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | und
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  const proven = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET) &&
-    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
-  if (proven) return selected;
-  return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+  const eligible = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
+  const verdict: BrokerRetirementVerdict | null = eligible
+    ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
+    : null;
+  // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
+  // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
+  const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
+  const proven = verdict === 'withoutSweepHandOff' || verdict === 'leaves';
+  if (!proven) return { ...withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
+  // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
+  // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
+  if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
+  return selected;
 }
 
 function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {
@@ -5110,7 +5143,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -5281,7 +5314,12 @@ async function drainOneScope(
       attempted,
     },
   );
-  return { ...report, attempted, ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}) };
+  return {
+    ...report,
+    attempted,
+    ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}),
+    ...(delivery.retirementHeld ? { retirementHeld: true as const } : {}),
+  };
 }
 
 /**
@@ -5574,7 +5612,11 @@ export default {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
-        const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
+        // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
+        const r = await drainOneScope(env, t, s, {
+          ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
+          deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+        });
         intentCheck?.add(r);
         retiredCheck?.add(r);
         return r;
@@ -7021,6 +7063,21 @@ export default {
       }
     });
 
+    // #3473 (K-74, H): the fleet census H's precondition reads: every active production scope of an app,
+    // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
+    // the service token: the answer names the apps still owed a push. The tail line carries counts only.
+    // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
+    app.get('/api/delivery-broker/retirement-census', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope));
+      const { owedApps: _named, ...counts } = census;
+      console.log('delivery-broker-census', JSON.stringify(counts));
+      return c.json(census);
+    });
+
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners
     // (per tenant: filled or not, and why not). Staff only, never the shared service token: it lists
     // tenant ids. A read of the directory's own bookkeeping, so not an access-log entry.
@@ -7272,6 +7329,8 @@ export default {
         ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
+        ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),

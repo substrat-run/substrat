@@ -1,0 +1,86 @@
+import { useEffect, useState } from 'react';
+import { Button } from '@substrat-run/ui/wa';
+import { isApiError, teamApi } from '../lib/api';
+import { card, Pill } from './ui';
+
+type Result = { teamId: string; hasCard: boolean | null; error: 'absent' | 'unavailable' | null };
+
+/** The query a return from Stripe's card page carries (the worker sets it on the success URL). */
+const RETURNED = 'card';
+
+/**
+ * D-88: the team's card on file. "Add a card" sends the person to Stripe's page that saves one, and
+ * "Manage card" to the portal where it is replaced or removed; the card is kept by Stripe, never here.
+ * On the way back from a saved card the standing is read from Stripe at once, so the page does not wait
+ * for the webhook. A plane with cards switched off (501) shows nothing.
+ */
+export function PaymentCard({ teamId }: { teamId: string }) {
+  const [result, setResult] = useState<Result | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    const api = teamApi(teamId);
+    const url = new URL(window.location.href);
+    const returned = url.searchParams.get(RETURNED) === 'saved';
+    if (returned) {
+      url.searchParams.delete(RETURNED);
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+    const read = returned
+      ? api.refreshBillingCard().then((r) => (r.hasCard ? { hasCard: true } : api.readBillingCard()))
+      : api.readBillingCard();
+    void read.then(
+      ({ hasCard }) => { if (current) setResult({ teamId, hasCard, error: null }); },
+      (error: unknown) => {
+        if (current) setResult({ teamId, hasCard: null, error: isApiError(error) && error.status === 501 ? 'absent' : 'unavailable' });
+      },
+    );
+    return () => { current = false; };
+  }, [teamId]);
+
+  const open = (to: 'add' | 'manage') => {
+    setOpening(true);
+    setFailed(null);
+    const returnPath = window.location.pathname;
+    const api = teamApi(teamId);
+    const opened = to === 'add' ? api.addBillingCard({ returnPath }) : api.manageBillingCard({ returnPath });
+    void opened.then(
+      ({ url }) => { window.location.assign(url); },
+      (error: unknown) => {
+        setOpening(false);
+        setFailed(isApiError(error) && error.status === 503 ? 'Cards cannot be added right now. Try again later.' : 'The card page did not open. Try again.');
+      },
+    );
+  };
+
+  const shown = result?.teamId === teamId ? result : null;
+  if (shown?.error === 'absent') return null;
+  const section = { ...card, padding: 20, marginBottom: 12 };
+  if (!shown) return <section aria-label="Card on file" style={section}><div role="status">Loading the card on file…</div></section>;
+  if (shown.error === 'unavailable' || shown.hasCard === null) {
+    return <section aria-label="Card on file" style={section}><div role="status">The card on file is unavailable. Try again later.</div></section>;
+  }
+  return (
+    <section aria-label="Card on file" style={section}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Card on file</h3>
+          <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
+            {shown.hasCard
+              ? 'Changes past the free allowance are not paused. Stripe keeps the card; nothing is charged yet.'
+              : 'Past the free allowance, changes to this team are paused until a card is added. Running apps keep serving.'}
+          </p>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {shown.hasCard ? <Pill kind="success">Card on file</Pill> : <Pill kind="neutral">No card</Pill>}
+          <Button variant={shown.hasCard ? 'ghost' : undefined} disabled={opening} onClick={() => open(shown.hasCard ? 'manage' : 'add')}>
+            {shown.hasCard ? 'Manage card' : 'Add a card'}
+          </Button>
+        </div>
+      </div>
+      {failed && <div role="alert" style={{ marginTop: 10, fontSize: 13, color: 'var(--danger-text, var(--text-secondary))' }}>{failed}</div>}
+    </section>
+  );
+}

@@ -197,12 +197,25 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ['a candidate whose target names a tenant', scriptTarget(), candidate, /probe-candidate call belongs to no tenant/],
     ['a probe with no tenant on its target', scriptTarget({ tenantId: null }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
+    ['a sweep-connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'sweep-connection', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, bindings: [BINDING], state: [] }, /another tenant/],
     ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls only, not bind/],
   ])('refuses %s without dispatching', async (_, t, r, message) => {
     const ns = dispatch();
     const out = await callScript({ DISPATCH: ns }, t, r);
     expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(message) } });
     expect(ns.seen()).toHaveLength(0);
+  });
+
+  it("dispatches a connection's sweep (phase 2) on the connection-level route, under its tenant", async () => {
+    const ns = dispatch(() => Response.json({ ok: true, result: { scopes: [], more: false }, state: [], uses: [] }));
+    const sweepCall = { role: 'sweep-connection', provider: 'planima', connection: { ...CONNECTION, provider: 'planima' }, bindings: [BINDING], state: [] };
+    const out = await callScript({ DISPATCH: ns }, scriptTarget({ script: 'substrat-connector-planima', hosts: ['api.planima.se'] }), sweepCall);
+    expect(out.status).toBe(200);
+    const [seen] = ns.seen();
+    expect(seen!.name).toBe('substrat-connector-planima');
+    expect(seen!.outbound).toMatchObject({ OUTBOUND_POLICY: { tenant: TENANT, scope: '', hosts: ['api.planima.se'] } });
+    expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+    expect(await seen!.request!.json()).toEqual(sweepCall);
   });
 
   it('answers 503 when the script is not deployed, after the one retry', async () => {
