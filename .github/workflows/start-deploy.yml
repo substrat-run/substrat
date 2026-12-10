@@ -180,7 +180,7 @@ jobs:
               echo
               echo "Version \`$VID\` is pending: a staff member must first ADMIT it (console: the"
               echo "vertical's Admit button), then PROMOTE it (console, or"
-              echo "\`substrat promote start --version $VID\`)."
+              echo "\`substrat promote start --tenant substrat-9yjbbn --version $VID\`)."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::notice::pushed version $VID, pending: a staff admit and promote release it."
             exit 0
@@ -212,12 +212,15 @@ jobs:
             # The compare API lists at most 300 files, so a longer diff may hide a deploying
             # commit. Neither answer is safe to guess, so say so in red.
             if [ "$NFILES" -ge 300 ]; then
-              echo "::error::main moved $GITHUB_SHA → $TIP across $NFILES+ files, too many to tell whether a later run deploys start. Pushed version $VID without promoting prod: promote it by hand (substrat promote start --version $VID) unless a later start deploy ran."
+              echo "::error::main moved $GITHUB_SHA → $TIP across $NFILES+ files, too many to tell whether a later run deploys start. Pushed version $VID without promoting prod: promote it by hand (substrat promote start --tenant substrat-9yjbbn --version $VID) unless a later start deploy ran."
               exit 1
             fi
             echo "main moved past $GITHUB_SHA only with commits that do not deploy start — promoting $VID."
           fi
-          node packages/cli/dist/cli.js promote start --version "$VID"
+          # --tenant names the workspace demos/start/package.json pins, as the push above reads it:
+          # promote reads no pin of its own, and the explicit workspace keeps it on the lineage
+          # the push created whatever the credential would infer.
+          node packages/cli/dist/cli.js promote start --tenant substrat-9yjbbn --version "$VID"
 
   preview_scope:
     # Decides whether this PR changes anything demos/start's preview is built from — its upload
@@ -469,4 +472,6 @@ jobs:
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
-        run: node packages/cli/dist/cli.js preview delete --slug start --tag pr-${{ github.event.number }}
+        # --tenant for the same reason as the release step's promote: preview create reads the
+        # package.json pin, preview delete reads none.
+        run: node packages/cli/dist/cli.js preview delete --slug start --tenant substrat-9yjbbn --tag pr-${{ github.event.number }}
