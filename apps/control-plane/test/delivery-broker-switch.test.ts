@@ -150,7 +150,9 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom('live', false, now, BROKER_LIVE_HOLD_MS, true)).toBe(DRAIN_RETIRED_HOLD_FROM);
     expect(brokerHoldFrom('live', true, now, BROKER_LIVE_HOLD_MS, true)).toBeUndefined();
     const tally = drainRetiredTally();
-    for (const r of [{ drainRetired: true as const, leftToBroker: 3, brokerOverdue: 1 }, { drainRetired: true as const, crowded: 16 }, { leftToBroker: 9 }]) tally.add(r);
-    expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, crowdedScopes: 1, crowdedIntents: 16 });
+    const reports = [{ drainRetired: true as const, leftToBroker: 3, brokerOverdue: 1 }, { drainRetired: true as const, crowded: 16 }, { leftToBroker: 9 }, { retirementHeld: true as const, leftToBroker: 2 }];
+    for (const r of reports) tally.add(r);
+    // H (#3473): a scope the guard kept on the hold is counted apart, and none of its intents are the broker's.
+    expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, crowdedScopes: 1, crowdedIntents: 16, heldUnproven: 1 });
   });
 });
