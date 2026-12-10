@@ -344,6 +344,19 @@ setting existed, line for line. No committed config and no env file carries the 
   flag off refuses every peer call, relay and connector call.
 - **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
   version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
+- **The MCP line's caller row (#4159).** The router's `MCP_LINE_CALLER` makes a delivery on the
+  internal MCP line name its caller (K-66 amended, #4149). An entry built before the amendment
+  verifies version 2 and refuses that row as `caller`, which fails the delivery, so it waits until
+  every entry takes the row. The readiness report lists what blocks it under `mcpLineCaller`: every
+  `version2` blocker, and each script whose record does not say its entry admits the row. A fleet
+  walk changes no code, so only a new push clears one. Fold the same saved pages with the flag:
+
+  ```sh
+  pnpm wire-keys version2-preflight --mcp-line page-1.json page-2.json …
+  ```
+
+  It holds on a page saved before the report listed the row. Set it only after `activate`, with
+  version 2 already on; unset it to revert.
 
 ## The control plane signing version 2
 
