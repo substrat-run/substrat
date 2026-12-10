@@ -25,6 +25,7 @@ import { guidatSkal, lage, sprak, startEntities } from './entities.js';
 export const START_PERMISSIONS = [
   'dialog:starta',
   'dialog:svara',
+  'dialog:glomma',
   'utkast:redigera',
   'utkast:dela',
   'utkast:las-delat',
@@ -49,7 +50,6 @@ export type Skiss = z.infer<typeof skiss>;
 
 /** The five parts, and the title. What an edit names. */
 export const utkastDel = z.enum(['titel', 'arbetssatt', 'roller', 'regler', 'kopplingar', 'nasta_ar']);
-export type UtkastDel = z.infer<typeof utkastDel>;
 
 /** A dialog as anyone sees it: no key hash. */
 export const dialogVy = startEntities.dialog.fields.omit({ nyckel_hash: true });
@@ -137,6 +137,26 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
       schemaVersion: 1,
       piiClass: 'none',
       payload: ['dialog_id', 'seq', 'lage', 'status'],
+    },
+  },
+
+  'start/glom': {
+    summary:
+      'The visitor forgets their dialog: its turns, its draft and its share link are deleted for good. A claimed draft is its owner’s, so only the dialog key is retired',
+    permission: 'dialog:glomma',
+    input: z.object(nyckelInput),
+    output: z.object({
+      id: z.string(),
+      /** True when the conversation and the draft were deleted; false for a claimed draft, whose key alone is retired. */
+      glomd: z.boolean(),
+    }),
+    emits: {
+      entity: 'dialog',
+      entityIdFrom: 'id',
+      type: 'start.dialog-glomd',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: ['id', 'glomd'],
     },
   },
 

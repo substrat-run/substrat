@@ -135,6 +135,12 @@ interface PeerLike {
   operations: string[];
   permissions: string[];
 }
+/** App contracts step 5: a contract this app offers, served by these operations, checking these keys. */
+interface OfferLike {
+  contract: string;
+  operations: string[];
+  permissions: string[];
+}
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
   actor: string;
@@ -160,6 +166,7 @@ interface ModuleLike {
     /** #119: where a purge schedule's horizon is declared. */
     entityStates?: { entityType: string; purgeAfterDays?: number }[];
     peers?: PeerLike[];
+    offers?: OfferLike[];
     delegations?: DelegationLike[];
     events?: EventsLike;
     /** Upload links: which attachment targets admit a single-use upload URL, and under what policy. */
@@ -414,6 +421,17 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
         if (!registeredOps.has(op)) orphans.push(`peer ${code(peer.vertical)} → operation ${code(op)} (not registered)`);
       }
     }
+    // Step 5: an offer's keys are held by every install bound to it, and its operations are that
+    // install's allowlist here, so an undeclared key or an unregistered operation fails the same way.
+    for (const offer of m.manifest.offers ?? []) {
+      for (const p of offer.permissions) {
+        if (!declaredBy.has(p)) orphans.push(`offer ${code(offer.contract)} → ${code(p)}`);
+      }
+      if (!opsKnown) continue;
+      for (const op of offer.operations) {
+        if (!registeredOps.has(op)) orphans.push(`offer ${code(offer.contract)} → operation ${code(op)} (not registered)`);
+      }
+    }
     // #3161: a delegation's keys are the ceiling an actor's call for a person runs under; one no
     // module declares can never be held by the person, so the ceiling admits nothing, silently.
     for (const o of delegationOffences([m], declaredBy, new Set())) orphans.push(delegationOffenceLine(o));
@@ -663,6 +681,34 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       ...peers.map(
         (p) =>
           `| ${code(p.vertical)} | ${code(p.module)} | ${sorted(p.operations).map(code).join(', ') || '— none (receive only) —'} | ${sorted(p.permissions).map(code).join(', ')} |`,
+      ),
+      ``,
+    );
+    section += 1;
+  }
+
+  // §_. Offered contracts (app-contracts §6, step 5): which apps may call here is not named in
+  // this artifact — a tenant decides it by binding an install that uses the contract to this one —
+  // so what is reviewed is what ANY bound install may invoke and hold. Widening an offer lands
+  // here, in the reviewed diff, like widening a peer.
+  const offers = modules
+    .flatMap((m) => (m.manifest.offers ?? []).map((o) => ({ module: m.manifest.id, ...o })))
+    .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (offers.length) {
+    out.push(
+      `## ${section}. Offered to bound installs — what an app using a contract may do here`,
+      ``,
+      `Each is a contract this app offers. Which app calls is not decided here: a tenant binds an`,
+      `install of an app that USES the contract to an instance of this one, and that install, calling`,
+      `as \`vertical:<slug>\`, then holds the permissions shown on that instance alone and may`,
+      `invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant`,
+      `switches a bound app off per scope with \`revokeFromPeer\`, as it does a peer.`,
+      ``,
+      `| Contract | Declared by | May invoke | Holds |`,
+      `| --- | --- | --- | --- |`,
+      ...offers.map(
+        (o) =>
+          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ')} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |`,
       ),
       ``,
     );
