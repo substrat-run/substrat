@@ -4,7 +4,9 @@ import { ROUTE_MEMORY_TTL_MS, type RouteMemoryCache, type ScopeLink } from '@sub
  * K-64 (#2995): whether a store call may name a scope other than the one it was dispatched to. Reach
  * follows the parent link: a child of the dispatched scope is reached, a sibling never is (#2407). The
  * link is the directory's, so an app cannot claim one: a preview, which holds no children, reaches no
- * scope of the install it was copied from whatever its code says.
+ * scope of the install it was copied from whatever its code says. One level: the link names the
+ * dispatched scope itself, so a child of a child is refused. The parent's own lifecycle is not read
+ * here: a call comes only from a dispatch, and a scope that is not active is not dispatched.
  */
 
 /** A scope's link, or undefined for one the tenant does not hold. `fresh` asks the directory past any memory. */
