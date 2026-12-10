@@ -63,6 +63,7 @@ describe('scopeTypeOffences', () => {
     ['an undeclared child type', [{ ...home, children: ['record', 'visit'] }, record], /child type 'visit', which is not declared/],
     ['a type that is no type\'s child', [{ ...home, children: [] }, record], /'record' is no type's child/],
     ['home reached through a parent', [{ ...home, accepts: ['parent'] }, record], /'home' accepts 'parent'/],
+    ['home reached by the app through a parent', [{ ...home, accepts: ['direct', 'app'] }, record], /'home' accepts 'app'/],
     ['a type reached by nothing', [home, { ...record, accepts: [] }], /accepts nothing/],
     ['a module in no type', [{ ...home, modules: ['clinic'] }, { ...record, modules: ['clinic'], roles: [] }], /module 'record' is in no scope type/],
     ['a role in no type', [home, { ...record, roles: ['clinician'] }], /role 'patient' is in no scope type/],

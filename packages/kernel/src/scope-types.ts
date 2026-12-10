@@ -9,7 +9,15 @@
  * surface lists. A host given no `permissions`, or a surface declaring no types, has one `home`
  * type running every registered module, as every host does today.
  */
-import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, scopeTypesOfManifestJson, substratError, type SubstratError } from '@substrat-run/contracts';
+import {
+  HOME_SCOPE_TYPE,
+  SCOPE_TYPE_NAME,
+  scopeTypesOfManifestJson,
+  substratError,
+  type ModuleId,
+  type PrincipalId,
+  type SubstratError,
+} from '@substrat-run/contracts';
 
 export { HOME_SCOPE_TYPE };
 
@@ -22,10 +30,10 @@ export interface HostScopeTypeDeclaration {
   /** The types a scope of this type may hold as children (#2995). Absent: none. */
   readonly children?: readonly string[];
   /**
-   * How a request may reach a scope of this type (#2995): `direct`, `parent` or both. Absent: the
-   * contract's default, `direct` for the home type and `parent` for any other.
+   * How a request may reach a scope of this type (#2995): `direct`, `parent`, `app` (K-64) or several.
+   * Absent: the contract's default, `direct` for the home type and `parent` for any other.
    */
-  readonly accepts?: readonly ('direct' | 'parent')[];
+  readonly accepts?: readonly ('direct' | 'parent' | 'app')[];
   /**
    * #3962: the role a scope's owner is seated in on a scope of this type, one of its {@link roles}.
    * Absent: the app's one owner role, seated only where the type holds it.
@@ -71,8 +79,11 @@ export type ScopeTypePlan =
       readonly ownerRoles: ReadonlyMap<string, string>;
     };
 
-/** How a request reaches a scope (#2995): routed to it, or from its parent's host code through the door. */
-export type ScopeAccess = 'direct' | 'parent';
+/**
+ * How a request reaches a scope (#2995): routed to it, or from its parent's host code through the
+ * door, as a person (`parent`) or as the app itself (`app`, K-64).
+ */
+export type ScopeAccess = 'direct' | 'parent' | 'app';
 
 /** What a host's `permissions` carries for this: its listed modules, and its types if declared. */
 export interface ScopeTypeSource {
@@ -340,8 +351,9 @@ export function directAccessRefusal(plan: ScopeTypePlan, type: string, parentSco
  * Why a call from `callerScopeId` through the child door may not reach `child`, or null (#2995).
  * Reach follows the link: the calling scope is the child's own parent, in the same tenant. Any other
  * scope, a sibling included, is answered `not_found`, as an unknown scope is. Then the child's type
- * admits `parent` (`forbidden` otherwise), and the parent is `active` (`conflict`): host code of a
- * suspended or archived parent calls nothing.
+ * admits the caller (`forbidden` otherwise): `parent` for a call acting for a person, `app` for one
+ * the app makes as itself (K-64, off unless the type declares it). Then the parent is `active`
+ * (`conflict`): host code of a suspended or archived parent calls nothing.
  */
 export function childDoorRefusal(
   plan: ScopeTypePlan,
@@ -350,15 +362,60 @@ export function childDoorRefusal(
   childScopeId: string,
   child: { readonly tenantId: string; readonly type: string; readonly parentScopeId: string | null } | undefined,
   parent: { readonly tenantId: string; readonly status: string } | undefined,
+  access: 'parent' | 'app' = 'parent',
 ): SubstratError | null {
   if (!child || child.tenantId !== tenantId || child.parentScopeId !== callerScopeId || !parent || parent.tenantId !== tenantId) {
     return substratError('not_found', `scope ${childScopeId} is no child of scope ${callerScopeId} in tenant ${tenantId}`);
   }
-  if (!scopeTypeAccepts(plan, child.type, 'parent')) {
-    return substratError('forbidden', `scope ${childScopeId} is a '${child.type}' scope, which does not accept calls through its parent`);
+  if (!scopeTypeAccepts(plan, child.type, access)) {
+    return substratError(
+      'forbidden',
+      access === 'app'
+        ? `scope ${childScopeId} is a '${child.type}' scope, which does not accept the app calling as itself: its type does not declare accepts 'app'`
+        : `scope ${childScopeId} is a '${child.type}' scope, which does not accept calls through its parent`,
+    );
   }
   if (parent.status !== 'active') {
     return substratError('conflict', `scope ${callerScopeId} is ${parent.status}, so it calls none of its children`);
   }
   return null;
+}
+
+/** The actor a child door acts as (#2995, K-64): a person, or the app as one of its modules. */
+export type ChildDoorActor =
+  | { readonly kind: 'person'; readonly principal: PrincipalId }
+  | { readonly kind: 'app'; readonly moduleId: ModuleId };
+
+/**
+ * The actor `getChildScope` is asked to act as, checked before anything is read (#2995, K-64): a
+ * person, or the app as one of its modules. The app is no person, so a person's delegation or verified
+ * address handed beside it is refused rather than dropped.
+ */
+export function childCallerActor(
+  caller: { readonly actor?: unknown } | undefined,
+  options?: { readonly delegation?: unknown; readonly verifiedEmail?: unknown },
+): ChildDoorActor {
+  const actor = caller?.actor as Partial<{ kind: string; principal: string; moduleId: string }> | undefined;
+  if (actor?.kind === 'person' && typeof actor.principal === 'string' && actor.principal !== '') {
+    return { kind: 'person', principal: actor.principal as PrincipalId };
+  }
+  if (actor?.kind === 'app' && typeof actor.moduleId === 'string' && actor.moduleId !== '') {
+    if (options?.delegation !== undefined || (options?.verifiedEmail ?? null) !== null) {
+      throw substratError('validation_failed', "a call into a child as the app acts for no person: it takes no delegation and no person's address");
+    }
+    return { kind: 'app', moduleId: actor.moduleId as ModuleId };
+  }
+  throw substratError('validation_failed', 'a call into a child acts for a person, or as the app through one of its modules (#2995)');
+}
+
+/**
+ * The actor `getChildScopeStore` is asked to act as: a person only. A store proof the app mints as
+ * itself in a child, and the door that spends it, are not built (#2995).
+ */
+export function childStoreCallerActor(caller: { readonly actor?: unknown } | undefined): Extract<ChildDoorActor, { kind: 'person' }> {
+  const actor = childCallerActor(caller);
+  if (actor.kind !== 'person') {
+    throw substratError('validation_failed', "a child's store is reached for a person: the app reaching a child's store as itself is not built (#2995)");
+  }
+  return actor;
 }

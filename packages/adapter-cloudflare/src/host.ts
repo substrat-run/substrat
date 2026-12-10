@@ -404,7 +404,10 @@ import {
   resolveScopeRecord,
   provisionedScopeType,
   // #2995: the parent link a provision-child writes, and the doors it decides.
+  childCallerActor,
   childDoorRefusal,
+  childStoreCallerActor,
+  type ChildDoorActor,
   childScopeRefusal,
   claimsHome,
   directAccessRefusal,
@@ -4713,7 +4716,8 @@ export class CloudflareScopeHost implements ScopeHost {
       store: this.jobStore(tenantId, scopeId),
       ticket,
       now: () => new Date().toISOString(),
-      files: () => this.getSystemAttachments(ticket.moduleId, tenantId, scopeId),
+      files: async () =>
+        this.systemAttachmentsThrough(await this.openSystemDoor(ticket.moduleId, tenantId, scopeId), ticket.moduleId, tenantId, scopeId),
     };
   }
 
@@ -6447,7 +6451,9 @@ export class CloudflareScopeHost implements ScopeHost {
     // (#1834). The DO authorizes each open against the attachment target's read permission as
     // system:<moduleId>; the worker reads bytes only after that gate succeeds. A remove (#3434)
     // is decided and committed in the DO (row + event, attributed to the module), and the bytes
-    // are deleted here after it, as a person's remove deletes them.
+    // are deleted here after it, as a person's remove deletes them. K-64 (#2995): a child is refused
+    // as `getSystemScope` refuses it.
+    await this.assertSystemDirectAccess(tenantId, scopeId);
     return this.systemAttachmentsThrough(await this.openSystemDoor(moduleId, tenantId, scopeId), moduleId, tenantId, scopeId);
   }
 
@@ -7072,6 +7078,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * lifecycle the platform delivered it. A parent this deployment does not hold (a child on another
    * script) reads as unknown, so the call is refused rather than sent to an empty object. Then the
    * person's door runs as `getScope` runs it, and every check in the child is the person's own grants.
+   * The app acting as itself (K-64), where the child's type accepts `app`, gets the module's system
+   * door on the child instead, as `getSystemScope` opens it: every check its own `system:` grants there.
    */
   async getChildScope(
     caller: ChildScopeCaller,
@@ -7079,9 +7087,13 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     options?: PersonScopeOptions,
   ): Promise<ScopeStub> {
+    const actor = childCallerActor(caller, options);
     const parsedDelegation = parseScopeDelegation(options?.delegation);
-    await this.childDoor(caller, tenantId, scopeId, 'getChildScope');
-    return this.personDoor(caller.actor.principal, tenantId, scopeId, options, parsedDelegation);
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScope', actor);
+    if (actor.kind === 'app') {
+      return this.buildStub(tenantId, scopeId, undefined, undefined, await this.openSystemDoor(actor.moduleId, tenantId, scopeId));
+    }
+    return this.personDoor(actor.principal, tenantId, scopeId, options, parsedDelegation);
   }
 
   /**
@@ -7096,19 +7108,18 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore');
-    return this.storeDoor(caller.actor.principal, tenantId, scopeId, binding, options);
+    const actor = childStoreCallerActor(caller);
+    await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore', actor);
+    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /**
-   * #2995: what both child doors judge before anything runs: a person acts, the caller is the child's
-   * own parent in the tenant, the child's type accepts `parent`, the parent is active (`childDoorRefusal`),
-   * and the child is live. Read from the directory, or on a CP-less host from the two scopes' own storage.
+   * #2995: what both child doors judge before anything runs: the caller is the child's own parent in
+   * the tenant, the child's type accepts the actor (`parent` for a person, `app` for the app as itself,
+   * K-64), the parent is active (`childDoorRefusal`), and the child is live. Read from the directory,
+   * or on a CP-less host from the two scopes' own storage.
    */
-  private async childDoor(caller: ChildScopeCaller, tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
-    if (caller?.actor?.kind !== 'person') {
-      throw substratError('validation_failed', 'a call into a child acts for a person: the app acting as itself is not built (#2995)');
-    }
+  private async childDoor(caller: ChildScopeCaller, tenantId: TenantId, scopeId: ScopeId, door: string, actor: ChildDoorActor): Promise<void> {
     let child: { tenantId: string; type: string; parentScopeId: string | null } | undefined;
     let parent: { tenantId: string; status: string } | undefined;
     if (this.cpLess) {
@@ -7124,7 +7135,7 @@ export class CloudflareScopeHost implements ScopeHost {
       child = c && { tenantId: c.tenant_id, type: c.scope_type ?? HOME_SCOPE_TYPE, parentScopeId: c.parent_scope_id ?? null };
       parent = p && { tenantId: p.tenant_id, status: p.status };
     }
-    const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent);
+    const refusal = childDoorRefusal(this.scopeTypePlan, tenantId, caller.parentScopeId, scopeId, child, parent, actor.kind === 'app' ? 'app' : 'parent');
     if (refusal) throw refusal;
     await this.assertLive(tenantId, scopeId, door);
   }
@@ -7659,7 +7670,21 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<ScopeStub> {
+    // K-64 (#2995): host code's door, so a child whose type does not accept a direct request is
+    // refused as `getScope` refuses it; the app reaches it as itself only through `getChildScope`,
+    // where the type accepts `app`. The platform's own passes open `openSystemDoor` directly.
+    await this.assertSystemDirectAccess(tenantId, scopeId);
     return this.buildStub(tenantId, scopeId, undefined, undefined, await this.openSystemDoor(moduleId, tenantId, scopeId));
+  }
+
+  /** `directAccessRefusal` on the scope's type and parent link, read as `getScope` reads them. */
+  private async assertSystemDirectAccess(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    if (!this.scopeTypePlan.declared) return;
+    const held: ScopeLinkHeld = {};
+    if (this.cpLess) await this.assertLive(tenantId, scopeId, 'getSystemScope', held);
+    const link = this.cpLess ? held : await this.directoryLinkOf(tenantId, scopeId);
+    const direct = directAccessRefusal(this.scopeTypePlan, link.type ?? HOME_SCOPE_TYPE, link.parent ?? null, scopeId);
+    if (direct) throw direct;
   }
 
   /**
@@ -7854,7 +7879,12 @@ export class CloudflareScopeHost implements ScopeHost {
       readExports: (t, s, input) => this.exportedEventsLocal(t as TenantId, s as ScopeId, input),
       importPushed: (t, s, pushed) => this.importPushedLocal(t as TenantId, s as ScopeId, pushed),
       invokeAsSystem: async ({ module, tenantId: t, scopeId: s, operation, input, idempotencyKey }) =>
-        (await this.getSystemScope(module as ModuleId, t as TenantId, s as ScopeId)).invoke(operation, input, { idempotencyKey }),
+        // The platform's resume, not host code's door: it reaches a child as any scope (K-64).
+        (await this.buildStub(t as TenantId, s as ScopeId, undefined, undefined, await this.openSystemDoor(module as ModuleId, t as TenantId, s as ScopeId))).invoke(
+          operation,
+          input,
+          { idempotencyKey },
+        ),
       ...(requests ? { requests } : {}),
     };
   }
