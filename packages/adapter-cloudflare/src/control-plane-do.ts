@@ -7801,12 +7801,31 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, CONNECTION_GRANTS) ?? false;
   }
 
-  /** The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here. */
-  private connectionCutOverTenant(id: string): string | null {
+  /**
+   * The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here.
+   *
+   * K-68: a caller that names the connection's tenant (`named`) is held to it. A connection's tenant never
+   * changes, so a name that disagrees with the directory's copy is a caller's bug and is refused before
+   * anything is read or written, whichever store holds the connection. That is what lets 3f route by the
+   * name and drop the lookup: until then the name is checked, and a call that names none is logged once
+   * per method in this instance, so the callers left to convert can be found.
+   */
+  private connectionCutOverTenant(id: string, named?: string, method?: string): string | null {
+    if (named !== undefined) {
+      const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM _substrat_connections WHERE id = ?', id).toArray()[0]?.tenant_id
+        ?? (this.directoryCutover ? connectionTenantIn(this.sql, id) : null);
+      if (held !== null && held !== named) throw new Error(`connection ${id} does not belong to tenant ${named}`);
+    } else if (method !== undefined && !this.unnamedConnectionCalls.has(method)) {
+      this.unnamedConnectionCalls.add(method);
+      console.warn(JSON.stringify({ msg: 'directory: a connection call named no tenant', method }));
+    }
     if (!this.directoryCutover) return null;
     const tenantId = connectionTenantIn(this.sql, id);
     return tenantId !== null && this.connectionsCutOver(tenantId) ? tenantId : null;
   }
+
+  /** The connection methods that were called naming no tenant in this instance (`connectionCutOverTenant`). */
+  private readonly unnamedConnectionCalls = new Set<string>();
 
   /** A cut-over unit's answer, or a throw when the object predates this family (it wrote nothing). */
   private connectionFirst(tenantId: string, op: ConnectionOp, carried?: CarriedWrite[]): Promise<ConnectionOpResult['connection']> {
@@ -8376,15 +8395,15 @@ export class ControlPlaneDO extends DurableObject {
     });
   }
 
-  putConnectorState(id: string, key: string, value: string, at: string): void | Promise<void> {
-    const cut = this.connectionCutOverTenant(id);
+  putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): void | Promise<void> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorState');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorState', id, key, value, at }).then(() => undefined);
     putConnectorStateIn({ sql: this.sql }, id, key, value, at);
   }
 
   /** Compare-and-set, atomic because the DO runs one call at a time. `expected` null: only if absent. */
-  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string, tenantId?: string): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'swapConnectorState');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'swapConnectorState', id, key, expected, value, at });
     return swapConnectorStateIn({ sql: this.sql }, id, key, expected, value, at);
   }
@@ -8401,20 +8420,21 @@ export class ControlPlaneDO extends DurableObject {
     expected: string | null,
     writes: readonly { key: string; value: string }[],
     at: string,
+    tenantId?: string,
   ): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorStateFenced');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorStateFenced', id, fenceKey, expected, writes: [...writes], at });
     return this.ctx.storage.transactionSync(() => putConnectorStateFencedIn({ sql: this.sql }, id, fenceKey, expected, writes, at));
   }
 
-  getConnectorState(id: string, key: string): string | undefined | Promise<string | undefined> {
-    const cut = this.connectionCutOverTenant(id);
+  getConnectorState(id: string, key: string, tenantId?: string): string | undefined | Promise<string | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'getConnectorState');
     if (cut !== null) return this.connectionRead<string | null>(cut, { kind: 'connectorState', id, key }).then((r) => r ?? undefined);
     return getConnectorStateIn(this.sql, id, key);
   }
 
-  listConnectorState(id: string, prefix?: string): { key: string; value: string }[] | Promise<{ key: string; value: string }[]> {
-    const cut = this.connectionCutOverTenant(id);
+  listConnectorState(id: string, prefix?: string, tenantId?: string): { key: string; value: string }[] | Promise<{ key: string; value: string }[]> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'listConnectorState');
     if (cut !== null) {
       return this.connectionRead<{ key: string; value: string }[]>(cut, { kind: 'connectorStates', id, ...(prefix === undefined ? {} : { prefix }) });
     }
