@@ -41,6 +41,14 @@ import {
 import type { McpImage } from './mcp-image.js';
 import { acceptsNull, baseDefOf } from './zod-read.js';
 import { senderDelivery, type SenderDelivery } from './manifest.js';
+import {
+  parseContractName,
+  pluginWithoutUse,
+  type EmittedAppContracts,
+  type EmittedContractMembers,
+  type EmittedContractOffer,
+} from './app-contracts.js';
+import { contractSchemaOutsideSubset } from './contract-shape.js';
 
 // ---------------------------------------------------------------------------
 // Reading an operation's own declarations back off itself.
@@ -2979,27 +2987,190 @@ export function exportedEventSchemasOf(
   exports: readonly { type: string; schemaVersion: number; readPermission: string }[],
 ): ({ type: string } & EmittedExport)[] {
   return exports.map((e) => {
-    let payload: Record<string, unknown> | null = null;
-    let first = '';
-    for (const [name, op] of Object.entries(operations)) {
-      const emits = (op as { emits?: { type?: unknown } }).emits;
-      if (emits?.type !== e.type) continue;
-      const schema = emittedPayloadSchema('exportedEventSchemasOf', name, op);
-      if (payload === null) {
-        payload = schema;
-        first = name;
-      } else if (JSON.stringify(payload) !== JSON.stringify(schema)) {
-        throw new Error(
-          `exportedEventSchemasOf: '${e.type}' is emitted by ${first} and ${name} with different payloads — ` +
-            `one exported (type, schemaVersion) promises one shape`,
-        );
-      }
-    }
+    const payload = payloadOfEmittedType('exportedEventSchemasOf', operations, e.type, 'exported (type, schemaVersion)');
     if (payload === null) {
       throw new Error(`exportedEventSchemasOf: '${e.type}' is exported but no operation emits it`);
     }
     return { type: e.type, schemaVersion: e.schemaVersion, readPermission: e.readPermission, payload };
   });
+}
+
+/**
+ * The one payload schema the operations emitting `type` declare, or null when none emits it. Two
+ * operations emitting it with different payloads are refused: a receiver gets both under one type.
+ */
+function payloadOfEmittedType(
+  caller: string,
+  operations: Readonly<Record<string, object>>,
+  type: string,
+  promise: string,
+): Record<string, unknown> | null {
+  let payload: Record<string, unknown> | null = null;
+  let first = '';
+  for (const [name, op] of Object.entries(operations)) {
+    const emits = (op as { emits?: { type?: unknown } }).emits;
+    if (emits?.type !== type) continue;
+    const schema = emittedPayloadSchema(caller, name, op);
+    if (payload === null) {
+      payload = schema;
+      first = name;
+    } else if (JSON.stringify(payload) !== JSON.stringify(schema)) {
+      throw new Error(
+        `${caller}: '${type}' is emitted by ${first} and ${name} with different payloads — one ${promise} promises one shape`,
+      );
+    }
+  }
+  return payload;
+}
+
+/** A contract's members with the shapes the app writes: a definition, or what a use relies on. */
+export interface ContractMembersDeclaration {
+  readonly operations?: Readonly<Record<string, { readonly input: z.ZodType; readonly output: z.ZodType }>>;
+  readonly events?: Readonly<Record<string, { readonly payload: z.ZodType }>>;
+}
+
+/**
+ * An offer: for each member, the declared operation that serves it, or the event type an operation
+ * emits for it. The shapes are taken from those declarations, never written a second time.
+ */
+export interface ContractOfferDeclaration<O extends string = string> {
+  readonly operations?: Readonly<Record<string, O>>;
+  readonly events?: Readonly<Record<string, string>>;
+}
+
+/** What an app declares about contracts (app-contracts.md §3–§4): every list keyed by contract name. */
+export interface AppContractsDeclaration<O extends string = string> {
+  /** The contracts this app defines, each under `@<its own slug>/<name>@<major>`. */
+  readonly contracts?: Readonly<Record<string, ContractMembersDeclaration>>;
+  readonly offers?: Readonly<Record<string, ContractOfferDeclaration<O>>>;
+  readonly uses?: Readonly<Record<string, ContractMembersDeclaration>>;
+  /** C8: this app is a plugin. Its host is the one app its uses bind to, so it uses at least one contract. */
+  readonly plugin?: true;
+}
+
+/**
+ * An app's contracts as `model.json` carries them (app-contracts.md §3–§4, D-84, D-89), for
+ * `emitModel`'s `appContracts`:
+ *
+ * ```ts
+ * export const notesModel = emitModel(notesEntities, {
+ *   operations: notesOperations,
+ *   appContracts: appContractsOf(notesOperations, {
+ *     plugin: true,
+ *     uses: { 'identity.person@1': { operations: { resolve: { input: personResolveInput, output: personResolveOutput } } } },
+ *   }),
+ * });
+ * ```
+ *
+ * Each schema is rendered as the side it stands for: what a party accepts as Zod's `input`, what it
+ * produces as Zod's `output`. So an offer's operation input and a use's operation output are
+ * `input`, and the rest `output`: a field with a default is optional to the side that parses it.
+ * Names are written in their canonical spelling (`identity.person@1` is
+ * `@substrat/identity.person@1`), and every list and member is sorted.
+ *
+ * Refused, at module load, so `lint:model --check` goes red too:
+ * - a name that is not `@<owner>/<name>@<major>`, or two spellings of one contract in one list;
+ * - a contract with no member;
+ * - an offer naming an operation the app does not declare, or an event type no operation emits;
+ * - a schema outside the comparable subset of §4, with the keyword that takes it out;
+ * - a plugin that uses no contract.
+ */
+export function appContractsOf<O extends Readonly<Record<string, object>>>(
+  operations: O,
+  declared: AppContractsDeclaration<keyof O & string>,
+): EmittedAppContracts {
+  const problem = pluginWithoutUse(declared);
+  if (problem) throw new Error(`appContractsOf: ${problem}`);
+  const contracts = contractList('defines', declared.contracts, (c, m) => writtenMembers(c, m, 'defines'));
+  const offers = contractList('offers', declared.offers, (c, m) => offeredMembers(c, m, operations));
+  const uses = contractList('uses', declared.uses, (c, m) => writtenMembers(c, m, 'uses'));
+  return {
+    ...(contracts ? { contracts } : {}),
+    ...(offers ? { offers } : {}),
+    ...(uses ? { uses } : {}),
+    ...(declared.plugin ? { plugin: true as const } : {}),
+  };
+}
+
+function contractList<D extends { readonly operations?: object; readonly events?: object }, E>(
+  role: 'defines' | 'offers' | 'uses',
+  declared: Readonly<Record<string, D>> | undefined,
+  render: (contract: string, members: D) => E,
+): Record<string, E> | undefined {
+  const entries = Object.entries(declared ?? {});
+  if (entries.length === 0) return undefined;
+  const canonical = new Map<string, D>();
+  for (const [text, members] of entries) {
+    const name = parseContractName(text);
+    if (!name) throw new Error(`appContractsOf: ${role} '${text}', which is not a contract name — write @<owner>/<name>@<major>`);
+    if (canonical.has(name.canonical)) throw new Error(`appContractsOf: ${role} ${name.canonical} twice`);
+    if (Object.keys(members.operations ?? {}).length + Object.keys(members.events ?? {}).length === 0) {
+      throw new Error(`appContractsOf: ${role} ${name.canonical} with no operation or event`);
+    }
+    canonical.set(name.canonical, members);
+  }
+  return Object.fromEntries([...canonical.keys()].sort().map((c) => [c, render(c, canonical.get(c)!)]));
+}
+
+/** One schema of a contract as JSON Schema, refused when it leaves the comparable subset. */
+function contractSchemaOf(where: string, schema: z.ZodType, io: 'input' | 'output'): Record<string, unknown> {
+  return inSubset(where, eventPayloadJsonSchemaOf(schema, io));
+}
+
+function inSubset(where: string, schema: Record<string, unknown>): Record<string, unknown> {
+  const problem = contractSchemaOutsideSubset(schema);
+  if (problem) {
+    throw new Error(
+      `appContractsOf: ${where} is outside the comparable subset at ${problem.path || '(the schema)'}: ` +
+        `'${problem.keyword}' ${problem.reason} (app-contracts §4)`,
+    );
+  }
+  return schema;
+}
+
+function sortedRecord<V, E>(record: Readonly<Record<string, V>> | undefined, render: (key: string, value: V) => E) {
+  const keys = Object.keys(record ?? {}).sort();
+  return keys.length ? Object.fromEntries(keys.map((k) => [k, render(k, record![k]!)])) : undefined;
+}
+
+function writtenMembers(contract: string, members: ContractMembersDeclaration, role: 'defines' | 'uses'): EmittedContractMembers {
+  // A definition stands where the offer does: it accepts the input and produces the output and
+  // the payload. A use is the other side of each: it produces the input and accepts the rest.
+  const [inputAs, readAs] = role === 'defines' ? (['input', 'output'] as const) : (['output', 'input'] as const);
+  const operations = sortedRecord(members.operations, (m, op) => ({
+    input: contractSchemaOf(`${role} ${contract} ${m}.input`, op.input, inputAs),
+    output: contractSchemaOf(`${role} ${contract} ${m}.output`, op.output, readAs),
+  }));
+  const events = sortedRecord(members.events, (m, e) => ({
+    payload: contractSchemaOf(`${role} ${contract} ${m}.payload`, e.payload, readAs),
+  }));
+  return { ...(operations ? { operations } : {}), ...(events ? { events } : {}) };
+}
+
+function offeredMembers(
+  contract: string,
+  members: ContractOfferDeclaration,
+  operations: Readonly<Record<string, object>>,
+): EmittedContractOffer {
+  const ops = sortedRecord(members.operations, (m, name) => {
+    const op = operations[name] as { input?: z.ZodType; output?: z.ZodType } | undefined;
+    if (!op?.output) {
+      throw new Error(`appContractsOf: offers ${contract} ${m} as '${name}', which is not a declared operation`);
+    }
+    return {
+      operation: name,
+      input: contractSchemaOf(`offers ${contract} ${m}.input (${name})`, op.input ?? z.object({}), 'input'),
+      output: contractSchemaOf(`offers ${contract} ${m}.output (${name})`, op.output, 'output'),
+    };
+  });
+  const events = sortedRecord(members.events, (m, type) => {
+    const payload = payloadOfEmittedType('appContractsOf', operations, type, 'offered event');
+    if (payload === null) {
+      throw new Error(`appContractsOf: offers ${contract} ${m} as '${type}', which no operation emits`);
+    }
+    return { type, payload: inSubset(`offers ${contract} ${m}.payload (${type})`, payload) };
+  });
+  return { ...(ops ? { operations: ops } : {}), ...(events ? { events } : {}) };
 }
 
 /**
