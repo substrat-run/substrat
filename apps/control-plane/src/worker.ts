@@ -4850,10 +4850,13 @@ export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | und
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  const proven = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET) &&
-    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
-  if (proven) return selected;
-  return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+  const eligible = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  const proven = eligible && await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
+  if (!proven) return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+  // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
+  // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
+  if (selected.drainRetired && !(await hostFor(env).scopeLeavesDrain(rec).catch(() => false))) return withoutDrainRetired(selected);
+  return selected;
 }
 
 function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {

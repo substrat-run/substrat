@@ -406,6 +406,7 @@ export {
   platformEntrySkipReason,
   platformSweeperDecision,
   platformBrokerDecision,
+  platformBrokerSweepHandOffDecision,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
