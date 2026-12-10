@@ -309,7 +309,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
-import { scopeBuildRefusal } from './scope-build.js';
+import { scopeBuildRefusal, scopeTargetRefusal } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { builtForScopeOf, contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
@@ -15639,6 +15639,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        // D-94: judged here too, and not only at the publish: a build saves the source it is given, so
+        // one that starts for an app that is not theirs has already changed it.
+        if (p.kind === 'builder' && p.scope) {
+          const existing = owner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), sourceSlug);
+          const refusal = scopeTargetRefusal(p.scope.scopeId, sourceSlug, existing);
+          if (refusal) return refuse(c, 'forbidden', refusal);
+        }
         sourceTenant ??= owner ?? null;
         const paused = await paymentRefusal(c, confinedTenant(p));
         if (paused) return paused;
@@ -15664,10 +15671,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
+        // replaces no project of the tenant's, a never-released one included.
+        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
-          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
-          : sourceBuilds.build(buildTenant, sourceSlug, input, received);
+          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
+          : sourceBuilds.build(buildTenant, sourceSlug, input, received, builtForScope);
         received = undefined;
         built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
         // A metering failure never fails the deploy: the release is built and the caller wants it.
@@ -19013,7 +19023,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/builder-builds/:tenantId/:buildId', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
-    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'));
+    // `scopeId` names the workspace of a scope whose own people build for it (D-94); absent, the tenant's.
+    const named = c.req.query('scopeId');
+    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
   });
 
@@ -19040,7 +19052,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } else {
       return refuse(c, 'forbidden', 'forbidden');
     }
-    const record = await options.sourceBuilds.record(tenantId, buildId);
+    const record = await options.sourceBuilds.record(tenantId, buildId, p.kind === 'builder' ? p.scope?.scopeId : undefined);
     if (!record || (record.slug !== null && record.slug !== slug)) return refuse(c, 'not_found', 'no such build');
     let progress: SourceDeployProgress;
     if (record.outcome === 'building') {

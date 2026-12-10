@@ -5,12 +5,26 @@ import { namedAppsOf } from './install-preflight.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 
 /**
+ * D-94: which app a person building for one scope may push at all: one nobody registered yet, or one
+ * an earlier push recorded as built for that same scope. Judged before a build starts, since a build
+ * already saves the source it is given, and again at the publish. The answer is why not, or null.
+ */
+export function scopeTargetRefusal(
+  scopeId: ScopeId,
+  slug: string,
+  existing: Pick<Vertical, 'builtForScope'> | undefined,
+): string | null {
+  return existing && existing.builtForScope !== scopeId
+    ? `app '${slug}' was not built for scope ${scopeId}: building for a scope changes only that scope's plugins`
+    : null;
+}
+
+/**
  * D-94: what a person the app holding a scope let build may push, judged by the control plane at
  * the push and before anything is uploaded. Such a builder pushes only a plugin (`plugin: true`)
  * for that scope: every contract it uses is one the app serving the scope offers, in a shape that
- * fits; and an app already registered is one an earlier push recorded as built for that same
- * scope (`Vertical.builtForScope`), so the host app and the tenant's other apps are not theirs to
- * change. The answer is why the push is refused, or null.
+ * fits; and the app is theirs to change (`scopeTargetRefusal`), so never the host app or another of
+ * the tenant's. The answer is why the push is refused, or null.
  *
  * Nor may it reach another app by name. `calls` and `people` may name the app serving the scope
  * alone, by its registered name (a bare name could reach a listed app of the same name first), and
@@ -25,9 +39,8 @@ export async function scopeBuildRefusal(
   existing: Pick<Vertical, 'builtForScope'> | undefined,
   manifestJson: string,
 ): Promise<string | null> {
-  if (existing && existing.builtForScope !== bound.scopeId) {
-    return `app '${slug}' was not built for scope ${bound.scopeId}: building for a scope changes only that scope's plugins`;
-  }
+  const target = scopeTargetRefusal(bound.scopeId, slug, existing);
+  if (target) return target;
   const declared = appContractsOfManifestJson(manifestJson);
   if (!declared?.plugin) return 'building for a scope pushes only a plugin (`plugin: true` in the model)';
   const uses = Object.entries(declared.uses ?? {});
