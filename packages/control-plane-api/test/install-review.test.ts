@@ -78,7 +78,7 @@ describe('the install review (#3613)', () => {
     };
     asInstaller = await token(installer);
     asPublisher = await token(publisher);
-    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true]] as const) {
+    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true], ['shelf', true]] as const) {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed });
     }
     await serve('hidden', '1.0.0', {});
@@ -158,5 +158,27 @@ describe('the install review (#3613)', () => {
     const answers = [await byVersion(asInstaller), await byVersion(asPublisher, 'idle', ulid()), await byVersion(asPublisher, 'hidden')];
     expect(answers.map((r) => r.status)).toEqual([404, 404, 404]);
     expect(new Set(await Promise.all(answers.map((r) => r.text()))).size).toBe(1);
+  });
+
+  it("binds a staff admission to the review it was made on: refused when stale, recorded when current", async () => {
+    const pending = ulid();
+    await host.admin.publishVersion(staff, await heldVersion({
+      id: pending, verticalSlug: 'shelf', version: '1.0.0', manifestDigest: 'm-shelf', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `shelf-${pending.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], registry, migrations }),
+    }));
+    const { review } = (await (await app.request(`/verticals/shelf/versions/${pending}/install-review`, { headers: asStaff })).json()) as InstallReview;
+    const admit = (body: unknown) =>
+      app.request(`/verticals/shelf/versions/${pending}/admit`, { method: 'POST', headers: { ...asStaff, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    // A misspelt key is refused rather than dropped, and a digest the stored rows do not give is stale.
+    expect((await admit({ reviewed: { digest: review.digest } })).status).toBe(400);
+    const stale = await admit({ review: { digest: '0'.repeat(64) } });
+    expect(stale.status).toBe(412);
+    expect(((await stale.json()) as { reason: string }).reason).toBe('install_review_stale');
+    expect((await host.admin.getVersion(staff, pending))?.admission).toBe('pending');
+
+    expect((await admit({ review: { digest: review.digest } })).status).toBe(200);
+    const rows = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter((r) => (r.after as { admission?: string }).admission === 'admitted');
+    expect(rows.map((r) => (r.after as { review?: unknown }).review)).toContainEqual({ digest: review.digest });
   });
 });

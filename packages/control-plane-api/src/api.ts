@@ -189,6 +189,7 @@ import {
   isVerticalConnectorProvider,
   previewTag,
   buildPreviewTagPrefix,
+  admissionReview,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -306,7 +307,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { installPreflightOf } from './install-preflight.js';
-import { installReviewOf } from './install-review.js';
+import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -1951,6 +1952,9 @@ const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: t
 //   false     — the explicit "I accept an unrecoverable wipe"
 //   undefined — back up if a store is configured, proceed without one if not, which is
 //               what keeps every pre-#493 caller (and self-host) working unchanged
+/** #3613: what a staff admission may carry: the install review it was made on. */
+const admitVersionBody = z.object({ review: admissionReview.optional() }).strict();
+
 const reapScopeBody = z
   .object({
     backup: z.boolean().optional(),
@@ -12867,15 +12871,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(review);
   });
 
+  // #3613: `review`, when sent, is the digest of the version's install review the admission was made
+  // on (owner decision 2026-12-09: a published app is reviewed and approved before it is listed). It
+  // is checked against the stored rows of the version, judged on the app the version belongs to, and
+  // recorded on the admission's admin-log row. Absent, the admission is judged as before.
   app.post('/verticals/:slug/versions/:id/admit', async (c) => {
     const slug = c.req.param('slug');
     const id = c.req.param('id');
+    const body = await readJsonBody(c, admitVersionBody);
+    if (body.review) {
+      const of = await c.var.admin.getVersion(c.get('actor'), id);
+      if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
+      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
+    }
     // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
     // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
     const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
     const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
-    await c.var.admin.admitVersion(c.get('actor'), id);
+    await c.var.admin.admitVersion(c.get('actor'), id, body.review ? { review: body.review } : undefined);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
 
