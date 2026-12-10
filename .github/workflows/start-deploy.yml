@@ -352,7 +352,28 @@ jobs:
           else
             echo "gates passed:$RAN"
           fi
+      - name: Check the PR is still open
+        # The build half of the race with the reap: this job holds the platform build queue from
+        # its first step to its last, and `preview_cleanup` waits in the same queue, so no reap
+        # can run between this check and the preview create below. A PR closed before this
+        # point gets no preview, and its reap, queued behind this job, finds nothing to delete.
+        # The event saved when the run started cannot say whether the PR is still open; the API
+        # can.
+        id: pr-open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          set -euo pipefail
+          STATE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .state)
+          if [ "$STATE" = open ]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "PR #$PR is $STATE: no preview created; its reap runs after this job." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Create/update the preview
+        if: steps.pr-open.outputs.open == 'true'
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
@@ -363,7 +384,7 @@ jobs:
           # first also prints an https:// *deploy endpoint* we must never mistake for a preview.
           grep -F '✓ preview' preview.out | grep -oE 'https://[a-zA-Z0-9.:/_-]+' | tail -1 > preview.url || true
       - name: Create the per-build preview
-        if: vars.SUBSTRAT_PER_BUILD_PREVIEW != ''
+        if: vars.SUBSTRAT_PER_BUILD_PREVIEW != '' && steps.pr-open.outputs.open == 'true'
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
@@ -376,6 +397,7 @@ jobs:
             --tag pr-${{ github.event.number }}-${{ github.run_id }} --empty --ttl 24h | tee build.out
           grep -F '✓ preview' build.out | grep -oE 'https://[a-zA-Z0-9.:/_-]+' | tail -1 > build.url || true
       - name: Comment the preview URLs
+        if: steps.pr-open.outputs.open == 'true'
         # Its own marker: most changes in start's upload closure (the kernel, tools/, a root
         # file) are in ticket0's and meridian's too and preview all three, and with a shared one
         # each workflow would overwrite the others' URL.
@@ -451,9 +473,15 @@ jobs:
       needs.preview_cleanup_scope.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Named for start: ticket0's cleanup holds the unprefixed group for the same PR, meridian's
-    # its own.
-    concurrency: substrat-preview-start-${{ github.event.number }}
+    # In the platform build queue, like `preview`: a preview build still running when its PR
+    # closes would otherwise finish after this reap and leave a live preview behind, for the
+    # TTL to collect. Waiting here puts the reap after that build, and `preview` checks that
+    # the PR is still open inside the same queue, so no create can follow the reap. The per-PR
+    # group this replaces only kept two reaps of one PR apart, which a delete by tag tolerates.
+    concurrency:
+      group: substrat-platform-build
+      queue: max
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
