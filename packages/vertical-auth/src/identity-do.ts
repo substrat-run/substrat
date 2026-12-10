@@ -31,6 +31,7 @@ import {
   unbindSubject as unbindSubjectRow,
   unbindPrincipal as unbindPrincipalRow,
   subjectsOf as subjectsOfRows,
+  loginsOfPrincipal as loginsOfPrincipalRows,
   transferOwner as transferOwnerRow,
   completeOwnerTransfer as completeOwnerTransferRow,
   abandonOwnerTransfer as abandonOwnerTransferRow,
@@ -458,6 +459,11 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return subjectsOfRows(this.registrySql, scopeId, limit);
   }
 
+  /** The subjects bound to `principal` in this scope, at most `limit`, left bound (K-67): what an erasure reads. */
+  async loginsOf(scopeId: string, principal: string, limit: number): Promise<string[]> {
+    return loginsOfPrincipalRows(this.registrySql, scopeId, principal, limit);
+  }
+
   /**
    * Who this directory knows at the scope, by principal (#1150): how many subjects are bound to
    * each, and the address an invite to it named — the identity half of the dashboard's member
@@ -579,6 +585,7 @@ export type IdentityStub = {
   unbind(scopeId: string, sub: string): Promise<boolean>;
   unbindPrincipal(scopeId: string, principal: string): Promise<string[]>;
   subjectsOf(scopeId: string, limit: number): Promise<string[]>;
+  loginsOf(scopeId: string, principal: string, limit: number): Promise<string[]>;
   listMemberBindings(scopeId: string): Promise<MemberBinding[]>;
   personLogin(scopeId: string, sub: string): Promise<LoginCopy | null>;
   savePersonLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void>;

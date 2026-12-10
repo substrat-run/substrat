@@ -32,7 +32,8 @@ preview, and logs and traces are not priced.
 
 **Past the allowance, a team with no card on file cannot make changes.** Push, promote, deploy, a hosted
 build, a preview, an environment, a new install and a studio turn are each refused. The refusal is a
-problem document (`payment_required`, 402) that tells the owner to add a card in Billing. Apps that already
+problem document that tells the owner to add a card in Billing: `forbidden` (403), narrowed by the reason
+`payment_required`, since the problem taxonomy is closed and a refusal narrows a code rather than adding one. Apps that already
 run keep serving, and nothing is suspended. Reading, Billing itself and adding a card are never gated. The
 gate compares a lower bound of the month's usage and fails open: a team is never refused on usage it may
 not have, and never refused because the usage read failed.

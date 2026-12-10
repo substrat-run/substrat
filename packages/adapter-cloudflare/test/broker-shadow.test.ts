@@ -199,6 +199,24 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
     await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
     expect(await recordedIn(broker)).toEqual(asked);
   });
+
+  it("a scope whose only write is its sweeper's report hands that intent to the broker (K-74)", async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `sweep-${t.slice(-6).toLowerCase()}`, name: 'Sweep' });
+    await host.admin.grantEntitlement(staff, t, 'list');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'list-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    await scopeOf(env.SHADOW_WAKE_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+    const scope = env.SHADOW_WAKE_SCOPE.get(env.SHADOW_WAKE_SCOPE.idFromName(s)) as unknown as {
+      enqueueSweepRuns(payload: string, requestedBy: string): Promise<string | null>;
+    };
+    const report = await scope.enqueueSweepRuns(JSON.stringify({ version: null, entries: [] }), JSON.stringify({ kind: 'system' }));
+    expect(report).not.toBeNull();
+    const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
+    await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual([report]);
+  });
 });
 
 describe('the delivery mode on the wake answer (A5)', () => {
@@ -212,6 +230,10 @@ describe('the delivery mode on the wake answer (A5)', () => {
       // #3639: a named environment's broker; a name that is not one (production's included) takes the mode with it.
       { wake: { broker: 'shadow', brokerEnvironment: 'staging' } },
       { wake: { platformRequests: 'pass', broker: 'shadow', brokerEnvironment: 'prod' } },
+      // K-74: the lake and the relay, each a literal true beside live, and nothing otherwise.
+      { wake: { broker: 'live', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'shadow', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'live', brokerRelay: 'yes' } },
     ];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
@@ -224,6 +246,9 @@ describe('the delivery mode on the wake answer (A5)', () => {
     expect(await kick()).toEqual({});
     expect(await kick()).toEqual({ broker: 'shadow', brokerEnvironment: 'staging' });
     expect(await kick()).toEqual({ platformRequests: 'pass' });
+    expect(await kick()).toEqual({ broker: 'live', brokerLake: true, brokerRelay: true });
+    expect(await kick()).toEqual({ broker: 'shadow' });
+    expect(await kick()).toEqual({ broker: 'live' });
   });
 });
 

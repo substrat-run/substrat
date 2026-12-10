@@ -2,6 +2,10 @@ import {
   assetHash,
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
+  LAKE_SEALER_BINDING,
+  LAKE_SEALER_ENTRYPOINT,
+  OUTBOX_LAKE_BINDING,
+  OUTBOX_LAKE_TRACE_ID_BINDING,
   PASS_PUBLIC_READS_BINDING,
   PASS_PUBLIC_READS_ENTRYPOINT,
   passPublicReadsProps,
@@ -165,6 +169,15 @@ export interface WfpUploaderOptions {
    * the setting. The router answers every call over it `held` until the owner opens it (§6.4).
    */
   supervisorRelay?: { service: string };
+  /**
+   * K-74 (owner decision 2026-12-09): the lake writer on the app's own script. A script that carries
+   * the platform's delivery broker, of an app in `apps` and not the issuer whose mail the broker
+   * carries, is given the outbox stream (`SUBSTRAT_OUTBOX_LAKE`), the control plane's
+   * `LakeSealerCalls` with the app in its `props` (`SUBSTRAT_LAKE_SEALER`), and, with `traceId`, the
+   * row shape that carries `trace_id`. Undefined binds nothing. Not kept by an in-place serve, so the
+   * next upload removes them when the app leaves the list.
+   */
+  lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean };
   /**
    * D-86 (owner decision 2026-12-09, option b): the budget a container pass's public reads are
    * counted against. With this environment's egress worker service named, every script that carries
@@ -412,6 +425,12 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const relayProps = opts.supervisorRelay && bundle.supplyBroker && relayApp !== undefined
       ? supervisorRelayProps.parse({ app: relayApp, calls: [...(bundle.calls ?? [])] })
       : undefined;
+    // K-74: the lake writer, for a listed app's broker-carrying script only. The app is the upload's own
+    // reserved binding, never anything the bundle declared.
+    const lakeWriter = opts.lakeWriter && bundle.supplyBroker && relayApp !== undefined &&
+      opts.lakeWriter.apps.has(relayApp) && relayApp !== issuerMailBroker?.app
+      ? opts.lakeWriter
+      : undefined;
     // D-86: the box's public reads, counted against the budget of the app the upload is for. The app is
     // the upload's own reserved binding, never anything the bundle declared.
     const passReadsProps = opts.passPublicReads && bundle.supplyPasses && relayApp !== undefined
@@ -469,6 +488,13 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
             props: relayProps,
           }]
+        : []),
+      ...(lakeWriter && relayApp !== undefined
+        ? [
+            { type: 'pipelines', name: OUTBOX_LAKE_BINDING, stream: lakeWriter.stream },
+            { type: 'service', name: LAKE_SEALER_BINDING, service: lakeWriter.service, entrypoint: LAKE_SEALER_ENTRYPOINT, props: { app: relayApp } },
+            ...(lakeWriter.traceId ? [{ type: 'plain_text', name: OUTBOX_LAKE_TRACE_ID_BINDING, text: 'on' }] : []),
+          ]
         : []),
       ...(passReadsProps && opts.passPublicReads
         ? [{

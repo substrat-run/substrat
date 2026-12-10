@@ -88,6 +88,14 @@ const DESCRIBE_PATH = '/internal/connector-describe';
 /** What this version declares (contracts' `connectorScriptDescription`): it enforces a binding a probe carries. */
 const DESCRIPTION = { provider: BOLAGSVERKET_PROVIDER, credentialBinding: true } as const;
 
+/**
+ * The roles this connector's own script serves (D-73: where a connector runs is a registration fact).
+ * The control plane's registration reads this to know a script placement exists and which calls it may
+ * place there; `REMOTE_CONNECTORS` only selects it. The connection-level roles, because the script is
+ * handed no door into a scope: a `dispatch` is served where one is handed, in the control plane.
+ */
+export const BOLAGSVERKET_SCRIPT_ROLES = ['probe', 'probe-candidate'] as const;
+
 /** What the script answers: the contract's response, what it declares, or a refusal of the call itself. */
 export type ScriptAnswer =
   | { status: 200; body: ConnectorCallResponse }
@@ -139,7 +147,7 @@ async function runCall(body: unknown, deps: BolagsverketCallDeps, held: boolean)
   }
   const req = parsed.data;
   if (req.provider !== BOLAGSVERKET_PROVIDER) return { status: 400, body: { error: `this connector serves ${BOLAGSVERKET_PROVIDER}, not ${req.provider}` } };
-  const served = deps.scope ? ['probe', 'probe-candidate', 'dispatch'] : ['probe', 'probe-candidate'];
+  const served: readonly string[] = deps.scope ? [...BOLAGSVERKET_SCRIPT_ROLES, 'dispatch'] : BOLAGSVERKET_SCRIPT_ROLES;
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by this connector here; it serves ${served.join(', ')}` } };
   }

@@ -30,7 +30,6 @@ import {
   SCRIVE_WITHDRAWAL_EVENTS,
   handleScriveCallback,
   runScriveCall,
-  scriveCallbackPath,
   scriveCallConfig,
   scriveCallState,
   scriveConnectionActivity,
@@ -39,11 +38,11 @@ import {
   scriveDeliveryOpens,
   scriveReturnCalls,
   sweepScriveReconciliations,
-  type ScriveConnectorOptions,
   type ScriveReconcileResult,
   type ScriveReturnDoor,
 } from '@substrat-run/connector-scrive';
 import {
+  ConnectorCallFailed,
   connectionBindingDoor,
   environmentOwnableConnectionDoor,
   firstPartyConnectionDoor,
@@ -152,6 +151,7 @@ import {
   BOLAGSVERKET_CONNECTION_GRANTS,
   BOLAGSVERKET_LOOKUP_REQUESTED,
   BOLAGSVERKET_PROVIDER,
+  BOLAGSVERKET_SCRIPT_ROLES,
   bolagsverketCallConfig,
   bolagsverketCredentialSummary,
   bolagsverketCredentialHosts,
@@ -528,16 +528,14 @@ function sentNowhere(raw: Readonly<Record<string, unknown>>): Record<string, { h
  * draining over one connector's missing var. Inside the call it fails only this dispatch, which then
  * settles pending and retries — recoverable by setting the var.
  */
-function scriveOptions(env: ConnectorEnv): ScriveConnectorOptions {
-  return {
-    baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'),
-    // The callback URL terminates on THIS worker's phase-2 ingress — minted only when
-    // the deployment knows its own public origin; without it the dispatch is poll-only.
-    ...(env.PLATFORM_CP_URL
-      ? { callbackUrl: (ref) => `${env.PLATFORM_CP_URL!.replace(/\/+$/, '')}${scriveCallbackPath(ref)}` }
-      : {}),
-  };
-}
+/**
+ * The configuration every Scrive call carries: the provider base, and the origin its callbacks
+ * terminate on (THIS worker's phase-2 ingress, `scriveCallbackPath` under it), only when the deployment
+ * knows its own public origin; without it a dispatch is poll-only. A missing provider base refuses the
+ * call that needs it, not every other.
+ */
+const scriveConfig = (env: ConnectorEnv): Record<string, string> =>
+  scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(env.PLATFORM_CP_URL ? { callbackBase: env.PLATFORM_CP_URL } : {}) });
 
 /**
  * Scrive over the one call contract (D-73, #3377): its probes and its dispatch are calls the control
@@ -555,11 +553,12 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     provider: 'scrive',
     events: SCRIVE_EVENTS,
     serve: async (request, io) => {
-      const answer = await runScriveCall(request, { ...io, ...(request.role === 'dispatch' ? { options: scriveOptions(env) } : {}) });
+      // Nothing beside the call that it carries: a dispatch reads its provider base and callback origin from `config`.
+      const answer = await runScriveCall(request, io);
       if (answer.status !== 200) throw new Error(answer.body.error);
       return answer.body;
     },
-    config: () => scriveCallConfig({ baseUrl: required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL') }),
+    config: () => scriveConfig(env),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
     carriedState: scriveCallState,
@@ -577,6 +576,8 @@ function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandl
     // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
     ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
     quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    // #3377: the provider base and the callback origin ride in the call, as a probe's do.
+    config: true,
     ...(opts?.own ? { own: true as const } : {}),
     ...(carriesState(env, 'scrive') ? { carried: true as const } : {}),
   });
@@ -718,7 +719,8 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: 'fortnox',
   guard: guardFor(env, 'fortnox'),
   probeWrites: FORTNOX_PROBE_WRITES,
-  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, ...(io.rethrow ? { rethrow: true } : {}), options: fortnoxOptions(env) }),
+  // A failed call answers its status and who refused (#3377), which `keyedInspection` rebuilds as the error.
+  serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, options: fortnoxOptions(env) }),
 });
 
 /**
@@ -770,8 +772,8 @@ async function pollFortnox(env: ConnectorEnv, h: ScopeHost, connectionId: string
   );
   if (swept.outcome === 'not-bound') return { outcome: 'not-bound', pending: false, errors: [] };
   if (swept.outcome === 'unopened') return { outcome: 'failed', pending: false, errors: [swept.error] };
-  // In process the connector throws rather than answer a failure; an `ok: false` is still a failure.
-  if (!swept.response.ok) throw new Error(swept.response.error);
+  // A failure is answered, never thrown (#3377); the relay reads it by its message, as it read the throw.
+  if (!swept.response.ok) throw new ConnectorCallFailed(swept.response);
   return (swept.response.result as { poll: FortnoxScopePoll }).poll;
 }
 
@@ -824,8 +826,9 @@ const FORTNOX: ConnectorRegistration = {
  * the person pasting sees whose plan they just connected.
  */
 /** One Planima call of the contract, served in this process: a call the connector refuses to serve is the platform's failure. */
-async function servePlanima(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) {
-  const answer = await runPlanimaCall(request, io);
+async function servePlanima(request: unknown, io: { fetch: FetchLike }) {
+  // No `rethrow`: a failed call answers its status and who refused (#3377), which the probes rebuild as the error.
+  const answer = await runPlanimaCall(request, { fetch: io.fetch });
   if (answer.status !== 200) throw new Error(answer.body.error);
   return answer.body;
 }
@@ -1258,6 +1261,8 @@ function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
   const config = bolagsverketConfig(env);
   return {
     provider: BOLAGSVERKET_PROVIDER,
+    // D-73: the one connector with a script of its own, `substrat-connector-bolagsverket`; the roles are the script's.
+    script: { roles: BOLAGSVERKET_SCRIPT_ROLES },
     events: [BOLAGSVERKET_LOOKUP_REQUESTED],
     serve: async (request, io) => {
       // No `rethrow`: a failed call answers its status and who refused (#3377), which the
@@ -1373,7 +1378,8 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
         ...(io.recordUse ? { recordUse: io.recordUse } : {}),
         ...(io.mail ? { mailAttachments: io.mail.attachments } : {}),
-        ...(io.rethrow ? { rethrow: true } : {}),
+        // No `rethrow`: a failed call answers its status, who refused and a throttle's wait (#3377), which
+        // each caller rebuilds as the error it reads (`ConnectorCallFailed`).
       }),
     config: () => microsoft365CallConfig(microsoft365Options(env)),
     hosts: () => [

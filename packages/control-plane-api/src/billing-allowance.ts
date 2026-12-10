@@ -1,0 +1,164 @@
+/**
+ * A team's month against its free allowance (D-88, #3186), folded from two readings the plane already
+ * makes: the tenant's platform usage over the month's closed days (`foldTenantPlatformUsage`, the cost
+ * rollup, router requests and stored bytes) and its model usage over the month so far
+ * (`summarizeModelUsage`, the model ledger). Both are already at the platform's price; this adds them
+ * up and compares the sum with the month's allowance (`teamAllowanceFor`). Nothing is stored.
+ */
+import {
+  addDecimal,
+  compareDecimal,
+  PLATFORM_USAGE_DIMENSIONS,
+  QUANTITY_KEY,
+  teamAllowanceFor,
+  type ModelUsageSummary,
+  type PlatformPrices,
+  type teamBillingAllowance,
+  type tenantPlatformUsage,
+  type z,
+} from '@substrat-run/contracts';
+import { utcDaysBetween } from './metered-usage-days.js';
+
+type TeamBillingAllowance = z.input<typeof teamBillingAllowance>;
+type TenantPlatformUsage = z.input<typeof tenantPlatformUsage>;
+
+/**
+ * How many months before the current one may be read. The platform reads at most 92 closed days
+ * (`PLATFORM_USAGE_DAYS_MAX`, the analytics' window), so the third month back is the last one still
+ * whole in it.
+ */
+export const ALLOWANCE_MONTHS_BACK = 2;
+
+const DAY_MS = 86_400_000;
+const monthOf = (day: string) => day.slice(0, 7);
+const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
+function monthsBefore(month: string, n: number): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  return new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7);
+}
+const nextMonthStart = (month: string) => `${monthsBefore(month, -1)}-01`;
+
+/** The days and instants one month's reading covers, as of `now`. */
+export interface AllowanceWindow {
+  month: string;
+  firstDay: string;
+  /** The month's latest closed UTC day, or null on the first day of the current month. */
+  lastClosedDay: string | null;
+  /** The model ledger's half-open window: the month's start to now, or to the month's end. */
+  modelsSince: string;
+  modelsUntil: string;
+  current: boolean;
+}
+
+/**
+ * The window for `month` as of `now`, or a sentence saying why it cannot be read: a month that has
+ * not begun, or one older than `ALLOWANCE_MONTHS_BACK`. The ledger's bounds carry milliseconds, since
+ * it compares `at` as text and a line's `at` carries them.
+ */
+export function allowanceWindow(month: string, now: Date): AllowanceWindow | string {
+  const today = now.toISOString().slice(0, 10);
+  const current = monthOf(today);
+  if (month > current) return `${month} has not begun`;
+  if (month < monthsBefore(current, ALLOWANCE_MONTHS_BACK)) return `${month} is older than the platform keeps whole`;
+  const firstDay = `${month}-01`;
+  const isCurrent = month === current;
+  const lastClosedDay = isCurrent ? (today === firstDay ? null : dayBefore(today)) : dayBefore(nextMonthStart(month));
+  return {
+    month,
+    firstDay,
+    lastClosedDay,
+    modelsSince: `${firstDay}T00:00:00.000Z`,
+    modelsUntil: isCurrent ? now.toISOString() : `${nextMonthStart(month)}T00:00:00.000Z`,
+    current: isCurrent,
+  };
+}
+
+/** `a - b`, exact. `addDecimal` takes a signed operand, so `b` is negated as text. */
+const sub = (a: string, b: string): string => addDecimal(a, b === '0' ? '0' : b.startsWith('-') ? b.slice(1) : `-${b}`);
+const atLeastZero = (value: string): string => (compareDecimal(value, '0') < 0 ? '0' : value);
+
+function zeroPrices(): PlatformPrices {
+  return Object.fromEntries(PLATFORM_USAGE_DIMENSIONS.map((d) => [QUANTITY_KEY[d], '0'])) as PlatformPrices;
+}
+
+export interface AllowanceInputs {
+  window: AllowanceWindow;
+  readAt: string;
+  /** The month's closed days, priced; null when it has none yet. */
+  platform: TenantPlatformUsage | null;
+  models: ModelUsageSummary['totals'];
+}
+
+/** The team's month: what it used at the platform's price, against the allowance in force for it. */
+export function foldTeamAllowance({ window, readAt, platform, models }: AllowanceInputs): TeamBillingAllowance {
+  const byDimension = zeroPrices();
+  let through: string | null = null;
+  for (const day of platform?.days ?? []) {
+    if (!day.read) continue;
+    if (through === null || day.day > through) through = day.day;
+    for (const [key, price] of Object.entries(day.wouldCostByDimension ?? {})) {
+      const k = key as keyof PlatformPrices;
+      byDimension[k] = addDecimal(byDimension[k], price);
+    }
+  }
+  const closedDays = window.lastClosedDay === null ? 0 : utcDaysBetween(window.firstDay, window.lastClosedDay).length;
+  const readDays = platform?.readDays ?? 0;
+  const truncated = platform?.truncated ?? false;
+  const platformUsed = platform?.wouldCostUsd ?? '0';
+  const usedUsd = addDecimal(platformUsed, models.billedUsd);
+  const allowanceUsd = teamAllowanceFor(window.month);
+  return {
+    month: window.month,
+    readAt,
+    allowanceUsd,
+    usedUsd,
+    remainingUsd: allowanceUsd === null ? null : atLeastZero(sub(allowanceUsd, usedUsd)),
+    overUsd: allowanceUsd === null ? null : atLeastZero(sub(usedUsd, allowanceUsd)),
+    lowerBound: window.current || readDays < closedDays || truncated,
+    platform: {
+      usedUsd: platformUsed,
+      liveUsd: platform?.liveWouldCostUsd ?? '0',
+      previewUsd: platform?.previewWouldCostUsd ?? '0',
+      closedDays,
+      readDays,
+      through,
+      state: platform?.state ?? 'not-read',
+      byDimension,
+      truncated,
+    },
+    models: {
+      usedUsd: models.billedUsd,
+      calls: models.calls,
+      unpriced: models.unpriced,
+      zeroRatedCalls: models.zeroRatedCalls,
+      until: window.modelsUntil,
+    },
+  };
+}
+
+/**
+ * The `reason` a change refused by D-88's gate carries, on a `forbidden` problem: the taxonomy is
+ * closed (`errorCode`), so the gate narrows an existing code rather than adding `payment_required`.
+ */
+export const PAYMENT_REQUIRED_REASON = 'payment_required';
+
+/** A decimal string as dollars and cents, cut rather than rounded: a usage that is a lower bound is never overstated. */
+function dollars(usd: string): string {
+  const [whole = '0', frac = ''] = usd.split('.');
+  return `$${whole}.${frac.padEnd(2, '0').slice(0, 2)}`;
+}
+
+/**
+ * The gate's sentence for a team past its month's allowance, or null when it is not past it (or the
+ * month has no allowance). It says what was used, that apps keep serving, and where to add a card.
+ */
+export function paymentRequiredDetail(allowance: TeamBillingAllowance): string | null {
+  if (allowance.allowanceUsd == null || allowance.overUsd == null) return null;
+  if (compareDecimal(allowance.overUsd, '0') <= 0) return null;
+  const used = `${allowance.lowerBound ? 'at least ' : ''}${dollars(allowance.usedUsd)}`;
+  return (
+    `this team has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ${allowance.month} ` +
+    'and has no card on file, so changes are paused: add a card in Billing to make changes again. ' +
+    'Apps already running keep serving.'
+  );
+}

@@ -36,6 +36,22 @@
  *   existed reaches an environment: an environment's lake is its broker's only where the app is live,
  *   in `DELIVERY_BROKER_LAKE`, and here. **Off by default**: then a named environment's events stay
  *   the drain's, as they were.
+ * - `DELIVERY_DRAIN_RETIRED` (G, #3473): the tenants or exact tenant/app pairs whose drain no longer
+ *   runs intents. It means something only where the scope is live, like the lake: retired without live
+ *   is off. For a retired scope, a kick that is not the broker's leaves every pending intent to the
+ *   broker, whatever its age (`DRAIN_RETIRED_HOLD_FROM`), and counts the ones the hold above would have
+ *   run (`brokerOverdue`): the evidence that the drain is no longer needed. The crowded yield stays, so
+ *   a scope near the pending cap is still drained, and counted. **Off by default.** Removing an entry
+ *   gives the drain back its backstop at the next kick.
+ * - `DELIVERY_BROKER_RELAY` (K-74, the relay's sending half): the tenants or exact tenant/app pairs
+ *   whose scopes owe their events to their app's relay as well, which hands each to every app of the
+ *   tenant importing its type. Like the lake, it means something only where the app is live, and
+ *   only for production's scopes: a named environment's events cross by #1705's sweep, as before.
+ *   It is the scope's half only: a broker relays only where the uploader gave its script the
+ *   router's binding (`SUPERVISOR_RELAY_SERVICE`), so the control plane tells no scope to owe the
+ *   relay while that is unset. Removing an entry stops owing new events to the relay; one already
+ *   owed is still relayed, and the receiving scope's import door drops a repeat by event id, so the
+ *   sweep carrying it as well imports it once. **Off by default.**
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
@@ -100,6 +116,8 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_LIVE_TENANTS?: string;
     DELIVERY_BROKER_LAKE?: string;
     DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+    DELIVERY_DRAIN_RETIRED?: string;
+    DELIVERY_BROKER_RELAY?: string;
   },
   allowAdditionalTenant = true,
 ): {
@@ -120,6 +138,13 @@ export function deliveryBrokerSwitchesOf(
    * tenant outside the rollout costs no directory read.
    */
   lakeEnvironmentsFor(tenantId: string, app?: string | null): boolean;
+  /** G (#3473): the drain no longer runs this tenant and app's intents. Only ever true where `modeFor` is `live`. */
+  drainRetiredFor(tenantId: string, app?: string | null): boolean;
+  /**
+   * K-74: whether this tenant and app's production scopes owe their events to the relay. Only ever
+   * true where `modeFor` is `live`; a named environment never does.
+   */
+  relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -142,6 +167,8 @@ export function deliveryBrokerSwitchesOf(
     () => parseAppSwitch('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
     none,
   );
+  const retired = read(() => parseAppSwitch('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED), none);
+  const relay = read(() => parseAppSwitch('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY), none);
   const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
     listed(live, tenantId, app) || holds(additionalLive, tenantId) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
@@ -156,6 +183,9 @@ export function deliveryBrokerSwitchesOf(
         ? modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app)
         : lakeEnvironmentsFor(tenantId, app),
     lakeEnvironmentsFor,
+    drainRetiredFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(retired, tenantId, app),
+    relayFor: (tenantId, app, environment) =>
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
   };
 }
 
@@ -176,10 +206,66 @@ export function brokerAskedFor(wants: ReadonlySet<string> | null, phase: 'intent
   return wants?.has(phase === 'intents' ? BROKER_KICK : BROKER_LAKE_KICK) === true;
 }
 
+/** G (#3473): a retired scope's hold. Every intent was requested after it, so only the broker's kick runs one. */
+export const DRAIN_RETIRED_HOLD_FROM = new Date(0).toISOString();
+
 /**
  * The hold a drain of a live tenant's scope runs with, or undefined when it holds nothing: the
- * broker's own kick, or a tenant that is not live.
+ * broker's own kick, or a tenant that is not live. A retired scope (`DELIVERY_DRAIN_RETIRED`) holds
+ * from {@link DRAIN_RETIRED_HOLD_FROM}.
  */
-export function brokerHoldFrom(mode: DeliveryBrokerMode, byBroker: boolean, now: number, holdMs = BROKER_LIVE_HOLD_MS): string | undefined {
-  return mode === 'live' && !byBroker ? new Date(now - holdMs).toISOString() : undefined;
+export function brokerHoldFrom(
+  mode: DeliveryBrokerMode,
+  byBroker: boolean,
+  now: number,
+  holdMs = BROKER_LIVE_HOLD_MS,
+  retired = false,
+): string | undefined {
+  if (mode !== 'live' || byBroker) return undefined;
+  return retired ? DRAIN_RETIRED_HOLD_FROM : new Date(now - holdMs).toISOString();
+}
+
+/** The parts of a scope's drain answer the retirement tally reads. */
+export interface DrainRetiredReport {
+  drainRetired?: true;
+  leftToBroker?: number;
+  brokerOverdue?: number;
+  crowded?: number;
+}
+
+/**
+ * G (#3473): the pass's `delivery-drain-retired` line, written on every pass while
+ * `DELIVERY_DRAIN_RETIRED` names anyone, zeros included: a run of zero `overdueIntents` and
+ * `crowdedIntents` is the evidence that removing the drain's intent path loses nothing.
+ * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
+ * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
+ * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
+ */
+export function drainRetiredTally(): {
+  add(r: DrainRetiredReport): void;
+  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'crowdedScopes' | 'crowdedIntents', number>;
+} {
+  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, crowdedScopes: 0, crowdedIntents: 0 };
+  return {
+    add(r) {
+      if (!r.drainRetired) return;
+      t.scopes++;
+      t.heldIntents += r.leftToBroker ?? 0;
+      if (r.brokerOverdue) {
+        t.overdueScopes++;
+        t.overdueIntents += r.brokerOverdue;
+      }
+      if (r.crowded) {
+        t.crowdedScopes++;
+        t.crowdedIntents += r.crowded;
+      }
+    },
+    log: () => ({ ...t }),
+  };
+}
+
+/** Whether `DELIVERY_DRAIN_RETIRED` names anyone, so the pass writes its line. A refused value names no one. */
+export function drainRetiredConfigured(value: string | undefined): boolean {
+  const text = value?.trim() ?? '';
+  return text !== '' && text !== 'off';
 }

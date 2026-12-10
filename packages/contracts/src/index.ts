@@ -42,8 +42,10 @@ export {
   scopeStoreBodyDigest,
   scopeStoreEnvelopeAdmits,
   scopeStoreEnvelopeFresh,
+  STORE_SETTING_ALL,
   STORE_STAGE_MAX_AGE_MS,
   STORE_CALL_MAX_BYTES,
+  storeSettingSelects,
   STORE_DUMP_PAGE_MAX_BYTES,
   STORE_FENCE_DRAINING_CODE,
   STORE_FENCED_CODE,
@@ -115,6 +117,7 @@ export * from './peer.js';
 export * from './peer-transport.js';
 export * from './broker-relay.js';
 export * from './issuer-mail-broker.js';
+export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './broker-dead-letters.js';
@@ -166,6 +169,7 @@ export * from './routed-geo.js';
 export * from './model-usage.js';
 export * from './markup.js';
 export * from './platform-usage.js';
+export * from './billing-allowance.js';
 export * from './container-labels.js';
 export * from './seam.js';
 export * from './signals.js';

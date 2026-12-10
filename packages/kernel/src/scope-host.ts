@@ -77,6 +77,7 @@ import type {
   PlatformRequestInput,
   PlatformRequestId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestStatus,
   PlatformRequestFailure,
@@ -3066,6 +3067,14 @@ export interface HostAdmin {
      * instead of `signIn`: which of the two deliveries the instance applied last is not known.
      */
     hold?: string,
+    /**
+     * #4134: the version whose deployment the delivery went into, when it went into one version's
+     * own deployment rather than whatever the scope serves (a preview's push). Judged against the
+     * version the scope is bound to in the same directory call that writes the record: a delivery
+     * into a version the scope no longer serves records nothing, since the instance it reached is not
+     * the one the router dispatches to. Without it, the record is written as before.
+     */
+    versionId?: string,
   ): Promise<void>;
 
   /**
@@ -3078,14 +3087,40 @@ export interface HostAdmin {
    *
    * Optional, with `abandonScopeSignIn`: a host that records sign-ins and has no hold records them
    * in the order they arrive.
+   *
+   * #4134: with `versionId` (the version whose own deployment the delivery goes into) and a scope
+   * bound to another version, the delivery cannot change what the scope serves: nothing is cleared,
+   * nothing is held and nobody is refused. The hold answered is then detached, so the scope rebound
+   * to that version before the record records null, and so does every other delivery into that version
+   * while this one may still land there: until it records, and for ten minutes after it is abandoned.
+   *
+   * W5b: with `unrecorded`, null too while the scope has a record, and nothing is cleared: an adoption
+   * of the sign-in an instance already holds records only into a scope with none.
    */
-  beginScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, signIn: ScopeSignIn | null): Promise<string | null>;
+  beginScopeSignIn?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    signIn: ScopeSignIn | null,
+    versionId?: string,
+    options?: { readonly unrecorded?: boolean },
+  ): Promise<string | null>;
 
   /**
    * K-67: the delivery under `hold` failed. The hold lapses at once; the next delivery may start,
    * and records null, since the failed one may still land at the instance.
    */
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
+
+  /**
+   * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
+   * issuer the router verifies a person's token against, and so the one a person's store actor was
+   * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.
+   * `not_found` for a scope the tenant does not hold, or one reaped.
+   *
+   * Optional, with `recordScopeSignIn`: a host that records none has none to read.
+   */
+  scopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeSignIn | null>;
 
   /** Keep a preview alive only while the same copy move and scope state are pending.
    * Returns false when another poll changed the expiry or the move was settled. Audited on change. */
@@ -3589,8 +3624,10 @@ export interface HostAdmin {
   /**
    * The tenant registry — the directory's inventory (control-plane.md §4.5 console
    * item 1). Ordered by tenant id (ULID = chronological); the cursor is a tenant id.
+   * `provisionedByTenant` narrows it to the tenants one manager provisioned (D-80), read
+   * the same way on every host.
    */
-  listTenants(actor: PlatformActorId, page?: ListPage): Promise<Tenant[]>;
+  listTenants(actor: PlatformActorId, filter?: TenantFilter): Promise<Tenant[]>;
   getTenant(actor: PlatformActorId, tenantId: TenantId): Promise<Tenant | undefined>;
 
   // -- the scope directory, read side (control-plane.md §3.2/§4.5) -----------
@@ -5863,6 +5900,12 @@ export interface RoleFilter extends ListPage {
   source?: string;
 }
 
+/** Narrow `listTenants`: a page of the registry, optionally one manager's tenants only (D-80). */
+export interface TenantFilter extends ListPage {
+  /** The tenants this tenant provisioned: the directory's `provisionedByTenant`. */
+  provisionedByTenant?: TenantId;
+}
+
 /** Narrow `listScopes` (control-plane.md §4.5 console items 1 and 6). */
 export interface ScopeFilter extends ListPage {
   tenantId?: TenantId;
@@ -7177,6 +7220,22 @@ export interface ScopeHost {
    * never thrown for the queue; the drain runs no handler on one.
    */
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+
+  /**
+   * #4183: the same pending read, one bounded page at a time, oldest first: what the platform's
+   * drain reads, so no call it makes carries more than a page however many intents a scope holds.
+   * `after` is the `next` of the page before, or null for the first. Both adapters page through
+   * the kernel's `readPendingPlatformRequestPage`. Same class and same tolerance as
+   * `listPlatformRequests`, which stays the whole list for a caller that wants it.
+   */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
+
+  /**
+   * One pending intent by its id, or null when none is pending under it (settled, or never there).
+   * What a caller after one request reads, so it never carries a scope's whole backlog: the kernel's
+   * `readPendingPlatformRequest` on both adapters. Same class as `listPlatformRequests`.
+   */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
 
   /**
    * The scope's intent JOURNAL — every intent in whatever state it settled, newest first (#618).

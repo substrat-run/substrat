@@ -237,7 +237,7 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
     expect(second.meta.migrations).toBeUndefined();
   });
 
-  it('binds the envelope minimum on the one script the setting names, rebuilding it at its release (K-67)', async () => {
+  it('binds the envelope minimum on the one script the setting names, or on every one at `all`, rebuilding it at its release (K-67)', async () => {
     const cf = cloudflare();
     await ensurer({ envelopeMinScript: 'substrat-store-graph-another' })(need);
     expect(text(cf.puts[0]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBeUndefined();
@@ -245,6 +245,9 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
     expect(cf.puts).toHaveLength(2);
     expect(text(cf.puts[1]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBe('2');
     expect(text(cf.puts[1]!, STORE_RELEASE_VAR)).toBe(pins[0]!.sha256);
+    const all = cloudflare();
+    await ensurer({ envelopeMinScript: 'all' })(need);
+    expect(text(all.puts[0]!, 'SUBSTRAT_STORE_ENVELOPE_MIN')).toBe('2');
   });
 
   it('a script built from anything else (an older entry, say) is rebuilt at its release', async () => {

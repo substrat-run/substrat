@@ -1,5 +1,6 @@
 import {
   CONNECTOR_CALL_MAX_USES,
+  connectorCallFailureOf,
   connectorScriptCallRequest,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
@@ -35,6 +36,11 @@ import {
  *
  * Planima has no dispatch (it never writes to the provider) and no bind hook.
  *
+ * A call that ran and failed answers `ok: false` with what the drain decides from (the HTTP status, who
+ * refused, and the taxonomy code and permission key of a refusal that was the platform's: contracts'
+ * `connectorCallFailureOf`). It is never thrown, so the control plane calls it in process the way a hop
+ * would (#3377).
+ *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
  */
@@ -65,8 +71,6 @@ export interface PlanimaConnectionSweepResult {
 export interface PlanimaCallDeps {
   /** The fetch the provider is called through. Each call is collected as a use in the answer. */
   fetch: FetchLike;
-  /** In process only: throw what the probe threw instead of answering `ok: false`. */
-  rethrow?: boolean;
   /** Tests only: the clocks a sweep's reads date and throttle by. Never the provider host, which the call carries. */
   clocks?: Pick<PlanimaReadOptions, 'now' | 'sleep'>;
 }
@@ -121,9 +125,8 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
     // A probe changes no state, so it writes none.
     return { status: 200, body: { ok: true, result, state: [], uses } };
   } catch (e) {
-    if (deps.rethrow) throw e;
     const error = (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
-    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error, uses } };
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error, uses, ...connectorCallFailureOf(e) } };
   }
 }
 

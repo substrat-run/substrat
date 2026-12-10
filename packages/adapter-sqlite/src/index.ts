@@ -175,6 +175,7 @@ import {
   type PlatformRequestInput,
   type PlatformRequestId,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestStatus,
   type PlatformRequestFailure,
@@ -584,6 +585,8 @@ import {
   backoffAt,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
   PLATFORM_REQUEST_REDACTION_SQL,
@@ -2945,7 +2948,7 @@ export class SqliteScopeHost implements ScopeHost {
   /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
   /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean }>();
+  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean; relay?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -9488,6 +9491,22 @@ export class SqliteScopeHost implements ScopeHost {
     return rows.map(platformRequestOf);
   }
 
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const page = readPendingPlatformRequestPage((sql, ...params) => db.prepare(sql).all(...params), after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const row = readPendingPlatformRequest((sql, ...params) => db.prepare(sql).all(...params), id);
+    return row ? platformRequestOf(row) : null;
+  }
+
   async listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -9559,6 +9578,8 @@ export class SqliteScopeHost implements ScopeHost {
           mode: mode.mode,
           // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
           ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          // K-74: the relay is owed each event too, where the broker has one.
+          ...(mode.mode === 'live' && mode.relay ? { relay: true } : {}),
           ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
         }
       : {};
@@ -9669,10 +9690,13 @@ export class SqliteScopeHost implements ScopeHost {
     mode: DeliveryMode,
     /** A6 (#3472): the lake is the broker's for this scope (`DELIVERY_BROKER_LAKE`); kept only beside live. */
     lake?: boolean,
+    /** K-74: the scope's events go to its app's relay as well (`DELIVERY_BROKER_RELAY`); kept only beside live. */
+    relay?: boolean,
   ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
     const owned = mode === 'live' && lake === true;
+    const relayed = mode === 'live' && relay === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -9682,6 +9706,7 @@ export class SqliteScopeHost implements ScopeHost {
       if (prior) {
         prior.mode = mode;
         prior.lake = owned;
+        prior.relay = relayed;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -9695,7 +9720,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned });
+      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned, relay: relayed });
       await this.handOffCommitted(rt);
     });
   }
@@ -13908,15 +13933,21 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
-        const tail = keysetTail(where, params, 'tenant_id', page);
+        // D-80: one manager's tenants only.
+        if (filter?.provisionedByTenant) {
+          where.push('provisioned_by_tenant = ?');
+          params.push(filter.provisionedByTenant);
+        }
+        const tail = keysetTail(where, params, 'tenant_id', filter);
         const sql =
           'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
         const rows = (this.directory.prepare(sql).all(...params) as TenantRow[]).map(mapTenant);
-        // Enumerating every tenant on the platform is the read this log exists for.
-        this.recordAccess(actor, 'listTenants', {}, page ?? null, rows.length);
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list is recorded against the manager.
+        this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, rows.length);
         return rows;
       },
       getTenant: async (actor, tenantId: TenantId): Promise<Tenant | undefined> => {

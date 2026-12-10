@@ -1,4 +1,7 @@
 import {
+  ISSUER_DELIVERY_MODE_PATH,
+  issuerDeliveryModeState,
+  type IssuerDeliveryModeState,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   BROKER_DEAD_LETTERS_PATH,
@@ -19,6 +22,8 @@ import {
   personErasure,
   type PersonErasure,
   type PersonErasureRequest,
+  personLogins,
+  type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
 import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
@@ -34,6 +39,7 @@ import type {
   PermissionKey,
   PlatformActorId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestId,
   PlatformRequestStatus,
@@ -1213,6 +1219,65 @@ export class VerticalClient {
   }
 
   /**
+   * K-74 (#3695): the delivery mode an issuer holds, read without telling it anything — the pending
+   * read above is what tells it. Null from an issuer from before this read (404), which a caller
+   * treats as unacknowledged. A body that does not parse throws, as any unreadable answer does.
+   */
+  async issuerDeliveryMode(tenantId: TenantId, scopeId: ScopeId): Promise<IssuerDeliveryModeState | null> {
+    try {
+      const raw = await this.getInternal<unknown>(`${ISSUER_DELIVERY_MODE_PATH}?${new URLSearchParams({ tenantId, scopeId })}`);
+      return issuerDeliveryModeState.parse(raw);
+    } catch (err) {
+      // An issuer from before this read: its catch-all answers an `/internal/*` path it does not serve
+      // 501, or an older router 404. Either is unacknowledged; any other failure stays an error.
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * One pending intent by id, or null when none is pending under it: what a door after one request
+   * reads (the connect pages), so it never carries the scope's whole backlog. The deployment answers
+   * the whole list's shape with that request alone; one from before ignores `id` and answers the
+   * whole list, which is searched here instead.
+   */
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const q = new URLSearchParams({ tenantId, scopeId, id });
+    const answer = await this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
+    if (!Array.isArray(answer)) throw new Error('the pending intent read did not answer a list');
+    return answer.find((e) => (e as { id?: unknown }).id === id) ?? null;
+  }
+
+  /**
+   * #4183: one bounded page of the pending read, oldest first, after `after` (the `next` of the page
+   * before, or null). A deployment from before pages ignores the ask and answers its whole list as
+   * a bare array, which is read as one page with no `next`, so the drain still drains it. `broker`
+   * rides the read as on {@link listPlatformRequests}.
+   */
+  async listPlatformRequestPage(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    after: string | null,
+    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+  ): Promise<PlatformRequestPage> {
+    const q = new URLSearchParams({
+      tenantId,
+      scopeId,
+      page: '1',
+      ...(after === null ? {} : { after }),
+      ...(broker ? { broker: broker.mode } : {}),
+      ...(broker?.environment ? { brokerEnvironment: broker.environment } : {}),
+    });
+    const answer = await this.getInternal<PlatformRequestEntry[] | PlatformRequestPage>(`/internal/platform-requests?${q}`);
+    if (Array.isArray(answer)) return { requests: answer, next: null, pending: answer.length };
+    if (!Array.isArray(answer?.requests) || !(answer.next === null || typeof answer.next === 'string') ||
+        typeof answer.pending !== 'number') {
+      throw new Error('the pending intents page did not have the shape of one');
+    }
+    return { requests: answer.requests, next: answer.next, pending: answer.pending };
+  }
+
+  /**
    * The scope's intent JOURNAL (#618) — every intent whatever became of it, newest first. Same
    * pull, different question: the read above feeds the drain and so returns only `pending`,
    * while a console asking "why did my connector fail?" needs the SETTLED rows, whose
@@ -2099,6 +2164,21 @@ export class VerticalClient {
     // Bounded: a door that never answers is not reached (504), and stays owed, rather than stalling
     // every dependent after it and the scheduled pass.
     return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase', AUDITED_CALL_DEADLINE_MS));
+  }
+
+  /**
+   * K-67: the logins (`sub`s) this deployment's identity directory binds to a person in one scope,
+   * which an erasure turns into the store actors the router signed for them. Parsed, not trusted. A
+   * deployment pushed before the route existed answers 404, said as what it is and what fixes it.
+   */
+  async personLogins(input: PersonLoginsRequest): Promise<string[]> {
+    const answer = await this.postInternal<unknown>('/internal/people/logins', input, 'people-logins', AUDITED_CALL_DEADLINE_MS).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates reading a person's logins — push the app again and retry`);
+      }
+      throw err;
+    });
+    return personLogins.parse(answer).subs;
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */

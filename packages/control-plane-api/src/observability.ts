@@ -728,6 +728,17 @@ export interface ObservabilityReader {
     readonly until: string;
     readonly deploymentRefs: readonly string[];
   }): Promise<import('./wire-readiness.js').WireDeploymentCounts>;
+  /**
+   * K-58 step 7 (W3): for the scripts named, over a window, the control plane's `up-call` lines admitted
+   * on the shared credential from a public origin, by script and path, and the fleet's count of those
+   * that named a scope no script was found serving. Optional: without it the report holds the
+   * withdrawal, saying the counts cannot be read.
+   */
+  wireUpCallCounts?(input: {
+    readonly since: string;
+    readonly until: string;
+    readonly deploymentRefs: readonly string[];
+  }): Promise<import('./wire-readiness.js').WireUpCallCounts>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;

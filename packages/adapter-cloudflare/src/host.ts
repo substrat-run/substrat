@@ -283,6 +283,7 @@ import {
   connectorDispatchKind,
   type ConnectorDispatchPayload,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestId,
   type PlatformRequestStatus,
@@ -573,6 +574,7 @@ import {
   deadlineFetch,
   assertRedrainWindow,
   platformRequestOf,
+  type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   undrainedEventsOf,
   type UndrainedEvents,
@@ -908,7 +910,7 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
-  listTenants(page?: ListPage): Promise<Tenant[]>;
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
   getTenantStore(
     tenantId: string,
     vertical: string,
@@ -1278,9 +1280,9 @@ export interface ControlPlaneStub {
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
-  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string): Promise<boolean>;
-  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`). */
-  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry): Promise<{ hold: string } | { refused: 'busy' | 'not_found' }>;
+  recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
+  /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
+  beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string, unrecorded?: boolean): Promise<{ hold: string } | { refused: 'busy' | 'not_found' | 'recorded' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -1800,6 +1802,8 @@ interface ScopeStubRpc {
   executorAttempts(eventId: string, deliveryId: string): Promise<number>;
   executorDeadLetters(): Promise<ExecutorDeadLetter[]>;
   pendingPlatformRequests(): Promise<PlatformRequestRawRow[]>;
+  pendingPlatformRequestPage(after: string | null): Promise<PendingPlatformRequestRawPage>;
+  pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null>;
   /** #618: the intent JOURNAL (every status, newest first), where the read above is pending-only. */
   platformRequestHistory(filter?: PlatformRequestFilter): Promise<PlatformRequestRawRow[]>;
   settlePlatformRequest(
@@ -4806,6 +4810,20 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.migrateAndRecord(scopeId);
     // Tolerant (#1588, #1637): an undecodable row comes back naming why, never throws for the list.
     return (await this.scopeStub(scopeId).pendingPlatformRequests()).map(platformRequestOf);
+  }
+
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
+    await this.migrateAndRecord(scopeId);
+    const page = await this.scopeStub(scopeId).pendingPlatformRequestPage(after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
+    await this.migrateAndRecord(scopeId);
+    const row = await this.scopeStub(scopeId).pendingPlatformRequestById(id);
+    return row ? platformRequestOf(row) : null;
   }
 
   /**
@@ -11073,25 +11091,32 @@ export class CloudflareScopeHost implements ScopeHost {
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
       },
-      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold) => {
+      recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold, versionId) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
         // The directory judges the hold, compares with what is recorded (writing nothing, and leaving
         // no admin row, when they agree) and audits what it recorded: its before and after replace these.
         const written = await this.cp.recordScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold);
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: next }), hold, versionId);
         if (!written) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
-      beginScopeSignIn: async (actor, tenantId, scopeId, signIn) => {
+      beginScopeSignIn: async (actor, tenantId, scopeId, signIn, versionId, options) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
         // A delivery that changes the record clears it first (the directory's before replaces this one).
         const begun = await this.cp.beginScopeSignIn(tenantId, scopeId, next,
-          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }));
+          this.adminEntry(actor, 'recordScopeSignIn', { tenantId, scopeId }, null, { signIn: null }), versionId, options?.unrecorded === true);
         if ('hold' in begun) return begun.hold;
-        if (begun.refused === 'busy') return null;
+        if (begun.refused === 'busy' || begun.refused === 'recorded') return null;
         throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
         await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
+      },
+      scopeSignIn: async (actor, tenantId, scopeId) => {
+        const row = await this.cp.getScopeRecord(tenantId, scopeId);
+        const found = row !== undefined && row.status !== 'reaped';
+        await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, found ? 1 : 0);
+        if (!found) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        return row.sign_in_issuer && row.sign_in_client_id ? scopeSignIn.parse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id }) : null;
       },
       keepAlivePendingScopeCopy: async (actor, tenantId, scopeId, moveId, status, expectedExpiresAt, expiresAt) => {
         return this.cp.keepAlivePendingScopeCopy(
@@ -11265,10 +11290,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('reapTenant', tenantId,
           this.adminEntry(actor, 'reapTenant', { tenantId }, null, { status: 'reaped' }), opts?.deletingBy);
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
-        const tenants = (await this.cp.listTenants(page)).map((t) => tenantSchema.parse(t));
-        // Enumerating every tenant on the platform is the read this log exists for.
-        await this.recordAccess(actor, 'listTenants', {}, page ?? null, tenants.length);
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
+        const tenants = (await this.cp.listTenants(filter)).map((t) => tenantSchema.parse(t));
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list (D-80) is recorded against the manager.
+        await this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, tenants.length);
         return tenants;
       },
       getTenant: async (actor, tenantId): Promise<Tenant | undefined> => {

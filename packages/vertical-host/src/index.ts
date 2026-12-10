@@ -174,6 +174,7 @@ import {
   type OwnerTransferRecord,
   type OwnerTransferResult,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestId,
   type PlatformRequestStatus,
@@ -263,6 +264,9 @@ import {
   type RelayEnvelope,
   personErasure,
   personErasureRequest,
+  personLogins,
+  personLoginsRequest,
+  PERSON_LOGINS_MAX,
   type PersonErasure,
   STORE_PROOF_CONFIRM_PATH,
   storeProofConfirmBody,
@@ -619,6 +623,10 @@ export interface VerticalScopeHost {
   /** The far end of the operator's revoke (#1686): the record as it stood before, or null. */
   revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null>;
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+  /** #4183: one bounded page of the same read; what the control plane's drain asks for. */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
+  /** One pending intent by id, or null: what the control plane's connect doors read. */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
   listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -1597,6 +1605,13 @@ export interface PlatformSurfaceDeps<Env> {
    */
   erasePerson?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId) => Promise<PersonErasure>;
   /**
+   * K-67: the logins (`sub`s) the app's identity directory binds to a person in one scope, at most
+   * `limit`, read and never removed, at `/internal/people/logins`. An erasure turns each into the
+   * store actor the router signed for it. `workerDoor` supplies it. Omit ⇒ that route answers 501,
+   * and an erasure that needs it names the person's sign-ins itself.
+   */
+  loginsOf?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId, limit: number) => Promise<string[]>;
+  /**
    * Vertical-specific delete-scope side effect — e.g. drop the scope from a deployment
    * sweep roster (#461) so its alarm never wakes a reaped scope. Runs after the host has
    * wiped the scope's storage. The tenant is supplied by current control planes;
@@ -2442,6 +2457,19 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(personErasure.parse(removed));
   });
 
+  // K-67: the logins a person signs in with in one scope, for an erasure to find the store actor the
+  // router signed for each. Read, never removed. More than an erasure can name is refused, never cut
+  // short: a list missing one would leave that login's sessions in a store.
+  app.post('/internal/people/logins', async (c) => {
+    const body = personLoginsRequest.parse(await c.req.json());
+    if (!deps.loginsOf) return refuseStatus(c, 501, 'this app keeps no identity directory the platform can read');
+    const subs = await deps.loginsOf(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal), PERSON_LOGINS_MAX + 1);
+    if (subs.length > PERSON_LOGINS_MAX) {
+      return refuseStatus(c, 409, `the person signs in with more than ${PERSON_LOGINS_MAX} logins in this scope, more than one erasure finds`);
+    }
+    return c.json(personLogins.parse({ subs }));
+  });
+
   app.post('/internal/redact-subject', async (c) => {
     const body = z.object({ scopeId: scopeIdOf, subjectId: z.string().min(1) }).strict().parse(await c.req.json());
     const host = deps.hostFor(c.env);
@@ -2573,6 +2601,21 @@ export function mountPlatformSurface<Env extends object>(
   app.get('/internal/platform-requests', async (c) => {
     const t = tenantIdOf.parse(c.req.query('tenantId'));
     const s = scopeIdOf.parse(c.req.query('scopeId'));
+    // #4183: a drain that pages asks for one page (`page=1`, then `after` the page's `next`) and is
+    // answered `{ requests, next, pending }`. Without `page` the whole list, as a deployment from
+    // before pages answers it, so a control plane from before still drains this one.
+    if (c.req.query('page') !== undefined) {
+      const after = c.req.query('after');
+      return c.json(await deps.hostFor(c.env).listPlatformRequestPage(t, s, after === undefined || after === '' ? null : after));
+    }
+    // A caller after one request (`id`) is answered the list with that request alone, or empty: the
+    // same shape as the whole list, so a control plane that asks this of a deployment from before,
+    // which ignores `id`, still finds it in the whole list it is answered.
+    const id = c.req.query('id');
+    if (id !== undefined) {
+      const one = await deps.hostFor(c.env).getPendingPlatformRequest(t, s, id);
+      return c.json(one ? [one] : []);
+    }
     return c.json(await deps.hostFor(c.env).listPlatformRequests(t, s));
   });
 

@@ -240,6 +240,8 @@ describe('the fleet rebuild (#2309)', () => {
     expect(named).not.toBe(a);
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'substrat-store-graph-vb' })).not.toBe(named);
     expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: undefined })).toBe(a);
+    // `all` moves it too, so the walk reaches every script (K-67).
+    expect(await storePlatformFingerprint({ callerPublicKeys: [keysA.caller], platformPublicKeys: [keysA.platform], envelopeMinScript: 'all' })).not.toBe(a);
   });
 
   it('a revoked key leaves every script without a push, at the release each runs, and a second pass does nothing', async () => {

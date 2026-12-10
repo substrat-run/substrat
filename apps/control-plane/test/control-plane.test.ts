@@ -8,7 +8,7 @@ import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
-import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
+import { BROKER_LIVE_HOLD_MS, brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -756,6 +756,23 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // G (#3473): a retired drain is told to the drain only where the scope is live, environments included.
+    const retired = { DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t, DELIVERY_DRAIN_RETIRED: t };
+    expect(deliveryOfScope(retired, install)).toEqual({ mode: 'live', drainRetired: true });
+    expect(deliveryOfScope(retired, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', drainRetired: true });
+    expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
+  });
+
+  it('K-74: tells a live production scope to owe the relay only while scripts are given one', () => {
+    const t = ulid();
+    const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
+    const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
+    const on = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_RELAY: t, SUPERVISOR_RELAY_SERVICE: 'substrat-router' };
+    expect(deliveryOfScope(on, install)).toEqual({ mode: 'live', relay: true });
+    // No relay service, no relay: no broker could relay what it would be owed.
+    expect(deliveryOfScope({ ...on, SUPERVISOR_RELAY_SERVICE: undefined }, install)).toEqual({ mode: 'live' });
+    // A named environment's events cross by #1705's sweep, as before.
+    expect(deliveryOfScope(on, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 
   it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {
@@ -816,6 +833,16 @@ describe('router kick — /internal/drain-scope', () => {
     expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
     const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
     expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
+
+    // G (#3473): the drain is retired only for a live install proven to carry the broker. One on a
+    // version without it, or a named environment, keeps the hour's hold, after which its old intent runs.
+    const retired = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_DRAIN_RETIRED: tenant } as never;
+    expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: supported })).toEqual({ mode: 'live', drainRetired: true });
+    const unproven = await effectiveDeliveryOfScope(retired, install);
+    expect(unproven).toEqual({ mode: 'live' });
+    const now = Date.now();
+    expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
+    expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: supported }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 
   it.each([

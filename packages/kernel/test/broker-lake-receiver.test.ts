@@ -1,12 +1,21 @@
 /**
  * A6 (#3472) at the store both adapters share: which messages the lake is owed by the handoff that
- * carried them, and what the lake receiver does with one. The contract suite
+ * carried them, and what the lake receiver does with one. K-74's relay rides on the same stored
+ * modes, so which messages the relay is owed is held here too. The contract suite
  * (`broker-lake-suite.ts`) drives the same through a real scope on each adapter.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { eventLakeStateOf, LAKE_RECEIVER, lakeEventReceiver, LIVE_LAKE_MODE, type EventLakeState } from '../src/broker-lake-receiver.js';
-import { LIVE_RECEIVER, receiversFor, SHADOW_RECEIVER, storedHandoffMode } from '../src/broker-shadow.js';
+import {
+  LIVE_LAKE_RELAY_MODE,
+  LIVE_RECEIVER,
+  LIVE_RELAY_MODE,
+  RELAY_SUBSCRIPTION,
+  receiversFor,
+  SHADOW_RECEIVER,
+  storedHandoffMode,
+} from '../src/broker-shadow.js';
 import { BrokerStore, messagesOf, runDeliveryPass, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import { DeliveryFailure } from '../src/delivery-policy.js';
 import { ulid } from '../src/ulid.js';
@@ -80,6 +89,32 @@ describe('what the lake is owed', () => {
     new BrokerStore(sql, { subscriptions: [], now: () => NOW }).accept([held], NOW, { mode: 'live', lake: true });
     lakeStore(sql);
     expect(owed(sql, held.id)).toEqual([LAKE_RECEIVER, SHADOW_RECEIVER]);
+  });
+});
+
+describe('what the relay is owed', () => {
+  it('owes the relay only events handed off live with the relay on, beside the lake or not', () => {
+    expect(storedHandoffMode({ mode: 'live', relay: true })).toBe(LIVE_RELAY_MODE);
+    expect(storedHandoffMode({ mode: 'live', lake: true, relay: true })).toBe(LIVE_LAKE_RELAY_MODE);
+    expect(storedHandoffMode({ mode: 'shadow', lake: true, relay: true })).toBe('shadow');
+    expect(receiversFor(LIVE_LAKE_RELAY_MODE, 'intent')).toEqual([SHADOW_RECEIVER, LIVE_RECEIVER]);
+
+    const sql = open();
+    const subscriptions = [SHADOW_RECEIVER, LIVE_RECEIVER, LAKE_RECEIVER, RELAY_SUBSCRIPTION].map((name) => ({ name }));
+    // A message held before the broker had a relay: owed it once the relay is registered.
+    const held = event();
+    new BrokerStore(sql, { subscriptions: [], now: () => NOW }).accept([held], NOW, { mode: 'live', relay: true });
+    const store = new BrokerStore(sql, { subscriptions, now: () => NOW });
+    expect(owed(sql, held.id)).toEqual([RELAY_SUBSCRIPTION, SHADOW_RECEIVER]);
+
+    const [both, liveOnly, shadow, raised] = [event(), event(), event(), intent()];
+    store.accept([both, raised], NOW, { mode: 'live', lake: true, relay: true });
+    store.accept([liveOnly], NOW, { mode: 'live' });
+    store.accept([shadow], NOW, { mode: 'shadow', relay: true });
+    expect(owed(sql, both.id)).toEqual([LAKE_RECEIVER, RELAY_SUBSCRIPTION, SHADOW_RECEIVER]);
+    expect(owed(sql, raised.id)).toEqual([LIVE_RECEIVER, SHADOW_RECEIVER]);
+    expect(owed(sql, liveOnly.id)).toEqual([SHADOW_RECEIVER]);
+    expect(owed(sql, shadow.id)).toEqual([SHADOW_RECEIVER]);
   });
 });
 

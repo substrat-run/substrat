@@ -510,6 +510,11 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/platform-usage${days === undefined ? '' : `?days=${days}`}`);
   }
 
+  /** D-88: the tenant's month against its free allowance, at the platform's price: prices only. */
+  readBillingAllowance(month?: string): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/allowance${month === undefined ? '' : `?month=${encodeURIComponent(month)}`}`);
+  }
+
   /**
    * Write the directory row for a new scope (`provisioning`) in the pinned tenant. `install` (#3625):
    * the scope installs the app, refused while the tenant already has the app's home scope.

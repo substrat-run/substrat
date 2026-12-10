@@ -721,6 +721,37 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
     expect(urls.map((u) => `${u.pathname}${u.search}`)).toEqual([`/api/tenants/${t.tenant}/platform-usage?days=7`]);
   });
 
+  it("reads the month's allowance for an owner or admin only, forwards the month, and passes a switched-off plane's 501 on", async () => {
+    const t = await team('sub-owner');
+    await join_(t, 'sub-member', 'member');
+    await join_(t, 'sub-admin', 'admin');
+    const prices = { rowsWritten: '6', rowsRead: '0', storage: '0', requests: '0', cpu: '0', doRequests: '0', duration: '0' };
+    const urls: URL[] = [];
+    let switchedOn = true;
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/api/tenant-tokens') return Response.json({ token: 'test-token' }, { status: 201 });
+      urls.push(u);
+      if (!switchedOn) return Response.json({ type: 'about:blank', title: 'Not Implemented', status: 501, detail: 'off' }, { status: 501, headers: { 'content-type': 'application/problem+json' } });
+      return Response.json({
+        month: '2026-12', readAt: '2026-12-09T10:00:00.000Z', allowanceUsd: '5', usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: true,
+        platform: { usedUsd: '6', liveUsd: '6', previewUsd: '0', closedDays: 8, readDays: 7, through: '2026-12-07', state: 'partial', byDimension: prices, truncated: false, costUsd: '3' },
+        models: { usedUsd: '1.3', calls: 1, unpriced: 0, zeroRatedCalls: 0, until: '2026-12-09T10:00:00.000Z', listUsd: '1' },
+      });
+    });
+    env.CONTROL_PLANE_SVC = { fetch };
+    expect((await req('GET', inTeam(t, '/billing/allowance?month=2026-12'), { sub: 'sub-member' })).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    const res = await req('GET', inTeam(t, '/billing/allowance?month=2026-12'), { sub: 'sub-admin' });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ usedUsd: '7.3', overUsd: '2.3', platform: { usedUsd: '6', through: '2026-12-07' }, models: { usedUsd: '1.3' } });
+    expect(text).not.toMatch(/"costUsd"|"listUsd"/);
+    expect(urls.map((u) => `${u.pathname}${u.search}`)).toEqual([`/api/tenants/${t.tenant}/billing/allowance?month=2026-12`]);
+    switchedOn = false;
+    expect((await req('GET', inTeam(t, '/billing/allowance?month=2026-11'), { sub: 'sub-owner' })).status).toBe(501);
+  });
+
   it('refuses a foreign team metered-usage read before opening its scope or plane', async () => {
     await team('sub-stranger');
     const t = await team('sub-other');

@@ -99,8 +99,11 @@ import {
   refuseEntitlement,
   platformRequestHistoryQuery,
   platformRequestOf,
+  type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -5448,17 +5451,19 @@ function scopeClass(
         let answered: DeliveryMode | undefined;
         let answeredEnvironment: string | undefined;
         let answeredLake = false;
+        let answeredRelay = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
           answered = answer?.broker;
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
+          answeredRelay = answer?.brokerRelay === true;
           return answer;
         });
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
-        // that broker's.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake);
+        // that broker's, and (K-74) whether its events go to the relay as well.
+        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -5632,6 +5637,8 @@ function scopeClass(
         mode: state.mode,
         // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
         ...(state.mode === 'live' && state.lake ? { lake: true } : {}),
+        // K-74: the relay is owed each event too, where the broker has one.
+        ...(state.mode === 'live' && state.relay ? { relay: true } : {}),
         ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
       };
     }
@@ -5664,12 +5671,19 @@ function scopeClass(
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
      */
-    async applyDeliveryMode(tenantId: TenantId, scopeId: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean): Promise<void> {
+    async applyDeliveryMode(
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      mode: DeliveryMode,
+      environment?: string,
+      lake?: boolean,
+      relay?: boolean,
+    ): Promise<void> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
       if (next === prior) {
         this.noteDeliveryMode(prior);
         return;
@@ -9117,7 +9131,7 @@ function scopeClass(
         this.migrationPromise = pass.then(async (applied) => {
           // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
           await this.loadDeliveryModeSeen();
-          if (this.askReconcileOnWake(upgrade)) await this.wakeForReconcileAsk();
+          if (this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
           return applied;
         });
       }
@@ -9159,15 +9173,15 @@ function scopeClass(
      * receipts, the one tenant its role rows name. Missing either, it arms nothing: the flag and the
      * pass remain. Never throws, as `noteScopeWake` does not.
      */
-    private async wakeForReconcileAsk(): Promise<void> {
+    private async wakeForPlatformIntent(what: string): Promise<void> {
       try {
         const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
         const scope = scopeIdOf.safeParse(this.ctx.id.name);
         if (tenant.success && scope.success) await this.noteScopeWake(tenant.data, scope.data);
       } catch (err) {
-        console.error('reconcile-on-wake: scope wake not armed; the router flag and the pass remain', err);
+        console.error(`${what}: scope wake not armed; the router flag and the pass remain`, err);
       }
-      await this.handOffReconcileAsk();
+      await this.handOffPlatformIntent(what);
     }
 
     /**
@@ -9181,7 +9195,7 @@ function scopeClass(
      * state has no mode on, and nothing to hand off. Never throws. The handoff reads storage and SQL
      * only, never the migration pass this runs at the end of.
      */
-    private async handOffReconcileAsk(): Promise<void> {
+    private async handOffPlatformIntent(what: string): Promise<void> {
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
         const tenant = tenantIdOf.safeParse(state?.tenantId);
@@ -9189,7 +9203,7 @@ function scopeClass(
         if (!tenant.success || !scope.success) return;
         await this.handOffCommitted(tenant.data, scope.data);
       } catch (err) {
-        console.error('reconcile-on-wake: the ask was not handed off; the next commit or the alarm hands it off', err);
+        console.error(`${what}: the intent was not handed off; the next commit or the alarm hands it off`, err);
       }
     }
 
@@ -9750,6 +9764,23 @@ function scopeClass(
     }
 
     /**
+     * #4183: one bounded page of `pendingPlatformRequests`, oldest first, after `after` (the `next`
+     * of the page before, or null). What the drain reads, so one RPC carries one page however many
+     * intents the scope holds. The kernel's reader, as the pure host runs it.
+     */
+    pendingPlatformRequestPage(after: string | null): PendingPlatformRequestRawPage {
+      return readPendingPlatformRequestPage(
+        (query, ...params) => this.sql.exec(query, ...params).toArray(),
+        after,
+      );
+    }
+
+    /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
+    pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
+    }
+
+    /**
      * The intent JOURNAL, newest first (#618) — every intent whatever became of it, where
      * `pendingPlatformRequests` deliberately returns only the drainable ones. A settled row keeps
      * its `last_error` verbatim, and this is the only RPC that hands that back: before it, the full
@@ -10020,7 +10051,7 @@ function scopeClass(
      * throwing: telemetry must never sink a pass, and must never starve the shared
      * 32-slot budget a provision-sibling needs. The next drained pass reports again.
      */
-    enqueueSweepRuns(payload: string, requestedBy: string): PlatformRequestId | null {
+    async enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null> {
       const counts = this.sql
         .exec(
           `SELECT COUNT(*) AS c, SUM(CASE WHEN kind = ? THEN 1 ELSE 0 END) AS k
@@ -10049,6 +10080,10 @@ function scopeClass(
         requestedBy,
         instant.parse(new Date().toISOString()),
       );
+      // K-74: no commit follows this write, so nothing else arms the scope's wake or hands the intent
+      // off. A scope whose only traffic is its sweeper's report then never asked the control plane,
+      // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
+      await this.wakeForPlatformIntent('sweep-runs');
       return id;
     }
 
@@ -12279,7 +12314,7 @@ function scopeClass(
      * (#3639) the environment whose broker those handoffs reached, so a named environment's messages
      * are erased where they went, never looked for in production's broker. A
      * scope whose state is gone (a restore) falls back to its own identity, its `provisioned_for`
-     * receipt and its object name, as `wakeForReconcileAsk` reads them. So `redactSubject` takes no
+     * receipt and its object name, as `wakeForPlatformIntent` reads them. So `redactSubject` takes no
      * new argument, and a coordinator of any version reaches the broker. A scope that can name it by
      * neither refuses: fail closed, before the key.
      */
@@ -12350,7 +12385,7 @@ function scopeClass(
       const jobRuns = redactSubjectJobRuns(sql, subjectId, at);
       // D-85: a container pass working on a run that walk settled ends with it. While pass records are
       // on, its record closes as lost at its last stamp and is announced (`job.pass-ended`), stamped with
-      // the scope as `wakeForReconcileAsk` names it. A scope that cannot name itself leaves the record
+      // the scope as `wakeForPlatformIntent` names it. A scope that cannot name itself leaves the record
       // open, where it still reads as lost.
       const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
       const self = scopeIdOf.safeParse(this.ctx.id.name);

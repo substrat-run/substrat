@@ -3,6 +3,7 @@ import {
   relaySubscribersQuery,
   supervisorRelayProps,
   supervisorRelaySender,
+  verticalSlug,
   type PeerCaller,
   type RelaySubscriber,
 } from '@substrat-run/contracts';
@@ -21,11 +22,12 @@ import { carryRelay, refusedRelay, type BrokerRelayOutcome, type Env } from './w
  * caller). A request is held to the version's `substrat.calls`, from the same props. The K-66 lines
  * on the envelope are then written from what the router checked.
  *
- * **Held until the owner decides.** Before RFC §6.4 holds, code the app wrote runs in the script's
- * isolate beside the supervisor and could call the binding naming another tenant's scope of the
- * same app, which the directory would admit. Whether to admit that, off by default, as a known limit
- * or to wait for §6.4 is the owner's call (#3491). Until then the entrypoint passes `held`, and every
- * call is a failure the sender retries, since it says nothing about the message.
+ * **Held, except for a first-party app.** Before RFC §6.4 holds, code the app wrote runs in the
+ * script's isolate beside the supervisor and could call the binding naming another tenant's scope of
+ * the same app, which the directory would admit. The owner admitted that as a known limit only for
+ * code the platform writes (#3491, 2026-12-09): the entrypoint passes `open` for an app on the router's
+ * first-party list (`supervisorRelayAdmission`) and `held` for every other app, and a held call is a
+ * failure the sender retries, since it says nothing about the message. Third-party apps wait for §6.4.
  */
 export async function handleSupervisorRelay(
   env: Env,
@@ -44,7 +46,7 @@ export async function handleSupervisorRelay(
   const props = supervisorRelayProps.safeParse(rawProps);
   if (!props.success) return { ok: false, status: 503, message: 'this binding carries no app the uploader set, so the router cannot name the caller' };
   if (admission === 'held') {
-    return { ok: false, status: 503, message: `this router admits no supervisor relay yet, so '${props.data.app}' relays nothing over this binding (#3491)` };
+    return { ok: false, status: 503, message: `this router admits no supervisor relay for '${props.data.app}', so '${props.data.app}' relays nothing over this binding (#3491)` };
   }
   const sender = supervisorRelaySender.safeParse(rawSender);
   if (!sender.success) return refusedRelay('the sender names one tenant and one scope');
@@ -62,10 +64,29 @@ export async function handleSupervisorRelay(
 }
 
 /**
- * Whether the router admits a supervisor relay at all. `held` until the owner decides how the
- * transport meets RFC §6.4 (#3491); the entrypoint passes nothing else.
+ * Whether the router admits a supervisor relay from one app: `open` for an app on its first-party list,
+ * `held` for every other (#3491, RFC §6.4).
  */
 export type SupervisorRelayAdmission = 'held' | 'open';
+
+/**
+ * The entrypoint's admission for the binding's app (#3491, owner decision 2026-12-09): `open` only when
+ * `SUPERVISOR_RELAY_FIRST_PARTY_APPS` names that app exactly. A list holding anything but registry app
+ * IDs (a typo, `all`, `on`) is refused whole and logged, and admits no app: a mistake must never admit
+ * code the platform did not write. Props that name no app are `held` here and refused as malformed by
+ * the handler, which reads them first.
+ */
+export function supervisorRelayAdmission(setting: string | undefined, rawProps: unknown): SupervisorRelayAdmission {
+  const text = setting?.trim() ?? '';
+  if (text === '') return 'held';
+  const apps = text.split(',').map((app) => app.trim()).filter((app) => app !== '');
+  if (apps.some((app) => !verticalSlug.safeParse(app).success || app === 'all' || app === 'on')) {
+    console.error('router: SUPERVISOR_RELAY_FIRST_PARTY_APPS is not a list of exact app IDs, so no supervisor relay is admitted');
+    return 'held';
+  }
+  const props = supervisorRelayProps.safeParse(rawProps);
+  return props.success && apps.includes(props.data.app) ? 'open' : 'held';
+}
 
 /**
  * What the subscribers entrypoint answers: the subscribing apps, or a failure the sending broker
@@ -82,8 +103,8 @@ export type SupervisorSubscribersOutcome = { ok: true; subscribers: RelaySubscri
  *
  * The caller is named as `relay` names it: the app from the binding's `props`, which only the uploader
  * sets, and the tenant and scope from the supervisor's `sender`, which the directory holds to a live
- * primary install of that app in that tenant before anything is listed. **Held as `relay` is**, for the
- * same reason (#3491): the entrypoint passes `held`, so every call fails, retried, and reads nothing.
+ * primary install of that app in that tenant before anything is listed. **Admitted as `relay` is**, for the
+ * same reason (#3491): `held` for an app off the first-party list, so its every call fails, retried, and reads nothing.
  */
 export async function handleSupervisorSubscribers(
   env: Env,

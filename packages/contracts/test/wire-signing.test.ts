@@ -973,6 +973,9 @@ describe('wireUploadSettings: what an upload gives a deployment, judged as its v
     // The stream marker is a fact about an entry that verifies, so only beside an envelope (RFC §3.6, Q5).
     expect(wireAuthRecord.safeParse({ ...given, state: 'dual', streamMarker: 1 }).success).toBe(true);
     expect(wireAuthRecord.safeParse({ ...given, state: 'dual', envelope: null, entrySkipped: 'an older bundle', streamMarker: 1 }).success).toBe(false);
+    // The MCP line's caller row is a version 2 row, so only beside an entry that verifies version 2 (#4159).
+    expect(wireAuthRecord.safeParse({ ...given, state: 'dual', envelope: 2, mcpLineCaller: 1 }).success).toBe(true);
+    expect(wireAuthRecord.safeParse({ ...given, state: 'dual', envelope: 1, mcpLineCaller: 1 }).success).toBe(false);
   });
 
   it('refuses what the verifier would refuse, a missing list, and an audience the encoder would not carry', async () => {
