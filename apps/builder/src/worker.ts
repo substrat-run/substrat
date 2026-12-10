@@ -63,7 +63,8 @@ import {
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
 import { studioPlaneClient, teamsFor, type Team } from './teams.js';
-import { scopeStudio, studioAgentName, type ScopeStudioDeps } from './scope-studio.js';
+import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
+import { studioAgentName } from './scope-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -264,7 +265,7 @@ app.all('/internal/*', async (c) => {
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
-	// D-94: a build of a plugin made for one scope reads its source from that scope's own workspace.
+	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
 	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);

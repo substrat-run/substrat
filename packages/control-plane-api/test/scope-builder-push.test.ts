@@ -49,8 +49,10 @@ describe('a scope builder’s push (D-94)', () => {
   let calls: string[];
   let imports: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[];
   let now: number;
+  let built: () => Promise<unknown>;
 
   const build = vi.fn<SourceBuildService['build']>(async (_tenant, _slug, input) => {
+    await built();
     const form = new FormData();
     form.set('manifest', JSON.stringify({
       version: input.version, entry: 'worker.js', compatibilityDate: '2026-06-01',
@@ -80,6 +82,7 @@ describe('a scope builder’s push (D-94)', () => {
     model = pluginModel();
     calls = ['acme/shop'];
     imports = [];
+    built = async () => {};
     build.mockClear(); deploy.mockClear(); record.mockClear();
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'acme/shop', name: 'Shop', source: 'cli', ownerTenant: tenant });
@@ -120,15 +123,19 @@ describe('a scope builder’s push (D-94)', () => {
     expect(record).toHaveBeenCalledWith(tenant, 'b1', store);
   });
 
+  it('starts no build for an app that is not theirs, since a build saves its source', async () => {
+    await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant, builtForScope: scopeId.parse(ulid()) });
+    expect([(await push('shop', '1.0.0')).status, (await push('board', '1.0.0')).status]).toEqual([403, 403]);
+    expect(build).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['an app that is not a plugin', () => { model = null; return push('board', '1.0.0'); }, 403],
     ['a use the app serving the scope does not offer', () => { model = pluginModel('@acme/other.hooks@1'); return push('board', '1.0.0'); }, 403],
     ['a call to another app of the tenant', () => { calls = ['acme/shop', 'crm']; return push('board', '1.0.0'); }, 403],
     ['an event taken by name, from the host app too', () => { imports = [{ from: 'acme/shop', type: 'shop.ordered', schemaVersion: 1, declaredBy: ['@acme/board'] }]; return push('board', '1.0.0'); }, 403],
-    ['the host app itself', () => push('shop', '1.0.0'), 403],
-    ['a plugin recorded for another scope', async () => {
-      const other = scopeId.parse(ulid());
-      await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant, builtForScope: other });
+    ['an app registered to somebody else while it was built', async () => {
+      built = () => host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant });
       return push('board', '1.0.0');
     }, 403],
     ['an expired credential', async () => push('board', '1.0.0', await token(store, now - STUDIO_BUILDER_ANSWER_TTL_MS)), 401],
