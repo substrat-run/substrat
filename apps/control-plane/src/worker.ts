@@ -63,6 +63,9 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type LakeSealAnswer,
+  type LakeSealerCallsBinding,
+  type LakeSealItem,
   type CredentialResolution,
   type CredentialResolver,
   CONNECT_PROVIDER_KIND,
@@ -428,6 +431,7 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
+import { lakeWriterAppsOf, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
@@ -1051,6 +1055,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  /**
+   * K-74 (owner decision 2026-12-09): exact registry app IDs whose own script writes their lake,
+   * sealing through `LakeSealerCalls` (`lake-sealer.ts`). Never `all`: until RFC §6.4, first-party apps
+   * only. Unset or `off` (the default): none, and the sealer refuses every ask.
+   */
+  DELIVERY_BROKER_LAKE_WRITER_APPS?: string;
   /**
    * G (#3473): the tenants or exact `<tenant id>:<registry app slug>` pairs whose drain no longer runs
    * intents, where they are live: only the broker's own kick does, and the pass and every other kick
@@ -2661,6 +2671,9 @@ const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR
 // The actor the credential resolver reads the directory and registry as (Track D, #3476): its
 // reads land in the access log under this id, apart from the connector calls it mirrors.
 const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
+// The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
+// log under this id, apart from the drain's own seals.
+const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -4723,6 +4736,30 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
     const kicked = await kickPlatformDrain(this.env, { tenantId: t.data, scopeId: s.data }, ['intents', BROKER_KICK]);
     if (kicked === 'lost' || kicked === 'unwired') throw new Error('the issuer mail drain could not take the broker kick');
     return 'driven';
+  }
+}
+
+/**
+ * K-74: seals a script-side lake writer's batch with the directory's subject keys (`lake-sealer.ts`).
+ * Bound by the uploader with the app in its props; refuses every ask unless that app is listed in
+ * `DELIVERY_BROKER_LAKE_WRITER_APPS` and the scope is its tenant's, of that app, with its lake its broker's.
+ */
+export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealerCallsBinding {
+  async seal(tenant: string, scope: string, items: readonly LakeSealItem[]): Promise<LakeSealAnswer> {
+    const host = hostFor(this.env);
+    return sealForLakeWriter(
+      {
+        apps: lakeWriterAppsOf(this.env.DELIVERY_BROKER_LAKE_WRITER_APPS),
+        props: this.ctx.props,
+        record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
+        ownsLake: (rec) => brokerOwnsLakeOf(this.env, rec as Scope),
+        sealing: lakePayloadSealOf(this.env.LAKE_PAYLOAD_SEAL),
+        seal: (t, s, batch) => host.admin.sealSubjectPayloads(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), batch),
+      },
+      tenant,
+      scope,
+      items,
+    );
   }
 }
 
