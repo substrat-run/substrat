@@ -270,7 +270,7 @@ Det här bygger vi medvetet inte nu:
 
 | Role | What they can do |
 | --- | --- |
-| `besokare` | `dialog:starta` — Start a dialog on the homepage<br>`dialog:svara` — Answer in a dialog and read it, given its dialog key<br>`utkast:dela` — Make a read-only share link to a dialog's draft, given its dialog key<br>`utkast:redigera` — Change a dialog's draft, given its dialog key |
+| `besokare` | `dialog:glomma` — Forget a dialog for good, given its dialog key: its turns, its draft and its share link are deleted. A claimed draft stays its owner’s; only the key stops working<br>`dialog:starta` — Start a dialog on the homepage<br>`dialog:svara` — Answer in a dialog and read it, given its dialog key<br>`utkast:dela` — Make a read-only share link to a dialog's draft, given its dialog key<br>`utkast:redigera` — Change a dialog's draft, given its dialog key |
 | `lanklasare` | `utkast:las-delat` — Read a draft, given its share key. Nothing else |
 | `start-personal` | `start:raknare` — See the counters: dialogs per day and mode, model cost per day, claimed drafts. Never a conversation or a draft |
 | `utkastagare` | `utkast:ta-over` — Claim the draft of a dialog you hold the key to |
@@ -347,3 +347,4 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-10: Vertikalen flyttade in i Substrats repo som `demos/start`. Modulens id blev paketnamnet `@substrat-run/demo-start` och rättighetsnyckeln `start`; tabeller och nycklar är oförändrade.
 - 2026-12-10: Ny operation `start/rakna-anrop` under den redan systemreserverade nyckeln `dialog:assistera`: ett modellanrop som fått ett pris men inget användbart svar räknas mot dygnstaket innan dialogen går guidad. Ingen nyckel eller roll ändrades.
 - 2026-12-10: `start/dialog` svarar för ett övertaget utkast bara med att det är övertaget och dess id, så dialognyckeln läser varken utkastet eller samtalet efter övertagandet.
+- 2026-12-10: Ny nyckel `dialog:glomma` hos rollen `besokare`, för den nya operationen `start/glom` (besökaren glömmer sitt samtal; ägarens önskemål 2026-12-10, se avsnitt 7). Ingen migrering: inga tabeller eller kolumner ändrades.
