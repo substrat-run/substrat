@@ -4,7 +4,7 @@ declare namespace Cloudflare {
   interface Env {
     SCOPE: DurableObjectNamespace;
     CONTROL_PLANE: DurableObjectNamespace;
-    /** Better Auth's store, and the staff roster (#42). Bound in wrangler.jsonc. */
+    /** The staff roster's store (#42). Bound in wrangler.jsonc. */
     AUTH_DB: D1Database;
     ALLOW_DEV_ACTOR?: string;
     /** Signs sessions/flow — bound in vitest.config.ts so the CLI-broker test can mint them. */
