@@ -68,13 +68,7 @@ export async function studioSignInFor(deps: StudioSignInDeps, tenantId: TenantId
   if (!tenant || tenant.status !== 'active') throw new ControlPlaneError(404, `no active tenant ${tenantId}`);
   const named = await admin.getScopeRecord(actor, tenantId, scopeId);
   if (!named || named.status !== 'active') throw new ControlPlaneError(404, `no active scope ${scopeId} in tenant ${tenantId}`);
-  let recorded: string | null = null;
-  let at: Scope | null = named;
-  for (let hops = 0; at && hops <= STUDIO_SIGN_IN_ANCESTORS_MAX; hops++) {
-    recorded = (await admin.scopeSignIn(actor, tenantId, at.id))?.issuer ?? null;
-    if (recorded) break;
-    at = at.parentScopeId ? ((await admin.getScopeRecord(actor, tenantId, at.parentScopeId)) ?? null) : null;
-  }
+  const recorded = await recordedIssuerOf(admin, actor, named);
   const hostname = recorded ? issuerHostname(recorded) : null;
   const target = hostname ? await admin.resolveHostname(hostname) : undefined;
   const owners = new Set<string>([tenantId, ...(tenant.provisionedByTenant ? [tenant.provisionedByTenant] : [])]);
@@ -95,6 +89,27 @@ export async function studioSignInFor(deps: StudioSignInDeps, tenantId: TenantId
     clientName: CLIENT_NAME,
   });
   return { issuer: `https://${hostname}`, clientId: ensured.clientId, clientSecret: ensured.clientSecret };
+}
+
+/**
+ * The issuer the platform recorded for a scope's sign-in (K-67), or for its nearest ancestor with one,
+ * walking at most {@link STUDIO_SIGN_IN_ANCESTORS_MAX} scopes up; null when none has one. The one place
+ * D-94 learns which issuer a scope signs in at: the studio's client is registered there, and a login
+ * asking to build for the scope must come from it.
+ */
+export async function recordedIssuerOf(
+  admin: Pick<ScopeHost['admin'], 'getScopeRecord' | 'scopeSignIn'>,
+  actor: PlatformActorId,
+  scope: Scope,
+): Promise<string | null> {
+  if (!admin.scopeSignIn) return null;
+  let at: Scope | null = scope;
+  for (let hops = 0; at && hops <= STUDIO_SIGN_IN_ANCESTORS_MAX; hops++) {
+    const recorded = (await admin.scopeSignIn(actor, scope.tenantId, at.id))?.issuer ?? null;
+    if (recorded) return recorded;
+    at = at.parentScopeId ? ((await admin.getScopeRecord(actor, scope.tenantId, at.parentScopeId)) ?? null) : null;
+  }
+  return null;
 }
 
 /** The hostname of an `https` origin with nothing else in it, or null: the only issuer a managed sign-in is delivered. */
