@@ -6,7 +6,7 @@
  * looks the same in the inbox, in a conversation header and in the portal, and three
  * copies of it would be three chances to drift.
  */
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 /* ── State badges ───────────────────────────────────────────────────────── */
 
@@ -238,10 +238,6 @@ export function Dot({ color, spin = false }: { color: string; spin?: boolean }) 
   return (
     <span style={{ width: 6, height: 6, borderRadius: 3, background: color, display: 'inline-block' }} />
   );
-}
-
-export function Hairline({ style }: { style?: CSSProperties }) {
-  return <div style={{ height: 1, background: '#efefec', ...style }} />;
 }
 
 /** An event in a conversation timeline: a coloured badge between two hairlines. */

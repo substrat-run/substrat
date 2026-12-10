@@ -24,6 +24,22 @@
 .mode-note{font-size:14px;color:var(--ink-3);padding:0 20px 12px}
 .mode-note:empty{display:none}
 
+/* The page's top bar is sticky: a dialog scrolled into view starts below it. */
+.dlg{scroll-margin-top:96px}
+
+/* Forget the conversation: quiet until asked, then a plain confirmation (it cannot be undone). */
+.forget{padding:0 20px 18px;font-size:14px;color:var(--ink-3)}
+.forget-open{background:none;border:0;padding:4px 0;font:inherit;color:var(--ink-3);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.forget-open:hover{color:var(--ink)}
+.forget-confirm{background:var(--paper);border:1px solid var(--wood);border-radius:14px;padding:14px 16px}
+.forget-confirm p{color:var(--ink-2);margin:0 0 12px}
+.forget-btns{display:flex;flex-wrap:wrap;gap:8px}
+.forget-btns .btn{padding:10px 16px;font-size:14px}
+.btn-danger{background:#9A3B2E;color:#fff;border:1px solid #9A3B2E}
+.btn-danger:hover{background:#82301F}
+.btn-danger[disabled]{opacity:.55;cursor:default}
+.forgot-note{margin:0;padding:18px 20px 0;font-size:14px;color:var(--green)}
+
 /* The composer: one field as wide as the column, growing with what is written, the button inside it. */
 .ask{padding:12px 16px 18px}
 .dlg[data-state="open"] .ask{border-top:1px solid var(--line);padding-top:16px}
@@ -108,6 +124,8 @@ textarea.draft-title{resize:none;overflow:hidden;field-sizing:content}
   .dlg-head p{font-size:19px}
   .turns{padding:34px 34px 12px;gap:22px}
   .mode-note{padding:0 34px 12px}
+  .forget{padding:0 34px 22px}
+  .forgot-note{padding:24px 40px 0}
   .ask{padding:14px 26px 24px}
   .intro{padding:40px 40px 4px}
   .draft{padding:28px 30px}

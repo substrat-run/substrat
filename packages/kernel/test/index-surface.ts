@@ -513,6 +513,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ancestorsWithin',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
   'applyContractBindings',
+  // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
+  'appStoreProofMinter',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -888,6 +890,7 @@ export const INDEX_VALUE_EXPORTS = [
   'intentStateQuery',
   'invocationLine',
   'isActiveContentType',
+  'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
   'isCheckedWithin',
   'isConnectorRefusal',

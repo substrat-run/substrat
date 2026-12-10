@@ -1,11 +1,11 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -195,9 +195,44 @@ describe('the install preflight (#3611)', () => {
 
     // The bound host is not retired from under the plugin; the unbound one is.
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    // What the archive would answer, readable before a removal's first write; the tenant's own alone.
+    const boundInstalls = async (s: ScopeId, headers = asInstaller) =>
+      app.request(`/tenants/${installer}/scopes/${s}/bound-installs`, { headers });
+    expect(await (await boundInstalls(shelf)).json()).toEqual({ installs: [label], refusal: expect.stringContaining(`install_bound: ${label} is bound`) });
+    expect(await (await boundInstalls(other)).json()).toEqual({ installs: [], refusal: null });
+    expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     expect((await archive(other)).status).toBe(200);
+
+    // Only an active install takes a row, so a suspended one is no candidate here or in the preflight,
+    // and a suspended caller is refused too. It still holds its row, so it still guards its host.
+    const refusal = async (res: Response) => [res.status, ((await res.json()) as { detail: string }).detail];
+    await host.admin.suspendScope(staff, installer, shelf);
+    expect((await (await preflight('label')).json()).contracts.refusals).toEqual([{ code: 'contract_not_offered', contract: person }]);
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining('contract_not_offered')]);
+    await host.admin.unsuspendScope(staff, installer, shelf);
+    await host.admin.suspendScope(staff, installer, label);
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining('app_not_active: this app is suspended')]);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // Archived with its plugin gone first, the host leaves the row naming it but not working. With both
+    // back, binding again makes it work: the same install, so no choice is replaced.
+    await archive(label);
+    expect((await archive(shelf)).status).toBe(200);
+    for (const s of [shelf, label]) await host.admin.unarchiveScope(staff, installer, s);
+    const row = () => host.admin.peerBinding(staff, installer, label, 'shelf');
+    expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: true });
+
+    // A host that stops being active between the plan and the write: refused, and not as a 404, which
+    // an install reads as a control plane without this route.
+    const write = vi.spyOn(host.admin, 'setPeerBinding').mockRejectedValueOnce(substratError('not_found', 'target is not live'));
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining(`binding_unavailable: shelf (${shelf})`)]);
+    write.mockRestore();
+
+    expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: { app: 'shelf' } }] });
+    expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: false });
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
   });
 
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {

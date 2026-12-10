@@ -404,6 +404,42 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
   });
 
+  it('WIRE_CREDENTIAL_WITHDRAW: an app it names is served with values of its own; any other, a version’s own script, or a refused setting keeps the shared ones (K-58 step 7, W6)', async () => {
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+    });
+    const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    const served = async (tenant: string, setting: (slug: string) => string) => {
+      const pushed = await push(appWith(fleet(), { deployVertical }), await tenantOf(tenant));
+      await promote(appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(pushed.verticalSlug) }), pushed.verticalSlug, pushed.id);
+      return { slug: pushed.verticalSlug, serving: stableDeploymentRefFor(pushed.verticalSlug), version: deploymentRefFor(pushed.verticalSlug, pushed.id) };
+    };
+
+    const named = await served('withdraw-named', (slug) => `canary:${slug}`);
+    const own = [secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')];
+    expect(own).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
+    expect((await recordsOf(named.slug))[named.serving]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(own[0]!),
+      platformDigest: await deploymentCredentialDigest(own[1]!),
+    });
+    // The version's own script, uploaded at its push, keeps the shared ones and holds no values.
+    expect([secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toBeUndefined();
+
+    for (const [tenant, setting] of [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug: string) => `canary:${slug},x`]] as const) {
+      const other = await served(tenant, setting);
+      expect([secret(other.serving, 'ROUTER_SECRET'), secret(other.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+      expect((await recordsOf(other.slug))[other.serving]?.record.perDeployment, tenant).toBeUndefined();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const refused = (await host.admin.listOpsFailures(person, {})).filter((f) => f.stage === 'credential-withdraw');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.message).toContain('a canary names one app');
+    expect(JSON.stringify([refused, await host.admin.auditLog(person)])).not.toContain(own[1]!);
+  });
+
   it('a read after the update that differs holds the script, by binding name, until a person releases it', async () => {
     const tenant = await tenantOf('walk-verify');
     const v = await vertical(appWith(off()), tenant);

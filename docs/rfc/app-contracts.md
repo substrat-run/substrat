@@ -171,7 +171,7 @@ under one name never satisfies a use under another (C2).
 **Guard 2: the tenant's admin confirms the match at install.** The install review of
 [plugin-listing.md](plugin-listing.md) §5 (#3613) already shows the admin the host contracts a
 plugin uses. It gains one row per use: the contract, the install that offers it, and that the shapes
-fit. When more than one live install offers it, the admin picks one. For a plugin the admin picks
+fit. When more than one active install offers it, the admin picks one. For a plugin the admin picks
 its host once, and every use binds to that install (§4). A shape cannot prove meaning,
 so a person does.
 
@@ -202,6 +202,8 @@ app is the registered name of the install that offers it.
   for every contract it offers.
 - A row the install already holds is never replaced by a binding: a different choice is refused, and
   the binding is moved on the app's peers panel, as a peer binding is today.
+- Both ends are active when the row is written; the plan counts only active installs. A row whose
+  target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
   version uses a contract the first one offers holds a row naming it that is not invalidated.
 - The dashboard's install makes the binding as its last step, after the people step, with the
@@ -209,6 +211,10 @@ app is the registered name of the install that offers it.
   decision first, so an install the binding would refuse is refused before anything is made; a
   refusal at the step itself (something moved since, or a resume) is recorded on the step and the
   install completes, as the people step's does.
+- A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
+  more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
+  before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
+  down before their host.
 
 **What the platform refuses:**
 
@@ -219,7 +225,7 @@ app is the registered name of the install that offers it.
 | Push | A schema outside the comparable subset |
 | Push | A plugin that declares no use: it has no host (§4) |
 | Push of a new version | An offer that no longer fits a use bound to it in some tenant, naming the tenant's install and the field |
-| Install | An app with a use that no live install in the tenant offers with a fitting shape, naming the contract |
+| Install | An app with a use that no active install in the tenant offers with a fitting shape, naming the contract |
 | Install | A plugin whose uses would bind to installs of more than one app, naming the apps. Its host is one install, which offers everything it uses |
 | Install | A plugin with a use bound to an install of a plugin, naming that install (D-84: a plugin does not depend on another plugin) |
 | Retire | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
