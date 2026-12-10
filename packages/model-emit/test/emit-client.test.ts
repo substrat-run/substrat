@@ -347,6 +347,20 @@ describe('what rendering refuses', () => {
     expect(() => render({})).toThrow(/no operation declares an `http` binding/);
   });
 
+  it.each(['demos/demo', 'acme.desk', '.'])('names the override to add so that adding it works, for an app called %s', (app) => {
+    const unspellable = { 'demo/import': { ...operations['demo/create-note'], input: z.object({ content: z.preprocess((v) => v, z.string()) }) } };
+    const spell = (types?: Record<string, string>) => renderClient(app, { ...config, ...(types ? { types } : {}) }, 'model.ts', entities, unspellable, {});
+    let refusal = '';
+    try {
+      spell();
+    } catch (e) {
+      refusal = (e as Error).message;
+    }
+    const key = /"types": \{ "([^"]+)"/.exec(refusal)?.[1] ?? '';
+    expect(key).toBe('demo/import.input.content');
+    expect(spell({ [key]: 'string' })).toContain('import(input: { content: string })');
+  });
+
   it('refuses an override that is never reached', () => {
     // A stale escape hatch reads as a live decision. It is the one kind of config
     // entry that is worse than absent.
