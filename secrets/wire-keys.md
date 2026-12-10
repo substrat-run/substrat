@@ -315,13 +315,44 @@ most a setting or a vertical, never a key, a key id or a tenant.
   digests, never the values, and the control plane accepts the platform one only for the scopes that
   script serves. **Apply only once the router and the control plane sign every call they make to it**
   (every answer says so): a script holding values of its own refuses a call no envelope proves. A
-  later ordinary push or serve of the script gives it the shared credentials again. An install routed
+  later ordinary push or serve of the script gives it the shared credentials again, unless
+  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. An install routed
   to a version's own archive script is not reached; the readiness report still names that script.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
   confirming pass immediately before any flip or drop, and run the report after it. Every page says
   so (`asOf`).
+
+## Withdrawing the shared credentials from an app
+
+K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
+read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every **serving** upload of
+an app it names (a promote, a serve, a re-serve) carry two values minted for that script alone in
+place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
+digests, never the values. The platform entry hands the app's own checks that value for a call an
+envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
+serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each serving
+upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
+
+- **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
+  or that is given no lists, keeps the shared ones: it could be reached on nothing else.
+- **A version's own script keeps the shared ones**, so a preview routed to it still works. The
+  readiness report still names those scripts for the withdrawal.
+- **Before naming an app**, the router and the control plane must sign every call they make to it
+  (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
+  A script holding values of its own refuses a call no envelope proves, `dual` or not.
+- **It takes effect at the app's next serving upload.** A walk does not upload, so promote or serve the
+  app again (or wait for its owner's next promote). The record then reads `perDeployment`, and the
+  readiness report stops naming that script's up-calls.
+- **Check it:** one request to the app answers as before, and its `wire` line reads
+  `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
+  matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
+- **Revert:** set it back (or delete it) and serve the app again: the upload carries the shared ones,
+  and its record drops the digests. A value the control plane has accepted stays accepted for up to a
+  minute on an isolate that read it.
+
+The router still sends the shared value to such a script until the legacy headers are removed (W10).
 
 ## The router signing version 2
 
