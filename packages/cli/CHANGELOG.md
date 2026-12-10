@@ -1,5 +1,20 @@
 # @substrat-run/cli
 
+## 0.87.0
+
+### Minor Changes
+
+- 731145b: One login per control plane: `substrat login --cp <url>` adds or replaces only that environment's login, and the others stay, so you can be signed in to more than one at once. Every command uses the login and default workspace of the control plane it resolves to, and never sends one environment's credential to another. `substrat login --list` shows the stored environments (no tokens), `substrat login --use <url>` picks the one used without `--cp`, and `substrat logout [--cp <url>]` removes one. An existing `~/.substrat/config.json` is read as one environment and kept.
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+
 ## 0.86.3
 
 ### Patch Changes
