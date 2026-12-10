@@ -32,15 +32,15 @@ import { DEV_SERVERS } from './dev-servers.js';
 // kernel release stops republishing everything that only reads the vocabulary — it has
 // its own line, and its own pin. Engines do NOT share a line either — each versions on
 // its own, so one pin per engine, deliberately.
-const SUBSTRAT = '^0.255.0';
-const CONTRACTS = '^0.249.0';
+const SUBSTRAT = '^0.257.0';
+const CONTRACTS = '^0.251.0';
 const ENGINE_WORKORDER = '^0.15.0';
 const ENGINE_INVOICING = '^0.13.2';
 const BOUNDARY_LINT = '^0.10.4';
-const DEV_ISSUER = '^0.14.5';
-const ATTACHMENT_EXTRACTORS = '^0.2.116';
-const MODEL_EMIT = '^0.24.5';
-const CLI = '^0.86.2';
+const DEV_ISSUER = '^0.14.7';
+const ATTACHMENT_EXTRACTORS = '^0.2.118';
+const MODEL_EMIT = '^0.24.7';
+const CLI = '^0.87.0';
 
 /**
  * The name the template is written for. `create-substrat` replaces it with the project's where a

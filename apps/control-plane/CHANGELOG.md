@@ -1,5 +1,60 @@
 # @substrat-run/control-plane
 
+## 0.20.10
+
+### Patch Changes
+
+- 22ca6c0: K-68: the staff team list and a hostname's claim are read from the directory registry — a summary row per tenant that the tenant objects will project into it (nothing projects yet, so the list stays empty and `GET /tenants` stays the staff list), and `GET /directory-registry/tenants` and `GET /directory-registry/hostnames/:hostname`, staff only and each on the access log (`listRegistryTenants`, `readHostnameClaim`).
+- 00afcf5: K-69: a team's platform usage breaks each app's fixed-cadence rows out of its rows written and read as a "scheduled wakes" line (`scheduledWakes`, `scheduledWakesCounted`), priced as the rows it came from, so the total is the same; the dashboard's usage view shows it.
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [8d5c776]
+- Updated dependencies [cb9640e]
+- Updated dependencies [58b091d]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+  - @substrat-run/adapter-cloudflare@0.257.0
+  - @substrat-run/control-plane-api@0.257.0
+  - @substrat-run/vertical-host@0.257.0
+
+## 0.20.9
+
+### Patch Changes
+
+- f193c5f: Add a card in Billing (D-88): an owner or admin opens Stripe's page that saves a card for the team, and the portal where it is replaced or removed, through the platform billing app's own Stripe connection. On the way back the card is read from Stripe at once. Behind `BILLING_CARD=on` with `BILLING_APP`, off by default. Nothing is charged yet.
+- 131b38d: The monthly overage (D-88): staff charge a month that has ended, and each team holding a card is charged what it used past its free allowance, cut to whole cents, as one Stripe invoice on its saved card. A month is charged once per team, however often it is run. Behind `BILLING_OVERAGE=on`, off by default.
+- 7307a8e: K-70: the access log is windowed on its lake copy (owner decision 2026-12-08, #3481). `prunableDirectoryDatasets` admits it without a history-read switch (`DIRECTORY_LAKE_WINDOWED_ON_COPY`); the admin log is still never pruned on its projected copy. `DIRECTORY_LAKE_PRUNE` stays off.
+- 08d3799: K-70: a read-only census of the directory lake. `HostAdmin.directoryLakeCensus` reads the keys of the rows a prune of a data set to its window would delete, with the prune's verdict, and `GET /directory-lake/census` names each one the lake does not hold.
+- 60e2c97: A team's month against its free allowance counts the tenants it provisioned, itemised in `managed`; a managed tenant's own read names the team it is billed through (`billedThrough`), and its changes are judged by that team's card and month (D-80).
+- f6146e5: A manager can list the tenants it provisioned (`GET /tenants/:tenantId/managed-tenants`), behind the `managedTenantList` option (off by default; `MANAGED_TENANT_LIST=on` in the control plane). `HostAdmin.listTenants` takes a `provisionedByTenant` filter.
+- 352e3b1: A team's month past its allowance is charged once, whichever Stripe connection the billing app is on: the overage run reads what the app's other Stripe connections recorded for the month before charging through the current one.
+- 0215242: A team that pays for managed tenants reads its monthly overage invoice itemised: a line for its own usage, one per managed tenant and one taking off the free allowance (`overageLines`).
+- Updated dependencies [f193c5f]
+- Updated dependencies [131b38d]
+- Updated dependencies [c354da5]
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [c4617cb]
+- Updated dependencies [7307a8e]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [352e3b1]
+- Updated dependencies [0215242]
+- Updated dependencies [53ce91b]
+- Updated dependencies [5c65b13]
+  - @substrat-run/control-plane-api@0.256.0
+  - @substrat-run/adapter-cloudflare@0.256.0
+  - @substrat-run/contracts@0.250.0
+  - @substrat-run/kernel@0.256.0
+  - @substrat-run/connector-planima@0.8.0
+  - @substrat-run/vertical-host@0.256.0
+
 ## 0.20.8
 
 ### Patch Changes

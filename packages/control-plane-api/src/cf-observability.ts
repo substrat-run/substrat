@@ -22,7 +22,7 @@ import {
   utcDay,
   type CloudflareUsageDay,
 } from '@substrat-run/contracts';
-import { RequestRollupSaturated, isFixedCadenceWork, type RequestDayCount } from '@substrat-run/kernel';
+import { RequestRollupSaturated, SCOPE_WORK_SCHEDULED_ORIGINS, isFixedCadenceWork, type RequestDayCount } from '@substrat-run/kernel';
 import { readFieldCoverage } from './field-coverage-read.js';
 import type { BrokerTracePoint } from './trace-view.js';
 import type {
@@ -1970,7 +1970,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    */
   async function queryScopeWorkDays(
     dataset: string,
-    input: { since: string; until: string; tenantId?: string; limit: number },
+    input: { since: string; until: string; tenantId?: string; scheduledOnly?: boolean; limit: number },
   ): Promise<ScopeWorkDay[]> {
     const from = Date.parse(`${input.since}T00:00:00Z`) / 1000;
     const to = Date.parse(`${input.until}T00:00:00Z`) / 1000 + 86_400;
@@ -1979,6 +1979,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     }
     const where = [`timestamp >= toDateTime(${from})`, `timestamp < toDateTime(${to})`];
     if (input.tenantId !== undefined) where.push(`index1 = ${aeLiteral(input.tenantId)}`);
+    if (input.scheduledOnly) where.push(`blob6 IN (${SCOPE_WORK_SCHEDULED_ORIGINS.map(aeLiteral).join(', ')})`);
     const sql = `
       SELECT
         toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day,

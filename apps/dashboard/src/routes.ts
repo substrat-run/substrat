@@ -1070,6 +1070,9 @@ const platformQuantitiesOut = z.object({
   // Containers (#3316): a plane from before them answers none, which is none used.
   containerMemory: z.string().default('0'), containerCpu: z.string().default('0'),
   containerDisk: z.string().default('0'), containerEgress: z.string().default('0'),
+  // K-69: the rows a fixed cadence ran, carved out of the two rows figures, written and read together.
+  // Absent where the plane did not count them (`scheduledWakesCounted`), and then the rows hold them.
+  scheduledWakes: z.string().optional(),
 });
 const platformAppOut = { vertical: z.string().nullable(), kind: z.string(), wouldCostUsd: z.string() };
 // What each dimension's quantities would cost at the platform's price, keyed like the quantities: the
@@ -1089,6 +1092,7 @@ export const platformUsageOut = z.object({
     byApp: z.array(z.object({ ...platformAppOut, wouldCostByDimension: platformPricesOut.optional() })),
   })),
   truncated: z.boolean(),
+  scheduledWakesCounted: z.boolean().optional(),
 });
 // D-88: contracts' `teamBillingAllowance`, with the vocabulary the plane owns (`state`) open, as #2401
 // asks of a declared output. Price only.

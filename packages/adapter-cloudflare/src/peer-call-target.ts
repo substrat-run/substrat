@@ -158,6 +158,7 @@ export function readPeerCallTarget(
   const candidates = sql
     .exec(
       `SELECT s.scope_id, s.tenant_id, s.vertical, s.status, s.kind, s.forked_from,
+              s.parent_scope_id, s.scope_type, s.created_at,
               COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
               -- #3530 step 4, as READ_ROUTE_SQL: a scope on its environment's own script (\`ae\`) runs
               -- the version it is bound to, so its policy is that version's, never production's.
@@ -180,7 +181,9 @@ export function readPeerCallTarget(
       JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
     )
     .toArray() as unknown as Array<
-      PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number }
+      PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number } &
+      // #3625: the parent, type and creation time decide which of several installs is the home scope.
+      { parent_scope_id: string | null; scope_type: string | null; created_at: string }
     >;
   // D-83 (#3530 step 5): a caller that is not an install is answered per environment, by the kernel's
   // rule both adapters' `resolvePeerInstance` apply: a named environment's scope reaches the same
@@ -205,6 +208,9 @@ export function readPeerCallTarget(
       status: r.status as ScopeStatus,
       kind: r.kind ?? '',
       forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+      createdAt: r.created_at,
     })),
     tenant,
     vertical,

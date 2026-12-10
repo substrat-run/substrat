@@ -42,7 +42,8 @@ whatever the setting says.
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
 | `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
-| `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
+| `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. One login per control plane: `--list` shows them, `--use <url>` picks the one used without `--cp`. [Several environments](#login). |
+| `substrat logout` | Remove one control plane's stored login from this machine (`--cp`, else the current one). |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
 | `substrat whoami` | Print who you are and the workspaces you can build for. |
 | `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts and recorded calls for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
@@ -348,6 +349,10 @@ reason; `--check` refuses one that does not.
 substrat login                     # browser loopback (PKCE) — a per-human session
 substrat login --workspace acme-co # …and set the default workspace without being asked
 substrat login --token <SERVICE_TOKEN>   # CI: store a service-actor credential
+substrat login --cp https://<test console>/api   # sign in to a second control plane too
+substrat login --list              # the control planes you are signed in to (no tokens)
+substrat login --use https://console.substrat.net/api   # the one used without --cp
+substrat logout --cp https://<test console>/api        # forget one of them
 ```
 
 The browser flow starts a one-shot `127.0.0.1` server, opens the platform's CLI broker, signs
@@ -364,6 +369,21 @@ saved without a new default; the CLI says how to set one, and an earlier default
 one of yours. A sign-in completed in the browser is always saved. An unknown `--workspace` is
 saved too, then reported with your workspaces listed and a non-zero exit. If the browser does not
 open, visit the URL the CLI prints.
+
+**Several environments.** The CLI keeps one login per control plane, keyed by its origin, so you
+can be signed in to production and a test environment at once. `substrat login --cp <url>` adds
+or replaces only that control plane's login, together with its own default workspace (a
+workspace on one control plane is not one on another), and makes it the **current** one: the
+one a command uses when neither `--cp` nor `SUBSTRAT_CP_URL` names another. A command given
+`--cp` uses the login stored for that control plane, and refuses with `not signed in to …` when
+there is none. It never sends another environment's login.
+
+`substrat login --list` prints each stored control plane, which credential it holds and its
+default workspace, with `*` on the current one. It never prints a token.
+`substrat login --use <url>` makes a stored one current without signing in again. `substrat logout [--cp <url>]`
+removes one login (the one `--cp`, then `SUBSTRAT_CP_URL`, then the current one names) and leaves
+the rest. It deletes the token from this machine only. The session itself expires at the
+control plane on its own schedule.
 
 ### `doctor`
 
@@ -1073,31 +1093,51 @@ One-way by design: you pull and diverge; nothing syncs back.
 
 At request time the CLI resolves, in order:
 
-- **Credential** — explicit `--token` / `SUBSTRAT_SERVICE_TOKEN` (a service actor, for CI) → a
-  stored browser session (sent as `Authorization: Bearer`) → a stored service token.
-- **Control-plane URL** — `--cp` → `SUBSTRAT_CP_URL` → the stored config (default
-  `https://console.substrat.net/api`).
+- **Credential** — explicit `--token` / `SUBSTRAT_SERVICE_TOKEN` (a service actor, for CI) → the
+  stored browser session for the resolved control plane (sent as `Authorization: Bearer`) → its
+  stored service token.
+- **Control-plane URL** — `--cp` → `SUBSTRAT_CP_URL` → the current stored environment
+  (`substrat login --use`). `substrat login` itself defaults to `https://console.substrat.net/api`.
+- **Stored login** — the one kept for that URL's control plane (matched by origin, so a path or
+  a trailing slash does not matter). A login stored for one control plane is never sent to another.
 - **Workspace** (browser session only) — sent as `x-substrat-tenant`. For **push** it is the
   *project's* choice: `--tenant` → `SUBSTRAT_TENANT` → `"substrat": { "tenant" }` in
   `package.json` — never the stored login default, because the first push of a slug **claims**
   `<workspace>/<slug>` for whatever workspace resolved. With no pin, an interactive push lists
   your workspaces and offers to write the pin; a non-TTY push refuses. Other commands
-  (`promote`, `scope pull`) fall back to the workspace stored at login.
+  (`promote`, `scope pull`) fall back to the workspace stored with that control plane's login.
 
 You are always authenticated **as yourself** — a push is attributable to the human or service
 that ran it, never a hand-picked actor.
 
 ## Config file
 
-`~/.substrat/config.json`, written `0600`:
+`~/.substrat/config.json`, written `0600`, one login per control-plane origin:
 
 ```json
 {
-  "controlPlaneUrl": "https://console.substrat.net/api",
-  "bearerToken": "…",        // a browser session (per-human)
-  "serviceToken": "…",       // a machine credential (CI)
-  "defaultTenant": "acme-co" // the workspace promote/scope act for (push pins one per project)
+  "current": "https://console.substrat.net",
+  "environments": {
+    "https://console.substrat.net": {
+      "controlPlaneUrl": "https://console.substrat.net/api",
+      "bearerToken": "…",        // a browser session (per-human)
+      "defaultTenant": "acme-co" // the workspace promote/scope act for (push pins one per project)
+    },
+    "https://<test console>": {
+      "controlPlaneUrl": "https://<test console>/api",
+      "serviceToken": "…"        // a machine credential (CI)
+    }
+  },
+  "controlPlaneUrl": "https://console.substrat.net/api", // the current login again, for
+  "bearerToken": "…",                                    // a CLI from before environments
+  "defaultTenant": "acme-co"
 }
 ```
+
+The current environment's login is also written at the top level, the only place a CLI from
+before environments reads, so an older version pinned in another project keeps working. When
+that older CLI signs in, it rewrites the top level and keeps the rest; the next newer command
+reads that login back into its environment. A file from before environments is read as one
+environment, and the next write adds the `environments` map around it.
 
 It is a home-dir file, never committed to a repo.

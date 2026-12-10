@@ -2133,10 +2133,12 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   const declared = runningId ? await cp.versionCalls(slug, runningId) : null;
   const bindings = await cp.peerBindings(scope);
   const targets = [...new Set([...(declared ?? []), ...bindings.map((b) => b.vertical)])];
-  // The tenant's active scopes, read once: a peer name reaches the tenant's pinned
+  // The tenant's live scopes, read once: a peer name reaches the tenant's pinned
   // `<tenantSlug>/<slug>` install too, which the directory's exact `vertical=` filter does not.
-  // The slug is the directory's own, for the tenant this session is in (#2252).
-  const [tenantRow, scopes] = targets.length > 0 ? await Promise.all([cp.getTenant(), cp.listActiveScopes()]) : [null, []];
+  // The slug is the directory's own, for the tenant this session is in (#2252). Suspended ones
+  // are read as well: the home scope among several installs is judged with them, as every call is
+  // (#3625), while only an active scope is ever a target or a choice (`isPeerInstanceOf`).
+  const [tenantRow, scopes] = targets.length > 0 ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
   const tenant = { id: node.tenantId, slug: tenantRow?.slug ?? null };
   const outgoing = await Promise.all(
     targets.map(async (vertical) => {

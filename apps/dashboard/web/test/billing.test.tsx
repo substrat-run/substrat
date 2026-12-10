@@ -344,6 +344,8 @@ it('shows what platform usage would cost by app and kind, marked not charged', a
   expect(section.textContent).toContain('CRM · preview');
   expect(section.querySelector('[data-gap="2026-11-20"]')).not.toBeNull();
   expect(section.textContent).not.toMatch(/markup|our cost/i);
+  // A plane that did not count the scheduled wakes shows no such column, never a zero.
+  expect(section.textContent).not.toContain('Scheduled wakes');
 
   // A bar explains itself: hovering it names the meters the day went on and the app behind it.
   const bar = section.querySelector('[data-day="2026-11-19"]')!;
@@ -355,6 +357,25 @@ it('shows what platform usage would cost by app and kind, marked not charged', a
   expect(detail.textContent).toContain('Rows written is 88% of this day.');
   await act(async () => { section.querySelector('[data-day="2026-11-20"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
   expect(section.querySelector('[data-bar-detail="2026-11-20"]')?.textContent).toContain('Not read yet.');
+});
+
+it("shows the scheduled wakes the plane carved out of an app's rows, inside the same total", async () => {
+  const quantities = { ...zero, rowsWritten: '1500000', scheduledWakes: '500000' };
+  readPlatform.mockResolvedValue(platformReading({
+    state: 'complete', readDays: 1, totalDays: 1, wouldCostUsd: '4', liveWouldCostUsd: '4', previewWouldCostUsd: '0', quantities, scheduledWakesCounted: true,
+    apps: [{ vertical: 'acme/crm', kind: 'live', wouldCostUsd: '4', quantities }],
+    days: [{
+      day: '2026-11-19', read: true, wouldCostUsd: '4', liveWouldCostUsd: '4', previewWouldCostUsd: '0', quantities,
+      wouldCostByDimension: { ...zero, rowsWritten: '3', scheduledWakes: '1' },
+      byApp: [{ vertical: 'acme/crm', kind: 'live', wouldCostUsd: '4', wouldCostByDimension: { ...zero, rowsWritten: '3', scheduledWakes: '1' } }],
+    }],
+  }));
+  await render(true, new Map([['acme/crm', 'CRM']]));
+  const section = container.querySelector('section[aria-label="Platform usage"]')!;
+  expect([...section.querySelectorAll('th')].map((th) => th.textContent)).toContain('Scheduled wakes');
+  await act(async () => { section.querySelector('[data-day="2026-11-19"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+  const detail = section.querySelector('[data-bar-detail="2026-11-19"]')!;
+  expect([...detail.querySelectorAll('[data-meter]')].map((row) => row.textContent)).toEqual(['Rows written1.5M$3.0075%', 'Scheduled wakes500k rows$1.0025%']);
 });
 
 it('shows platform usage even when the metered read fails', async () => {

@@ -531,9 +531,11 @@ scheduleContractSuite('adapter-sqlite', async () => {
     },
   };
 }, (host, suspend, resumeBeforeCatch) => {
-  const original = host.getSystemScope.bind(host);
+  // The pass opens the host's own system door, not the public one (K-64 judges a child there).
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let once = false;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (!once) {
       once = true;
       await suspend();
@@ -545,16 +547,17 @@ scheduleContractSuite('adapter-sqlite', async () => {
       throw error;
     }
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 }, (host, suspend) => {
   // Each fire opens its own system door, so the second open is after the first fire.
-  const original = host.getSystemScope.bind(host);
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let opened = 0;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (++opened === 2) await suspend();
     return original(...args);
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 });
 
 // #1654: a composed engine's own schedule runs without the engine's SKU, and nothing else
