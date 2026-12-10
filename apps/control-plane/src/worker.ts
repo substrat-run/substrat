@@ -3473,9 +3473,9 @@ const VERSION_IMPORTS = new Map<string, ManifestImports>();
 
 /**
  * D-88's gate (#3186): each team's month, kept by this isolate for `GATE_ALLOWANCE_TTL_MS` so a team's
- * changes do not each read it. Parsed figures only, no I/O object, so it is safe across requests as
- * `VERSION_IMPORTS` is. A stale month is a lower one, so it can only let a change through; the card is
- * read on every change.
+ * changes do not each read it. Settled figures only, never a read in flight and no I/O object, so it is
+ * safe across requests as `VERSION_IMPORTS` is. A stale month is a lower one, so it can only let a change
+ * through; the card is read on every change.
  */
 const BILLING_GATE_CACHE = gateAllowanceCache();
 

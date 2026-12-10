@@ -224,4 +224,13 @@ describe('the change gate (D-88)', () => {
     await host.admin.grantEntitlement(staff, TEAM, PAYMENT_METHOD_ENTITLEMENT, {});
     expect((await standing(TEAM, cached)).status).toBe(200);
   });
+  it('keeps only a settled month: a read left pending holds up no other ask, and a failed read keeps nothing', async () => {
+    const cache = gateAllowanceCache({ now: () => 0 });
+    // A read whose request was cancelled, never settling.
+    void cache.read('team month', () => new Promise<string>(() => {}));
+    expect(await cache.read('team month', async () => 'read')).toBe('read');
+    expect(await cache.read('team month', async () => 'again')).toBe('read');
+    await expect(cache.read('other month', async () => { throw new Error('read failed'); })).rejects.toThrow('read failed');
+    expect(await cache.read('other month', async () => 'read')).toBe('read');
+  });
 });

@@ -233,8 +233,11 @@ export const GATE_ALLOWANCE_CACHE_MAX = 1000;
 /**
  * A short-lived memory of each team's month for D-88's gate, one per isolate (#3186): the control
  * plane builds its API per request, so the worker holds one of these for the isolate's life and hands
- * it in. Concurrent asks for one team share one read; a read that throws is forgotten at once, so the
- * next change asks again (the gate lets a change through on a failed read).
+ * it in. It keeps settled figures only, never a read in flight: a read's I/O belongs to the request
+ * that started it, and a cancelled request can leave it pending for good, so sharing it would hang every
+ * change the team asks about until the TTL ran out. Two changes that miss at once therefore each read.
+ * A read that throws keeps nothing, so the next change asks again (the gate lets a change through on a
+ * failed read).
  */
 export interface GateAllowanceCache {
   /** The team's month under `key`, read by `load` when absent or older than the TTL. */
@@ -246,19 +249,16 @@ export function gateAllowanceCache({
   max = GATE_ALLOWANCE_CACHE_MAX,
   now = Date.now,
 }: { ttlMs?: number; max?: number; now?: () => number } = {}): GateAllowanceCache {
-  const held = new Map<string, { at: number; value: Promise<unknown> }>();
+  const held = new Map<string, { at: number; value: unknown }>();
   return {
-    read<T>(key: string, load: () => Promise<T>): Promise<T> {
+    async read<T>(key: string, load: () => Promise<T>): Promise<T> {
+      // Stamped when the read began, so the TTL counts from when the figure was read.
       const at = now();
       const hit = held.get(key);
-      if (hit && at - hit.at < ttlMs) return hit.value as Promise<T>;
+      if (hit && at - hit.at < ttlMs) return hit.value as T;
+      const value = await load();
       held.delete(key);
-      const value = load();
-      const entry = { at, value };
-      held.set(key, entry);
-      value.catch(() => {
-        if (held.get(key) === entry) held.delete(key);
-      });
+      held.set(key, { at, value });
       while (held.size > max) held.delete(held.keys().next().value!);
       return value;
     },
