@@ -32,8 +32,11 @@ tracking: ["#3325", "#3326", "#1343"]
 >   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log), and the
 >   tenant objects' projection (`packages/adapter-cloudflare/src/directory-object-summary.ts`) behind
 >   `DIRECTORY_TENANT_SUMMARY`, off.
-> - **Which teams a person is in** is published from the directory to KV, the way the route read model is.
->   Not built.
+> - **Which teams a person is in** is published from the directory to KV by the route read model's own
+>   publisher, as one more kind of entry (`packages/adapter-cloudflare/src/login-teams-read-model.ts`):
+>   only for a login somebody asked for (a host built with `publishLoginTeams`, off), never for a login in
+>   a team that keeps a scope in a pinned jurisdiction, and under a digest of the login. Built: the
+>   publication and its reader (`readLoginTeams`). Not built: the dashboard reading it.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
