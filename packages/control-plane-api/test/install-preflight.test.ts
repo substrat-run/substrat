@@ -99,6 +99,8 @@ describe('the install preflight (#3611)', () => {
       // Its own slug in `calls` is not a dependency.
       named: [{ app: 'todo', via: ['calls', 'people'], installs: [] }],
       missing: ['todo'],
+      // It declares no contract, so there is nothing to bind.
+      contracts: null,
     });
 
     // An archived install, and another tenant's live one, are not this tenant's live install.
@@ -122,6 +124,33 @@ describe('the install preflight (#3611)', () => {
     expect(await (await preflight('installer/board')).json()).toMatchObject({
       named: [{ app: 'crm', via: ['calls', 'people'], installs: [{ scopeId: pinned, status: 'active', major: 1, versionId: crm100 }] }],
       missing: [],
+    });
+  });
+
+  it("plans which live install each contract a plugin uses would bind to, from the offers the tenant's installs run", async () => {
+    const shape = (fields: string[]) => ({
+      type: 'object',
+      properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])),
+      required: fields,
+    });
+    const resolve = { input: shape(['sub']), output: shape(['id']) };
+    const host100 = await served('host', '1.0.0', {
+      calls: [],
+      model: { entities: {}, offers: { '@substrat/identity.person@1': { operations: { resolve: { operation: 'host/resolve', ...resolve } } } } },
+    });
+    await served('widget', '1.0.0', {
+      calls: [],
+      model: { entities: {}, plugin: true, uses: { '@substrat/identity.person@1': { operations: { resolve } } } },
+    });
+    const refused = (await (await preflight('widget')).json()).contracts;
+    expect(refused).toMatchObject({ plugin: true, hosts: [], refusals: [{ code: 'contract_not_offered', contract: '@substrat/identity.person@1' }] });
+
+    const hostInstall = await install(installer, 'host', host100);
+    expect((await (await preflight('widget')).json()).contracts).toEqual({
+      plugin: true,
+      uses: [{ contract: '@substrat/identity.person@1', candidates: [{ scopeId: hostInstall, app: 'host', plugin: false, misfits: [] }] }],
+      hosts: [hostInstall],
+      refusals: [],
     });
   });
 

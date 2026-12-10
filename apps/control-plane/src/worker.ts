@@ -444,6 +444,7 @@ import {
   BROKER_LAKE_KICK,
   brokerAskedFor,
   brokerHoldFrom,
+  lakeHoldOf,
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
@@ -651,6 +652,9 @@ function scopeWakeAnswerFor(env: Env) {
  * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
+ * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
+ * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
@@ -662,16 +666,35 @@ function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape 
   return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
 }
 
+/**
+ * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
+ * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ */
+export async function lakeDrainOf(
+  env: Env,
+  rec: Scope,
+  byBroker: boolean,
+  now: number,
+): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+  const owner = await brokerLakeOwnerOf(env, rec);
+  if (!owner) return undefined;
+  const retired = owner.drainRetired === true;
+  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+}
+
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
-  const owned = await brokerOwnsLakeFor(env, t, s);
-  if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
-  const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
-  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
+  if (!owner && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  const retired = owner?.retired === true;
+  const hold = owner?.hold ?? {};
+  const { shipped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
-    ...(holdFrom ? { brokerHoldFrom: holdFrom } : {}),
+    ...hold,
   });
+  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
+  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
   return shipped;
 }
 
@@ -4922,11 +4945,12 @@ function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTR
  * A6: whether the broker owns this scope's lake, read from the directory only where the switch names
  * anyone: off (the default) costs no read. A failed read is not owned, so the drain keeps the lake.
  */
-async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+/** `lakeDrainOf` for a scope by id; a switch that names nobody costs no directory read. */
+async function brokerLakeOwnerFor(env: Env, t: TenantId, s: ScopeId, byBroker: boolean): Promise<Awaited<ReturnType<typeof lakeDrainOf>>> {
   const text = env.DELIVERY_BROKER_LAKE?.trim();
-  if (!text || text === 'off') return false;
+  if (!text || text === 'off') return undefined;
   const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
-  return rec ? brokerOwnsLakeOf(env, rec) : false;
+  return rec ? lakeDrainOf(env, rec, byBroker, Date.now()) : undefined;
 }
 
 /**
@@ -4938,11 +4962,16 @@ async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boo
  * broker's ask, so the pass and the ask never disagree about who ships a scope.
  */
 async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
+  return (await brokerLakeOwnerOf(env, rec)) !== undefined;
+}
+
+async function brokerLakeOwnerOf(env: Env, rec: Scope): Promise<Awaited<ReturnType<typeof effectiveDeliveryOfScope>> | undefined> {
   const reach =
     !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
       ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
       : undefined;
-  return (await effectiveDeliveryOfScope(env, rec, reach)).lake === true;
+  const delivery = await effectiveDeliveryOfScope(env, rec, reach);
+  return delivery.lake === true ? delivery : undefined;
 }
 
 /**
