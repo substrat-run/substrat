@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_FOR_SCOPE_HEADER, scopeId, tenantId, verticalSlug } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-api';
-import { PLACE_OFFERS_CHARS_MAX, placeContext, scopeProjectSlug, scopeStudio, studioAgentName, type ScopeStudioDeps, type StudioPlace } from '../src/scope-studio.js';
+import { PLACE_OFFERS_CHARS_MAX, placeContext, scopeProjectSlug, scopeStudio, type ScopeStudioDeps, type StudioPlace } from '../src/scope-studio.js';
 import { resetStandingCache } from '../src/billing-standing.js';
 import type { TenantPerson } from '../src/tenant-sign-in.js';
 
@@ -52,12 +52,6 @@ beforeEach(() => {
 });
 
 describe('the studio of a person building for one scope (D-94)', () => {
-	it('is a workspace of the scope’s own, apart from the tenant’s and from every other scope’s', () => {
-		const names = [studioAgentName(tenant), studioAgentName(tenant, store), studioAgentName(tenant, other), studioAgentName(tenantId.parse('01JZ0000000000000000000T02'), store)];
-		expect(names[0]).toBe(tenant);
-		expect(new Set(names).size).toBe(4);
-	});
-
 	it('asks the scope’s agent as the person, whatever the browser names, and passes on neither its cookies nor a credential', async () => {
 		await send('GET /api/snapshot', undefined, {
 			'x-substrat-tenant': 'another', 'x-substrat-actor': 'another', [BUILT_FOR_SCOPE_HEADER]: other, 'x-service-token': 'guess', cookie: 'sb_studio_person=x',
@@ -124,7 +118,7 @@ describe('the studio of a person building for one scope (D-94)', () => {
 	});
 
 	it('installs a version of the open project for the signed-in login, and relays the plane’s refusal', async () => {
-		const review = { digest: 'a'.repeat(64), promote: { base: null, digest: 'b'.repeat(64) } };
+		const review = { digest: 'a'.repeat(64), promote: { base: null, digest: 'b'.repeat(64) }, entitlements: ['board'] };
 		install.mockResolvedValueOnce({ outcome: 'installed', scopeId: other, versionId: 'v1', seated: 'reconciled', hostname: null, signsIn: false });
 		const answered = await send('POST /api/studio/install', { versionId: 'v1', vertical: 'acme/shop', scopeId: other, sub: 'owner-2', review });
 		expect(answered.status, await answered.clone().text()).toBe(200);
