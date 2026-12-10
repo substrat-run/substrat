@@ -251,3 +251,89 @@ Det här bygger vi medvetet inte nu:
 1. **Skyddet mellan besökare:** dialognyckeln godkänd.
 2. **AI:n körs inte i EU:** godkänt, med den ärliga texten i dialogen.
 3. **Personalens insyn:** bara räknarna.
+
+---
+
+## Roller och behörigheter (genererat)
+
+<!-- substrat:roles -->
+
+| Role | What they can do |
+| --- | --- |
+| `besokare` | `dialog:starta` — Start a dialog on the homepage<br>`dialog:svara` — Answer in a dialog and read it, given its dialog key<br>`utkast:dela` — Make a read-only share link to a dialog's draft, given its dialog key<br>`utkast:redigera` — Change a dialog's draft, given its dialog key |
+| `lanklasare` | `utkast:las-delat` — Read a draft, given its share key. Nothing else |
+| `start-personal` | `start:raknare` — See the counters: dialogs per day and mode, model cost per day, claimed drafts. Never a conversation or a draft |
+| `utkastagare` | `utkast:ta-over` — Claim the draft of a dialog you hold the key to |
+
+Held by a platform host, never given to a person:
+
+| Role | What it can do |
+| --- | --- |
+| `assistent` | `dialog:assistera` — Write the assistant's side of a dialog and fill in its draft, inside a turn the visitor opened. For the assistant's system principal only |
+
+Shared one record at a time, without a role:
+
+| Record | What the person it is shared with can do |
+| --- | --- |
+| `utkast` | `utkast:andra` — Change a draft you have claimed<br>`utkast:las` — Read a draft you have claimed |
+
+<!-- /substrat:roles -->
+
+## Datamodell (genererat)
+
+<!-- substrat:entities -->
+
+```mermaid
+erDiagram
+    e1["dialog"] {
+        string guidat_skal
+        string id PK
+        string lage
+        string nyckel_hash
+        string sprak
+        string startad
+        string status
+        number turer
+    }
+    e2["tur"] {
+        string dialog_id PK
+        number seq PK
+        string sida
+        string skapad
+        string text
+    }
+    e3["utkast"] {
+        string arbetssatt
+        string dela_hash
+        string dialog_id
+        string gar_ut
+        string id PK
+        string kopplingar
+        string nasta_ar
+        string overtagen_at
+        string overtagen_av
+        string regler
+        string roller
+        string skiss
+        string titel
+        string uppdaterad
+        number version
+    }
+```
+
+<!-- /substrat:entities -->
+
+## Processer (genererat)
+
+<!-- substrat:processes -->
+
+_No lifecycle is declared: nothing here moves through stages._
+
+<!-- /substrat:processes -->
+
+## Decisions log
+
+- 2026-12-09: `0001-init` (sju tabeller) och `PERMISSIONS.md` godkända av ägaren. De tre avsnitten ovan genereras av `substrat concept sync` från `model.json` och `PERMISSIONS.md`, och `pnpm lint:concept` fallerar när de inte stämmer. En rad läggs till här, för hand, vid varje ändring av modellen eller en behörighet.
+- 2026-12-10: Vertikalen flyttade in i Substrats repo som `demos/start`. Modulens id blev paketnamnet `@substrat-run/demo-start` och rättighetsnyckeln `start`; tabeller och nycklar är oförändrade.
+- 2026-12-10: Ny operation `start/rakna-anrop` under den redan systemreserverade nyckeln `dialog:assistera`: ett modellanrop som fått ett pris men inget användbart svar räknas mot dygnstaket innan dialogen går guidad. Ingen nyckel eller roll ändrades.
+- 2026-12-10: `start/dialog` svarar för ett övertaget utkast bara med att det är övertaget och dess id, så dialognyckeln läser varken utkastet eller samtalet efter övertagandet.
