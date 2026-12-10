@@ -55,6 +55,7 @@ import {
   PEER_INVOKE_KIND,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
@@ -304,6 +305,7 @@ import {
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
   setEntitlementsHandler,
+  setPaymentStandingHandler,
   modelUsageHandler,
   sweepRunsHandler,
   provisionReconcileHandler,
@@ -1417,6 +1419,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   REVIEW_MODEL?: string;
   /** The platform's own team tenant the reader half's usage lines are filed under. Unset: no line is written. */
   REVIEW_PLATFORM_TENANT?: string;
+  /**
+   * D-88 (#3186): the registry slug of the platform's billing app, the one vertical whose
+   * `set-payment-standing` requests (from an install in its own tenant) grant or revoke a team's
+   * `payment-method`. Unset: the kind is not handled, and no app can set a team's standing.
+   */
+  BILLING_APP?: string;
   /**
    * The gateway pair the review reader and `substrat dev`'s model access (#3420) call Workers AI
    * over. Secrets (scripts/secrets.mjs); absent, neither reaches a model.
@@ -5063,6 +5071,8 @@ async function drainOneScope(
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
+      // D-88 (#3186): the billing app's word on a team's card, as one audited entitlement. Only while named.
+      ...(env.BILLING_APP ? { [SET_PAYMENT_STANDING_KIND]: setPaymentStandingHandler({ admin: host.admin, actor: SWEEP_ACTOR, billingApp: env.BILLING_APP }) } : {}),
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
       [MODEL_USAGE_KIND]: modelUsageHandler({ host }),
       // #1232: a CP-less pass's schedule outcomes, landed in _substrat_sweep_runs.
