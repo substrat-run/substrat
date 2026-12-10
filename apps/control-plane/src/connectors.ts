@@ -1404,7 +1404,8 @@ function microsoft365Spec(env: ConnectorEnv): ConnectorScriptSpec {
         ...(io.delivery ? { delivery: { openAttachmentStream: io.delivery.openAttachmentStream } } : {}),
         ...(io.recordUse ? { recordUse: io.recordUse } : {}),
         ...(io.mail ? { mailAttachments: io.mail.attachments } : {}),
-        ...(io.rethrow ? { rethrow: true } : {}),
+        // No `rethrow`: a failed call answers its status, who refused and a throttle's wait (#3377), which
+        // each caller rebuilds as the error it reads (`ConnectorCallFailed`).
       }),
     config: () => microsoft365CallConfig(microsoft365Options(env)),
     hosts: () => [

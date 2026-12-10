@@ -26,7 +26,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallRefusalFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
+import { writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -62,6 +63,10 @@ import {
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
+  type LakeMarkAnswer,
+  type LakeSealAnswer,
+  type LakeSealerCallsBinding,
+  type LakeSealItem,
   type CredentialResolution,
   type CredentialResolver,
   CONNECT_PROVIDER_KIND,
@@ -427,8 +432,18 @@ import {
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
 import { lakePayloadSealOf } from './lake-seal.js';
+import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
-import { BROKER_KICK, BROKER_LAKE_KICK, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, type DeliveryBrokerMode } from './delivery-broker-switch.js';
+import {
+  BROKER_KICK,
+  BROKER_LAKE_KICK,
+  brokerAskedFor,
+  brokerHoldFrom,
+  deliveryBrokerSwitchesOf,
+  drainRetiredConfigured,
+  drainRetiredTally,
+  type DeliveryBrokerMode,
+} from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GAUGE_HANDOFF_FRESH_MS,
@@ -1041,6 +1056,26 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * environment's events stay the drain's.
    */
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  /**
+   * K-74 (owner decision 2026-12-09): exact registry app IDs whose own script writes their lake,
+   * sealing through `LakeSealerCalls` (`lake-sealer.ts`). Never `all`: until RFC §6.4, first-party apps
+   * only. Unset or `off` (the default): none, and the sealer refuses every ask.
+   */
+  DELIVERY_BROKER_LAKE_WRITER_APPS?: string;
+  /**
+   * K-74: the outbox stream's id, for the lake writer's binding on a listed app's script: the stream
+   * the control plane's own `SUBSTRAT_OUTBOX_STREAM` binds, from the same deploy variable. Production only.
+   */
+  OUTBOX_LAKE_STREAM?: string;
+  /** K-74: this environment's control-plane Worker service name, which serves `LakeSealerCalls`. */
+  LAKE_SEALER_SERVICE?: string;
+  /**
+   * G (#3473): the tenants or exact `<tenant id>:<registry app slug>` pairs whose drain no longer runs
+   * intents, where they are live: only the broker's own kick does, and the pass and every other kick
+   * count what they would have run (`brokerOverdue`, the `delivery-drain-retired` line). Retired
+   * without live is off. Unset or `off` (the default): none, and the drain keeps its backstop.
+   */
+  DELIVERY_DRAIN_RETIRED?: string;
   /**
    * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes owe
    * their events to their app's relay as well (`wake.brokerRelay`), where the app is also live.
@@ -1786,13 +1821,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
-  /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
+  /** K-67: use envelope v2 for this exact rebuilt store script, or for every one at `all`. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
-   * K-67: the exact store script whose upload refuses a version 1 envelope. Setting it moves the
-   * store rebuild's fingerprint, so the walk re-uploads that script. Unset (the default), every
-   * store admits both versions. Set only once both signers have sent that script only version 2
-   * for a week.
+   * K-67: the exact store script whose upload refuses a version 1 envelope, or every one at `all`.
+   * Setting it moves the store rebuild's fingerprint, so the walk re-uploads that script (at `all`,
+   * every script). Unset (the default), every store admits both versions. Set only once both
+   * signers have sent it only version 2 for a week.
    */
   STORE_ENVELOPE_MIN_SCRIPT?: string;
   /**
@@ -1961,7 +1996,21 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...supervisorRelayUploadOptions(env),
     // D-86: off unless set; no wrangler config sets it.
     ...passPublicReadsUploadOptions(env),
+    // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
+    ...lakeWriterUploadOptions(env),
   };
+}
+
+let lakeWriterRefusalLogged = false;
+
+/** K-74: the lake writer's bindings for the listed apps' scripts; a refused setting binds nothing, once logged. */
+function lakeWriterUploadOptions(env: Env): { lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean } } {
+  const judged = lakeWriterOf(env);
+  if (judged.state === 'refused' && !lakeWriterRefusalLogged) {
+    lakeWriterRefusalLogged = true;
+    console.warn(`No pushed script writes its own lake. ${judged.reason}`);
+  }
+  return judged.state === 'ready' ? { lakeWriter: judged.writer } : {};
 }
 
 /**
@@ -2644,6 +2693,9 @@ const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR
 // The actor the credential resolver reads the directory and registry as (Track D, #3476): its
 // reads land in the access log under this id, apart from the connector calls it mirrors.
 const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
+// The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
+// log under this id, apart from the drain's own seals.
+const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -3482,6 +3534,28 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       return ref ? { vertical: scope.vertical, deploymentRef: ref } : undefined;
     },
   };
+}
+
+/**
+ * The platform check every credential-gated up-call route makes (`platformCallAdmissionFor`), and the
+ * up-call line for a call it lets in, written after the answer (W3, `up-call-line.ts`). Answers the
+ * refusal, or `undefined` to go on.
+ */
+async function upCallRefusal(
+  c: Context<{ Bindings: Env }>,
+  options: { proofSuffices: boolean },
+  named: { tenantId: string; scopeId: string },
+): Promise<Response | undefined> {
+  const values = deploymentValuesFor(c.env);
+  const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
+  if ('refusal' in admission) return admission.refusal;
+  const line = writeUpCallLine(c.req.raw, admission, named, values);
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return undefined;
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
@@ -4618,6 +4692,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
+    | 'DELIVERY_DRAIN_RETIRED'
     | 'DELIVERY_BROKER_RELAY'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
@@ -4630,16 +4705,18 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
   switches = deliveryBrokerSwitchesOf(env),
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; issuerMail?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; issuerMail?: true; drainRetired?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
   const mode = switches.modeFor(rec.tenantId, rec.vertical);
   if (mode === 'off') return { mode };
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
+  // G (#3473): only where the scope is live, which `drainRetiredFor` already requires of the tenant.
+  const retired = switches.drainRetiredFor(rec.tenantId, rec.vertical) ? { drainRetired: true as const } : {};
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
     return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
-      ? { mode, issuerMail: true }
+      ? { mode, issuerMail: true, ...retired }
       : { mode: 'shadow', ...named };
   }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
@@ -4650,7 +4727,7 @@ export function deliveryOfScope(
   // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). Production's scopes only.
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
-  return { mode, ...named, ...lake, ...relay };
+  return { mode, ...named, ...lake, ...relay, ...retired };
 }
 
 type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
@@ -4685,6 +4762,45 @@ export class IssuerMailBrokerCalls extends WorkerEntrypoint<Env> implements Issu
 }
 
 /**
+ * K-74: seals a script-side lake writer's batch with the directory's subject keys (`lake-sealer.ts`).
+ * Bound by the uploader with the app in its props; refuses every ask unless that app is listed in
+ * `DELIVERY_BROKER_LAKE_WRITER_APPS` and the scope is its tenant's, of that app, with its lake its broker's.
+ */
+export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealerCallsBinding {
+  async seal(tenant: string, scope: string, items: readonly LakeSealItem[]): Promise<LakeSealAnswer> {
+    const host = hostFor(this.env);
+    return sealForLakeWriter(
+      {
+        apps: lakeWriterAppsOf(this.env.DELIVERY_BROKER_LAKE_WRITER_APPS),
+        props: this.ctx.props,
+        record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
+        ownsLake: (rec) => brokerOwnsLakeOf(this.env, rec as Scope),
+        sealing: lakePayloadSealOf(this.env.LAKE_PAYLOAD_SEAL),
+        seal: (t, s, batch) => host.admin.sealSubjectPayloads(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), batch),
+      },
+      tenant,
+      scope,
+      items,
+    );
+  }
+
+  async markShipped(tenant: string, scope: string, eventIds: readonly string[]): Promise<LakeMarkAnswer> {
+    const host = hostFor(this.env);
+    return markShippedForLakeWriter(
+      {
+        apps: lakeWriterAppsOf(this.env.DELIVERY_BROKER_LAKE_WRITER_APPS),
+        props: this.ctx.props,
+        record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
+        markDrained: (t, s, ids) => host.admin.markEventsDrained(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), ids),
+      },
+      tenant,
+      scope,
+      eventIds,
+    );
+  }
+}
+
+/**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
  * connection, of a vertical-defined connector its running version declares, and answers the value
@@ -4709,22 +4825,32 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
   }
 }
 
-/** Use the same capability decision before telling a scope live, holding intents or handing off its lake. */
+/**
+ * Use the same capability decision before telling a scope live, holding intents or handing off its lake.
+ * G (#3473): a retired drain holds every intent for the broker, whatever its age, so it is kept only for
+ * a scope proven to hand its intents to one: a live production install whose running version carries the
+ * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
+ * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
+ */
 export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
-  if (!rec || selected.mode === 'off' || !switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical)) return selected;
+  if (!rec || selected.mode === 'off') return selected;
+  const additional = switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical);
+  if (!additional && !selected.drainRetired) return selected;
 
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  if (
-    selected.mode === 'live' && isPrimaryScope(rec) && env.DISPATCH && env.PLATFORM_SECRET &&
-    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false)
-  ) {
-    return selected;
-  }
-  return deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false));
+  const proven = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET) &&
+    await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
+  if (proven) return selected;
+  return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+}
+
+function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {
+  const { drainRetired: _retired, ...rest } = d;
+  return rest;
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
@@ -4979,7 +5105,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[] }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -5004,7 +5130,12 @@ async function drainOneScope(
   const delivery = await effectiveDeliveryOfScope(env, rec, reach);
   const deliveryPath = delivery.mode === 'live' ? (opts?.byBroker ? 'broker-kick' : 'drain') : undefined;
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
-  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, Date.now(), opts?.brokerHoldMs);
+  const now = Date.now();
+  // G (#3473): a retired scope leaves every intent to its broker, and counts what the hold would have run.
+  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, now, opts?.brokerHoldMs, delivery.drainRetired === true);
+  const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
+    ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
+    : undefined;
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
   // handlers are ALWAYS registered: an ungranted vertical's refusal settles `failed`
@@ -5140,11 +5271,12 @@ async function drainOneScope(
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
+      ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       attempted,
     },
   );
-  return { ...report, attempted };
+  return { ...report, attempted, ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}) };
 }
 
 /**
@@ -5431,12 +5563,15 @@ export default {
       const wakePhases = scopeWakeAnswerFor(env);
       const holdFrom = new Date(passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS).toISOString();
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
+      // G (#3473): what the retired scopes' broker left behind, on every pass while the switch names anyone.
+      const retiredCheck = drainRetiredConfigured(env.DELIVERY_DRAIN_RETIRED) ? drainRetiredTally() : null;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
         const r = await drainOneScope(env, t, s, { ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true });
         intentCheck?.add(r);
+        retiredCheck?.add(r);
         return r;
       });
       // #1232: the durable sweep record. Not awaited where it is made — a recorder failure must
@@ -5583,6 +5718,7 @@ export default {
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
       const wakeCheck = scopeWakeCheckLogOf(intentCheck, report.eventDrain?.check);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
+      if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
@@ -5935,7 +6071,7 @@ export default {
     }
   },
 
-  fetch(request: Request, env: Env): Response | Promise<Response> {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Response | Promise<Response> {
     const app = new Hono<{ Bindings: Env }>();
 
     // #113: a throw no route caught is a problem document, not Hono's text 500. A typed
@@ -6157,7 +6293,7 @@ export default {
     // the global secret can at most accelerate a scope's own pending work — never act across it.
     app.post('/internal/drain-scope', async (c) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(raw), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw));
       if (unauthorized) return unauthorized;
       const body = raw as {
         tenantId?: unknown;
@@ -6297,7 +6433,7 @@ export default {
     // presents; that half goes with step 7 of K-58's rollout.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: true }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6334,7 +6470,7 @@ export default {
     // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
     app.post('/internal/email/send', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6438,7 +6574,7 @@ export default {
     // in the scope's spine, and with it in every export, backup, and PITR window).
     app.post('/internal/connections/upsert', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6472,7 +6608,7 @@ export default {
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6577,7 +6713,7 @@ export default {
     // signed state, so neither hop takes the other's word for it.
     app.post('/internal/connections/connect-url', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: false }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6712,7 +6848,7 @@ export default {
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
         const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
         if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6757,7 +6893,7 @@ export default {
     app.post('/internal/mail-in/address', async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await platformCallRefusalFor(c.req.raw, c.env, { proofSuffices: read }, scopeNamedBy(body), deploymentValuesFor(c.env));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
       if (!caller.ok) return refuse('forbidden', caller.error);
@@ -6868,6 +7004,8 @@ export default {
               switches: env,
               shipsLakeFromDrainObject: lakeShipsFromDrainObject(env),
               journalFor: resolveVerticalForScopeFor(env),
+              // K-74: the drain's own decision on this issuer scope's mail, never a second rule.
+              issuerMailFor: async (scope) => (await effectiveDeliveryOfScope(env, scope)).issuerMail === true,
             },
             q.data,
           ),
@@ -7227,6 +7365,8 @@ export default {
       app.all('*', () => assets.fetch(request));
     }
 
-    return app.fetch(request, env);
+    // The execution context reaches the routes (`c.executionCtx`), so work written after the answer
+    // (`waitUntil`) runs: without it Hono throws on the first route that asks.
+    return app.fetch(request, env, ctx);
   },
 };

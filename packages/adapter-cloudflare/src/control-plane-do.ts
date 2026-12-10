@@ -6282,6 +6282,10 @@ export class ControlPlaneDO extends DurableObject {
    * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
    * object first, in one scope step with the hold's judgement here, and the hold is taken only once
    * it is: a clear that fails takes no hold, and the delivery is not made.
+   *
+   * W5b: with `unrecorded`, the hold is taken only while the scope has no record, and `recorded`
+   * answered otherwise, having cleared nothing: an adoption of what an instance already holds never
+   * clears a record a delivery made after it looked.
    */
   beginScopeSignIn(
     tenantId: string,
@@ -6289,11 +6293,13 @@ export class ControlPlaneDO extends DurableObject {
     signIn: ScopeSignIn | null,
     audit: AdminEntryInput,
     versionId?: string,
+    unrecorded?: boolean,
   ): SignInBegun | Promise<SignInBegun> {
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
         const served = await this.recordedSignInFirst(tenantId, scopeId);
         if (served === undefined) return { refused: 'not_found' };
+        if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
         if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
         const before = served.signIn;
         const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
@@ -6310,6 +6316,7 @@ export class ControlPlaneDO extends DurableObject {
     }
     const served = this.recordedSignIn(tenantId, scopeId);
     if (served === undefined) return { refused: 'not_found' };
+    if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
     if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
     const before = served.signIn;
     const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
@@ -9826,7 +9833,7 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
 
 /** K-67: two recorded sign-ins (or none) are the same. */
 /** K-67: a sign-in delivery's hold, or why none was taken. */
-type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' };
+type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
 
 /**
  * #4134: the admin row of a sign-in a move cleared because the version it serves now may still take a

@@ -53,6 +53,7 @@ import {
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
   DELIVERY_COMPARISON_PATH,
+  ISSUER_DELIVERY_MODE_PATH,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   environmentName,
@@ -700,6 +701,15 @@ app.get('/internal/platform-requests', async (c) => {
   if (Array.isArray(list)) return c.json(list);
   c.header(ISSUER_MAIL_BROKER_AFTER_HEADER, list.liveAfter || ISSUER_MAIL_BROKER_START);
   return c.json(list.rows);
+});
+
+// K-74 (#3695): the delivery mode this issuer holds, for the platform's retirement readiness. A read
+// only: the drain's pending read above is what tells the mode, and this must not move it.
+app.get(ISSUER_DELIVERY_MODE_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
+  const state = await stubFor(c.env, q.scopeId).deliveryModeState(q.tenantId, q.scopeId);
+  return state === null ? notThisIssuer(c, q.scopeId) : c.json(state);
 });
 
 app.get('/internal/platform-requests/history', async (c) => {
