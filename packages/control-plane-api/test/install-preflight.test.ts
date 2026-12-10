@@ -162,13 +162,15 @@ describe('the install preflight (#3611)', () => {
     const pv = await served('label', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } });
     const shelf = await install(installer, 'shelf', v);
     const label = await install(installer, 'label', pv);
-    const bind = (body: Record<string, unknown> = {}) =>
-      app.request(`/tenants/${installer}/scopes/${label}/contract-bindings`, {
+    const bind = (body: Record<string, unknown> = {}, scope: ScopeId = label) =>
+      app.request(`/tenants/${installer}/scopes/${scope}/contract-bindings`, {
         method: 'POST',
         headers: { ...asInstaller, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
 
+    // An install that uses nothing binds nothing: what the install's step meets for most apps.
+    expect(await (await bind({}, shelf)).json()).toEqual({ outcome: 'no-uses', bindings: [] });
     const bound = await bind();
     expect(bound.status, await bound.clone().text()).toBe(200);
     expect(await bound.json()).toMatchObject({

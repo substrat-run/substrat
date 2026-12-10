@@ -162,6 +162,19 @@ export type ContractBindingDecision =
   | { readonly bind: readonly ContractBindingTarget[] }
   | { readonly refused: { readonly code: string; readonly message: string } };
 
+/**
+ * What `POST /tenants/:tenantId/scopes/:scopeId/contract-bindings` answers. `no-uses`: the install's
+ * running version uses no contract, or the scope is not a live, primary install, and nothing was
+ * written. `bound`: every binding the install carries, each with the audited write that made it, or
+ * `null` when the row already held that target.
+ */
+export interface ContractBindingAnswer {
+  readonly outcome: 'no-uses' | 'bound';
+  readonly bindings: readonly (ContractBindingTarget & {
+    readonly written: { readonly app: string; readonly operationId: string; readonly auditWarning?: string } | null;
+  })[];
+}
+
 /** A plan's refusal in words, naming what a person needs to act on. */
 export function refusalText(r: ContractBindingRefusal): string {
   switch (r.code) {

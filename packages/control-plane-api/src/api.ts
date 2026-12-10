@@ -307,8 +307,8 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn } from './install-preflight.js';
-import { contractBindingPlan, contractBindingTargets } from './contract-binding.js';
+import { contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
+import { contractBindingPlan, contractBindingTargets, type ContractBindingAnswer } from './contract-binding.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -18750,9 +18750,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
+    // The install's own declaration first: most use nothing, and the walk over the tenant's installs,
+    // a manifest read per running version, is then never made. The dashboard runs this on every install.
+    const noUses: ContractBindingAnswer = { outcome: 'no-uses', bindings: [] };
+    if (!usesContracts(await runningContractsOf({ admin: c.var.admin, actor }, scope))) return c.json(noUses);
     const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId);
-    const own = installs.find((i) => i.scope.id === scopeId)?.declared;
-    if (!own || (own.plugin !== true && Object.keys(own.uses ?? {}).length === 0)) return c.json({ outcome: 'no-uses', bindings: [] });
+    // Not among the tenant's live, primary installs (a fork, a preview, a retired scope): nothing to bind.
+    const own = installs.find((i) => i.scope.id === scopeId)?.declared ?? null;
+    if (!usesContracts(own)) return c.json(noUses);
     const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)));
     const decision = contractBindingTargets(plan, body);
     if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
@@ -18771,10 +18776,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('error' in done) return auditedAnswer(c, done, 'the contract binding', () => c.body(null));
       written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
     }
-    return c.json({
+    const answer: ContractBindingAnswer = {
       outcome: 'bound',
       bindings: decision.bind.map((t) => ({ ...t, written: written.find((w) => w.app === t.app) ?? null })),
-    });
+    };
+    return c.json(answer);
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —

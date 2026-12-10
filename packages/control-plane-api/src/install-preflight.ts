@@ -154,7 +154,7 @@ export async function installPreflightOf(
   const manifestJson = await deps.admin.versionManifest(deps.actor, vertical, versionId);
   const { declared, named } = namedAppsOf(manifestJson, vertical);
   const contracts = appContractsOfManifestJson(manifestJson);
-  const uses = contracts !== null && (contracts.plugin === true || Object.keys(contracts.uses ?? {}).length > 0);
+  const uses = usesContracts(contracts);
 
   const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
@@ -186,6 +186,19 @@ export async function installPreflightOf(
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
     contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId))) : null,
   };
+}
+
+/** Whether a declaration binds anything at install: a plugin (to its host), or an app with a use. */
+export function usesContracts(declared: EmittedAppContracts | null): declared is EmittedAppContracts {
+  return declared !== null && (declared.plugin === true || Object.keys(declared.uses ?? {}).length > 0);
+}
+
+/** The contracts `scope`'s running version declares; null when it runs no version or declares none. */
+export async function runningContractsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, scope: Scope): Promise<EmittedAppContracts | null> {
+  if (!scope.vertical) return null;
+  const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+  if (!versionId) return null;
+  return appContractsOfManifestJson(await deps.admin.versionManifest(deps.actor, scope.vertical, versionId));
 }
 
 /** A live, primary install of the tenant with the contracts its running version declares. */
@@ -250,9 +263,7 @@ export async function installsBoundTo(
   if (!target.vertical) return [];
   // The target's own offers first: an install that offers nothing is bound by nobody, and the walk
   // over the tenant's installs is then never made.
-  const { versionId } = await runningVersionOf(deps.admin, deps.actor, target);
-  if (!versionId) return [];
-  const offered = Object.keys(appContractsOfManifestJson(await deps.admin.versionManifest(deps.actor, target.vertical, versionId))?.offers ?? {});
+  const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
   if (offered.length === 0) return [];
   const installs = await contractInstallsOf(deps, target.tenantId);
   const bound: string[] = [];

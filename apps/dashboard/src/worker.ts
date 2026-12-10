@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT } from '@substrat-run/control-plane-api';
+import { contractBindingTargets, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -4456,6 +4456,10 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
   }
+  // App-contracts §6: an install whose contract uses the binding would refuse is refused here, before
+  // anything is made, rather than installed and left unbound.
+  const contractRefusal = await contractInstallRefusal(cp, body.verticalSlug, body.contracts);
+  if (contractRefusal) throw new HTTPException(409, { message: contractRefusal });
   const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, body.verticalSlug, cp);
   // The install form's config, narrowed to the DECLARED spec (#426): the spec is the
   // allow-list, and it also carries the secret flag the authoring store needs — the
@@ -4497,7 +4501,30 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
     ...(body.peopleMaster ? { peopleMaster: scopeId.parse(body.peopleMaster) } : {}),
+    ...(body.contracts ? { contracts: body.contracts } : {}),
   });
+}
+
+/**
+ * App-contracts §6: why the install's `contracts` step would refuse a new install of `verticalSlug`,
+ * or null. Judged on the install preflight's plan, from the version the install would bind and the
+ * team's live installs, by the function the control plane's binding route applies, so the refusal is
+ * the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
+ * needed or does not fit, an app's uses split across two installs of one app. A control plane without
+ * the preflight (404, 501) refuses nothing here; the step then binds as it can.
+ */
+async function contractInstallRefusal(
+  cp: TenantNarrowedControlPlane,
+  verticalSlug: string,
+  choice: ContractBindingChoice | undefined,
+): Promise<string | null> {
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  if (!preflight?.contracts) return null;
+  const decision = contractBindingTargets(preflight.contracts, choice);
+  return 'refused' in decision ? `${decision.refused.code}: ${decision.refused.message}` : null;
 }
 
 /**
@@ -4587,7 +4614,12 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
  * to `active` — or surfaces the real blocker and marks the row `failed`, which unlocks
  * Retry. Only a `provisioning` app is resumable; it must be the team's own.
  */
-async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, peopleMaster?: string): Promise<DashboardAppRow> {
+async function resumeAppIn(
+  { c, host, node }: TeamContext,
+  appScopeId: string,
+  peopleMaster?: string,
+  contracts?: ContractBindingChoice,
+): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, appScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
@@ -4610,6 +4642,7 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, p
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),
     ...(peopleMaster ? { peopleMaster: scopeId.parse(peopleMaster) } : {}),
+    ...(contracts ? { contracts } : {}),
   });
 }
 
@@ -6524,7 +6557,8 @@ const routeHandlers = {
     return { removed: true as const };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed }) => thenSyncDelegations(ctx, retryAppIn(ctx, failed)),
-  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster)),
+  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster, contracts }) =>
+    thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster, contracts)),
   'dashboard/update-installed-app': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, updateInstalledAppIn(ctx, app, body)),
   'dashboard/bind-installed-app': async (ctx, { scopeId: app, ...body }) =>

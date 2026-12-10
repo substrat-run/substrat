@@ -1099,7 +1099,7 @@ export interface DashboardClient {
    *
    * `POST /apps` — `dashboard/install-app`
    */
-  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string }): Promise<AppRow>;
+  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409
@@ -1556,7 +1556,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/resume` — `dashboard/resume-app`
    */
-  resumeApp(input: { scopeId: string; peopleMaster?: string }): Promise<AppRow>;
+  resumeApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
 
   /**
    * End one receiver's pause now: its next send is the one probe, and a failure pauses it again

@@ -204,6 +204,11 @@ app is the registered name of the install that offers it.
   the binding is moved on the app's peers panel, as a peer binding is today.
 - The retire guard reads the same row: an install is not archived while a live install whose running
   version uses a contract the first one offers holds a row naming it that is not invalidated.
+- The dashboard's install makes the binding as its last step, after the people step, with the
+  admin's choice where one is needed. The install route judges the preflight's plan by the same
+  decision first, so an install the binding would refuse is refused before anything is made; a
+  refusal at the step itself (something moved since, or a resume) is recorded on the step and the
+  install completes, as the people step's does.
 
 **What the platform refuses:**
 
