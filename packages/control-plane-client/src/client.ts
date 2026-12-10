@@ -17,7 +17,7 @@ import type {
 } from '@substrat-run/contracts';
 
 import { ControlPlaneError, ControlPlaneTransport } from './transport.js';
-import { identityTenantsResponse, type IdentityTenant } from './identity-tenants.js';
+import { identityTenantsResponse, studioSignInResponse, type IdentityTenant, type StudioSignInResponse } from './identity-tenants.js';
 
 /**
  * A typed HTTP client for the control-plane API — the vertical side of the
@@ -162,6 +162,24 @@ export class ControlPlaneClient extends ControlPlaneTransport {
       );
     }
     return parsed.data.tenants;
+  }
+
+  /**
+   * The studio's sign-in for one tenant at the issuer its people sign in at (D-94): the issuer, the
+   * client the platform registered there for the studio, and a NEW secret for it, which ends the one
+   * before it. Service-token gated, and answered only where the plane's setting names the studio.
+   * Parsed for the same reason `identityTenants` is; a refusal is a `ControlPlaneError`.
+   */
+  async studioSignIn(tenantId: TenantId): Promise<StudioSignInResponse> {
+    const res = await this.send('/internal/builder/studio-sign-in', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId }),
+    });
+    const parsed = studioSignInResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `studio-sign-in returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data;
   }
 
   // -- read-only scope-DB introspection (§5.4 admin-query RPC) ----------------

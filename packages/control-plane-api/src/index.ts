@@ -211,6 +211,7 @@ export {
   type ManagedSignInDeps,
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
+export { studioSignInFor, STUDIO_SIGN_IN_SCOPES_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';

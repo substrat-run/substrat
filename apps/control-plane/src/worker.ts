@@ -363,6 +363,7 @@ import {
   type CopyJobRecord,
   type StoreMoveJobRecord,
   removeManagedSignIn,
+  studioSignInFor,
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
@@ -1678,6 +1679,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * control-plane-api). Unset, that route answers 501.
    */
   MANAGED_TENANT_LIST?: string;
+  /**
+   * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
+   * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
+   * in control-plane-api). Unset, that route answers 501. The hostname is the setting's, never the
+   * caller's: the issuer derives the client's redirect and logout URIs from it.
+   */
+  STUDIO_TENANT_SIGN_IN?: string;
   /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
@@ -6329,6 +6337,32 @@ export default {
         return refuse('validation_failed', 'externalId (the OIDC subject) is required');
       }
       return c.json({ tenants: await studioTenantsFor(hostFor(c.env), { id: body.externalId }) });
+    });
+
+    // D-94: the studio's sign-in for one tenant at the issuer its people sign in at, so a person
+    // with only a sign-in at the tenant's app can build with it. The same credential as the
+    // membership read above. The issuer is only one the platform recorded delivering to the
+    // tenant's apps, at an auth-server of the tenant or its manager (`studioSignInFor`); each answer
+    // carries a new secret, so the studio asks only when it holds none or the issuer refused it.
+    app.post('/internal/builder/studio-sign-in', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const studioHostname = c.env.STUDIO_TENANT_SIGN_IN;
+      if (!studioHostname) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio signs in no tenant at its own issuer');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      try {
+        return c.json(await studioSignInFor(
+          { admin: hostFor(c.env).admin, actor: SERVICE_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(c.env), studioHostname },
+          id.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
     });
 
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
