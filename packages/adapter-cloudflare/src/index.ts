@@ -135,6 +135,7 @@ export {
   TenantDirectoryDO,
   REGISTRY_OBJECT_NAME,
   durableDirectoryObjects,
+  durableRegistryReads,
   registryStub,
   tenantDirectoryNameOf,
   tenantDirectoryStub,
