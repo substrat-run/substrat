@@ -605,6 +605,7 @@ export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.j
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
+  DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,
