@@ -13,7 +13,8 @@ import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
  * K-63: the install form's choice of master, driven through the route over a real control plane.
  * Notes takes its people from Todo; the form asks which of the team's Todo installs only when there
  * are several, so the read names the master and lists exactly the installs the control plane would
- * bind (the tenant-pinned spelling included, another tenant's never).
+ * bind (the tenant-pinned spelling included, another tenant's never). The install route reads the same
+ * preflight for the app's contract plan, and refuses there an install its binding would refuse.
  */
 
 const shared = vi.hoisted(() => ({ host: null as unknown }));
@@ -141,5 +142,34 @@ describe("the install form's choice of master (K-63)", () => {
     // An app that names no master offers no choice; nor does one this team cannot read.
     expect(await choices('todo')).toEqual({ master: null, candidates: [] });
     expect(await choices('unknown-app')).toEqual({ master: null, candidates: [] });
+  });
+
+  it('refuses, before anything is made, an install whose contract uses the binding would refuse (app-contracts §6)', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    await served('shelf', { model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
+    await served('label', { model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
+    const installLabel = async (body: Record<string, unknown> = {}) => {
+      const res = await app.request(
+        `/api/teams/${tenant}/apps`,
+        {
+          method: 'POST',
+          headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ verticalSlug: 'label', name: 'Label', ...body }),
+        },
+        env,
+        { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+      );
+      return [res.status, await res.text()] as const;
+    };
+
+    // No install of the team offers what the plugin uses.
+    expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
+    // Two could host it: the person chooses, never the platform.
+    const [a] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    expect(await installLabel()).toEqual([409, expect.stringContaining('choice_required')]);
+    expect(await installLabel({ contracts: { uses: { [person]: a } } })).toEqual([409, expect.stringContaining('choice_invalid')]);
+    // Nothing was made: the team holds no install of the plugin.
+    expect((await host.admin.listScopes(staff, { tenantId: tenant })).filter((s) => s.vertical === 'label')).toEqual([]);
   });
 });

@@ -60,7 +60,7 @@ import {
 } from '../src/index.js';
 import { snapshotApp } from '../src/provision.js';
 import { listDeploymentsFromHost, verticalDeploymentFromHost, verticalDeploymentPageFromHost, versionRegistryFromHost, versionSchedulesFromHost, assertOwned } from '../src/deployments.js';
-import { ControlPlaneError } from '../src/authority.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from '../src/authority.js';
 import { allApps, walkAll } from '../src/walk-all.js';
 
 /**
@@ -1020,6 +1020,69 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     });
     expect(resumed.status).toBe('active');
     expect(asked).toEqual([[stuck, master]]);
+    expect((await stepOf(stuck))?.status).toBe('done');
+  });
+
+  it("binds an app's contract uses as the install's last step, with the person's choice, and a refused one still installs (app-contracts §6)", async () => {
+    const acme = await bootstrap('acme-contracts-step');
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const offering = scopeId.parse(ulid());
+    type Answer = Awaited<ReturnType<TenantNarrowedControlPlane['bindContracts']>>;
+    const stubCp = (answer: Answer | Error, asked: Array<[string, unknown]>) => ({
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      provisionInstance: async () => {},
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      bindPeopleMaster: async () => ({ outcome: 'no-master' }),
+      bindContracts: async (s: string, choice?: unknown) => {
+        asked.push([s, choice]);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const bound: Answer = { outcome: 'bound', bindings: [{ app: 'shelf', targetScopeId: offering, contracts: ['@substrat/identity.person@1'], written: null }] };
+    const cases: Array<[Answer | Error, { host: string } | undefined, { status: string; error: RegExp | null } | null]> = [
+      [bound, { host: offering }, { status: 'done', error: null }],
+      // Refused at the step (something moved since the install route judged it): recorded, and the app still installs.
+      [new ControlPlaneError(409, 'binding_held: this app is already bound to another install'), undefined, { status: 'failed', error: /binding_held/ }],
+      [{ outcome: 'no-uses', bindings: [] }, undefined, null],
+      // A control plane without the route binds nothing, which says nothing about the app.
+      [new ControlPlaneError(404, 'not found'), undefined, null],
+    ];
+    const stepOf = async (appScopeId: ScopeId) =>
+      (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'contracts');
+    for (const [answer, choice, expected] of cases) {
+      const appScopeId = scopeId.parse(ulid());
+      const asked: Array<[string, unknown]> = [];
+      const app = await createApp(host, {
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `Contracts ${appScopeId}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(answer, asked),
+        ...(choice ? { contracts: choice } : {}),
+      });
+      expect(app.status).toBe('active');
+      expect(asked).toEqual([[appScopeId, choice]]);
+      const row = await stepOf(appScopeId);
+      if (expected === null) expect(row).toBeUndefined();
+      else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
+        status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
+      });
+    }
+
+    // A resume binds too, with the choice made there.
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck' });
+    const asked: Array<[string, unknown]> = [];
+    const resumed = await resumeApp(host, {
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck', appEntitlements: ['meridian'],
+      appOwnerGrants: [], controlPlane: stubCp(bound, asked), contracts: { host: offering },
+    });
+    expect(resumed.status).toBe('active');
+    expect(asked).toEqual([[stuck, { host: offering }]]);
     expect((await stepOf(stuck))?.status).toBe('done');
   });
 

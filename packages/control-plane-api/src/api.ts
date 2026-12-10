@@ -311,7 +311,9 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { scopeBuildRefusal } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { builtForScopeOf, installPreflightOf } from './install-preflight.js';
+import { builtForScopeOf, contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
+import { contractBindingPlan, contractBindingTargets, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
+import { seatContractTarget, type ContractTargetSeat } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -2564,6 +2566,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
+  // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9239,6 +9243,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             c.set('failureRecorded', true);
             return refuse(c, 'unavailable', error);
           }
+        }
+      }
+      // App-contracts §6, the retire guard: an install another live install's contract binding names
+      // is not archived from under it. The binding is the caller's to move first.
+      if (action === 'archive') {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        const bound = rec && isPrimaryScope(rec) ? await installsBoundTo({ admin: c.var.admin, actor: c.get('actor') }, rec) : [];
+        if (bound.length > 0) {
+          return refuse(c, 'conflict', `install_bound: ${bound.join(', ')} ${bound.length === 1 ? 'is' : 'are'} bound to this install by a contract it uses; bind ${bound.length === 1 ? 'it' : 'them'} elsewhere first`);
         }
       }
       await run(c.var.admin, c.get('actor'), tenantId, scopeId);
@@ -18732,10 +18745,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
    * is held to it. Clearing is refused as well: an unbound call resolves by name to the app's home scope.
    */
-  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+  const auditedPeerBinding = (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    vertical: string,
+    targetScopeId: ScopeId | null,
+    /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
+    contracts?: readonly string[],
+  ) => {
     const actor = c.get('actor');
     const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId, ...(contracts ? { contracts: [...contracts] } : {}) };
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
@@ -18745,7 +18766,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
         }
         try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts);
         } catch (e) {
           if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
           throw e;
@@ -18784,7 +18805,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
     if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
+    // Step 5b: a contract binding moved here leaves one install's markers and gains another's. Both
+    // are reconciled after the write, as the contract-bindings route reconciles its target.
+    const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, body.vertical);
     const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
+    if (!('error' in done) && held?.contracts?.length && done.result.changed) {
+      const targets = [...new Set([held.targetScopeId, body.targetScopeId].filter((t): t is ScopeId => t !== null))];
+      for (const target of targets) {
+        await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: target });
+      }
+    }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
@@ -18811,6 +18841,71 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
+  });
+
+  // D-84, D-89, app-contracts §6: the install binding each contract the app USES to one live install
+  // that offers it with a fitting shape, written as the scope's peer binding for that install's app
+  // (`contract-binding.ts` says what the row means). The tenant's alone, as people-master. The body
+  // names the admin's choice: a plugin's `host`, or the install per use (`uses`); without one, only a
+  // single fitting candidate is bound. Anything the plan refuses, a choice it does not offer, two
+  // installs of one app, or a binding already held to another install is a 409 and writes nothing.
+  const contractBindingBody = z
+    .object({ host: scopeIdSchema.optional(), uses: z.record(z.string(), scopeIdSchema).optional() })
+    .strict();
+  app.post('/tenants/:tenantId/scopes/:scopeId/contract-bindings', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const body = await readJsonBody(c, contractBindingBody);
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    // The install's own declaration first: most use nothing, and the walk over the tenant's installs,
+    // a manifest read per running version, is then never made. The dashboard runs this on every install.
+    const noUses: ContractBindingAnswer = { outcome: 'no-uses', bindings: [] };
+    if (!usesContracts(await runningContractsOf({ admin: c.var.admin, actor }, scope))) return c.json(noUses);
+    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId);
+    // Not among the tenant's live, primary installs (a fork, a preview, a retired scope): nothing to bind.
+    const own = installs.find((i) => i.scope.id === scopeId)?.declared ?? null;
+    if (!usesContracts(own)) return c.json(noUses);
+    const builtFor = scope.vertical ? await builtForScopeOf(c.var.admin, actor, scope.vertical) : null;
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)), builtFor);
+    const decision = contractBindingTargets(plan, body);
+    if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
+    // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
+    // held to the same install is written again only to record contracts it does not carry yet (a
+    // people binding made before the contract binding, say): the target is never moved here.
+    const toWrite = [];
+    for (const target of decision.bind) {
+      const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
+      if (held && held.targetScopeId !== target.targetScopeId) {
+        return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
+      }
+      if (!held || !sameContracts(held.contracts, target.contracts)) toWrite.push(target);
+    }
+    const written: { app: string; operationId: string; auditWarning?: string }[] = [];
+    for (const target of toWrite) {
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId), target.contracts);
+      if ('error' in done) return auditedAnswer(c, done, 'the contract binding', () => c.body(null));
+      written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
+    }
+    // Step 5b: each target written to is reconciled now, so its peer door admits the install at once.
+    // Convergent: a target that cannot be reached now is `pending`, and its next reconcile delivers it.
+    const seated = new Map<string, ContractTargetSeat>();
+    for (const target of toWrite) {
+      seated.set(target.app, await seatContractTarget(
+        { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
+        { tenantId, scopeId: scopeIdSchema.parse(target.targetScopeId) },
+      ));
+    }
+    const answer: ContractBindingAnswer = {
+      outcome: 'bound',
+      bindings: decision.bind.map((t) => {
+        const seat = seated.get(t.app);
+        return { ...t, written: written.find((w) => w.app === t.app) ?? null, ...(seat ? { seated: seat } : {}) };
+      }),
+    };
+    return c.json(answer);
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —

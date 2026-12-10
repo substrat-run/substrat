@@ -76,6 +76,8 @@ import {
   instant,
   entitlementGrant,
   projectedConnectionGrant,
+  contractBindingTo,
+  contractBindingsApplied,
   projectedConnectionKey,
   projectedIdentityLink,
   ownerSeat,
@@ -327,6 +329,10 @@ export interface VerticalScopeHost {
     scopeType?: string;
     /** #2995: the scope's parent, when the platform provisions it as a child; fixed once, absent keeps the one held. */
     parentScopeId?: ScopeId;
+    /** App contracts step 5b: the directory's live contract bindings to this scope. The host writes
+     *  their bound markers, tombstones every other, and seats each bound contract's offered keys.
+     *  Absent leaves the markers as they are. A host built before it ignores the field and answers none. */
+    contractBindings?: readonly z.infer<typeof contractBindingTo>[];
   }): Promise<void | {
     /** #2993 part 3: the type the scope holds, when the call named one. A host built before it answers none. */
     scopeType?: string;
@@ -344,6 +350,8 @@ export interface VerticalScopeHost {
     /** #2430: delivered connection grants not seated because they name a key reserved to a system
      *  principal here, reported rather than failing the provision. A host built before it seats them. */
     skippedConnectionGrants?: { connectionId: string; permission: string }[];
+    /** App contracts step 5b: with `contractBindings`, the markers written new and tombstoned. */
+    contractBindings?: { bound: number; unbound: number };
   }>;
   /**
    * #2263: the ownerless reconcile — seat what this deployment's code declares (schedule grants,
@@ -365,7 +373,13 @@ export interface VerticalScopeHost {
     /** #3721: the tenant's entitlements, refreshed only where the scope already enforces them.
      *  A host built before it ignores the field and leaves them as they were. */
     entitlements?: EntitlementGrant[];
-  }): Promise<void | { switchedOff?: SwitchedOff[]; skippedConnectionGrants?: { connectionId: string; permission: string }[] }>;
+    /** App contracts step 5b: as on `provisionScopeLocal`. */
+    contractBindings?: readonly z.infer<typeof contractBindingTo>[];
+  }): Promise<void | {
+    switchedOff?: SwitchedOff[];
+    skippedConnectionGrants?: { connectionId: string; permission: string }[];
+    contractBindings?: { bound: number; unbound: number };
+  }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
    *  `opts.exact`: the platform exported the dump itself, so the re-point never falls back. */
@@ -937,6 +951,9 @@ const denialQuery = (c: { req: { query: (k: string) => string | undefined } }): 
     groupBy: c.req.query('groupBy'),
   });
 
+/** The most contract bindings one delivery carries: one per install that may call this scope. */
+const PEER_BINDINGS_WIRE_MAX = 1000;
+
 /** `/internal/provision` body. `slug`/`name` ride along so `onProvision` can register a site (M2). */
 const provisionBody = z.object({
   tenantId: tenantIdOf,
@@ -967,6 +984,11 @@ const provisionBody = z.object({
    * which names the scope that asked, not a link.
    */
   childOf: scopeIdOf.optional(),
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope. Absent leaves its
+   * bound markers as they are; an empty list tombstones every one.
+   */
+  contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -1009,6 +1031,11 @@ const reconcileBody = z.object({
    * reconcile of shapes.
    */
   entityGrants: z.array(entityGrantShape).optional(),
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope. Absent leaves its
+   * bound markers as they are; an empty list tombstones every one.
+   */
+  contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
   /**
    * #2263: the caller accepts the OWNERLESS reconcile when the vertical keeps no owner of record
    * (no `resolveOwner` at all): the declared tuples seated, the recorded-off positions
@@ -1058,6 +1085,12 @@ const boundShapesAnswer = (types: string[] | undefined) => {
  * reserved to a system principal, parsed on the way OUT like the others and left out when empty, so
  * the platform reads the report where it reads the rest of the answer.
  */
+/** App contracts step 5b: how many bound markers the host wrote and tombstoned, when it said. */
+const contractBindingsAnswer = (applied: { bound: number; unbound: number } | undefined) => {
+  const parsed = applied ? contractBindingsApplied.safeParse(applied) : undefined;
+  return parsed?.success ? { contractBindings: parsed.data } : {};
+};
+
 const skippedConnectionGrantsAnswer = (skipped: { connectionId: string; permission: string }[] | undefined) => {
   const parsed = skipped?.length ? z.array(z.object({ connectionId: z.string().min(1), permission: z.string().min(1) })).safeParse(skipped) : undefined;
   return parsed?.success ? { skippedConnectionGrants: parsed.data } : {};
@@ -3389,6 +3422,7 @@ export function mountPlatformSurface<Env extends object>(
       switchFences: body.switchFences,
       ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
       ...(body.childOf === undefined ? {} : { parentScopeId: body.childOf }),
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -3417,6 +3451,7 @@ export function mountPlatformSurface<Env extends object>(
         ...(body.childOf !== undefined && provisioned?.parentScopeId ? { childOf: provisioned.parentScopeId } : {}),
         ...switchedOffAnswer(provisioned?.switchedOff),
         ...skippedConnectionGrantsAnswer(provisioned?.skippedConnectionGrants),
+        ...contractBindingsAnswer(provisioned?.contractBindings),
       },
       201,
     );
@@ -3453,6 +3488,7 @@ export function mountPlatformSurface<Env extends object>(
           switchFences: body.switchFences,
           // #3721: a key granted after provision reaches the scope here, or nowhere.
           ...(body.entitlements ? { entitlements: body.entitlements } : {}),
+          ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
@@ -3461,6 +3497,7 @@ export function mountPlatformSurface<Env extends object>(
           owner: null,
           ...switchedOffAnswer(seated?.switchedOff),
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
+          ...contractBindingsAnswer(seated?.contractBindings),
         });
       }
       throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
@@ -3489,6 +3526,7 @@ export function mountPlatformSurface<Env extends object>(
       switchFences: body.switchFences,
       // #2071: from the platform's body — the reviewed registry — never from this vertical's code.
       entityGrants: body.entityGrants,
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
     });
     /**
      * The VERTICAL's half of a provision runs here too — and it did not, which made this
@@ -3531,6 +3569,7 @@ export function mountPlatformSurface<Env extends object>(
       ...boundShapesAnswer(reconciled?.boundShapeTypes),
       // #2430: and any delivered connection grant it did not seat, naming a reserved key.
       ...skippedConnectionGrantsAnswer(reconciled?.skippedConnectionGrants),
+      ...contractBindingsAnswer(reconciled?.contractBindings),
     });
   });
 

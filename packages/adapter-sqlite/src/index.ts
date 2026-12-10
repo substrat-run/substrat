@@ -645,8 +645,13 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitPeer,
+  applyContractBindings,
+  boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
+  contractBindingsToIn,
+  contractsColumnOf,
+  peerBindingOf,
   peerCallerAt,
   collectPeers,
   peerSeats,
@@ -3037,7 +3042,11 @@ export class SqliteScopeHost implements ScopeHost {
           clock: () => this.clock(),
         }),
         () => this.peerDeclarations(),
-        () => this.offerDeclarations(),
+        // App contracts step 5: a bound install holds the keys its live markers open on the scope checked.
+        (caller, node) => {
+          const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
+          return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
+        },
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -4497,6 +4506,14 @@ export class SqliteScopeHost implements ScopeHost {
         const seat = seatScopeTuple(peer.subject, peer.relation, peer.object, null);
         rt.db.prepare(seat.sql).run(...seat.params);
       }
+      // App contracts step 5b: the scope's bound markers converge on the directory's contract
+      // bindings to it, and each bound contract's offered keys are seated the same way.
+      applyContractBindings(switchSqlOf(rt.db), {
+        scopeId: input.scopeId,
+        bindings: contractBindingsToIn(switchSqlOf(this.directory), input.tenantId, input.scopeId),
+        offers: this.scopeTypePlan.declared ? collectOffers(this.modulesOf(input.scopeId)) : this.offerDeclarations(),
+        at: new Date().toISOString(),
+      });
       // #1674: re-assert the recorded OFF positions after the seat, in the same turn
       // (`system-switch-record.ts`).
       this.reassertSwitchesInTurn(rt, actor, input.tenantId, input.scopeId);
@@ -12097,17 +12114,23 @@ export class SqliteScopeHost implements ScopeHost {
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
+          'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
         this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? { tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id as ScopeId, invalidated: row.invalidated === 1 } : undefined;
+        return row ? peerBindingOf(tenantId, callerScopeId, vertical, row) : undefined;
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
         const rows = this.directory.prepare(
-          'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+          'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => peerBindingOf(tenantId, callerScopeId, r.vertical, r));
+      },
+      // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
+      contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
+        const rows = contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId);
+        this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
+        return rows;
       },
       // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
       homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
@@ -12206,8 +12229,10 @@ export class SqliteScopeHost implements ScopeHost {
           }
           return out;
         })(),
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
-        this.directory.transaction(() => {
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) => {
+        // Step 5b: the installs whose bound markers this write moves, converged once it commits.
+        let touched: ScopeId[] = [];
+        const out = this.directory.transaction(() => {
           const caller = this.directory.prepare(
             'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?',
           ).get(callerScopeId) as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
@@ -12227,23 +12252,34 @@ export class SqliteScopeHost implements ScopeHost {
           }
           const key = [tenantId, callerScopeId, vertical] as const;
           const before = this.directory.prepare(
-            'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-          ).get(...key) as { target_scope_id: string; invalidated: number } | undefined;
+            'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+          ).get(...key) as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
           const previous = before?.target_scope_id as ScopeId | undefined;
-          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1) return { changed: false, previous: previous ?? null };
+          // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
+          const contractsText = contractsColumnOf(contracts);
+          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1 && (contractsText === null || contractsText === before?.contracts)) {
+            return { changed: false, previous: previous ?? null };
+          }
           if (targetScopeId === null) {
             this.directory.prepare(
               'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
             ).run(...key);
           } else {
             this.directory.prepare(
-              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
-               VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-            ).run(...key, targetScopeId);
+              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0,
+                 contracts = COALESCE(excluded.contracts, peer_bindings.contracts)`,
+            ).run(...key, targetScopeId, contractsText);
+          }
+          if (contractsText !== null || before?.contracts) {
+            touched = [...new Set([previous, targetScopeId].filter((t): t is ScopeId => t !== undefined && t !== null))];
           }
           return { changed: true, previous: previous ?? null };
-        })(),
+        })();
+        for (const target of touched) await this.convergeContractBindingsLocal(tenantId, target);
+        return out;
+      },
       resolveHostname: async (raw: string) => {
         // The router's per-request read. No actor, not logged — same carve-out as
         // resolveIdentity (K-24): this is a machine path, not a staff read.
@@ -16935,6 +16971,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
+    // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or people binding.
+    this.ensureColumn(this.directory, 'peer_bindings', 'contracts', 'contracts TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
@@ -18316,6 +18354,24 @@ export class SqliteScopeHost implements ScopeHost {
     // boot. `lint:spine-ddl` compares KERNEL_DDL's indexes only, so this one is held to
     // both adapters by the query-plan test rather than by that gate.
     db.exec('CREATE INDEX IF NOT EXISTS _substrat_outbox_invocation ON _substrat_outbox (invocation_id, id)');
+  }
+
+  /**
+   * App contracts step 5b: converge a scope this host holds on the directory's contract bindings to
+   * it, as its provision does, in one turn on its actor. A scope stored elsewhere (or nowhere yet) is
+   * left alone: its next provision carries the list.
+   */
+  private async convergeContractBindingsLocal(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    if (!this.scopes.has(`${tenantId}/${scopeId}`) && !existsSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`))) return;
+    const rt = this.runtime(tenantId, scopeId);
+    await rt.actor.turn(() => {
+      applyContractBindings(switchSqlOf(rt.db), {
+        scopeId,
+        bindings: contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId),
+        offers: this.scopeTypePlan.declared ? collectOffers(this.modulesOf(scopeId)) : this.offerDeclarations(),
+        at: new Date().toISOString(),
+      });
+    });
   }
 
   private runtime(tenantId: TenantId, scopeId: ScopeId): ScopeRuntime {

@@ -190,6 +190,26 @@ other:
 Both kinds of declaration keep working until every app has moved. Nothing in this proposal removes
 one.
 
+**How the binding is recorded** (build step 3, 2026-12-10): as the caller
+install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
+The row is keyed by (tenant, caller install, app) and names one target install; for a contract, the
+app is the registered name of the install that offers it.
+
+- A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
+- An app holds one row per app whose install it binds a use to. Uses that would need two different
+  installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
+  the contracts, rather than one row overwriting the other. The admin picks one install of that app
+  for every contract it offers.
+- A row the install already holds is never replaced by a binding: a different choice is refused, and
+  the binding is moved on the app's peers panel, as a peer binding is today.
+- The retire guard reads the same row: an install is not archived while a live install whose running
+  version uses a contract the first one offers holds a row naming it that is not invalidated.
+- The dashboard's install makes the binding as its last step, after the people step, with the
+  admin's choice where one is needed. The install route judges the preflight's plan by the same
+  decision first, so an install the binding would refuse is refused before anything is made; a
+  refusal at the step itself (something moved since, or a resume) is recorded on the step and the
+  install completes, as the people step's does.
+
 **What the platform refuses:**
 
 | When | Refused |
@@ -280,7 +300,9 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
-   the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   the control plane writing that marker: a binding records its contracts on its row, and every
+   reconcile and provision of an install carries the live bindings to it, so its deployment writes
+   and revives a marker for each, tombstones every other (an unbinding, a move, a retired caller),
+   and seats the offered keys. A seated key is never taken back; without its marker it admits
+   nothing. Todo offering and Notes using `@substrat/identity.person@1` is the first pair.
 6. **The install review row** (#3613). After 3.

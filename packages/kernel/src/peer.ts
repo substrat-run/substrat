@@ -40,16 +40,19 @@ import {
   PLATFORM_CALLED_CONTRACTS,
   substratError,
   type CheckSubject,
+  type Node,
   type OfferSpec,
   type PeerSpec,
   type Scope,
   type TenantId,
   type ScopeId,
+  type PeerBinding,
   type PeerInstanceResolution,
   type VerticalCaller,
   type VerticalResolution,
 } from '@substrat-run/contracts';
-import { isPrimaryScope } from './scope-identity.js';
+import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
+import { seatScopeTuple } from './scope-tuple-seat.js';
 import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
 import { inheritTupleTrust } from './permission-eval.js';
@@ -213,11 +216,154 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
     .map((r) => String(r.contract));
 }
 
-/** The keys every contract this scope offers opens — what a bound install can ever hold here. */
-export function offeredKeys(offers: OfferDeclarations | undefined): ReadonlySet<string> {
+/**
+ * The keys an install holds here by its bindings: those of every contract this scope still offers
+ * that a live marker binds `caller` for. The checker's bound for a bound install (step 5): a key a
+ * binding seated stays as evidence when the binding ends or the offer narrows, and is inert, as a
+ * peer key the declaration dropped is (#2263).
+ */
+export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, caller: VerticalCaller): ReadonlySet<string> {
+  if (offers.size === 0) return NO_KEYS;
   const keys = new Set<string>();
-  for (const offer of offers?.values() ?? []) for (const p of offer.permissions) keys.add(p);
+  for (const contract of boundContractsOf(db, caller)) {
+    for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
+  }
   return keys;
+}
+
+/** One live contract binding pointing at a scope, as the directory holds it and a provision carries it. */
+export interface ContractBindingTo {
+  /** The calling install. */
+  readonly callerScopeId: string;
+  /** The calling install's app, as the directory registers it: the slug the platform asserts on its calls. */
+  readonly vertical: string;
+  /** The contracts its uses were bound here for. */
+  readonly contracts: readonly string[];
+}
+
+/**
+ * The directory's live contract bindings pointing at `targetScopeId` (app-contracts step 5): every
+ * `peer_bindings` row a contract binding wrote (`contracts` set), not invalidated, whose caller is
+ * still a live primary install. A row a peer or people binding wrote has no contracts and is not
+ * one. What a provision of the target delivers, so the scope's markers converge on it.
+ */
+export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetScopeId: string): ContractBindingTo[] {
+  const rows = sql.all(
+    `SELECT pb.caller_scope_id, pb.contracts, s.vertical, s.status, s.kind, s.forked_from
+       FROM peer_bindings pb JOIN scopes s ON s.scope_id = pb.caller_scope_id
+      WHERE pb.tenant_id = ? AND pb.target_scope_id = ? AND pb.invalidated = 0 AND pb.contracts IS NOT NULL
+      ORDER BY pb.caller_scope_id, pb.vertical`,
+    tenantId,
+    targetScopeId,
+  ) as { caller_scope_id: string; contracts: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null }[];
+  const out = new Map<string, { callerScopeId: string; vertical: string; contracts: Set<string> }>();
+  for (const row of rows) {
+    if (row.status !== 'active' || !isPrimaryScopeRow(row) || !row.vertical) continue;
+    const entry = out.get(row.caller_scope_id) ?? { callerScopeId: row.caller_scope_id, vertical: row.vertical, contracts: new Set<string>() };
+    for (const c of contractListOf(row.contracts)) entry.contracts.add(c);
+    out.set(row.caller_scope_id, entry);
+  }
+  return [...out.values()]
+    .filter((e) => e.contracts.size > 0)
+    .map((e) => ({ callerScopeId: e.callerScopeId, vertical: e.vertical, contracts: [...e.contracts].sort() }));
+}
+
+/** A `peer_bindings.contracts` value: a JSON list of contract names. Anything else names none. */
+export function contractListOf(text: string | null | undefined): string[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && c.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The `peer_bindings.contracts` value a write stores: the sorted, distinct list, or null for none given. */
+export function contractsColumnOf(contracts: readonly string[] | undefined): string | null {
+  if (!contracts || contracts.length === 0) return null;
+  return JSON.stringify([...new Set(contracts)].sort());
+}
+
+/** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
+export function peerBindingOf(
+  tenantId: TenantId,
+  callerScopeId: ScopeId,
+  vertical: string,
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+): PeerBinding {
+  const contracts = contractListOf(row.contracts);
+  return {
+    tenantId,
+    callerScopeId,
+    vertical,
+    targetScopeId: row.target_scope_id as ScopeId,
+    invalidated: row.invalidated === 1,
+    ...(contracts.length > 0 ? { contracts } : {}),
+  };
+}
+
+/** What `applyContractBindings` did to one scope. */
+export interface ContractBindingsApplied {
+  /** Markers written or brought back. */
+  readonly bound: number;
+  /** Live markers no binding names any more, tombstoned. */
+  readonly unbound: number;
+}
+
+/**
+ * Make the scope's live bound markers exactly `bindings` (app-contracts step 5), in the caller's
+ * transaction. Each listed (install, contract) gets its marker, written or brought back from a
+ * tombstone: a marker is the tenant's binding, never an operator's revoke, so a binding made again
+ * is live again. Each live marker no binding names is tombstoned, never deleted (K-21). For each
+ * listed contract this scope offers, the offer's keys are SEATED (`seatScopeTuple`): a key an
+ * operator or the peer switch tombstoned stays so. A key a binding seated is never taken back here:
+ * once its marker goes, the checker no longer counts it (`boundOfferedKeys`).
+ *
+ * Only ever called with the directory's whole list for the scope. A provision that carries no list
+ * (an older platform) does not call it, so markers are left exactly as they are.
+ */
+export function applyContractBindings(
+  db: SwitchSql,
+  input: { scopeId: string; bindings: readonly ContractBindingTo[]; offers: OfferDeclarations; at: string },
+): ContractBindingsApplied {
+  const wanted = new Map<string, PeerSeat>();
+  for (const b of input.bindings) {
+    for (const contract of b.contracts) {
+      const m = boundMarker({ vertical: b.vertical, contract, callerScopeId: b.callerScopeId });
+      wanted.set(`${m.subject}\u0000${m.relation}\u0000${m.object}`, m);
+    }
+  }
+  const live = db.all(
+    `SELECT subject, relation, object FROM _substrat_tuples
+      WHERE substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    BOUND_RELATION_PREFIX,
+  ) as { subject: string; relation: string; object: string }[];
+  let unbound = 0;
+  for (const row of live) {
+    if (wanted.has(`${row.subject}\u0000${row.relation}\u0000${row.object}`)) continue;
+    db.run(
+      'UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL',
+      input.at, row.subject, row.relation, row.object,
+    );
+    unbound += 1;
+  }
+  const liveKeys = new Set(live.map((r) => `${r.subject}\u0000${r.relation}\u0000${r.object}`));
+  let bound = 0;
+  for (const [key, m] of wanted) {
+    if (!liveKeys.has(key)) bound += 1;
+    db.run(
+      `INSERT INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)
+       ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
+      m.subject, m.relation, m.object,
+    );
+    const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
+    for (const permission of [...(offer?.permissions ?? [])].sort()) {
+      const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);
+      db.run(seat.sql, ...seat.params);
+    }
+  }
+  return { bound, unbound };
 }
 
 /** One grant provisioning seats — handed to `seatScopeTuple` by each adapter. */
@@ -270,42 +416,41 @@ export function peerSeats(peers: PeerDeclarations, scopeId: string): PeerSeat[] 
 export function boundToPeerDeclarations(
   inner: PermissionChecker,
   declarations: () => PeerDeclarations | undefined,
-  offers?: () => OfferDeclarations | undefined,
-): PermissionChecker {
   /**
-   * The keys `vertical` may hold under the running code; empty when unknown or unreadable. With
-   * `offers` (app-contracts step 5), also every key a contract this scope offers opens: those are
-   * seated only on a binding and tombstoned on its end, so the tuple is what ties one to a bound
-   * install, and this bound is what an offer narrowed by a later version takes back on its first
-   * call — the same reason the peer bound exists.
+   * App-contracts step 5: the keys `subject` holds on `node`'s scope by its bindings
+   * (`boundOfferedKeys` over that scope's tuples). A vertical subject's `scope` is its calling
+   * install, which is what a marker names. Read per check of a vertical subject only.
    */
-  const declaredKeys = (vertical: string): ReadonlySet<string> => {
+  bound?: (subject: VerticalCaller, node: Node) => ReadonlySet<string>,
+): PermissionChecker {
+  /** The keys a vertical subject may hold on `node` under the running code; empty when unknown or unreadable. */
+  const declaredKeys = (subject: { id: string; scope: ScopeId }, node: Node): ReadonlySet<string> => {
     let peer: ReadonlySet<string>;
     try {
-      peer = declarations()?.get(vertical)?.permissions ?? NO_KEYS;
+      peer = declarations()?.get(subject.id)?.permissions ?? NO_KEYS;
     } catch {
       peer = NO_KEYS;
     }
-    if (!offers) return peer;
-    let offered: ReadonlySet<string>;
+    if (!bound) return peer;
+    let byBinding: ReadonlySet<string>;
     try {
-      offered = offeredKeys(offers());
+      byBinding = bound({ vertical: subject.id, scope: subject.scope }, node);
     } catch {
-      offered = NO_KEYS;
+      byBinding = NO_KEYS;
     }
-    if (offered.size === 0) return peer;
-    return new Set([...peer, ...offered]);
+    if (byBinding.size === 0) return peer;
+    return new Set([...peer, ...byBinding]);
   };
   const bounded: PermissionChecker = {
     check: (subject, permission, node, entity) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ allowed: false, checked: permission, node });
       }
       return inner.check(subject, permission, node, entity);
     },
     covers: async (subject, required, node) => {
       if (subject.kind !== 'vertical') return inner.covers(subject, required, node);
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       const asked = required.filter((p) => keys.has(p));
       const answer = await inner.covers(subject, asked, node);
       const innerMissing = new Set<string>(answer.covered ? [] : answer.missing);
@@ -318,7 +463,7 @@ export function boundToPeerDeclarations(
     bounded.holdings = async (subject, node) => {
       const held = await holdings(subject, node);
       if (subject.kind !== 'vertical') return held;
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       return {
         permissions: held.permissions.filter((p) => keys.has(p)),
         // A role is authority by expansion; a peer is declared keys, never a role.
@@ -331,7 +476,7 @@ export function boundToPeerDeclarations(
   if (inner.grantedEntities) {
     const grantedEntities = inner.grantedEntities.bind(inner);
     bounded.grantedEntities = (subject, permission, node, entityType, checkEntity, options) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ kind: 'ids', ids: [], nextCursor: null });
       }
       return grantedEntities(subject, permission, node, entityType, checkEntity, options);

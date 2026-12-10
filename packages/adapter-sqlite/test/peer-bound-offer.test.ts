@@ -11,11 +11,11 @@ import { SqliteScopeHost } from '../src/index.js';
 /**
  * App contracts step 5: an app no `peers` entry names, bound here by a tenant for a contract this
  * app offers. The door admits that install, and only it, to the offer's operations, holding what
- * the binding seated. The control plane's half (seating the marker and the keys) is the next step,
- * so the scope's file is written between two hosts, as that step will write it.
+ * the binding seated. The first case writes the scope's file between two hosts, to hold the door to
+ * the marker alone; the second makes the binding through the directory (step 5b).
  */
 describe('a bound install of an undeclared app (pure adapter, app contracts step 5)', () => {
-  it('is refused until bound, then admitted to the offer alone, from its own install only', async () => {
+  it('is refused until bound, then admitted to the offer alone, from its own install only, and refused again once unbound', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-offer-'));
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());
@@ -61,6 +61,68 @@ describe('a bound install of an undeclared app (pure adapter, app contracts step
       expect(await refusal((await after.getVerticalScope(otherInstall, t, s)).invoke('peer/list'))).toBe('forbidden');
     } finally {
       await after.close();
+    }
+
+    // Unbound: the marker is tombstoned and the seated key stays, as evidence, and inert.
+    const unbind = new Database(join(dir, `${t}__${s}.sqlite`));
+    unbind.prepare('UPDATE _substrat_tuples SET revoked_at = ? WHERE relation = ?').run('2026-12-11T00:00:00.000Z', marker.relation);
+    unbind.close();
+    const unbound = hostOf();
+    try {
+      expect(await refusal((await unbound.getVerticalScope(notes, t, s)).invoke('peer/list'))).toBe('forbidden');
+      expect(await unbound.peerCovers(t, s, notes.vertical, [peerMod.manifest.permissions[0]!.key])).toEqual([
+        { permission: peerMod.manifest.permissions[0]!.key, held: false },
+      ]);
+    } finally {
+      await unbound.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the directory's contract binding seats the target (pure adapter, app contracts step 5b)", () => {
+  it('admits the bound install where it is bound, follows a move, and lets go when the binding is cleared', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-seat-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const CONTRACT = '@acme/board.notes@1';
+    const BOARD = 'acme/board';
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule({
+      ...peerMod,
+      manifest: {
+        ...peerMod.manifest,
+        peers: undefined,
+        offers: [{ contract: CONTRACT, operations: ['peer/list'], permissions: [peerMod.manifest.permissions[0]!.key] }],
+      },
+    });
+    const install = async (vertical: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+      await host.admin.activateScope(staff, t, s);
+      return s;
+    };
+    const lists = (caller: VerticalCaller, target: string) =>
+      host.getVerticalScope(caller, t, scopeId.parse(target)).then((v) => v.invoke('peer/list')).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-seat', name: 'Peer seat' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      const [a, b] = [await install(BOARD), await install(BOARD)];
+      const notes: VerticalCaller = { vertical: 'acme/notes', scope: await install('acme/notes') };
+      expect(await lists(notes, a)).toBe('forbidden');
+
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, a, [CONTRACT]);
+      expect([await lists(notes, a), await lists(notes, b)]).toEqual(['admitted', 'forbidden']);
+      // A move keeps the contracts the row was made for, and takes the marker with it.
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, b);
+      expect([await lists(notes, a), await lists(notes, b)]).toEqual(['forbidden', 'admitted']);
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, null);
+      expect(await lists(notes, b)).toBe('forbidden');
+      // Bound again: the tombstoned marker is the directory's to revive.
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, b, [CONTRACT]);
+      expect(await lists(notes, b)).toBe('admitted');
+    } finally {
+      await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

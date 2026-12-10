@@ -154,6 +154,52 @@ describe('the install preflight (#3611)', () => {
     });
   });
 
+  it('binds a plugin to its host as its peer binding, keeps it, never replaces it, and guards the host against retire', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const v = await served('shelf', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } } } });
+    const pv = await served('label', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } });
+    const shelf = await install(installer, 'shelf', v);
+    const label = await install(installer, 'label', pv);
+    const bind = (body: Record<string, unknown> = {}, scope: ScopeId = label) =>
+      app.request(`/tenants/${installer}/scopes/${scope}/contract-bindings`, {
+        method: 'POST',
+        headers: { ...asInstaller, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // An install that uses nothing binds nothing: what the install's step meets for most apps.
+    expect(await (await bind({}, shelf)).json()).toEqual({ outcome: 'no-uses', bindings: [] });
+    // A people binding to the same host, made first, records no contracts: the contract binding writes them onto it.
+    await host.admin.setPeerBinding(staff, installer, label, 'shelf', shelf);
+    const bound = await bind();
+    expect(bound.status, await bound.clone().text()).toBe(200);
+    expect(await bound.json()).toMatchObject({
+      outcome: 'bound',
+      bindings: [{
+        app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' },
+        // Step 5b: no deployment serves this host here, so its markers wait for its next reconcile.
+        seated: { scopeId: shelf, outcome: 'pending', reason: 'no-deployment' },
+      }],
+    });
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false, contracts: [person] });
+    expect(await host.admin.contractBindingsTo(staff, installer, shelf)).toEqual([{ callerScopeId: label, vertical: 'label', contracts: [person] }]);
+    // Asked again, the row it holds is kept and nothing is written.
+    expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: null }] });
+
+    // A second host is a choice, and the row already held is never replaced by it.
+    const other = await install(installer, 'shelf', v);
+    const held = await bind({ host: other });
+    expect([held.status, JSON.stringify(await held.json())]).toEqual([409, expect.stringContaining('binding_held')]);
+
+    // The bound host is not retired from under the plugin; the unbound one is.
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    const guarded = await archive(shelf);
+    expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    expect((await archive(other)).status).toBe(200);
+  });
+
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
     expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
     expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });

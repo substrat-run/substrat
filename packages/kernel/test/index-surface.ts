@@ -511,6 +511,8 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
+  // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
+  'applyContractBindings',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -585,6 +587,8 @@ export const INDEX_VALUE_EXPORTS = [
   'boundEverOf',
   // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
   'boundMarker',
+  // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
+  'boundOfferedKeys',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
@@ -677,6 +681,11 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
+  'contractBindingsToIn',
+  'contractListOf',
+  // App contracts step 5: a binding's contracts as the directory stores them, and a row as `peerBinding` answers it; both directories.
+  'contractsColumnOf',
   'copyBackfillParams',
   'copyBackfillRefusal',
   'copyMoveConfirmParams',
@@ -1077,6 +1086,7 @@ export const INDEX_VALUE_EXPORTS = [
   'passDoorRequestOf',
   'payerOf',
   'payerSql',
+  'peerBindingOf',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerCallerAt',
   'peerGrantsStatus',

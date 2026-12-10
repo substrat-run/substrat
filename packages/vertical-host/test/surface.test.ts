@@ -1806,6 +1806,33 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(await reported(await post('/internal/reconcile', {}, { ownerless: 'seat' }))).toEqual(skipped);
   });
 
+  /**
+   * App contracts step 5b: the contract bindings the platform delivers reach the host on the
+   * provision and both reconciles, and the host's counts come back in the answer. A body without
+   * the field hands the host none, so its markers stay as they are.
+   */
+  it('provision and both reconciles hand the host the delivered contract bindings, and answer what it did', async () => {
+    const bindings = [{ callerScopeId: '01JZ0000000000000000SCP002', vertical: 'acme/notes', contracts: ['@acme/board.notes@1'] }];
+    const handed: unknown[] = [];
+    const applied = { bound: 1, unbound: 0 };
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+      seatScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+    });
+    const post = (path: string, deps: Parameters<typeof appWith>[1], body: Record<string, unknown>) =>
+      appWith(host, deps).request(
+        path,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const answered = async (res: Response) => ((await res.json()) as { contractBindings?: unknown }).contractBindings;
+    expect(await answered(await post('/internal/provision', {}, { owner: OWNER, contractBindings: bindings }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', { resolveOwner: async () => OWNER as never }, { contractBindings: [] }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', {}, { ownerless: 'seat', contractBindings: bindings }))).toEqual(applied);
+    await post('/internal/reconcile', {}, { ownerless: 'seat' });
+    expect(handed).toEqual([bindings, [], bindings, undefined]);
+  });
+
   it('delete-scope runs the host then the onDeleteScope hook', async () => {
     const host = fakeHost();
     let forgotten: { scopeId: string; tenantId: string | undefined } | null = null;
