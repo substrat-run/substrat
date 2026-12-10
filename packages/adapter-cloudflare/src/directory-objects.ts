@@ -47,6 +47,12 @@ import {
   type ReleaseInput,
   type SettleInput,
   type SwitchSql,
+  applyRegistryTenantSummaryIn,
+  listRegistryTenantsIn,
+  REGISTRY_TENANTS_DDL,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
+  type RegistryTenantSummary,
 } from '@substrat-run/kernel';
 import { DIRECTORY_PLACEMENT, directoryObjectSchema, type DirectoryObjectKind } from './directory-placement.js';
 import { applyMirrorBatch, MIRROR_TARGET_DDL, mirrorTargetStatus, type MirrorTargetStatus } from './directory-mirror-apply.js';
@@ -173,6 +179,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       for (const stmt of kind === 'tenant' ? CUTOVER_OBJECT_DDL : CUTOVER_REGISTRY_DDL) this.sql.exec(stmt);
       // The registry's want of each flag (`DIRECTORY_CUTOVER_AUTHORITY=registry`), on a record table built before it.
       if (kind !== 'tenant') for (const [table, column] of CUTOVER_REGISTRY_COLUMNS) addColumn(this.sql, table, column);
+      // K-68: the staff team list, one summary row per tenant, projected by each tenant object.
+      if (kind !== 'tenant') for (const stmt of REGISTRY_TENANTS_DDL) this.sql.exec(stmt);
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
     });
@@ -192,7 +200,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   private schemaStatements(): unknown {
     return [
       directoryObjectSchema(this.kind), DIRECTORY_SELF_DDL, MIRROR_TARGET_DDL,
-      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS],
+      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS, REGISTRY_TENANTS_DDL],
     ];
   }
 
@@ -386,6 +394,19 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
 
   readClaim(namespace: ClaimNamespace, key: string): ClaimRow | null {
     return readClaimIn(this.kernelSql, namespace, key);
+  }
+
+  /**
+   * K-68: take one tenant's summary for the staff team list, as its directory object sends it. An older
+   * or repeated one changes nothing (`applyRegistryTenantSummaryIn`).
+   */
+  applyTenantSummary(summary: RegistryTenantSummary): { applied: boolean } {
+    return this.tx(() => applyRegistryTenantSummaryIn(this.kernelSql, summary));
+  }
+
+  /** K-68: a page of the staff team list, saying when its rows were true. Reads only; staff only, at the API. */
+  listTenantSummaries(query: RegistryTenantQuery): RegistryTenantPage {
+    return listRegistryTenantsIn(this.kernelSql, query);
   }
 
   /** Step 3d: the dispatch fields of bound versions, by id, from this object's own `vertical_versions`. */
@@ -660,6 +681,35 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
  * the two namespaces are not bound. Every tenant object is addressed `global`, as `durableDirectoryObjects`
  * does until a tenant's jurisdiction is recorded (the only one the provisioning boundary accepts).
  */
+/**
+ * K-68 (owner decision 2026-12-10): the registry's staff reads that cross tenants, over the
+ * deployment's `DIRECTORY_REGISTRY`, or null where it binds none. The team list is the summary each
+ * tenant object projects; a hostname's tenant is the registry's own claim, live only (confirmed, or
+ * leased and not run out): a released name, or a lease that ran out, answers null.
+ */
+export function durableRegistryReads(env: unknown): {
+  listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
+  hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
+} | null {
+  const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
+  if (!isNamespace(registry)) return null;
+  const stub = registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>);
+  const tenantPrefix = tenantOwnerOf('');
+  return {
+    listTenants: async (query) => (await stub.listTenantSummaries(query)) as RegistryTenantPage,
+    hostnameClaim: async (hostname) => {
+      const claim = (await stub.readClaim('hostname', hostname)) as ClaimRow | null;
+      if (!claim || claim.state === 'tombstone' || !claim.holder.startsWith(tenantPrefix)) return null;
+      // A lease that ran out is nobody's (`directory-crossing.ts`), though its row stays until the next claim.
+      if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
+      return {
+        hostname, tenantId: claim.holder.slice(tenantPrefix.length), scopeId: claim.scopeId, state: claim.state,
+        claimedAt: claim.claimedAt, confirmedAt: claim.confirmedAt,
+      };
+    },
+  };
+}
+
 export function durableMirrorSender(env: unknown): MirrorSender | null {
   const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
   const tenants = Reflect.get(env as object, 'TENANT_DIRECTORY');

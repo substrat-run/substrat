@@ -143,6 +143,7 @@ import {
 import {
   CloudflareScopeHost,
   ControlPlaneDO,
+  durableRegistryReads,
   createD1TenantStores,
   createR2BlobStores,
   defineScopeDO,
@@ -2331,6 +2332,12 @@ function platformRuntimeFor(env: Env): PlatformRuntime | undefined {
  * The Tier-2 lake's query engine (#1334). All three of the account, the read-only token and
  * the bucket, or nothing — and nothing is what keeps `GET …/lake/events` answering 501.
  */
+/** K-68: the registry's staff reads that cross tenants, where the deployment binds `DIRECTORY_REGISTRY`. */
+function directoryRegistryFor(env: Env) {
+  const reads = durableRegistryReads(env);
+  return reads ? { directoryRegistry: reads } : {};
+}
+
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {
   if (!env.CF_ACCOUNT_ID || !env.R2_SQL_TOKEN || !env.LAKE_BUCKET) return undefined;
   return createR2SqlEngine({ accountId: env.CF_ACCOUNT_ID, bucket: env.LAKE_BUCKET, token: env.R2_SQL_TOKEN });
@@ -7341,6 +7348,8 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
+        // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
+        ...directoryRegistryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
