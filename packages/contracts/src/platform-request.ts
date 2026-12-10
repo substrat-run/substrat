@@ -427,6 +427,27 @@ export type SetEntitlementsPayload = z.infer<typeof setEntitlementsPayload>;
 export const SET_ENTITLEMENTS_KIND = 'set-entitlements';
 
 /**
+ * The `set-payment-standing` intent kind (D-88, #3186): the platform's billing app tells the control
+ * plane whether a team has a card on file, after re-reading it from the payment provider. The plane
+ * grants or revokes the team's one `payment-method` entitlement, audited, and nothing else: no plan, no
+ * reconcile, no managed tenant. Only the app the plane names as its billing app, in that app's own
+ * tenant, is admitted; any other requester is refused. It is the narrow bridge #3186 asked for in place
+ * of `set-entitlements`, which reaches only the tenants a manager provisioned.
+ */
+export const setPaymentStandingPayload = z
+  .object({
+    /** The team whose standing this is. */
+    tenantId: z.string().min(1),
+    /** Whether the team has a usable payment method on file now. */
+    hasCard: z.boolean(),
+  })
+  .strict();
+export type SetPaymentStandingPayload = z.infer<typeof setPaymentStandingPayload>;
+
+/** The well-known intent kind string for `setPaymentStandingPayload`. */
+export const SET_PAYMENT_STANDING_KIND = 'set-payment-standing';
+
+/**
  * The `connector:<provider>` intent family (#574 phase 3) — a CP-less host routing one
  * connector delivery onto the platform-requests surface instead of running it in-process.
  * A hosted vertical cannot reach the connection directory, so its host journals the

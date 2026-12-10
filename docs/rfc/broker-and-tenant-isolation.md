@@ -138,8 +138,11 @@ hosted transport for this hop is the supervisor's capability: a service binding 
 the app's script, with props naming the app, bound to the router's `SupervisorRelayCalls`
 entrypoint (#3883). It proves the app without a secret and needs no egress, so a broker reaches the
 router from its alarm. The tenant and the sending scope stay the supervisor's claim, which the
-router holds to the directory before it carries anything. The entrypoint is still held, so no
-event crosses yet.
+router holds to the directory before it carries anything.
+
+*Owner decision, 2026-12-09 ([#3491](https://github.com/substrat-run/substrat/issues/3491)):* before
+§6.4 holds, the router admits the entrypoint only for apps on its first-party list (code the platform
+writes: the demos and ticket0), as a known limit; third-party apps wait for §6.4.
 
 
 ### 4.4 Request-reply

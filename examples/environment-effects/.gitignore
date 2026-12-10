@@ -1,4 +1,2 @@
-# Rendered by `substrat entry` before every typecheck and push; never checked in.
-src/worker.generated.ts
 node_modules/
 .substrat/
