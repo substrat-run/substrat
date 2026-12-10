@@ -24,14 +24,17 @@ This replaces the rule that a live frame is a hint and never data (#938). A chan
 see sends nothing, not even that something changed. A refusal is an answer.
 
 **Every commit makes every watched read suspect.** Knowledge of which tables a read used may only skip
-a run it proves unneeded. A read that depends on time or on something outside the scope is marked
-partly live, and the page asks for it again on an interval. No read is silently stale.
+runs, anything unknown is run, and every read is run without the filter at least every five minutes
+while its page is visible. A read that depends on time or on something outside the scope is marked
+partly live, and the page asks for it again on an interval. No read is silently stale. The comparison is
+of data: a random cursor or the passing of time is not a change.
 
 **One function answers a set of reads in one moment, on both hosts.** A request and a commit are two
 ways to trigger it.
 
 **A socket carries data for at most five minutes after its handshake.** After that the page comes back
-through the router and sign-in before it gets more.
+through the router and sign-in before it gets more, and is not told whether there is more. A scope that
+knows it is suspended answers nothing on any socket.
 
 **The live channel of #938 stays as it is** for a reader that holds no permission, such as a website
 widget, and gains no new use.
@@ -43,10 +46,10 @@ no rows. Running the read as the person protects by the same check that guards t
 covers what a hint misses: the person whose access was just withdrawn, a change no event names, and a
 row an event's entity has no permission path from.
 
-**A hint costs more than the answer.** Measured in local workerd, a hint followed by a request takes
-about twice the scope time of running the read and sending it, before the router and the worker are
-counted.
+**A hint does not save the scope work.** Measured in local workerd, a correct hint followed by a read
+takes about a quarter more scope time than running the read and sending it, and it adds a request and a
+round trip for every open page.
 
 **Table knowledge as a filter, not as the source of truth, makes a mistake cheap.** A wrong declaration
-or derivation leaves a page stale with nothing red. Here a gap in the filter's knowledge is an extra
-run.
+or derivation leaves a page stale with nothing red. Here what the filter does not know is an extra
+run, and what it gets wrong is put right within minutes and logged.

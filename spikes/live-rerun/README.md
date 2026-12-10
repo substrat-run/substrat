@@ -12,10 +12,10 @@ Only the findings are kept here (D-82). The experiment ran from commit `d84439b8
 `d84439b854ecd5f320f605d248647fccf616b5ae`), on the branch
 `ao/substrat-795/live-rerun-probe-code`, which holds nothing else.
 
-**The short answer.** Running the read again inside the scope is cheaper than having the page ask
-again: 0.34 ms against about 0.6 ms of scope time each, before the router and the worker are
-counted. A read's SQL text names every table the read touches. A write's text does not: triggers and
-foreign keys reach tables it does not name.
+**The short answer.** Running a page's read again inside the scope costs 0.34 ms. A hint first needs a
+permission check per person (0.11 ms), and then the same read arrives as a request. So for the scope a
+hint costs about a quarter more, and the request comes on top. A read's SQL text names every table the
+read touches. A write's text does not: triggers and foreign keys reach tables it does not name.
 
 ## Method
 
@@ -41,6 +41,10 @@ across the board.
 - `total: true` reads every matching row: 500 of the 579 rows. The page itself reads 50.
 - SHA-256 of the 10.9 kB answer: 0.006 ms. Serialising it: 0.01–0.03 ms. Neither matters.
 - For comparison, one `todo/add-item` over RPC is 1.3–1.4 ms.
+- The two RPC columns are measured in the caller, so they hold the coordinator and the hop as well as
+  the scope. They are not scope time, and must not be compared with "Inside" as if they were.
+- `my-lists` was asked for 50 of exactly 50 lists, so it had no next page. A list that hides rows and has
+  one answers a sealed cursor with a random part: two runs over the same data then differ.
 
 ## 2. Which tables a statement touches
 
