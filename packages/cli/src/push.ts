@@ -71,6 +71,8 @@ import {
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
+  DEPLOY_CLIENT_HEADER,
+  deployClientHeader,
   SOURCE_SNAPSHOT_HEADER,
   HELD_SOURCE_UNRESOLVED,
   heldSourceIndex,
@@ -98,6 +100,7 @@ import { planeFor } from './plane.js';
 import { collectSourceSnapshot } from './source-snapshot.js';
 import { failureMessage } from './problem.js';
 import { assertWorkerNodeImports } from './worker-node-imports.js';
+import { cliVersion } from './version.js';
 import {
   exportedSweeperNamesOf,
   platformCanSupplySweeper,
@@ -2613,6 +2616,8 @@ async function sendSource(
     'content-type': 'application/json',
     ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
     ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}),
+    // D-66: which CLI asked, so the platform can count the waited-for builds still asked for.
+    [DEPLOY_CLIENT_HEADER]: deployClientHeader('cli', cliVersion()),
   };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
   for (let attempt = 1; ; attempt++) {

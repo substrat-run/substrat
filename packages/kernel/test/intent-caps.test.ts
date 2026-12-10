@@ -51,7 +51,7 @@ describe('the broker-live ceiling', () => {
 });
 
 describe('the broker-live byte budget', () => {
-  it('counts UTF-8 bytes of every growing column of pending rows only, on a real SQLite', () => {
+  it('counts UTF-8 bytes of every column of pending rows only, on a real SQLite', () => {
     const db = new DatabaseSync(':memory:');
     db.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
       requested_by TEXT NOT NULL, impersonation TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -64,13 +64,15 @@ describe('the broker-live byte budget', () => {
     insert.run('b', '"x"', '{}', 'pending', null, '{"r":1}');
     insert.run('c', '"a very large settled payload"', '{}', 'done', null, null);
     const read = () => pendingIntentLoadOf(db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown });
-    // Each row: kind, payload, requested_by, then what else it holds.
-    expect(read()).toEqual({ rows: 2, bytes: 1 + 6 + 2 + 3 + (1 + 3 + 2 + 7) });
+    // Each row: kind, payload, requested_by, then what else it holds, then its scalars (id 1, status 7,
+    // attempts 1, requested_at 1): a restored row's are as stored, so they count too.
+    const scalars = 1 + 7 + 1 + 1;
+    expect(read()).toEqual({ rows: 2, bytes: 1 + 6 + 2 + 3 + scalars + (1 + 3 + 2 + 7 + scalars) });
     // Nothing bounds a kind's length, so a long one counts as surely as a long payload.
     db.prepare(
       `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, requested_at) VALUES ('d', ?, '1', '{}', 't')`,
     ).run('k'.repeat(4096));
-    expect(read()).toEqual({ rows: 3, bytes: 1 + 6 + 2 + 3 + (1 + 3 + 2 + 7) + (4096 + 1 + 2) });
+    expect(read()).toEqual({ rows: 3, bytes: 1 + 6 + 2 + 3 + scalars + (1 + 3 + 2 + 7 + scalars) + (4096 + 1 + 2 + scalars) });
     db.prepare(`UPDATE _substrat_platform_requests SET status = 'done'`).run();
     expect(read()).toEqual({ rows: 0, bytes: 0 });
     db.close();

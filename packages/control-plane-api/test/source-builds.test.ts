@@ -265,6 +265,27 @@ describe('platform source releases', () => {
     expect((await push({ version: '1.0.3', revision })).status).toBe(201);
   });
 
+  it('writes one line per deploy build, accepted or waited for, naming the client that asked (D-66)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+    });
+    const log = vi.spyOn(console, 'log');
+    const lines = () => log.mock.calls.map(([l]) => (typeof l === 'string' && l.startsWith('{') ? JSON.parse(l) : null)).filter((l) => l?.substrat === 'deploy-build');
+    try {
+      expect((await push({ version: '1.0.0', revision }, { ...builderHeaders, prefer: 'respond-async', 'x-substrat-deploy-client': 'cli/0.42.0' })).status).toBe(202);
+      // A CLI released before the header waits and names nobody.
+      expect((await push({ version: '1.0.1', revision })).status).toBe(201);
+      expect(lines()).toEqual([
+        { substrat: 'deploy-build', build: 'accepted', asked: true, client: 'cli', clientVersion: '0.42.0', vertical: 'acme/demo', tenantId: tenant },
+        { substrat: 'deploy-build', build: 'waited', asked: false, client: 'unnamed', clientVersion: null, vertical: 'acme/demo', tenantId: tenant },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('accepts submitted source up to the bound, and builds a larger snapshot while its caller waits', async () => {
     const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
     app = createControlPlaneApi({
