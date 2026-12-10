@@ -173,6 +173,23 @@ export function isPlatformRequest(entry: PlatformRequestEntry): entry is Platfor
 }
 
 /**
+ * #4183: one page of a scope's pending intents, oldest first, as the drain reads it. `next` is the
+ * cursor to pass back for the following page, opaque to the caller, or null when this page reached
+ * the end. `pending` is how many intents the scope held pending when the page was read, all pages
+ * together, so a caller that reads one page still knows how full the scope is.
+ *
+ * A page is bounded by rows and by stored bytes, and always carries at least one row while any
+ * remain, so a row larger than the byte bound is still read, alone. A deployment from before the
+ * pages answers the whole pending list as a bare array instead; a reader treats that as one page
+ * with no `next`.
+ */
+export interface PlatformRequestPage {
+  requests: PlatformRequestEntry[];
+  next: string | null;
+  pending: number;
+}
+
+/**
  * How a caller narrows a read of a scope's intent JOURNAL (#618) — every intent, not just the
  * drainable ones. `listPlatformRequests` answers the drain's question ("what is pending?"); this
  * answers a human's ("what happened to mine, and what did the provider actually say?"). `kind`

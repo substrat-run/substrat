@@ -158,11 +158,20 @@ export async function wireUploadFor(
  * Whether a bundle carries the platform's entry, which holds the verifier, as a record states it, and
  * whether its own scope host keeps the nonces a signed call spends (`wireNonceStoreOf`).
  */
-export function wireEntryOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker' | 'nonceStore'> {
+export function wireEntryOf(
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+): Pick<WireEntry, 'envelope' | 'entrySkipped' | 'streamMarker' | 'nonceStore' | 'mcpLineCaller'> {
   const skipped = platformEntrySkipReason(bundle) ?? null;
   if (skipped !== null) return { envelope: null, entrySkipped: skipped };
-  // The entry an upload gives verifies the stream marker (RFC §3.6, Q5) as well as both versions.
-  return { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1, ...(wireNonceStoreOf(bundle.modules) ? { nonceStore: 1 as const } : {}) };
+  // The entry an upload gives verifies the stream marker (RFC §3.6, Q5) as well as both versions, and
+  // admits the MCP line's caller row (K-66 amended, #4149).
+  return {
+    envelope: WIRE_ENVELOPE_VERSION,
+    entrySkipped: null,
+    streamMarker: 1,
+    mcpLineCaller: 1,
+    ...(wireNonceStoreOf(bundle.modules) ? { nonceStore: 1 as const } : {}),
+  };
 }
 
 /** The text a scope host that keeps nonces carries: the claim the entry calls, and the table it spends them in. */
@@ -232,10 +241,26 @@ export function wireEntryStreamMarkerOf(content: Uint8Array): 1 | undefined {
 }
 
 /**
+ * The fleet MCP endpoint, the one route at which the router's route may name its caller (K-66 amended,
+ * #4149; contracts' `wireCallerShapesOf`). The entry carries the verifier's table of such routes, so its
+ * text holds this path only since the amendment: an entry built before it never names the endpoint.
+ */
+export const WIRE_MCP_LINE_ROUTE = '/api/mcp';
+
+/**
+ * Whether an already-uploaded entry module admits the MCP line's caller row (#4159), read from its own
+ * text as {@link wireEntryStreamMarkerOf} reads the stream marker. `undefined` is the record's absent
+ * field: it does not, and refuses the row as `caller`.
+ */
+export function wireEntryMcpLineCallerOf(content: Uint8Array): 1 | undefined {
+  return new TextDecoder().decode(content).includes(WIRE_MCP_LINE_ROUTE) ? 1 : undefined;
+}
+
+/**
  * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
  * off, whether it verifies the stream marker, and the up-calls it can make when they were read.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'nonceStore' | 'perDeployment'>;
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'nonceStore' | 'mcpLineCaller' | 'perDeployment'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -255,6 +280,7 @@ export async function wireUploadGiven(
     entrySkipped: upload.entry.entrySkipped,
     ...(upload.entry.streamMarker !== undefined ? { streamMarker: upload.entry.streamMarker } : {}),
     ...(upload.entry.nonceStore !== undefined ? { nonceStore: upload.entry.nonceStore } : {}),
+    ...(upload.entry.mcpLineCaller !== undefined ? { mcpLineCaller: upload.entry.mcpLineCaller } : {}),
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
   };
   // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps

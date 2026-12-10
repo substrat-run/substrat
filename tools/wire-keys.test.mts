@@ -308,4 +308,21 @@ test('version2-preflight: a whole walk saved page by page activates (0); a missi
   const none = recorder();
   assert.equal(version2Preflight([], none), 2);
   assert.equal(none.out, '');
+
+  // --mcp-line (#4159): the router's MCP line caller row, judged on its own blockers. A page saved
+  // before the report listed them is a page it could not read.
+  const older = recorder();
+  assert.equal(version2Preflight(['--mcp-line', first, last], older), 1);
+  assert.match(older.err, /no mcpLineCaller blockers/);
+  const withLine = (from: string | null, next: string | null, ref: string) => {
+    const p = page(from, next, ref);
+    return { ...p, blockers: { ...p.blockers, mcpLineCaller: [] } };
+  };
+  const lineFirst = save('4.json', JSON.stringify(withLine(null, 'c1', 'crm-a')));
+  const lineLast = save('5.json', JSON.stringify(withLine('c1', null, 'crm-b')));
+  const line = recorder();
+  assert.equal(version2Preflight(['--mcp-line', lineFirst, lineLast], line), 0);
+  assert.match(line.out, /every one admitting the MCP line's caller row/);
+  assert.match(line.out, /set MCP_LINE_CALLER on the router/);
+  assert.equal(version2Preflight(['--mcp-line'], recorder()), 2);
 });
