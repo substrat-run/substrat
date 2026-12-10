@@ -98,6 +98,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
   };
   const asTenant = async (path: string, init: RequestInit = {}) =>
     app.request(path, { ...init, headers: { 'content-type': 'application/json', [SERVICE_TOKEN_HEADER]: await mintTenantToken(SECRET, { tenantId: tenant }) } });
+  const grant = async (key: string) => expect((await asTenant(`/tenants/${tenant}/entitlements/${key}`, { method: 'PUT' })).status).toBeLessThan(300);
   const request = (versionId: string, over: Partial<StudioInstallRequest> = {}): StudioInstallRequest => ({
     issuer: ISSUER, sub: 'owner-1', verifiedEmail: 'owner@corner.test', scopeId: store, vertical: PLUGIN, versionId, ...over,
   });
@@ -108,6 +109,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     if (read.outcome !== 'review') throw new Error('installed without a confirmation');
     return install(versionId, { ...over, review: read.confirm });
   };
+  const held = async () => (await host.admin.listEntitlements(staff, tenant)).map((e) => e.entitlementKey).sort();
   const status = (e: unknown) => (e as { status?: number }).status;
   const installs = async () => (await host.admin.listScopes(staff, { tenantId: tenant, vertical: PLUGIN })).filter((s) => s.status !== 'archived');
 
@@ -200,7 +202,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
   it('answers the review first, then installs the confirmed version, bound to the store, with the person as its owner', async () => {
     const v = await publish(PLUGIN, '1.0.0', pluginModel);
     const read = await install(v);
-    expect(read).toMatchObject({ outcome: 'review', review: { vertical: PLUGIN, version: { versionId: v } }, confirm: { entitlements: ['stickers'] } });
+    expect(read).toMatchObject({ outcome: 'review', review: { vertical: PLUGIN, version: { versionId: v } }, confirm: { entitlements: [] } });
     expect(await installs()).toEqual([]);
 
     const done = await confirm(v);
@@ -316,23 +318,36 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     expect(await installs()).toEqual([]);
   });
 
-  it('asks again when the entitlements the install would add are not the ones the person read', async () => {
+  it('adds the plugin’s own name to the tenant and no other entitlement: the review names what else it lacks, and the workspace’s owner adds it first', async () => {
     const v = await publish(PLUGIN, '1.0.0', pluginModel);
     const read = await install(v);
     if (read.outcome !== 'review') throw new Error('installed without a confirmation');
-    const ask = (review: typeof read.confirm) => install(v, { review });
     // The keys are the app's, so a push of any version rewrites them under an unchanged review.
     await host.admin.registerVertical(staff, { slug: PLUGIN, name: 'Stickers', source: 'cli', ownerTenant: tenant, entitlements: ['invoicing', 'stickers'] });
-    const more = await ask(read.confirm);
-    expect(more).toMatchObject({ outcome: 'review', confirm: { digest: read.confirm.digest, entitlements: ['invoicing', 'stickers'] } });
+    const more = await install(v, { review: read.confirm });
+    expect(more).toMatchObject({ outcome: 'review', confirm: { digest: read.confirm.digest, entitlements: ['invoicing'] } });
     if (more.outcome !== 'review') return;
-    for (const entitlements of [['stickers', 'booking'], ['booking', ...more.confirm.entitlements]]) {
-      expect(await ask({ ...more.confirm, entitlements })).toMatchObject({ outcome: 'review' });
-    }
+    expect(await install(v, { review: more.confirm }).catch(status)).toBe(409);
     expect(await installs()).toEqual([]);
-    expect(await host.admin.listEntitlements(staff, tenant)).toEqual([]);
-    expect(await ask(more.confirm)).toMatchObject({ outcome: 'installed' });
-    expect((await host.admin.listEntitlements(staff, tenant)).map((e) => e.entitlementKey).sort()).toEqual(['invoicing', 'stickers']);
+    expect(await held()).toEqual([]);
+    expect(await host.admin.auditLog(staff, { action: ['confirmStudioInstall'], tenantId: tenant })).toEqual([]);
+
+    await grant('invoicing');
+    expect(await confirm(v)).toMatchObject({ outcome: 'installed' });
+    expect(await held()).toEqual(['invoicing', 'stickers']);
+  });
+
+  it('waits for the workspace’s owner when the plugin goes by the name of an engine, of an app it could install, or of one it owns or runs', async () => {
+    await host.admin.registerVertical(staff, { slug: 'mail', name: 'Mail', source: 'cli', listed: true });
+    await host.admin.registerVertical(staff, { slug: 'maker/till', name: 'Till', source: 'cli' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: scopeId.parse(ulid()), vertical: 'maker/till' });
+    await host.admin.registerVertical(staff, { slug: 'desk', name: 'Desk', source: 'cli', ownerTenant: tenant });
+    for (const name of ['invoicing', 'mail', 'till', 'desk']) {
+      const slug = `acme/${name}`;
+      await host.admin.registerVertical(staff, { slug, name, source: 'cli', ownerTenant: tenant, builtForScope: store });
+      const v = await publish(slug, '1.0.0', pluginModel);
+      expect(await install(v, { vertical: slug }), name).toMatchObject({ outcome: 'review', confirm: { entitlements: [name] } });
+    }
   });
 
   it('finishes an install that stopped half way, on the same scope and with the same owner', async () => {

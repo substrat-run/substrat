@@ -78,8 +78,9 @@ export type StudioBuilderAdmission = z.infer<typeof studioBuilderAdmission>;
  * What a person confirmed when they installed a plugin in the studio (D-94), as the control plane's
  * answer gave it: the digest of the version's install review, and the binding of the promote review
  * over the version it replaces (`promote.base`, null for the first one). A version that went live
- * since changes the second, so the person is asked again. `entitlements` are the keys the install
- * would add to the tenant, which neither digest covers: they are the app's, not the version's.
+ * since changes the second, so the person is asked again. `entitlements` are the keys the app needs
+ * that the tenant does not hold, which neither digest covers: they are the app's, not the version's.
+ * Whoever runs the tenant adds them first: an install that names any is refused.
  */
 export const studioInstallReview = admissionReview
   .extend({ promote: promotionAcknowledgement.shape.review.unwrap(), entitlements: z.array(z.string().min(1)).max(200) })

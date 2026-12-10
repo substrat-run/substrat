@@ -72,7 +72,8 @@ const shownReview = z.object({
  * The control plane's answer to an install asked for in the studio (D-94,
  * `POST /internal/builder/studio-install`). `review`: nothing was made. It is what the person is
  * asked to confirm: the version's install review, that of the version it replaces, and the entitlements
- * the install would add to the tenant. `confirm` is what the studio sends back once the person has.
+ * the plugin needs that the tenant does not hold, which whoever runs the tenant adds before it can be
+ * installed. `confirm` is what the studio sends back once the person has.
  * Only the parts the studio acts on are named here, the rest is passed through.
  * `installed`: the plugin runs in the tenant as `scopeId`; `seated: 'pending'` means the app it plugs
  * into has not taken the binding yet, and does at its next reconcile.
