@@ -583,6 +583,8 @@ export const INDEX_VALUE_EXPORTS = [
   'binderOf',
   'blankSqlComments',
   'boundEverOf',
+  // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
+  'boundMarker',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
@@ -644,6 +646,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-85, K-70: a pass record's close, its loss at a takeover and its egress, announced as job.pass-ended; both adapters' job stores call them.
   'closeJobPass',
   'closeVerticalOwnerRow',
+  // App contracts step 5: the union of the registered modules' `offers`; both adapters' doors read it.
+  'collectOffers',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
   'compareDeliveries',
