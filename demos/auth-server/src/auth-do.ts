@@ -97,7 +97,7 @@ import {
   type RegisterClientFn,
 } from './preview-clients.js';
 import { ensureMachineClient, removeMachineClient } from './app-machine-clients.js';
-import { ensureManagedClient, ensureStudioClient, removeManagedClient, removeStudioClient } from './managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, pauseManagedClient, removeManagedClient, removeStudioClient } from './managed-clients.js';
 import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
   EnsuredMachineClient,
@@ -105,6 +105,7 @@ import type {
   MachineClientEnsure,
   MachineClientRemove,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
   MintedPreviewClient,
   PreviewClientCheck,
@@ -112,6 +113,7 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   RemovedMachineClient,
+  PausedManagedClient,
   RemovedManagedClient,
   RemovedStudioClient,
   StudioClientEnsure,
@@ -683,8 +685,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * A managed tenant's sign-in client (#3202, D-72, #3261, `managed-clients.ts`): ensure it, or
-   * remove it with its place and redirect record. Addressed and refused like the machine client.
+   * A managed tenant's sign-in client (#3202, D-72, #3261, `managed-clients.ts`): ensure it, pause
+   * it while its app is archived, or remove it with its place and redirect record. Addressed and refused like the machine client.
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
     return this.previewCall(input, () =>
@@ -696,6 +698,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         Date.now(),
       ),
     );
+  }
+
+  async pauseManagedClient(input: ManagedClientPause): Promise<PreviewClientOutcome<PausedManagedClient>> {
+    return this.previewCall(input, () => this.ctx.storage.transactionSync(() => pauseManagedClient(this.ctx.storage.sql, input)));
   }
 
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {

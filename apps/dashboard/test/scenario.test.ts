@@ -1277,6 +1277,40 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(calls).toEqual([`unbind ${appScopeId}`]);
   });
 
+  it('a delete that archived a plugin but could not turn its sign-in off finishes that before it releases the name (D-94)', async () => {
+    const acme = await bootstrap('acme-plugin-delete');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Plugin',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    let status = 'active';
+    let down = true;
+    const cp = (builtForScope: string | null) =>
+      ({
+        tenantId: acme.tenantId,
+        scopeStatus: async () => ({ status, vertical: 'protocol' }),
+        listVerticals: async () => [{ slug: 'protocol', builtForScope }],
+        archiveScope: async () => {
+          calls.push('archive');
+          status = 'archived';
+          if (down) throw new Error('its sign-in is still on');
+        },
+        unbindScopeHostnames: async () => void calls.push('unbind'),
+      }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];
+
+    await expect(deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) })).rejects.toThrow(/still on/);
+    down = false;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) });
+    expect(calls).toEqual(['archive', 'archive', 'unbind']);
+
+    // Any other archived app is left as it is.
+    calls.length = 0;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(null) });
+    expect(calls).toEqual(['unbind']);
+  });
+
   it('deleting an app whose scope was already reaped out-of-band cleans up, does not throw', async () => {
     // The split-brain the incident left behind: a scope reaped straight from the console
     // while the dashboard app row still existed. deleteApp used to blindly re-archive it

@@ -208,6 +208,7 @@ export {
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
+  pauseManagedSignIn,
   removeManagedSignIn,
   unlistManagedTenant,
   ManagedSignInIncomplete,
