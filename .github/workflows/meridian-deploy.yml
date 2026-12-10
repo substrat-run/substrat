@@ -184,15 +184,37 @@ jobs:
             echo "::notice::pushed version $VID, pending: a staff admit and promote release it."
             exit 0
           fi
-          # Promote only while this commit is still the branch tip. Queued runs resume in
-          # no guaranteed order, so a run holding an older commit can get here after a
-          # newer one already promoted — and would point prod back at old code under a
-          # higher version number. The version above is uploaded either way; only the
-          # pointer move is skipped, because the tip commit's own run owns it.
+          # Promote only while no later commit on main deploys meridian too. Queued runs resume
+          # in no guaranteed order, so a run holding an older commit can get here after a newer
+          # one already promoted — and would point prod back at old code under a higher version
+          # number. The version above is uploaded either way; only the pointer move is skipped,
+          # because the later commit's own run owns it.
+          #
+          # "Later" means a commit that started THIS workflow: one touching the push `paths:`
+          # above. A commit outside them (docs, another app) starts no deploy of meridian, so
+          # judging by the raw branch tip would leave this version unpromoted with nothing
+          # coming after it. Keep the pattern below in step with that list.
           TIP=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$TIP" != "$GITHUB_SHA" ]; then
-            echo "::warning::main has moved past $GITHUB_SHA (tip is $TIP) — pushed version $VID without promoting prod; the tip commit's run owns the pointer."
-            exit 0
+            # A plain assignment, so a failed compare call fails the step rather than reading as
+            # an empty answer.
+            CMP=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$TIP" --jq '[.status, (.files | length), ([.files[] | .filename, (.previous_filename // empty) | select(test("^(demos/meridian/|\\.github/workflows/)|^(package\\.json|pnpm-lock\\.yaml|yarn\\.lock|package-lock\\.json)$"))] | length)] | @tsv')
+            read -r STATUS NFILES LATER <<< "$CMP"
+            if [ "$STATUS" != "ahead" ]; then
+              echo "::warning::main ($TIP) no longer contains $GITHUB_SHA (compare status: $STATUS) — pushed version $VID without promoting prod."
+              exit 0
+            fi
+            if [ "$LATER" -gt 0 ]; then
+              echo "::warning::a later commit on main ($TIP) deploys meridian too — pushed version $VID without promoting prod; that commit's run owns the pointer."
+              exit 0
+            fi
+            # The compare API lists at most 300 files, so a longer diff may hide a deploying
+            # commit. Neither answer is safe to guess, so say so in red.
+            if [ "$NFILES" -ge 300 ]; then
+              echo "::error::main moved $GITHUB_SHA → $TIP across $NFILES+ files, too many to tell whether a later run deploys meridian. Pushed version $VID without promoting prod: promote it by hand (substrat promote meridian --version $VID) unless a later meridian deploy ran."
+              exit 1
+            fi
+            echo "main moved past $GITHUB_SHA only with commits that do not deploy meridian — promoting $VID."
           fi
           node packages/cli/dist/cli.js promote meridian --version "$VID"
 
