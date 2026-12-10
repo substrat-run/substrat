@@ -1746,10 +1746,12 @@ export async function handleConnectorScriptCall(
   if (!parsedRequest.success) return refusedShape('request', parsedRequest.error.issues);
   const target = parsedTarget.data;
   const request = parsedRequest.data;
-  if (request.role !== 'probe' && request.role !== 'probe-candidate') {
+  // Connection-level roles only: a probe, and (phase 2, Planima's sweep) a whole connection's sweep,
+  // whose answer the control plane lands. A scoped role needs a door into a scope, which no hop carries.
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection') {
     return { status: 400, body: { error: `connector call refused: a connector script serves connection-level calls only, not ${request.role}` } };
   }
-  if (request.role === 'probe' && request.connection.tenantId !== target.tenantId) {
+  if ((request.role === 'probe' || request.role === 'sweep-connection') && request.connection.tenantId !== target.tenantId) {
     return { status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } };
   }
   // A candidate is probed before any connection exists, so it belongs to no tenant yet, and egress

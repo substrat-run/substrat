@@ -525,7 +525,7 @@ import {
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
-import { deployedDoClasses, platformBrokerDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
+import { deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -15084,6 +15084,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refuse' in sweeper) return refuseStatus(c, 422, sweeper.refuse);
     // K-74, A5 (#3471): the platform's delivery broker, decided and recorded the same way. Never a refusal.
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
+    // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
+    const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
@@ -15265,7 +15267,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
         // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply }),
+        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
+          platformBrokerSweepHandOff: sweepHandOff.supply }),
       });
       return { wire };
     });

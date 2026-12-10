@@ -4,7 +4,7 @@ import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/co
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
-import { PLANIMA_CONNECTION_GRANTS, PlanimaMock } from '@substrat-run/connector-planima';
+import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock, runPlanimaCall } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
@@ -464,7 +464,10 @@ it('registered poll binding doors preserve the vertical landing configuration', 
   }
 });
 
-it("sweeps Planima as a sweep-connection call: the deployment's provider host reaches it only in the call (#3377)", async () => {
+it.each([
+  ['in process', false],
+  ["over the hop to Planima's script (phase 2), one binding to a call", true],
+])("sweeps Planima as a sweep-connection call %s: the deployment's provider host reaches it only in the call (#3377)", async (_, hop) => {
   const id = connectionId.parse('01JZ0000000000000000000011');
   const target = { tenantId: '01JZ0000000000000000000012', scopeId: '01JZ0000000000000000000013', vertical: 'acme-crm' };
   const planima = new PlanimaMock();
@@ -478,23 +481,40 @@ it("sweeps Planima as a sweep-connection call: the deployment's provider host re
       putConnectorState: async (_id: string, key: string, value: unknown) => void records.set(key, value),
       listConnectorState: async (_id: string, prefix: string) => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
       openConnection: async () => ({ id, tenantId: target.tenantId, vertical: target.vertical, provider: 'planima', secret: { token: 'planima-test-token' }, expiresAt: null }),
-      recordConnectionUse: async () => undefined,
+      recordConnectionUse: async () => void uses.push(1),
     },
   } as unknown as ScopeHost;
+  const uses: number[] = [];
   const row = { id, tenantId: target.tenantId, vertical: target.vertical, externalAccountRef: null, ownerScopeId: null } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
   await connectionInspectorsFor({})['planima']!.bindScope!(host, row, { ...target, operation: 'maintenance/record-plan', permission: 'plan:record' });
 
+  // Over the hop the router hands the call to the script, which serves it as `runPlanimaCall` with `hop`.
+  const targets: unknown[] = [];
+  const CONNECTOR_CALLS = {
+    callScript: async (t: unknown, request: unknown) => (targets.push(t), runPlanimaCall(request, { fetch: planima.fetch, hop: true })),
+  };
   // Only the call's `config` names the mock's host: the sweep is handed no host beside it, and the real one is never asked.
-  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase })['planima']!;
-  const first = (await sweep(host, id, { fetch: planima.fetch })) as { found: number; synced: unknown[]; unchanged: number; failed: unknown[] };
+  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(hop ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS } : {}) })['planima']!;
+  // In process every provider call goes through the recorded egress; over the hop it never does.
+  const egress = hop ? async () => { throw new Error('a hop never calls through the recorded egress'); } : planima.fetch;
+  const first = (await sweep(host, id, { fetch: egress })) as { found: number; synced: unknown[]; unchanged: number; failed: unknown[] };
   expect(first).toMatchObject({ found: 1, synced: [expect.objectContaining({ scopeId: target.scopeId, changed: true })], unchanged: 0, failed: [] });
   expect(invoked).toEqual([`${target.scopeId} maintenance/record-plan`]);
   expect(planima.requests.length).toBeGreaterThan(0);
 
   // The cursor the answer wrote rides into the next call as its state: the plan is unchanged and nothing lands.
-  const second = (await sweep(host, id, { fetch: planima.fetch })) as typeof first;
+  const second = (await sweep(host, id, { fetch: egress })) as typeof first;
   expect(second).toMatchObject({ found: 1, synced: [], unchanged: 1, failed: [] });
   expect(invoked).toHaveLength(1);
+  if (hop) {
+    expect(targets).toEqual([0, 1].map(() => ({ script: 'substrat-connector-planima', tenantId: target.tenantId, hosts: [new URL(planima.apiBase).hostname] })));
+    // The uses the answers reported, recorded here, and the rate window each call wrote for the next.
+    expect(uses).toHaveLength(planima.requests.length);
+    expect(records.get(PLANIMA_RATE_WINDOW_KEY)).toEqual(expect.any(Array));
+  } else {
+    expect(targets).toEqual([]);
+    expect(records.has(PLANIMA_RATE_WINDOW_KEY)).toBe(false);
+  }
 });
 
 describe('connection binders (#2316)', () => {
