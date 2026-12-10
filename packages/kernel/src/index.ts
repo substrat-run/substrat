@@ -1913,26 +1913,19 @@ export {
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
 } from './directory-lake.js';
-// K-68 (owner decision 2026-12-10): the cross-tenant index, one D1 database the tenant objects project into.
+// K-68: the staff team list, read from the registry (owner decision 2026-12-10).
 export {
-  CROSS_TENANT_INDEX_DDL,
-  CROSS_TENANT_INDEX_DELETED,
-  CROSS_TENANT_INDEX_HOSTNAMES_MAX,
-  CROSS_TENANT_INDEX_PAGE_MAX,
-  applyCrossTenantIndexProjection,
-  crossTenantIndexStatements,
-  ensureCrossTenantIndexSchema,
-  lookupCrossTenantIndexHostname,
-  readCrossTenantIndex,
-  type CrossTenantIndexDb,
-  type CrossTenantIndexEntry,
-  type CrossTenantIndexHostname,
-  type CrossTenantIndexPage,
-  type CrossTenantIndexProjection,
-  type CrossTenantIndexQuery,
-  type CrossTenantIndexStatement,
-  type CrossTenantIndexTenant,
-} from './cross-tenant-index.js';
+  REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_PAGE_MAX,
+  REGISTRY_TENANT_DELETED,
+  applyRegistryTenantSummaryIn,
+  listRegistryTenantsIn,
+  type RegistryTenant,
+  type RegistryTenantEntry,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
+  type RegistryTenantSummary,
+} from './directory-registry-tenants.js';
 // #3481: what of the admin and access logs the directory lake may hold, per action and read method.
 export {
   ACCESS_LOG_LAKE_KEEP,

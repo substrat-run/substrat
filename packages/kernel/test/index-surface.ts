@@ -130,11 +130,6 @@ export const INDEX_VALUE_EXPORTS = [
   'CREDENTIAL_WATCH_MIN_LENGTH',
   // K-65 (#3539 part 3): a move between majors judged first, a cross-major bind refused, an install's notice.
   'CROSS_MAJOR_BIND_REASON',
-  // K-68: the cross-tenant index the tenant objects project into (owner decision 2026-12-10).
-  'CROSS_TENANT_INDEX_DDL',
-  'CROSS_TENANT_INDEX_DELETED',
-  'CROSS_TENANT_INDEX_HOSTNAMES_MAX',
-  'CROSS_TENANT_INDEX_PAGE_MAX',
   'CROSS_VERTICAL_CONSUMERS_PER_PASS',
   'ConnectionSealingKeyUnavailableError',
   // Vertical-defined connectors: the terminal failure a connector in a vertical's worker throws.
@@ -370,6 +365,10 @@ export const INDEX_VALUE_EXPORTS = [
   'REGISTERED_MIGRATIONS',
   // K-68 (directory split), step 3a: the registry's ledger owner, which the Cloudflare adapter's objects check.
   'REGISTRY_OWNER',
+  // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
+  'REGISTRY_TENANTS_DDL',
+  'REGISTRY_TENANTS_PAGE_MAX',
+  'REGISTRY_TENANT_DELETED',
   // K-74 (#3469): the subscription a broker's relay delivers under, beside A4's receivers.
   'RELAY_SUBSCRIPTION',
   'REQUEST_ROLLUP_DDL',
@@ -512,7 +511,7 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
-  'applyCrossTenantIndexProjection',
+  'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
   'approveStoreDriverReleaseIn',
@@ -700,7 +699,6 @@ export const INDEX_VALUE_EXPORTS = [
   // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
   'credentialBoundFetch',
   'crossMajorBindRefusal',
-  'crossTenantIndexStatements',
   'crossVerticalHealth',
   // K-68 (directory split), step 3a: a crossing's read, run by both directory objects.
   'crossingIn',
@@ -759,7 +757,6 @@ export const INDEX_VALUE_EXPORTS = [
   'emittedSinceQuery',
   'emptyImportResult',
   'enqueueAttachmentText',
-  'ensureCrossTenantIndexSchema',
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
@@ -948,6 +945,7 @@ export const INDEX_VALUE_EXPORTS = [
   'listMeterDayRows',
   'listMeterDayTakeRows',
   'listQuery',
+  'listRegistryTenantsIn',
   'listRequestDayRows',
   'listRequestRollupDayRows',
   'listScopeAttachmentStorageRows',
@@ -971,7 +969,6 @@ export const INDEX_VALUE_EXPORTS = [
   // #2555: the directory's role set a load projects, judged against the state it has just loaded.
   'loadedRoleSetRefusedRole',
   'localContainerPasses',
-  'lookupCrossTenantIndexHostname',
   // D-85: the open records an erasure (announced) or a copy's load (silently) settled, closed as lost.
   'loseSettledJobPasses',
   'loseVanishedJobPasses',
@@ -1155,7 +1152,6 @@ export const INDEX_VALUE_EXPORTS = [
   'readClaimIn',
   'readConnectLink',
   'readCostDirectory',
-  'readCrossTenantIndex',
   'readDeadLetters',
   'readDirectoryLakeBackfill',
   'readDirectoryLakeCapture',
