@@ -847,7 +847,9 @@ the entry narrows but does not end.
      settings give is `wireUploadFor`'s own rule (`wireUploadGiven`), so a walked script and an
      uploaded one are given the same. A script with no record is read back on every pass that
      reaches it: one whose modules hold no platform entry verifies nothing, and is skipped
-     (`no-entry`), never recorded as verifying. A pass is refused before it walks anything while the
+     (`no-entry`), never recorded as verifying. One whose version holds no stored manifest, uploaded
+     before manifests were kept, can't be read that way and is skipped too (`no-manifest`). A pass is
+     refused before it walks anything while the
      settings are refused (the rollout setting does not parse, or the lists do not load), since giving
      every script nothing would withdraw the lists fleet-wide.
    - **How it runs.** A person's act (a staff sign-in, never a service token), a dry run unless told
