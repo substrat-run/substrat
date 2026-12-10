@@ -31,7 +31,7 @@ it('peer resolution refuses an active scope in a suspended tenant, then admits i
   expect((await read()).caller.state).toBe('ok');
 });
 
-it('the hosted peer read routes only to the caller’s explicit live target', async () => {
+it('the hosted peer read reaches the home scope unbound, and only the caller’s explicit live target bound', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   const actor = platformActorId.parse(ulid());
   const tenant = tenantId.parse(ulid());
@@ -50,7 +50,8 @@ it('the hosted peer read routes only to the caller’s explicit live target', as
   }
   const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
   const read = () => dir.peerCallTarget(tenant, caller, 'acme/board-room', 'acme/crm');
-  expect((await read()).outcome).toBe('ambiguous');
+  // #3625: of two installs the earlier is the app's home scope in the tenant, and an unbound call reaches it.
+  expect((await read()).target?.scope_id).toBe(first);
   await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second);
   expect((await read()).target?.scope_id).toBe(second);
   // A stale/forged tenant claim cannot borrow this caller's saved binding.
