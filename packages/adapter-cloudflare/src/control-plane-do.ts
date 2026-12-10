@@ -242,7 +242,8 @@ import {
   DO_SQL_LIMITS,
   ulid,
   isPrimaryScopeRow,
-  samePeerVertical,
+  contractListOf,
+  isBoundPeerTarget,
   peerVerticalSpellings,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -5190,7 +5191,7 @@ export class ControlPlaneDO extends DurableObject {
     const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
     if (perEnvironment) return perEnvironment;
     const binding = this.peerBinding(tenantId, callerScopeId, vertical);
-    return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+    return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1, contractListOf(binding?.contracts).length > 0);
   }
 
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
@@ -5411,15 +5412,17 @@ export class ControlPlaneDO extends DurableObject {
     if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
       return { ok: false as const, code: 'not_found' as const, message: 'calling app is not a live primary scope in this tenant' };
     }
+    const before = this.peerBinding(tenantId, callerScopeId, vertical);
     if (targetScopeId !== null) {
-      const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+      // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+      // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+      const tenant = this.peerTenant(tenantId);
+      const scopes = this.peerCandidates(tenant, vertical);
+      const target = scopes.find((s) => s.id === targetScopeId);
+      if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(contracts ?? before?.contracts).length > 0)) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
-    const before = this.peerBinding(tenantId, callerScopeId, vertical);
     const previous = before?.target_scope_id ?? null;
     // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
     if (previous === targetScopeId && before?.invalidated !== 1 && (contracts === null || contracts === before?.contracts)) {

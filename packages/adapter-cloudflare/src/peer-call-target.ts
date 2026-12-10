@@ -1,4 +1,5 @@
 import {
+  contractListOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
   environmentPeerRecordingIn,
@@ -130,7 +131,7 @@ export function readPeerCallTarget(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
               t.status AS tenant_status, pb.target_scope_id AS bound_target_scope_id,
-              pb.invalidated AS binding_invalidated,
+              pb.invalidated AS binding_invalidated, pb.contracts AS binding_contracts,
               (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
          FROM scopes s
          LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
@@ -145,7 +146,7 @@ export function readPeerCallTarget(
     | {
         tenant_id: string; vertical: string | null; status: string; tenant_status: string | null; kind: string | null;
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
-        bound_target_scope_id: string | null; binding_invalidated: number | null; peer_tenant_slug: string | null;
+        bound_target_scope_id: string | null; binding_invalidated: number | null; binding_contracts: string | null; peer_tenant_slug: string | null;
       }
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
@@ -211,6 +212,7 @@ export function readPeerCallTarget(
     vertical,
     (caller?.bound_target_scope_id as ScopeId | undefined) ?? null,
     caller?.binding_invalidated === 1,
+    contractListOf(caller?.binding_contracts).length > 0,
   );
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'

@@ -658,7 +658,8 @@ import {
   resolveVerticalInstanceFrom,
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
-  samePeerVertical,
+  contractListOf,
+  isBoundPeerTarget,
   type PeerTenant,
   type VerticalInstanceCandidate,
   type OfferDeclarations,
@@ -12108,9 +12109,9 @@ export class SqliteScopeHost implements ScopeHost {
         const perEnvironment = environmentPeerResolutionIn(switchSqlOf(this.directory), tenant, callerScopeId, vertical);
         if (perEnvironment) return perEnvironment;
         const binding = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
-        return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+          'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
+        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number; contracts: string | null } | undefined;
+        return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1, contractListOf(binding?.contracts).length > 0);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = this.directory.prepare(
@@ -12239,17 +12240,6 @@ export class SqliteScopeHost implements ScopeHost {
           if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
             throw substratError('not_found', 'calling app is not a live primary scope in this tenant');
           }
-          if (targetScopeId !== null) {
-            const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?',
-            ).get(targetScopeId) as {
-              tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null;
-            } | undefined;
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
-              throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
-            }
-          }
           const key = [tenantId, callerScopeId, vertical] as const;
           const before = this.directory.prepare(
             'SELECT target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
@@ -12257,6 +12247,16 @@ export class SqliteScopeHost implements ScopeHost {
           const previous = before?.target_scope_id as ScopeId | undefined;
           // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
           const contractsText = contractsColumnOf(contracts);
+          if (targetScopeId !== null) {
+            // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+            // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+            const tenant = this.peerTenant(tenantId);
+            const scopes = this.peerCandidates(tenant, vertical);
+            const target = scopes.find((s) => s.id === targetScopeId);
+            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(contractsText ?? before?.contracts).length > 0)) {
+              throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
+            }
+          }
           if ((previous ?? null) === targetScopeId && before?.invalidated !== 1 && (contractsText === null || contractsText === before?.contracts)) {
             return { changed: false, previous: previous ?? null };
           }

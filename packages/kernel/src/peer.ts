@@ -680,13 +680,36 @@ export type VerticalInstanceCandidate =
  * A live instance of the peer name `vertical` in `tenant`: of THAT tenant, registered under a
  * spelling of THAT vertical, primary (`isPrimaryScope`: not a fork, not a preview — a preview
  * must never receive another app's production calls), `active` (a suspended or archived
- * instance answers nothing), and parentless: a child scope (K-64) is reached through its parent's
- * door only, never as the app another app calls. What a call, a binding and the dashboard's picker
- * all count.
+ * instance answers nothing), and parentless: a child scope (K-64) is never the app another app
+ * calls by name. A contract binding alone may name a child (`isBoundPeerTarget`). What a call by
+ * name and a binding made for no contract count.
  */
 export function isPeerInstanceOf(scope: VerticalInstanceCandidate, tenant: PeerTenant, vertical: string): boolean {
   return scope.tenantId === tenant.id && samePeerVertical(scope.vertical, vertical, tenant.slug) &&
     scope.status === 'active' && isPrimaryScope(scope) && scope.parentScopeId == null;
+}
+
+/**
+ * Whether an explicit binding may name `scope` as its target (D-84 as D-94 amends it). Every live
+ * instance (`isPeerInstanceOf`), and for a binding made for a contract (`contractBound`) also a child
+ * scope of one: a plugin is bound to the scope it is for, the app's home scope or a child of it. The
+ * caller reaches in the child what that scope itself grants it: the offers of the contracts bound
+ * there, by its own markers, and whatever the app's `peers` names the caller for.
+ * The child's parent must be a live instance itself, as it must for the child door: suspending the
+ * app stops its plugins' calls into every child. `scopes` is the tenant's, as resolution is handed
+ * them, so a parent that is missing from them refuses.
+ */
+export function isBoundPeerTarget(
+  scope: VerticalInstanceCandidate,
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  vertical: string,
+  contractBound: boolean,
+): boolean {
+  if (isPeerInstanceOf(scope, tenant, vertical)) return true;
+  if (!contractBound || scope.parentScopeId == null || !isPeerInstanceOf({ ...scope, parentScopeId: null }, tenant, vertical)) return false;
+  for (const parent of scopes) if (parent.id === scope.parentScopeId) return isPeerInstanceOf(parent, tenant, vertical);
+  return false;
 }
 
 /**
@@ -731,7 +754,8 @@ export function resolveVerticalInstanceFrom(
 /**
  * Resolve a peer call using the tenant's explicit choice, if any. Every caller of this rule
  * supplies only scopes read from its own tenant; the predicate checks tenant and vertical again
- * so a corrupt or forged binding cannot turn a foreign scope into a destination.
+ * so a corrupt or forged binding cannot turn a foreign scope into a destination. `contractBound`
+ * says the row was made for a contract, the one binding that may name a child scope.
  */
 export function resolvePeerInstanceFrom(
   scopes: Iterable<VerticalInstanceCandidate>,
@@ -739,12 +763,13 @@ export function resolvePeerInstanceFrom(
   vertical: string,
   boundScopeId: ScopeId | null,
   invalidated = false,
+  contractBound = false,
 ): PeerInstanceResolution {
   const tenantId = tenant.id;
   const candidates = [...scopes];
   if (boundScopeId === null) return resolveVerticalInstanceFrom(candidates, tenant, vertical);
   if (invalidated) return { outcome: 'bound-unavailable', tenantId, vertical, targetScopeId: boundScopeId };
-  const target = candidates.find((scope) => scope.id === boundScopeId && isPeerInstanceOf(scope, tenant, vertical));
+  const target = candidates.find((scope) => scope.id === boundScopeId && isBoundPeerTarget(scope, candidates, tenant, vertical, contractBound));
   return target
     ? { outcome: 'resolved', instance: { tenantId, scopeId: target.id, vertical } }
     : { outcome: 'bound-unavailable', tenantId, vertical, targetScopeId: boundScopeId };

@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
@@ -67,6 +67,30 @@ it('the hosted peer read reaches the home scope unbound, and only the caller’s
   expect((await read()).target?.scope_id).toBe(second);
   await expect(host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', foreign)).rejects.toThrow();
   expect((await read()).target?.scope_id).toBe(second);
+});
+
+it('the router’s read reaches a child scope only through a binding made for a contract (D-94)', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const [caller, home, child] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  for (const [scope, vertical] of [[caller, 'acme/store-plugin'], [home, 'acme/shop'], [child, 'acme/shop']] as const) {
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: scope, vertical });
+    await host.admin.activateScope(actor, tenant, scope);
+  }
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  // The link alone: this host declares no scope types, and the read looks at the directory's row.
+  await runInDurableObject(dir, (_do, state) => void state.storage.sql.exec('UPDATE scopes SET parent_scope_id = ? WHERE scope_id = ?', home, child));
+  const read = async () => {
+    const r = await dir.peerCallTarget(tenant, caller, 'acme/store-plugin', 'acme/shop');
+    return r.target?.scope_id ?? r.outcome;
+  };
+  expect(await read()).toBe(home);
+  await host.admin.setPeerBinding(actor, tenant, caller, 'acme/shop', child, ['@acme/shop.hooks@1']);
+  expect(await read()).toBe(child);
+  await host.admin.suspendScope(actor, tenant, home);
+  expect(await read()).toBe('bound-unavailable');
 });
 
 it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<slug>`) and nothing else (#2252)', async () => {

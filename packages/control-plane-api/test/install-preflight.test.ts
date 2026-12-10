@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
@@ -197,6 +198,13 @@ describe('the install preflight (#3611)', () => {
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    // Nor is the parent of a child scope the plugin is bound to: archiving it archives the child (D-94).
+    const home = await install(installer, 'shelf', v);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    db.prepare('UPDATE scopes SET parent_scope_id = ? WHERE scope_id = ?').run(home, shelf);
+    db.close();
+    const parent = await archive(home);
+    expect([parent.status, JSON.stringify(await parent.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     expect((await archive(other)).status).toBe(200);
   });
 

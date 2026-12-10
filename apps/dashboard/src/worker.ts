@@ -2130,12 +2130,13 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   const outgoing = await Promise.all(
     targets.map(async (vertical) => {
       const binding = bindings.find((b) => b.vertical === vertical);
-      const choices = peerChoicesOf(scopes, tenant, vertical);
+      const contractBound = (binding?.contracts?.length ?? 0) > 0;
+      const choices = peerChoicesOf(scopes, tenant, vertical, contractBound);
       const choice = { vertical, boundScopeId: binding?.targetScopeId ?? null, invalidated: binding?.invalidated ?? false, candidates: choices };
       if (declared !== null && !declared.includes(vertical)) {
         return { call: { state: 'not-declared' as const, vertical }, choice };
       }
-      const target = targetScopeOf(scopes, tenant, vertical, binding?.targetScopeId ?? null, binding?.invalidated ?? false);
+      const target = targetScopeOf(scopes, tenant, vertical, binding?.targetScopeId ?? null, binding?.invalidated ?? false, contractBound);
       if (target === null || 'ambiguous' in target) {
         return { call: declaredCallState({ vertical, caller: slug, tenantSlug: tenant.slug, target, entries: [] }), choice };
       }

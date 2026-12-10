@@ -255,7 +255,7 @@ export async function contractInstallsOf(deps: Pick<InstallPreflightDeps, 'admin
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
     .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
-    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, offers: i.declared.offers! }));
+    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, child: i.scope.parentScopeId !== null, offers: i.declared.offers! }));
 }
 
 /**
@@ -263,6 +263,7 @@ export function offeringInstallsIn(installs: readonly ContractInstall[]): Offeri
  * `target`. That is an install whose running version uses a contract `target`'s running version
  * offers, and whose peer binding for `target`'s app, the row the binding wrote, names `target` and
  * is not invalidated. Retiring `target` while one exists would leave that install bound to nothing.
+ * An install bound to a child scope of `target` counts too: archiving a parent archives its children.
  */
 export async function installsBoundTo(
   deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
@@ -274,11 +275,12 @@ export async function installsBoundTo(
   const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
   if (offered.length === 0) return [];
   const installs = await contractInstallsOf(deps, target.tenantId);
+  const retiring = new Set([target.id, ...installs.filter((i) => i.scope.parentScopeId === target.id).map((i) => i.scope.id)]);
   const bound: string[] = [];
   for (const { scope, declared } of installs) {
-    if (scope.id === target.id || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
+    if (retiring.has(scope.id) || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
     const held = await deps.admin.peerBinding(deps.actor, target.tenantId, scope.id, target.vertical);
-    if (held && !held.invalidated && held.targetScopeId === target.id) bound.push(scope.id);
+    if (held && !held.invalidated && retiring.has(held.targetScopeId)) bound.push(scope.id);
   }
   return bound.sort();
 }

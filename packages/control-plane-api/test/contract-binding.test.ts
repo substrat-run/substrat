@@ -18,10 +18,11 @@ const use = (fields: Record<string, string>) => ({ operations: { resolve: { inpu
 const offer = (fields: Record<string, string>): EmittedContractOffer => ({
   operations: { resolve: { operation: 'x/resolve', input: obj({ sub: 'string' }), output: obj(fields) } },
 });
-const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false): OfferingInstall => ({
+const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false, child = false): OfferingInstall => ({
   scopeId,
   app,
   plugin,
+  child,
   offers,
 });
 
@@ -88,6 +89,13 @@ describe('contractBindingPlan — what an install would bind, and what it would 
     // Two installs fitting everything are both hosts: the admin picks one.
     const todoC = install('s-todo-c', 'todo', todoA.offers);
     expect(plan(declared, [todoA, todoC]).hosts).toEqual(['s-todo-a', 's-todo-c']);
+  });
+
+  it("lets a plugin choose a child scope of the app as its host, and binds an app's use to none (D-94)", () => {
+    const store = install('s-store', 'todo', todoB.offers, false, true);
+    const uses = { [PERSON]: use({ id: 'string' }) };
+    expect(plan({ plugin: true, uses }, [todoB, store]).hosts).toEqual(['s-store', 's-todo-b']);
+    expect(plan({ uses }, [todoB, store]).uses[0]!.candidates.map((c) => c.scopeId)).toEqual(['s-todo-b']);
   });
 
   it('binds an app built for one scope to that scope alone (D-94)', () => {

@@ -889,6 +889,7 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isActiveContentType',
   'isBindExportBreakRefusal',
+  'isBoundPeerTarget',
   'isCheckedWithin',
   'isConnectorRefusal',
   'isCopyLoad',

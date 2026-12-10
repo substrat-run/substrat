@@ -126,4 +126,47 @@ describe("the directory's contract binding seats the target (pure adapter, app c
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('admits a plugin bound to a child scope there alone, not in the home scope or another child (D-94)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-child-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const CONTRACT = '@acme/board.notes@1';
+    const BOARD = 'acme/board';
+    const offering = {
+      ...peerMod,
+      manifest: {
+        ...peerMod.manifest,
+        peers: undefined,
+        offers: [{ contract: CONTRACT, operations: ['peer/list'], permissions: [peerMod.manifest.permissions[0]!.key] }],
+      },
+    };
+    const modules = [offering.manifest.id];
+    const host = new SqliteScopeHost({
+      dir,
+      // A store is reached by people through its parent only: the binding is what lets the plugin in.
+      permissions: { modules: [offering], scopeTypes: [{ name: 'home', modules, children: ['store'] }, { name: 'store', modules, accepts: ['parent'] }] },
+    });
+    host.registerModule(offering);
+    const provision = async (vertical: string, child?: { scopeType: string; parentScopeId: ReturnType<typeof scopeId.parse> }) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical, ...child });
+      await host.admin.activateScope(staff, t, s);
+      return s;
+    };
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-child', name: 'Peer child' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      const home = await provision(BOARD);
+      const [mine, theirs] = [await provision(BOARD, { scopeType: 'store', parentScopeId: home }), await provision(BOARD, { scopeType: 'store', parentScopeId: home })];
+      const plugin: VerticalCaller = { vertical: 'acme/plugin', scope: await provision('acme/plugin') };
+      await host.admin.setPeerBinding(staff, t, plugin.scope, BOARD, mine, [CONTRACT]);
+      const lists = (target: typeof home) =>
+        host.getVerticalScope(plugin, t, target).then((v) => v.invoke('peer/list')).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+      expect([await lists(mine), await lists(theirs), await lists(home)]).toEqual(['admitted', 'forbidden', 'forbidden']);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
