@@ -3,6 +3,7 @@ import {
   bareSlug,
   declarableEntitlementKey,
   grantableEntitlements,
+  placeRegistration,
   principalId,
   problemDetail,
   scopeId as scopeIdSchema,
@@ -21,7 +22,9 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { contractBindingPlan, type ContractBindingAnswer } from './contract-binding.js';
 import { contractInstallsOf, offeringInstallsIn } from './install-preflight.js';
 import { installReviewOf, type InstallReview } from './install-review.js';
+import { bindManagedTenantHostname, registerManagedSignIn, type InstallSignInDeps } from './platform-drain.js';
 import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder.js';
+import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio-sign-in.js';
 
 /**
  * The store owner's install of a plugin they built in the studio (D-94): who confirms it, what the
@@ -49,6 +52,18 @@ import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder
  * Judged before any of it: the app is that tenant's and was built for that scope, the version is
  * one of its versions, and the plugin's uses fit what the scope's app offers today.
  *
+ * ## Where the person opens it
+ *
+ * Nobody but the tenant's dashboard gives an install an address and a sign-in, and a store owner has
+ * no dashboard. So the platform does both, through the two steps it finishes a provisioned tenant with
+ * (`platform-drain.ts`): a default hostname under the tenant's name, and a sign-in client at the
+ * auth-server the store signs in at, with the plugin listed there as one of the person's places
+ * beside the tenant's others. The person then signs in to the plugin as they signed in to the studio,
+ * and takes the seat reserved for their address. A plugin that has a sign-in keeps it, whoever gave
+ * it, so a newer version never undoes a choice the tenant made in its dashboard. A plugin whose
+ * deployment takes no sign-in, or a platform that binds no hostnames, is installed without one, and
+ * the answer says so.
+ *
  * ## Again
  *
  * Every step converges, so a confirmation that stopped half way is confirmed again: the tenant's
@@ -60,13 +75,11 @@ import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder
  * brought back by a confirmation.
  */
 
-export interface StudioInstallDeps {
-  admin: StudioBuilderDeps['admin'] &
-    Pick<
-      HostAdmin,
-      'listVerticals' | 'listChannels' | 'getVersion' | 'versionMigrations' | 'listScopes' | 'listEntitlements' | 'confirmStudioInstall'
-    >;
+export interface StudioInstallDeps extends Pick<InstallSignInDeps, 'hostnameDomain' | 'recordSignIns'> {
+  admin: HostAdmin;
   actor: StudioBuilderDeps['actor'];
+  /** The deployment serving a scope: the auth-server's, and the plugin's own. */
+  resolveVerticalForScope: StudioSignInDeps['resolveVerticalForScope'];
   ask: StudioBuilderDeps['ask'];
   /** Make one request to this control plane's own API as `tenantId`, with that tenant's credential. */
   asTenant: (tenantId: TenantId, path: string, init: { method: string; body?: string }) => Promise<Response>;
@@ -75,7 +88,8 @@ export interface StudioInstallDeps {
 export type StudioInstallAnswer =
   /** Nothing was made: what the person is asked to confirm, and the entitlements the install would add. */
   | { outcome: 'review'; review: InstallReview; replaces: InstallReview | null; confirm: StudioInstallReview; entitlements: readonly string[] }
-  | { outcome: 'installed'; scopeId: ScopeId; versionId: string; seated: 'reconciled' | 'pending' };
+  /** `hostname` is where the plugin answers, null for none; `signsIn` whether a person signs in there as they did in the studio. */
+  | { outcome: 'installed'; scopeId: ScopeId; versionId: string; seated: 'reconciled' | 'pending'; hostname: string | null; signsIn: boolean };
 
 export async function studioInstallFor(deps: StudioInstallDeps, tenantId: TenantId, unparsed: StudioInstallRequest): Promise<StudioInstallAnswer> {
   const request = studioInstallRequest.parse(unparsed);
@@ -120,6 +134,8 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
     throw new ControlPlaneError(409, `'${app.slug}' is ${existing.status} in this workspace: whoever runs the workspace turns it on again`);
   }
   const scopeId = existing?.id ?? scopeIdSchema.parse(ulid());
+  // Found before anything is made: an auth-server that cannot be reached stops the install here.
+  const issuer = await scopeIssuerOf(deps, tenantId, request.scopeId);
 
   // D-94: each install made this way is written to the admin log of the tenant holding the scope,
   // before it is made. A host that cannot write it installs nothing.
@@ -176,12 +192,44 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
   }
   const bound = await call<ContractBindingAnswer>(`${scopePath}/contract-bindings`, 'POST', { host: request.scopeId });
   const seats = bound.bindings.map((b) => b.seated).filter((s) => s !== undefined);
+  const { hostname, signsIn } = await openAt(deps, tenantId, scopeId, app, issuer);
   return {
+    hostname,
+    signsIn,
     outcome: 'installed',
     scopeId,
     versionId: request.versionId,
     seated: seats.some((s) => s.outcome === 'pending') ? 'pending' : 'reconciled',
   };
+}
+
+/** Give the plugin's install an address, and a sign-in there at the store's auth-server unless it has one. */
+async function openAt(
+  deps: StudioInstallDeps,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  app: Vertical,
+  issuer: ScopeIssuer,
+): Promise<{ hostname: string | null; signsIn: boolean }> {
+  const { admin, actor } = deps;
+  const at: InstallSignInDeps = { host: { admin }, actor, hostnameDomain: deps.hostnameDomain, recordSignIns: deps.recordSignIns };
+  const [tenant, scope] = await Promise.all([admin.getTenant(actor, tenantId), admin.getScopeRecord(actor, tenantId, scopeId)]);
+  const vertical = scope && (await deps.resolveVerticalForScope(scope));
+  if (!tenant || !vertical) throw new ControlPlaneError(503, `no deployment is bound for '${app.slug}'`);
+  const hostname = await bindManagedTenantHostname(at, { tenantId, scopeId, tenantSlug: tenant.slug, vertical: app.slug });
+  if (!hostname) return { hostname, signsIn: false };
+  if (await admin.scopeSignIn?.(actor, tenantId, scopeId)) return { hostname, signsIn: true };
+  // The name a person's account page lists it under: the app's, unless that is not one line of text.
+  const name = placeRegistration.shape.name.safeParse(app.name);
+  const registered = await registerManagedSignIn(at, issuer, {
+    tenantId,
+    scopeId,
+    hostname,
+    name: name.success ? name.data : bareSlug(app.slug),
+    vertical,
+    beside: true,
+  });
+  return { hostname, signsIn: registered !== 'unconfigurable' };
 }
 
 /** One version as a promote review reads it: its row and its stored migrations. */

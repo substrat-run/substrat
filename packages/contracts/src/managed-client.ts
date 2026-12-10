@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId } from './ids.js';
+import { placeRegistration } from './places.js';
 
 /**
  * A MANAGED tenant's sign-in client at its manager's team auth-server (#3202, D-72, #3261).
@@ -33,6 +34,15 @@ import { scopeId, tenantId } from './ids.js';
  * retry cannot learn the secret the first pass delivered. An ensure therefore always answers
  * one: the new client's, or a new one for the recorded client, which keeps its id. Its caller
  * delivers it to the managed scope straight away. Tokens already issued are left alone.
+ *
+ * ## Its place
+ *
+ * A provisioned tenant's place comes with the platform's own delivery of the tenant's set
+ * (`places.ts`). An app a tenant adds beside others has no such set to send: an ensure that names
+ * a `place` lists that one app, with the client the issuer recorded for it, so nobody can list an
+ * app under a client that is not its own. A later delivery of the tenant's set leaves it listed,
+ * unless it delivers none at all, which is how a tenant's end unlists everything. The remove below
+ * unlists the app.
  *
  * ## URIs come from the hostname
  *
@@ -74,6 +84,12 @@ export const managedClientEnsure = z
     ...managedApp,
     hostname: managedHostname,
     clientName: z.string().trim().min(1).max(200),
+    /**
+     * List the app as a place under `appTenantId`, with this name, in the same transaction as its
+     * client (D-94): for an app the tenant signs in to beside others, whose set this caller does not
+     * hold. The tenant's other places stay as they are. Absent, nothing is listed.
+     */
+    place: placeRegistration.shape.name.optional(),
   })
   .strict();
 export type ManagedClientEnsure = z.infer<typeof managedClientEnsure>;

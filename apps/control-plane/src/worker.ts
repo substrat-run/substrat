@@ -7051,6 +7051,9 @@ export default {
             admin: hostFor(c.env).admin,
             actor: SERVICE_ACTOR,
             ask: askStudioBuilder(c.env),
+            resolveVerticalForScope: resolveVerticalForScopeFor(c.env),
+            hostnameDomain: platformBaseDomains(c.env)[0],
+            recordSignIns: c.env.SCOPE_SIGN_IN_RECORD === 'on',
             asTenant: async (tenant, path, init) =>
               app.fetch(
                 new Request(new URL(`/api${path}`, c.req.url), {

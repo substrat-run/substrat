@@ -85,7 +85,14 @@ export const studioInstallResponse = z.discriminatedUnion('outcome', [
     confirm: studioInstallReview,
     entitlements: z.array(z.string()),
   }),
-  z.object({ outcome: z.literal('installed'), scopeId, versionId: z.string().min(1), seated: z.enum(['reconciled', 'pending']) }),
+  z.object({
+    outcome: z.literal('installed'),
+    scopeId,
+    versionId: z.string().min(1),
+    seated: z.enum(['reconciled', 'pending']),
+    hostname: z.string().nullable(),
+    signsIn: z.boolean(),
+  }),
 ]);
 
 export type StudioInstallResponse = z.infer<typeof studioInstallResponse>;

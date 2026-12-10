@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import {
   STUDIO_BUILDER_CONTRACT,
   STUDIO_BUILDER_MEMBER,
@@ -17,6 +18,7 @@ import {
   tenantId,
   z,
   type ScopeId,
+  type ScopeSignIn,
   type StudioInstallRequest,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -28,12 +30,13 @@ import {
   tenantTokenAuth,
   UNSAFE_devPlatformActorAuth,
   type StudioInstallDeps,
+  type VerticalClient,
 } from '../src/index.js';
 
 /**
  * D-94: a store owner, whom the host app lets build for their store, confirms the install of a plugin
  * built for it. Over a real directory and this control plane's own routes as the holding tenant; the
- * K-67 record, the app's answer and the plugin's deployment are fakes. The store is a child scope of
+ * K-67 record, the app's answer, the auth-server and the plugin's deployment are fakes. The store is a child scope of
  * the host app's home scope.
  */
 const ISSUER = 'https://login.acme.test';
@@ -42,6 +45,7 @@ const HOOKS = '@acme/shop.hooks@1';
 const hook = { input: z.object({ orderId: z.string() }), output: z.object({ ok: z.boolean() }) };
 const SHOP = 'acme/shop';
 const PLUGIN = 'acme/stickers';
+const AUTH = 'team-auth';
 
 const shopModel = appContractsOf(
   { 'shop/on-order': hook, 'shop/may-build': { input: studioBuilderInput, output: studioBuilderOutput } },
@@ -70,6 +74,14 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
   let provisioned: { scopeId: string; owner: string; ownerEmail?: string }[];
   let provisionFails: boolean;
   let deps: StudioInstallDeps;
+  let login: ScopeId;
+  let records: Map<ScopeId, ScopeSignIn>;
+  /** What the auth-server was asked for, what it was delivered, and what the plugin was. */
+  let ensured: Record<string, unknown>[];
+  let toIssuer: { key: string }[];
+  let toPlugin: { key: string; value: string }[];
+  let removed: number;
+  let takesConfig: boolean;
 
   const publish = async (slug: string, version: string, model: unknown) => {
     const id = ulid();
@@ -111,6 +123,23 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     asked = 0;
     provisioned = [];
     provisionFails = false;
+    [ensured, toIssuer, toPlugin, removed, takesConfig] = [[], [], [], 0, true];
+    login = scopeId.parse(ulid());
+    records = new Map([[home, { issuer: ISSUER, clientId: 'shop-client' }]]);
+    const issuerClient = {
+      ensureManagedClient: async (input: Record<string, unknown>) => {
+        ensured.push(input);
+        return { clientId: 'plugin-client', clientSecret: `s-${ensured.length}`, registered: ensured.length === 1 };
+      },
+      removeManagedClient: async () => void removed++,
+      configureInstance: async (input: { entries: { key: string }[] }) => void toIssuer.push(...input.entries),
+    } as unknown as VerticalClient;
+    const pluginClient = {
+      configureInstance: async (input: { entries: { key: string; value: string }[] }) => {
+        if (!takesConfig) throw new ControlPlaneError(501, 'no live configuration');
+        toPlugin.push(...input.entries);
+      },
+    } as unknown as VerticalClient;
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -138,12 +167,23 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     await scope(home);
     await scope(store, home);
     await scope(otherStore, home);
+    await host.admin.registerVertical(staff, { slug: AUTH, name: 'Team Auth', source: 'builtin', provides: ['oidc-issuer'] });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: login, vertical: AUTH });
+    await host.admin.activateScope(staff, tenant, login);
+    await host.admin.bindHostname(staff, { hostname: 'login.acme.test', tenantId: tenant, scopeId: login, surface: 'app', region: null, canonical: true });
+    await host.admin.setHostnameStatus(staff, 'login.acme.test', 'active');
     await host.admin.registerVertical(staff, { slug: PLUGIN, name: 'Stickers', source: 'cli', ownerTenant: tenant, builtForScope: store });
-    const admin = new Proxy(host.admin, {
-      get: (target, key, self) => (key === 'scopeSignIn' ? async (_a: unknown, _t: unknown, s: ScopeId) => (s === home ? { issuer: ISSUER } : null) : Reflect.get(target, key, self)),
-    });
+    const recording: Partial<typeof host.admin> = {
+      scopeSignIn: async (_a, _t, s) => records.get(s) ?? null,
+      beginScopeSignIn: async () => 'hold',
+      recordScopeSignIn: async (_a, _t, s, signIn) => void (signIn ? records.set(s, signIn) : records.delete(s)),
+    };
+    const admin = new Proxy(host.admin, { get: (target, key, self) => Reflect.get(key in recording ? recording : target, key, key in recording ? recording : self) });
     deps = {
       admin, actor: service,
+      hostnameDomain: 'substrat.test',
+      recordSignIns: true,
+      resolveVerticalForScope: async (s) => (s.vertical === AUTH ? issuerClient : s.vertical === PLUGIN ? pluginClient : undefined),
       ask: async () => {
         asked++;
         return answer();
@@ -165,7 +205,8 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
 
     const done = await confirm(v);
     const [plugin] = await installs();
-    expect(done).toEqual({ outcome: 'installed', scopeId: plugin!.id, versionId: v, seated: 'pending' });
+    const hostname = 'acme-stickers.global.substrat.test';
+    expect(done).toEqual({ outcome: 'installed', scopeId: plugin!.id, versionId: v, seated: 'pending', hostname, signsIn: true });
     expect(plugin).toMatchObject({ status: 'active', verticalVersionId: v, parentScopeId: null });
     expect(provisioned).toEqual([expect.objectContaining({ scopeId: plugin!.id, ownerEmail: 'owner@corner.test' })]);
     expect(await host.admin.peerBinding(staff, tenant, plugin!.id, SHOP)).toMatchObject({ targetScopeId: store, contracts: [HOOKS] });
@@ -176,6 +217,51 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     ]);
     // Asked on every call: the two reads and the confirmation.
     expect(asked).toBe(3);
+  });
+
+  it("opens the plugin at an address of its own, signed in to where the store is, beside the tenant's other places", async () => {
+    const v = await publish(PLUGIN, '1.0.0', pluginModel);
+    const { scopeId: plugin } = (await confirm(v)) as { scopeId: ScopeId };
+    const hostname = 'acme-stickers.global.substrat.test';
+    expect(await host.admin.resolveHostname(hostname)).toMatchObject({ tenantId: tenant, scopeId: plugin });
+    // The client is the plugin's own, at the auth-server the store's home scope signs in at.
+    expect(ensured).toEqual([
+      { tenantId: tenant, scopeId: login, appTenantId: tenant, appScopeId: plugin, hostname, clientName: 'Stickers', place: 'Stickers' },
+    ]);
+    expect(toPlugin.map((e) => e.key)).toEqual(['substrat:auth', 'substrat:auth:shared-issuer']);
+    expect(JSON.parse(toPlugin[0]!.value)).toEqual({ mode: 'oidc', issuer: ISSUER, clientId: 'plugin-client', clientSecret: 's-1' });
+    // The tenant's set of places is not delivered: it would drop the ones already listed.
+    expect(toIssuer.map((e) => e.key)).toEqual([`substrat:redirects:${plugin}`]);
+
+    // The tenant chose another sign-in for it since. A newer version keeps that one, and the address.
+    records.set(plugin, { issuer: 'https://elsewhere.test', clientId: 'chosen' });
+    const next = await publish(PLUGIN, '1.1.0', pluginModel);
+    expect(await confirm(next)).toMatchObject({ outcome: 'installed', hostname, signsIn: true });
+    expect(ensured).toHaveLength(1);
+    expect(records.get(plugin)).toEqual({ issuer: 'https://elsewhere.test', clientId: 'chosen' });
+  });
+
+  it('installs a plugin that takes no sign-in, or where the platform binds no address, and says so', async () => {
+    const v = await publish(PLUGIN, '1.0.0', pluginModel);
+    takesConfig = false;
+    expect(await confirm(v)).toMatchObject({ outcome: 'installed', signsIn: false, hostname: 'acme-stickers.global.substrat.test' });
+    // The client made for it is gone again, and nothing was said of it at the auth-server.
+    expect([removed, toIssuer]).toEqual([1, []]);
+
+    deps = { ...deps, hostnameDomain: undefined };
+    ensured = [];
+    const next = await publish(PLUGIN, '1.1.0', pluginModel);
+    expect(await confirm(next)).toMatchObject({ outcome: 'installed', signsIn: false, hostname: null });
+    expect(ensured).toEqual([]);
+  });
+
+  it('makes nothing when the auth-server cannot be reached', async () => {
+    const v = await publish(PLUGIN, '1.0.0', pluginModel);
+    const resolve = deps.resolveVerticalForScope;
+    deps = { ...deps, resolveVerticalForScope: async (s) => (s.vertical === AUTH ? undefined : resolve(s)) };
+    expect(await confirm(v).catch(status)).toBe(503);
+    expect(await installs()).toEqual([]);
+    expect(await host.admin.auditLog(staff, { action: ['confirmStudioInstall'], tenantId: tenant })).toEqual([]);
   });
 
   it('asks again for a version the person did not confirm, and moves the install once they do', async () => {
