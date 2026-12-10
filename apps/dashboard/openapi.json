@@ -27680,6 +27680,9 @@
                             "containerEgress": {
                               "default": "0",
                               "type": "string"
+                            },
+                            "scheduledWakes": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -28953,6 +28956,9 @@
                         "containerEgress": {
                           "default": "0",
                           "type": "string"
+                        },
+                        "scheduledWakes": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -29029,6 +29035,9 @@
                               },
                               "containerEgress": {
                                 "default": "0",
+                                "type": "string"
+                              },
+                              "scheduledWakes": {
                                 "type": "string"
                               }
                             },
@@ -29139,6 +29148,9 @@
                                   "containerEgress": {
                                     "default": "0",
                                     "type": "string"
+                                  },
+                                  "scheduledWakes": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -29201,6 +29213,9 @@
                                   },
                                   "containerEgress": {
                                     "default": "0",
+                                    "type": "string"
+                                  },
+                                  "scheduledWakes": {
                                     "type": "string"
                                   }
                                 },
@@ -29284,6 +29299,9 @@
                                     "containerEgress": {
                                       "default": "0",
                                       "type": "string"
+                                    },
+                                    "scheduledWakes": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -29324,6 +29342,9 @@
                       }
                     },
                     "truncated": {
+                      "type": "boolean"
+                    },
+                    "scheduledWakesCounted": {
                       "type": "boolean"
                     }
                   },
