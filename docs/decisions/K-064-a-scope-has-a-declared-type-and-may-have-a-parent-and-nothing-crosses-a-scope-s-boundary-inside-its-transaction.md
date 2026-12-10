@@ -19,7 +19,9 @@ tracking: ["#2992", "#2993", "#2994", "#2995", "#2996"]
 >
 > **Owner decision 2026-12-08: how the router knows a store proof is real ([#2996](https://github.com/substrat-run/substrat/issues/2996)).** For now the router asks the scope it routes to: one round trip, and no new key. It moves to a platform signer once the supervisor runs scope code (Track B). A key the scope holds would break "a deployed app holds public keys only" (K-58). Built behind the router's `STORE_PROOF_CONFIRM` setting, off in every environment (#4173).
 >
-> **Owner decision 2026-12-08: an app calling its own child scope as itself ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** A child type admits the app only when it declares `accepts: ['app']`, and it is off unless declared. Not built: both child doors still refuse any actor but a person.
+> **Owner decision 2026-12-08: an app calling its own child scope as itself ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** A child type admits the app only when it declares `accepts: ['app']`, and it is off unless declared. Built for operations (#4255): `getChildScope` with an app actor opens the child as `system:<moduleId>` where the type accepts `app`, on both hosts. Not built: the child's store as the app, since a store proof is minted only by a person's operation, and the router hop into a child.
+>
+> **Owner decision 2026-12-10: the child's store as the app, and the router hop into a child ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** The app reaches a child's store as itself only where the child's type accepts `app`, as for operations; not built yet. A call into a child over the router is not built and is no longer part of the target: a child follows its parent onto its script (`CHILD_SCOPES_FOLLOW`), so a deployed app's host code reaches its children in its own deployment.
 
 **One rule holds the rest together: nothing crosses a Durable Object's boundary inside a
 transaction, and everything that crosses one passes the door.** A call into another scope, or into a

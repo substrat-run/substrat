@@ -222,7 +222,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   platform's price, by app and live or preview. It carries the price only, never the platform's cost or
   markup, and `chargedUsd` is `0`: nothing is charged yet. `state` is `not-read` while the daily
   cost rollup has read no day of the window, `empty` when it has and the team used nothing,
-  else `partial` or `complete`; a day not read yet carries nulls, never zeros. Workers Logs and
+  else `partial` or `complete`; a day not read yet carries nulls, never zeros. The rows an app's
+  schedules ran on a fixed cadence are broken out of its rows written and read as `scheduledWakes`
+  (rows written and read together, and their price), never charged on top: each keeps the price of
+  the rows it came from, so the total is the same. It is an estimate from the scope objects' own
+  count, and `scheduledWakesCounted` is `false` where it could not be read, when the rows keep them
+  all. Workers Logs and
   traces volume is measured per app and installation (the staff `GET /meters/cloudflare-costs`
   rows `log_events`, `log_bytes`, `span_events`, `span_bytes`) but is not part of this answer yet:
   it is not priced until the platform decides who pays for a listed app's lines.

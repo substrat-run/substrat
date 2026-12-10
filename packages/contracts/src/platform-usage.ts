@@ -235,7 +235,7 @@ export function containerPassPriceOf(
 
 const usd = costQuantity;
 
-/** One figure per reported dimension, keyed by `QUANTITY_KEY`. */
+/** One figure per reported dimension, keyed by `QUANTITY_KEY`, and the scheduled wakes broken out of the rows. */
 function perDimension<T extends z.ZodTypeAny>(value: T) {
   return z.object({
     rowsWritten: value,
@@ -249,6 +249,14 @@ function perDimension<T extends z.ZodTypeAny>(value: T) {
     containerCpu: value,
     containerDisk: value,
     containerEgress: value,
+    /**
+     * K-69, owner decisions 2026-12-08 and 2026-12-10 (#3316): the rows an app's fixed cadence ran
+     * (`isFixedCadenceWork`), written and read together, broken out of `rowsWritten` and `rowsRead`,
+     * which no longer hold them. A carve-out, never an extra charge: each part is priced as the rows it
+     * came from, so the figures still sum to the same total. Absent where the cadence's share was not
+     * read (`scheduledWakesCounted`), and then the rows lines hold every row.
+     */
+    scheduledWakes: value.optional(),
   });
 }
 
@@ -345,6 +353,12 @@ export const tenantPlatformUsage = z.object({
   ),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
+  /**
+   * Whether the fixed cadence's share of the rows was read (K-69), so `scheduledWakes` is a count
+   * rather than absent: false where this plane reads no scope work, the read failed, or it hit its cap.
+   * Absent from a plane from before the line.
+   */
+  scheduledWakesCounted: z.boolean().optional(),
 });
 export type TenantPlatformUsage = z.infer<typeof tenantPlatformUsage>;
 

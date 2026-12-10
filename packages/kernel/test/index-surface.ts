@@ -619,8 +619,10 @@ export const INDEX_VALUE_EXPORTS = [
   // #3638: an environment's checkpoints, judged against what it serves, on both adapters.
   'checkpointSideIn',
   // #2995: the child scope rules both adapters read: the door into a child, a link a provision writes, a direct request to a child, and the fixed parent.
+  'childCallerActor',
   'childDoorRefusal',
   'childScopeRefusal',
+  'childStoreCallerActor',
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
   // #3530 step 4: an environment's serve lease, so its serves run one at a time.

@@ -554,7 +554,7 @@ import {
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
-import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, type PlatformUsageInputs } from './platform-usage.js';
+import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
@@ -4486,14 +4486,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     ]);
     return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
   };
+  // K-69 (#3316, owner decisions 2026-12-08 and 2026-12-10): the fixed cadence's rows, for the "scheduled
+  // wakes" line the tenant fold carves out of the rows. Read live from the scope-work dataset as #3908
+  // reads it, never stored. Anything short of a whole answer counts nothing, so the rows stay where they
+  // were and the total never depends on this read.
+  const scheduledWorkOf = async (tenantId: TenantId, window: { since: string; until: string }): Promise<ScheduledWork> => {
+    const read = options.observability?.scopeWorkDays;
+    if (!read) return { counted: false, rows: [] };
+    try {
+      const rows = await read({ ...window, tenantId, scheduledOnly: true, limit: SCHEDULED_WORK_ROWS_MAX + 1 });
+      if (rows.length > SCHEDULED_WORK_ROWS_MAX) return { counted: false, rows: [] };
+      return { counted: true, rows: rows.filter((r) => r.fixedCadence && r.tenantId === tenantId) };
+    } catch (err) {
+      console.warn('platform-usage: the scheduled wakes could not be read, the rows keep them:', err instanceof Error ? err.message : String(err));
+      return { counted: false, rows: [] };
+    }
+  };
   app.get('/tenants/:tenantId/platform-usage', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     const window = platformWindow(c);
     if (window instanceof Response) return window;
-    const inputs = await platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId);
+    const [inputs, scheduledWork] = await Promise.all([
+      platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId),
+      scheduledWorkOf(tenantId, window),
+    ]);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
-    return c.json(tenantPlatformUsage.parse(foldTenantPlatformUsage(inputs, tenantId)));
+    return c.json(tenantPlatformUsage.parse(foldTenantPlatformUsage({ ...inputs, scheduledWork }, tenantId)));
   });
   app.get('/meters/platform-costs', async (c) => {
     const window = platformWindow(c);
