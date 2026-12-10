@@ -134,6 +134,7 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
         return { clientId: 'plugin-client', clientSecret: `s-${ensured.length}`, registered: ensured.length === 1 };
       },
       removeManagedClient: async () => void removed++,
+      pauseManagedClient: async () => ({ clientId: 'plugin-client' }),
       configureInstance: async (input: { entries: { key: string }[] }) => void toIssuer.push(...input.entries),
     } as unknown as VerticalClient;
     const pluginClient = {
