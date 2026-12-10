@@ -17,7 +17,9 @@
  */
 import {
   LIST_PAGE_MAX,
+  appContractsOfManifestJson,
   callsOfManifestJson,
+  type EmittedAppContracts,
   peopleOfManifestJson,
   type PlatformActorId,
   type Scope,
@@ -26,6 +28,7 @@ import {
 } from '@substrat-run/contracts';
 import { majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
+import { contractBindingPlan, type ContractBindingPlan, type OfferingInstall } from './contract-binding.js';
 
 /** The declaration in which a version names another app. */
 export type NamedVia = 'calls' | 'people';
@@ -63,6 +66,12 @@ export interface InstallPreflight {
   readonly named: readonly NamedApp[];
   /** The named apps this tenant has no live install of, in slug order. */
   readonly missing: readonly string[];
+  /**
+   * Which live install each contract the version USES would bind to, and what an install would be
+   * refused for (app-contracts §6, `contract-binding.ts`). Null when the version declares no use and
+   * is not a plugin. Reported, never enforced yet.
+   */
+  readonly contracts: ContractBindingPlan | null;
 }
 
 /**
@@ -141,8 +150,11 @@ export async function installPreflightOf(
 ): Promise<InstallPreflight> {
   const versionId = await versionToBind(deps, vertical);
   const record = versionId ? await deps.admin.getVersion(deps.actor, versionId, vertical) : null;
-  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [] };
-  const { declared, named } = namedAppsOf(await deps.admin.versionManifest(deps.actor, vertical, versionId), vertical);
+  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null };
+  const manifestJson = await deps.admin.versionManifest(deps.actor, vertical, versionId);
+  const { declared, named } = namedAppsOf(manifestJson, vertical);
+  const contracts = appContractsOfManifestJson(manifestJson);
+  const uses = contracts !== null && (contracts.plugin === true || Object.keys(contracts.uses ?? {}).length > 0);
 
   const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
@@ -172,5 +184,42 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
+    contracts: uses ? contractBindingPlan(contracts, await offeringInstallsOf(deps, tenantId)) : null,
   };
 }
+
+/**
+ * Every live, primary install of the tenant whose running version offers a contract, with its
+ * offers. No fork and no preview, as `liveInstallsOf` reads them. Each version's manifest is read once.
+ */
+export async function offeringInstallsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, tenantId: TenantId): Promise<OfferingInstall[]> {
+  const scopes: Scope[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await deps.admin.listScopes(deps.actor, {
+      tenantId,
+      status: [...LIVE_INSTALL_STATUSES],
+      limit: LIST_PAGE_MAX,
+      ...(cursor ? { cursor } : {}),
+    });
+    scopes.push(...page.filter((s) => !s.forkedFrom && s.kind !== 'preview' && s.vertical));
+    if (page.length < LIST_PAGE_MAX) break;
+    cursor = page.at(-1)!.id;
+  }
+  const declaredBy = new Map<string, Promise<EmittedAppContracts | null>>();
+  const out: OfferingInstall[] = [];
+  for (const scope of scopes) {
+    const app = scope.vertical!;
+    const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+    if (!versionId) continue;
+    const key = `${app}\u0000${versionId}`;
+    if (!declaredBy.has(key)) {
+      declaredBy.set(key, deps.admin.versionManifest(deps.actor, app, versionId).then(appContractsOfManifestJson));
+    }
+    const declared = await declaredBy.get(key)!;
+    if (!declared?.offers || Object.keys(declared.offers).length === 0) continue;
+    out.push({ scopeId: scope.id, app, plugin: declared.plugin === true, offers: declared.offers });
+  }
+  return out;
+}
+
