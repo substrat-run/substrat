@@ -91,7 +91,7 @@ is kept in this document and nowhere else, so that it can be wrong in only one p
 | 7 | Scope code runs as a facet per (release, tenant, app), with no network | `rfc` | `partly` |
 | 8 | One connector contract; where a connector runs is a registration fact | `ratified` D-64, D-73 | `partly` |
 | 8 | A credential is bound to the host its connector declares | `ratified` D-81 | `switched` |
-| 8 | Credentials are injected by the platform; app code never sees one | `ratified` D-91 | `switched`, and `partly` |
+| 8 | Credentials are injected by the platform; app code never sees one, unless it declares that it sees one at capture | `ratified` D-91 | `switched`, and `partly` |
 | 8 | A public read: GET and HEAD to any public host, without credentials, capped and metered | `ratified` D-86 | `partly` |
 | 9 | One version rule: follow within a major, a breaking change is a new major | `ratified` K-65 | `built` |
 | 9 | An app has environments: production always, and named ones beside it | `ratified` D-83 | `partly` |
