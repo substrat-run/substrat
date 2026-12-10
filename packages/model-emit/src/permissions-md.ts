@@ -60,6 +60,17 @@ export interface PermissionsInput {
  * The command the header tells a reader to run. A package of this repository (`@substrat-run/…`)
  * is held by the repository's sweep; any other vertical re-emits with `substrat surface`.
  */
+/**
+ * How a scope type is reached, in the words `PERMISSIONS.md` writes and the bump classifier reads back
+ * (`REACHED` in model-view's `bump.ts`): one phrase per access, no comma inside one.
+ */
+const REACHED_WORDS: Record<string, string> = {
+  direct: 'directly',
+  parent: 'through its parent',
+  app: 'as the app through its parent',
+};
+const reachedWords = (access: string): string => REACHED_WORDS[access] ?? access;
+
 export function permissionsRegenerateCommand(pkg: string | undefined): string {
   return pkg?.startsWith('@substrat-run/') ? 'pnpm lint:permissions' : 'substrat surface';
 }
@@ -534,7 +545,7 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| --- | --- | --- | --- | --- | --- |${owners ? ' --- |' : ''}`,
       ...scopeTypes.map(
         (t) =>
-          `| ${code(t.name)} | ${list(t.modules)} | ${list(t.roles)} | ${list(t.stores ?? [])} | ${list(t.children)} | ${t.accepts.map((a) => (a === 'direct' ? 'directly' : 'through its parent')).join(', ')} |` +
+          `| ${code(t.name)} | ${list(t.modules)} | ${list(t.roles)} | ${list(t.stores ?? [])} | ${list(t.children)} | ${t.accepts.map(reachedWords).join(', ')} |` +
           (owners ? ` ${t.ownerRole === null ? '—' : code(t.ownerRole)} |` : ''),
       ),
       ``,
