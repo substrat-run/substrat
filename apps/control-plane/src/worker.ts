@@ -1787,13 +1787,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
-  /** K-67: use envelope v2 for this exact rebuilt store script. Unset sends v1 to every store. */
+  /** K-67: use envelope v2 for this exact rebuilt store script, or for every one at `all`. Unset sends v1 to every store. */
   STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
   /**
-   * K-67: the exact store script whose upload refuses a version 1 envelope. Setting it moves the
-   * store rebuild's fingerprint, so the walk re-uploads that script. Unset (the default), every
-   * store admits both versions. Set only once both signers have sent that script only version 2
-   * for a week.
+   * K-67: the exact store script whose upload refuses a version 1 envelope, or every one at `all`.
+   * Setting it moves the store rebuild's fingerprint, so the walk re-uploads that script (at `all`,
+   * every script). Unset (the default), every store admits both versions. Set only once both
+   * signers have sent it only version 2 for a week.
    */
   STORE_ENVELOPE_MIN_SCRIPT?: string;
   /**
