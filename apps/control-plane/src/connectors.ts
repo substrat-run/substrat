@@ -172,6 +172,7 @@ import {
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
   StripeKeyRefusal,
+  chargeStripeOverage,
   createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
@@ -1279,6 +1280,11 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
       through('refresh', h, row, scopeId, async (door) => {
         const change = await refreshStripeCard(door, scopeId, holder, stripeOptions(env));
         return change ? { hasCard: change.hasCard } : null;
+      }),
+    charge: (h, row, scopeId, request) =>
+      through('charge', h, row, scopeId, async (door) => {
+        const charged = await chargeStripeOverage(door, scopeId, request, stripeOptions(env));
+        return { invoiceId: charged.invoiceId, already: charged.already, live: charged.live };
       }),
   };
 }

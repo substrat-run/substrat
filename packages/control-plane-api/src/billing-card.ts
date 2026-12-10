@@ -28,6 +28,23 @@ export interface BillingCardDoors {
   portal(host: ScopeHost, connection: Connection, scopeId: ScopeId, request: { holder: string; returnUrl: string }): Promise<{ url: string }>;
   /** `holder`'s standing, read from Stripe now and landed in the app; null before any card was set up. */
   refresh(host: ScopeHost, connection: Connection, scopeId: ScopeId, holder: string): Promise<{ hasCard: boolean } | null>;
+  /**
+   * Charge `holder` one month's overage to its saved card, once: asked again for the same month it
+   * answers `already` and opens nothing.
+   */
+  charge(
+    host: ScopeHost,
+    connection: Connection,
+    scopeId: ScopeId,
+    request: { holder: string; period: string; amountUsd: string; description: string },
+  ): Promise<{ invoiceId: string; already: boolean; live: boolean }>;
+}
+
+/** A decimal dollar amount cut down to whole cents: what is charged never exceeds what was used. */
+export function centsDown(amount: string): string {
+  const m = /^(\d+)(?:\.(\d*))?$/.exec(amount);
+  if (!m) throw new Error(`'${amount}' is not a non-negative decimal amount`);
+  return `${BigInt(m[1]!)}.${(m[2] ?? '').padEnd(2, '0').slice(0, 2)}`;
 }
 
 export interface BillingCardOptions {
