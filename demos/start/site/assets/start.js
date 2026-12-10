@@ -30,6 +30,9 @@
       steps: 'Skiss: stegen ett ärende går igenom',
       noSketch: 'Skissen växer fram när ni berättat hur ni jobbar.',
       typing: 'Skriver …',
+      keys: 'Enter skickar · Shift+Enter ger ny rad',
+      placeholder: 'Skriv här …',
+      reply: 'Ert svar',
       send: 'Skicka',
       start: 'Börja',
       honest: 'Uppgifterna lagras i EU. Svaren skrivs av en AI-modell som körs på Cloudflares nätverk.',
@@ -62,6 +65,9 @@
       steps: 'Sketch: the steps a job goes through',
       noSketch: 'The sketch takes shape once you have told us how you work.',
       typing: 'Writing …',
+      keys: 'Enter sends · Shift+Enter for a new line',
+      placeholder: 'Write here …',
+      reply: 'Your answer',
       send: 'Send',
       start: 'Start',
       honest: "Your data is stored in the EU. The replies are written by an AI model running on Cloudflare's network.",
@@ -167,6 +173,7 @@
       if (edit) {
         const ta = el('textarea');
         ta.id = id;
+        ta.rows = 1;
         ta.value = utkast[del];
         ta.placeholder = T.empty;
         ta.maxLength = 4000;
@@ -197,6 +204,7 @@
     const err = sec.querySelector('.dlg-err');
     let state = null; // { dialog, turer, utkast }
     let busy = false;
+    let refocus = false; // after a send, the next field gets the focus back
 
     function fail(e) {
       console.error(e);
@@ -208,94 +216,152 @@
       root.querySelectorAll('[data-send]').forEach((x) => (x.disabled = b));
     }
 
+    /**
+     * The field the visitor writes in: as wide as the column, growing with the text up to a limit,
+     * Enter to send and Shift+Enter for a new line (never while an input method is composing).
+     */
+    function composer({ label, button, rows, honest, onSend }) {
+      const ask = el('div', 'ask');
+      const box = el('div', 'composer');
+      const ta = el('textarea');
+      ta.maxLength = 2000;
+      ta.rows = rows;
+      ta.placeholder = T.placeholder;
+      ta.enterKeyHint = 'send';
+      ta.setAttribute('aria-label', label);
+      const go = el('button', 'btn btn-primary');
+      go.type = 'button';
+      go.setAttribute('aria-label', button);
+      go.append(el('span', 'lbl', button));
+      go.insertAdjacentHTML('beforeend', '<svg class="arrow" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 14.5V3.5M4.5 8 9 3.5 13.5 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+      go.dataset.send = '';
+      box.append(ta, go);
+      const foot = el('div', 'ask-foot');
+      if (honest) foot.append(el('span', 'honest', T.honest));
+      foot.append(el('span', 'keys', T.keys));
+      const ts = el('div', 'ask-ts');
+      ask.append(box, foot, ts);
+      // Browsers without `field-sizing: content` grow the field here instead.
+      const fit = () => {
+        if (CSS.supports?.('field-sizing', 'content')) return;
+        ta.style.height = 'auto';
+        ta.style.height = `${ta.scrollHeight + 2}px`;
+      };
+      ta.addEventListener('input', fit);
+      const send = () => {
+        const text = ta.value.trim();
+        if (text && !busy) onSend(text, ta, fit);
+      };
+      go.addEventListener('click', send);
+      ta.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        send();
+      });
+      return { ask, ta, ts };
+    }
+
     function intro() {
       root.dataset.state = 'intro';
       const box = el('div', 'intro');
       const h = sec.querySelector('template[data-intro]');
       box.append(h.content.cloneNode(true));
-      const ta = el('textarea');
-      ta.maxLength = 2000;
-      ta.setAttribute('aria-label', box.querySelector('h3')?.textContent || T.start);
-      const row = el('div', 'ask-row');
-      const go = el('button', 'btn btn-primary', T.start);
-      go.dataset.send = '';
-      row.append(go, el('span', 'honest', T.honest));
-      const ts = turnstileSlot(row);
-      box.append(ta, row);
-      chat.replaceChildren(box);
-      const send = async () => {
-        const text = ta.value.trim();
-        if (!text || busy) return;
-        err.textContent = '';
-        setBusy(true);
-        try {
+      let ts;
+      const c = composer({
+        label: box.querySelector('h3')?.textContent || T.start,
+        button: T.start,
+        rows: 3,
+        honest: true,
+        onSend: async (text) => {
+          err.textContent = '';
+          setBusy(true);
           try {
-            await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
+            try {
+              await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
+            } finally {
+              // The token is spent whether the check passed or not: a retry needs a fresh one.
+              ts.reset();
+            }
+            state = await api('POST', '/api/start/dialog/svar', { text });
+            refocus = true;
+            render();
+          } catch (e) {
+            fail(e);
           } finally {
-            // The token is spent whether the check passed or not: a retry needs a fresh one.
-            ts.reset();
+            setBusy(false);
           }
-          state = await api('POST', '/api/start/dialog/svar', { text });
-          render();
-        } catch (e) {
-          fail(e);
-        } finally {
-          setBusy(false);
-        }
-      };
-      go.addEventListener('click', send);
-      ta.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send();
+        },
       });
+      ts = turnstileSlot(c.ts);
+      chat.replaceChildren(box, c.ask);
+    }
+
+    /** The question the intro asked, as the conversation's first turn. */
+    function opening() {
+      const t = sec.querySelector('template[data-intro]').content;
+      const q = [t.querySelector('h3')?.textContent, t.querySelector('p')?.textContent].filter(Boolean);
+      return el('div', 'turn assistent opening', q.join(' '));
     }
 
     function render() {
       root.dataset.state = 'open';
       const { dialog: d, turer, utkast } = state;
       const list = el('div', 'turns');
-      for (const t of turer) list.append(el('div', `turn ${t.sida}`, t.text));
+      // A guided dialog records its first question as a turn; otherwise the intro's question opens it.
+      if (turer[0]?.sida === 'besokare' || !turer.length) list.append(opening());
+      turer.forEach((t, i) => list.append(el('div', `turn ${t.sida}${i === 0 && t.sida !== 'besokare' ? ' opening' : ''}`, t.text)));
       const note = el('div', 'mode-note', d.status === 'utkast-klart' ? T.done : d.lage === 'guidad' ? T.guided : '');
       chat.replaceChildren(list, note);
+      const last = () => list.lastElementChild;
+      // The newest turn into view: inside the list when it scrolls on its own (wide), else on the page.
+      const reveal = () => {
+        if (list.scrollHeight > list.clientHeight + 1) list.scrollTop = list.scrollHeight;
+        else if (refocus) last()?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      };
 
       if (d.status !== 'overtagen') {
-        const ask = el('div', 'ask');
-        const ta = el('textarea');
-        ta.maxLength = 2000;
-        ta.setAttribute('aria-label', T.send);
-        const row = el('div', 'ask-row');
-        const go = el('button', 'btn btn-primary', T.send);
-        go.dataset.send = '';
-        row.append(go);
-        if (d.lage === 'ai') row.append(el('span', 'honest', T.honest));
-        ask.append(ta, row);
-        chat.append(ask);
-        const send = async () => {
-          const text = ta.value.trim();
-          if (!text || busy) return;
-          err.textContent = '';
-          setBusy(true);
-          list.append(el('div', 'turn besokare', text));
-          const typing = el('div', 'turn assistent typing', T.typing);
-          if (d.lage === 'ai') list.append(typing);
-          list.scrollTop = list.scrollHeight;
-          try {
-            state = await api('POST', '/api/start/dialog/svar', { text });
-            render();
-          } catch (e) {
-            typing.remove();
-            fail(e);
-          } finally {
-            setBusy(false);
-          }
-        };
-        go.addEventListener('click', send);
-        ta.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send();
+        const c = composer({
+          label: T.reply,
+          button: T.send,
+          rows: 1,
+          honest: d.lage === 'ai',
+          onSend: async (text, ta, fit) => {
+            err.textContent = '';
+            setBusy(true);
+            const mine = el('div', 'turn besokare', text);
+            list.append(mine);
+            const typing = el('div', 'turn assistent typing');
+            typing.setAttribute('aria-label', T.typing);
+            typing.append(el('i'), el('i'), el('i'));
+            if (d.lage === 'ai') list.append(typing);
+            ta.value = '';
+            fit();
+            reveal();
+            try {
+              state = await api('POST', '/api/start/dialog/svar', { text });
+              refocus = true;
+              render();
+            } catch (e) {
+              // What they wrote goes back in the field, so nothing is lost.
+              mine.remove();
+              typing.remove();
+              ta.value = text;
+              fit();
+              fail(e);
+            } finally {
+              setBusy(false);
+            }
+          },
         });
+        chat.append(c.ask);
         // A guided dialog whose draft is complete takes no more answers: edit the draft instead.
-        if (d.status === 'utkast-klart' && d.lage === 'guidad') ask.hidden = true;
+        if (d.status === 'utkast-klart' && d.lage === 'guidad') c.ask.hidden = true;
+        else if (refocus) c.ta.focus({ preventScroll: true });
       }
-      requestAnimationFrame(() => (list.scrollTop = list.scrollHeight));
+      requestAnimationFrame(() => {
+        reveal();
+        refocus = false;
+      });
 
       // Each edit saves on its own. Only the sketch re-renders after it (a renamed step moves the
       // layout); a text part keeps its focus and caret, so only the version label changes.
