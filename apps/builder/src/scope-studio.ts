@@ -6,7 +6,7 @@
  * theirs by default: this file names each thing they may do, and the worker hands them to it before
  * any of its own routes.
  *
- * - **Their workspace is the scope's own.** A `BuilderAgent` per scope (`studioAgentName`), never the
+ * - **Their workspace is the scope's own.** A `BuilderAgent` per scope (`studioAgentName`, scope-workspace.ts), never the
  *   tenant's: that one holds every project the team has, the host app's source among them. The people
  *   an app lets build for one scope share its workspace, as a team shares its own. The control plane
  *   asks that same object for a build of a plugin built there (`BUILT_FOR_SCOPE_HEADER`).
@@ -31,10 +31,6 @@ import { verifiedEmailOf, type TenantPerson } from './tenant-sign-in.js';
 
 /** What a person builds for: the tenant, the app serving the scope and the contracts it offers. */
 export type StudioPlace = NonNullable<StudioBuilderResponse['place']>;
-
-/** The `BuilderAgent` holding a tenant's projects, or, for a scope, those of the people who build for it. */
-export const studioAgentName = (tenantId: string, scopeId?: string): string =>
-	scopeId ? `scope:${tenantId}:${scopeId}` : tenantId;
 
 export interface ScopeStudioDeps {
 	/** The scope's own `BuilderAgent` (`studioAgentName`). */

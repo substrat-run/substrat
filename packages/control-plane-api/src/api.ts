@@ -309,7 +309,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
-import { scopeBuildRefusal } from './scope-build.js';
+import { scopeBuildRefusal, scopeTargetRefusal } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { builtForScopeOf, contractInstallsOf, installPreflightOf, installsBoundTo, offeringInstallsIn, runningContractsOf, usesContracts } from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
@@ -15639,6 +15639,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        // D-94: judged here too, and not only at the publish: a build saves the source it is given, so
+        // one that starts for an app that is not theirs has already changed it.
+        if (p.kind === 'builder' && p.scope) {
+          const existing = owner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), sourceSlug);
+          const refusal = scopeTargetRefusal(p.scope.scopeId, sourceSlug, existing);
+          if (refusal) return refuse(c, 'forbidden', refusal);
+        }
         sourceTenant ??= owner ?? null;
         const paused = await paymentRefusal(c, confinedTenant(p));
         if (paused) return paused;
@@ -15664,7 +15671,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
-        // D-94: a scope builder's source is in the scope's own studio workspace, not the tenant's.
+        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
+        // replaces no project of the tenant's, a never-released one included.
         const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
