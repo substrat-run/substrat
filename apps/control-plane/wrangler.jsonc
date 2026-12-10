@@ -101,6 +101,10 @@
 		// #3472: bind the dedicated delivery-events stream only to the pilot app.
 		"BROKER_DELIVERY_LAKE_STREAM": "${CF_PIPELINE_BROKER_DELIVERY_STREAM_ID}@sha256:256d729837e2e1bf",
 		"BROKER_DELIVERY_LAKE_APPS": "t-5ra4yxscep/triangle",
+		// K-74: the outbox stream a listed app's own script writes its lake to, the same stream
+		// SUBSTRAT_OUTBOX_STREAM binds. Inert until DELIVERY_BROKER_LAKE_WRITER_APPS (a secret, unset)
+		// names an app and LAKE_SEALER_SERVICE names this Worker. Production only: no test twin.
+		"OUTBOX_LAKE_STREAM": "${CF_PIPELINE_OUTBOX_STREAM_ID}",
 		// #3316: the daily Cloudflare cost rollup. The analytics it reads are the ACCOUNT's, so
 		// only this environment, whose directory names the account's scripts, opts in; TEST
 		// shares the account and leaves it unset. Needs Account Analytics Read and Workers
@@ -125,6 +129,12 @@
 		// and host. Empty here, which is off: the read 501s and the dashboard shows no public reads
 		// until the worker's public reads are switched on. TEST names its own below.
 		"EGRESS_ANALYTICS_DATASET": "",
+		// D-86 (owner decision 2026-12-09, option b): the egress worker's service, whose
+		// `PassPublicReads` entrypoint the uploader binds into every script carrying the pass box, so
+		// a container pass's public reads count against the (tenant, app) budget. Empty here, which is
+		// off: a pass-box script is uploaded without the binding and reads unbudgeted. TEST names its
+		// own below.
+		"PASS_PUBLIC_READS_SERVICE": "",
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -148,6 +158,20 @@
 		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
 		// runs no cost rollup (CLOUDFLARE_COST_ROLLUP above), so its platform part reads no day. The
 		// platform part is checked here, where turning the switch on adds a read and changes nothing.
+		// Off until set (D-88, #3186): BILLING_GATE=on refuses a team's own push, deploy, promote,
+		// preview, environment, registration, install and new studio project, and the studio's turns, previews
+		// and releases, while the team is past its free allowance with no `payment-method` entitlement
+		// (forbidden, reason payment_required). Before setting it, staff grant `payment-method` to every
+		// platform-owned team whose apps are pushed with a team credential, or their deploys stop too.
+		// Unset until the billing app exists (D-88, #3186): BILLING_APP=<its registry slug> lets that app,
+		// from an install in its own tenant, grant or revoke a team's `payment-method` through the
+		// `set-payment-standing` request. Unset, the request is not handled. Stripe test mode only.
+		// Off until set (D-88, #3186): BILLING_CARD=on, with BILLING_APP, opens a team's card pages
+		// (/tenants/:tenantId/billing/card) through the Stripe connection bound to the billing app's
+		// running install, and Billing offers "Add a card". Unset, those routes answer 501.
+		// Off until set (D-88, #3186): BILLING_OVERAGE=on, with BILLING_CARD, lets staff charge a closed
+		// month's overage (POST /billing/overage/:month, a page of teams at a time) to each card-holding
+		// team, once per team-month. Unset, that route answers 501 and nothing is charged.
 		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
 		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
 		// that route answers 501. Checked on TEST first (#4197).
@@ -485,6 +509,9 @@
 				"CONNECTOR_ANALYTICS_DATASET": "substrat_connector_calls_test", // differs
 				// D-86: see the prod entry. On for TEST, over TEST's own egress dataset.
 				"EGRESS_ANALYTICS_DATASET": "substrat_egress_test", // differs
+				// D-86: see the prod entry. TEST's own egress worker (`--env test` suffixes the name), so a
+				// TEST pass box counts its reads against TEST's budget objects, never prod's.
+				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// #3540: see the prod entry.
@@ -497,7 +524,13 @@
 				"DIRECTORY_VERIFY": "on",
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
-				"PASS_APPLICATION_RESTORE": "on"
+				"PASS_APPLICATION_RESTORE": "on",
+				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
+				// and its dispatch carries what this process opened for it, rather than being handed both live.
+				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
+				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
+				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

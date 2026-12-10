@@ -1,5 +1,11 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.2.0
+
+### Minor Changes
+
+- a4bd976: Export `BOLAGSVERKET_SCRIPT_ROLES`, the roles the connector's own script serves, so a registration declares where it may run from the connector itself.
+
 ## 0.1.13
 
 ### Patch Changes

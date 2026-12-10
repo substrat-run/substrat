@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, scopeId, tenantId, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { allowanceWindow, foldTeamAllowance, type AllowanceInputs } from '../src/billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, overageLines, type AllowanceInputs } from '../src/billing-allowance.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
@@ -67,6 +67,50 @@ describe('foldTeamAllowance', () => {
     const folded = foldTeamAllowance({ window, readAt: 'now', platform, models: models('1') });
     expect(folded).toMatchObject({ lowerBound: true, remainingUsd: platform ? '0.75' : '4', overUsd: '0' });
   });
+
+  it("counts the team's managed tenants in its month, and gives a managed tenant no allowance of its own (D-80)", () => {
+    const tenant = { id: 'm', slug: 'tenant-m', name: 'M', usedUsd: '1.5', lowerBound: false };
+    const team = foldTeamAllowance({ window: closed, readAt: 'now', platform: december(31), models: models('0'), managed: { tenants: [tenant], truncated: false } });
+    expect(team).toMatchObject({ usedUsd: '4.75', remainingUsd: '0.25', lowerBound: false, managed: { usedUsd: '1.5', tenants: [tenant], truncated: false } });
+    expect(team.billedThrough).toBeUndefined();
+    const truncated = foldTeamAllowance({ window: closed, readAt: 'now', platform: december(31), models: models('0'), managed: { tenants: [], truncated: true } });
+    expect(truncated.lowerBound).toBe(true);
+    const own = foldTeamAllowance({ window: closed, readAt: 'now', platform: december(31), models: models('0'), billedThrough: 'team' });
+    expect(own).toMatchObject({ usedUsd: '3.25', allowanceUsd: null, remainingUsd: null, overUsd: null, billedThrough: 'team' });
+  });
+});
+
+describe('overageLines (D-80)', () => {
+  const month = (own: string, tenants: [string, string][]) =>
+    ({
+      usedUsd: [own, ...tenants.map(([, used]) => used)].reduce((a, b) => (Number(a) + Number(b)).toFixed(6)),
+      platform: { usedUsd: own },
+      models: { usedUsd: '0' },
+      managed: { tenants: tenants.map(([id, usedUsd]) => ({ id, slug: id, name: id.toUpperCase(), usedUsd })) },
+    }) as Parameters<typeof overageLines>[0];
+
+  it('shares the used cents by largest remainder, so the lines less the allowance are the charge', () => {
+    // 600 cents used; the floors leave one over, which goes to the first of the two half-cent remainders.
+    expect(overageLines(month('0.335', [['a', '2.335'], ['b', '3.33']]), '1.00', 'May')).toEqual([
+      { key: 'own', description: "This team's own usage, May", amountMinor: 34 },
+      { key: 'managed:b', description: 'Managed tenant B (b), May', amountMinor: 333 },
+      { key: 'managed:a', description: 'Managed tenant A (a), May', amountMinor: 233 },
+      { key: 'allowance', description: 'Free allowance, May', amountMinor: -500 },
+    ]);
+  });
+
+  it('names the largest shares up to the cap and puts the rest on one line', () => {
+    expect(overageLines(month('0', [['a', '1'], ['b', '2'], ['c', '3']]), '1.00', 'May', 2)).toEqual([
+      { key: 'managed:c', description: 'Managed tenant C (c), May', amountMinor: 300 },
+      { key: 'managed:b', description: 'Managed tenant B (b), May', amountMinor: 200 },
+      { key: 'managed:others', description: '1 more managed tenant, May', amountMinor: 100 },
+      { key: 'allowance', description: 'Free allowance, May', amountMinor: -500 },
+    ]);
+  });
+
+  it('itemises nothing for a team whose managed tenants used less than a cent', () => {
+    expect(overageLines(month('6', [['a', '0.004']]), '1.00', 'May')).toBeNull();
+  });
 });
 
 describe('GET /tenants/:tenantId/billing/allowance', () => {
@@ -75,6 +119,10 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
   const service = platformActorId.parse(ulid());
   const A = tenantId.parse(ulid());
   const B = tenantId.parse(ulid());
+  /** Provisioned by A (D-80): its month is A's to pay. */
+  const M = tenantId.parse(ulid());
+  /** Provisioned by M: two levels below A, and still A's to pay. */
+  const N = tenantId.parse(ulid());
   const LIVE = scopeId.parse(ulid());
   /** A closed day two days back: the cost rollup reads it, and it is in the month the read asks for. */
   const READ = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
@@ -90,6 +138,8 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service), billingAllowance: 'on' });
     for (const [id, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id, slug, name: slug });
+    await host.admin.createTenant(staff, { id: M, slug: 'tenant-m', name: 'Tenant M', provisionedByTenant: A });
+    await host.admin.createTenant(staff, { id: N, slug: 'tenant-n', name: 'Tenant N', provisionedByTenant: M });
     asTenant[SERVICE_TOKEN_HEADER] = await mintTenantToken(secret, { tenantId: A });
     // 3M rows written on A's live scope: $3 at list, $6 at the default 100 % markup.
     const usage: CloudflareUsageDay = {
@@ -103,12 +153,14 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
     expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
     const at = `${READ}T06:00:00.000Z`;
     await host.admin.recordScopeObject!(staff, { script: 'acme-crm', versionId: null, previewTag: null, attemptedAt: at, tenantId: A, scopeId: LIVE, vertical: 'acme/crm', kind: 'live', objectId: 'a'.repeat(64) });
-    // One model call at $1 list: $1.30 at the model-calls markup.
-    await host.admin.recordModelUsage({ requestId: ulid(), line: {
-      attribution: { tenant: A, scope: LIVE, vertical: 'acme/crm', version: '1', operation: 'ask' },
-      model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
-      inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '1', at, elapsedMs: 10,
-    } });
+    // One model call at $1 list each for A, M and N: $1.30 at the model-calls markup.
+    for (const tenant of [A, M, N]) {
+      await host.admin.recordModelUsage({ requestId: ulid(), line: {
+        attribution: { tenant, scope: LIVE, vertical: 'acme/crm', version: '1', operation: 'ask' },
+        model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+        inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '1', at, elapsedMs: 10,
+      } });
+    }
   });
 
   afterAll(async () => {
@@ -116,16 +168,30 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("answers the team's month at the platform's price, over its allowance", async () => {
+  it("answers the team's month at the platform's price, its managed tenant's included, over its allowance", async () => {
     const res = await app.request(`/tenants/${A}/billing/allowance?month=${MONTH}`, { headers: asTenant });
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.json()).toMatchObject({
-      month: MONTH, allowanceUsd: '5', usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3',
+      month: MONTH, allowanceUsd: '5', usedUsd: '9.9', remainingUsd: '0', overUsd: '4.9',
       // Yesterday has closed and the rollup has not read it, so the month is not whole.
       lowerBound: true,
       platform: { usedUsd: '6', liveUsd: '6', previewUsd: '0', readDays: 1, through: READ, byDimension: { rowsWritten: '6' } },
       models: { usedUsd: '1.3', calls: 1 },
+      // D-80: every tenant below A, amounts only, counted in A's month.
+      managed: {
+        usedUsd: '2.6',
+        tenants: [
+          { id: M, slug: 'tenant-m', name: 'Tenant M', usedUsd: '1.3', lowerBound: true },
+          { id: N, slug: 'tenant-n', name: 'Tenant N', usedUsd: '1.3', lowerBound: true },
+        ],
+        truncated: false,
+      },
     });
+    // A managed tenant's own month names the root that pays for it, however deep, and has no allowance.
+    for (const managed of [M, N]) {
+      const own = await app.request(`/tenants/${managed}/billing/allowance?month=${MONTH}`, { headers: { [DEV_ACTOR_HEADER]: staff } });
+      expect(await own.json()).toMatchObject({ usedUsd: '1.3', allowanceUsd: null, overUsd: null, billedThrough: A });
+    }
   });
 
   it.each([

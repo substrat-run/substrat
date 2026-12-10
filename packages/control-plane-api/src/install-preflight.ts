@@ -98,7 +98,10 @@ export interface InstallPreflightDeps {
 }
 
 /** The version a new install of `vertical` would bind: the newest major's serving version, otherwise `prod`'s. */
-async function versionToBind(deps: InstallPreflightDeps, vertical: string): Promise<string | null> {
+export async function versionToBind(
+  deps: { admin: Pick<HostAdmin, 'verticalServing' | 'listChannels'>; actor: PlatformActorId },
+  vertical: string,
+): Promise<string | null> {
   const serving = await deps.admin.verticalServing(deps.actor, vertical);
   if (serving) return serving.versionId;
   const channels = await deps.admin.listChannels(deps.actor, vertical);

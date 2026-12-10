@@ -118,6 +118,8 @@ export type AuthServerStub = {
     scopeId: string,
     filter: { kind?: string; status?: 'pending' | 'done' | 'failed'; limit?: number },
   ): Promise<unknown[] | null>;
+  /** K-74: the delivery mode this issuer holds, read without telling it anything. */
+  deliveryModeState(tenantId: string, scopeId: string): Promise<import('@substrat-run/contracts').IssuerDeliveryModeState | null>;
   settlePlatformRequest(
     tenantId: string,
     scopeId: string,

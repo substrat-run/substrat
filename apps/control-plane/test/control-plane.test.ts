@@ -6,9 +6,10 @@ import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId,
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
+import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
-import { brokerHoldFrom } from '../src/delivery-broker-switch.js';
+import { BROKER_LIVE_HOLD_MS, brokerHoldFrom } from '../src/delivery-broker-switch.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -756,6 +757,23 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // G (#3473): a retired drain is told to the drain only where the scope is live, environments included.
+    const retired = { DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t, DELIVERY_DRAIN_RETIRED: t };
+    expect(deliveryOfScope(retired, install)).toEqual({ mode: 'live', drainRetired: true });
+    expect(deliveryOfScope(retired, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', drainRetired: true });
+    expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
+  });
+
+  it('K-74: tells a live production scope to owe the relay only while scripts are given one', () => {
+    const t = ulid();
+    const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
+    const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
+    const on = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_RELAY: t, SUPERVISOR_RELAY_SERVICE: 'substrat-router' };
+    expect(deliveryOfScope(on, install)).toEqual({ mode: 'live', relay: true });
+    // No relay service, no relay: no broker could relay what it would be owed.
+    expect(deliveryOfScope({ ...on, SUPERVISOR_RELAY_SERVICE: undefined }, install)).toEqual({ mode: 'live' });
+    // A named environment's events cross by #1705's sweep, as before.
+    expect(deliveryOfScope(on, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
   });
 
   it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {
@@ -790,15 +808,15 @@ describe('router kick — /internal/drain-scope', () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     await host.admin.createTenant(actor, { id: tenant, slug, name: 'Broker wave' });
     await host.admin.registerVertical(actor, { slug: vertical, name: 'Broker wave', source: 'cli', ownerTenant: tenant });
-    const publish = async (version: string, platformBroker?: boolean) => {
+    const publish = async (version: string, platformBroker?: boolean, platformBrokerSweepHandOff?: boolean) => {
       const id = ulid();
       await host.admin.publishVersion(actor, {
         id, verticalSlug: vertical, version, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
-        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker }),
+        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker, platformBrokerSweepHandOff }),
       });
       return id;
     };
-    const [old, supported] = [await publish('1.0.0'), await publish('1.0.1', true)];
+    const [old, supported, handsOff] = [await publish('1.0.0'), await publish('1.0.1', true), await publish('1.0.2', true, true)];
     const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
     const switched = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant } as never;
 
@@ -816,6 +834,44 @@ describe('router kick — /internal/drain-scope', () => {
     expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
     const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
     expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
+
+    // G (#3473): the drain is retired only for a live install whose version carries the broker AND was
+    // recorded as handing a sweeper's report to it (#4281). One on a version without either, or a named
+    // environment, keeps the hour's hold, after which its old intent runs.
+    const retired = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_DRAIN_RETIRED: tenant } as never;
+    expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'live', drainRetired: true });
+    const now = Date.now();
+    for (const versionId of [old, supported]) {
+      // H (#3473): held, and marked so, for the pass's `heldUnproven`.
+      const unproven = await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: versionId });
+      expect(unproven).toEqual({ mode: 'live', retirementHeld: true });
+      expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
+    }
+    expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: handsOff }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+
+    // H (#3473): the census judges each production scope by the same verdict, once per app and version.
+    const census = await brokerRetirementCensus(
+      [
+        install,
+        { ...install, verticalVersionId: supported },
+        { ...install, verticalVersionId: handsOff },
+        { ...install, slug: `${slug}-2`, verticalVersionId: handsOff },
+        { ...install, verticalVersionId: ulid() },
+        { ...install, vertical: 'acme/auth-server' },
+        { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: old },
+        { ...install, status: 'archived' },
+      ],
+      (scope) => host.brokerRetirementVerdict(scope),
+    );
+    expect(census).toEqual({
+      ready: false,
+      scopes: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 2 },
+      apps: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
+      owedApps: { withoutBroker: [vertical], withoutSweepHandOff: [vertical], unreadable: [vertical] },
+      reads: 5,
+    });
+    const done = await brokerRetirementCensus([{ ...install, verticalVersionId: handsOff }], (scope) => host.brokerRetirementVerdict(scope));
+    expect(done.ready).toBe(true);
   });
 
   it.each([

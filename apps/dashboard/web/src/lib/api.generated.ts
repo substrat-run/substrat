@@ -540,6 +540,13 @@ export interface DashboardClient {
   addAppHostname(input: { scopeId: string; surface: string; domain?: string }): Promise<AppHostnameRow>;
 
   /**
+   * Open Stripe's page that saves a card for this team (owner or admin). Answers where to send the person
+   *
+   * `POST /billing/card` — `dashboard/add-billing-card`
+   */
+  addBillingCard(input: { returnPath: string }): Promise<{ url: string; live: boolean }>;
+
+  /**
    * Add a custom domain to one of this team's apps; lands verifying with the DNS records to publish
    *
    * `POST /domains` — `dashboard/add-domain`
@@ -1326,6 +1333,13 @@ export interface DashboardClient {
   listTeamLakeEvents(input: { scopeId?: string; type?: string; entityType?: string; entityId?: string; actor?: string; operation?: string; version?: string; impersonated?: "true"; since: string; until?: string; cursor?: string; limit?: number }): Promise<{ events: ({ id: string; type: string; schemaVersion: number; occurredAt: string; scopeId: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; entityType: string; entityId: string; piiClass: string; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; impersonated: boolean })[]; nextCursor: string | null; consistency: string; available: boolean }>;
 
   /**
+   * Open the portal where this team replaces or removes its card (owner or admin). Answers where to send the person
+   *
+   * `POST /billing/card/portal` — `dashboard/manage-billing-card`
+   */
+  manageBillingCard(input: { returnPath: string }): Promise<{ url: string }>;
+
+  /**
    * Mint a single-use consent link for one app's redirect-flow provider
    *
    * `POST /apps/{scopeId}/integrations/{provider}/connect-links` — `dashboard/mint-app-connect-link`
@@ -1454,6 +1468,13 @@ export interface DashboardClient {
   readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string } }>;
 
   /**
+   * Whether this team has a card on file (owner or admin)
+   *
+   * `GET /billing/card` — `dashboard/read-billing-card`
+   */
+  readBillingCard(): Promise<{ hasCard: boolean }>;
+
+  /**
    * Read this team's persisted metered usage (owner or admin). Only code reviews are priced: what they would cost, and what is charged
    *
    * `GET /metered-usage` — `dashboard/read-metered-usage`
@@ -1466,6 +1487,13 @@ export interface DashboardClient {
    * `GET /platform-usage` — `dashboard/read-platform-usage`
    */
   readPlatformUsage(input: { days?: number }): Promise<{ since: string; until: string; readAt: string; state: string; readDays: number; totalDays: number; lastReadAt: string | null; wouldCostUsd: string; liveWouldCostUsd: string; previewWouldCostUsd: string; chargedUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string }; apps: ({ vertical: string | null; kind: string; wouldCostUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string } })[]; days: ({ day: string; read: boolean; wouldCostUsd: string | null; liveWouldCostUsd: string | null; previewWouldCostUsd: string | null; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string } | null; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string } | null; byApp: ({ vertical: string | null; kind: string; wouldCostUsd: string; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string } })[] })[]; truncated: boolean }>;
+
+  /**
+   * Read this team's card from Stripe now, for a return from the card page (owner or admin)
+   *
+   * `POST /billing/card/refresh` — `dashboard/refresh-billing-card`
+   */
+  refreshBillingCard(): Promise<{ saved: boolean; hasCard: boolean }>;
 
   /**
    * Delete one of this team's apps: deprovision its scope and take its hostname offline
@@ -1822,6 +1850,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
   return {
     addAppHostname: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/hostnames`, "POST", omit(input, ["scopeId"]), undefined),
+    addBillingCard: (input: Args) =>
+      send("/billing/card", "POST", input, undefined),
     addDomain: (input: Args) =>
       send("/domains", "POST", input, undefined),
     appChangeMemberRole: (input: Args) =>
@@ -2046,6 +2076,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/integrations", "GET", undefined, undefined),
     listTeamLakeEvents: (input: Args) =>
       send("/lake/events", "GET", undefined, input),
+    manageBillingCard: (input: Args) =>
+      send("/billing/card/portal", "POST", input, undefined),
     mintAppConnectLink: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connect-links`, "POST", omit(input, ["scopeId","provider"]), undefined),
     modelCatalog: () =>
@@ -2082,10 +2114,14 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables/${encodeURIComponent(String(input.table))}`, "GET", undefined, omit(input, ["scopeId","table"])),
     readBillingAllowance: (input: Args) =>
       send("/billing/allowance", "GET", undefined, input),
+    readBillingCard: () =>
+      send("/billing/card", "GET", undefined, undefined),
     readMeteredUsage: () =>
       send("/metered-usage", "GET", undefined, undefined),
     readPlatformUsage: (input: Args) =>
       send("/platform-usage", "GET", undefined, input),
+    refreshBillingCard: () =>
+      send("/billing/card/refresh", "POST", undefined, undefined),
     removeApp: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.id))}`, "DELETE", undefined, omit(input, ["id"])),
     removeAppHostname: (input: Args) =>

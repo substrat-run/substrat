@@ -180,11 +180,13 @@ describe('scrive over the call contract', () => {
       cells: [{ keyId: 'k1', ciphertext: 'sealed', value: JSON.stringify({ email: 'anstalld@example.se' }) }],
       attachments: [{ id: 'att-1', filename: 'avtal.pdf', contentType: 'application/pdf', length: pdf.byteLength }],
     };
-    const call = { ...dispatch, event, opened, config: { baseUrl: BASE } };
+    // Everything the dispatch reads rides in the call: the provider base and its callbacks' origin too.
+    const call = { ...dispatch, event, opened, config: { baseUrl: BASE, callbackBase: 'https://cp.test/' } };
     const sent = await runScriveCall(call, { fetch: mock.fetch, attachments: [bytesStream(pdf).stream] });
     expect(sent).toMatchObject({ status: 200, body: { ok: true, state: [{ key: 'scrive:dispatch:inst-1', value: { documentAttachmentId: 'att-1' } }] } });
     if (sent.status !== 200 || !sent.body.ok) throw new Error('unreachable');
     expect([...mock.documents.values()].map((d) => d.file)).toEqual([{ name: 'avtal.pdf', bytes: pdf.byteLength }]);
+    expect([...mock.documents.values()].map((d) => d.callbackUrl)).toEqual([expect.stringMatching(new RegExp(`^https://cp\\.test/hooks/scrive/${dispatch.connection.id}/inst-1/[^/]+$`))]);
 
     for (const w of sent.body.state) stored.set(w.key, w.value);
     expect(await scriveDeliveryOpens(event, ledger)).toEqual({ cells: [], attachments: [] });

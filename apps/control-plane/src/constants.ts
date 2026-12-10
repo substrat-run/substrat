@@ -17,6 +17,13 @@ export const PLATFORM_DRAIN_KICK_WINDOW_MS = 2_000;
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
 export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
 
+/**
+ * #4183: one scope's share of the scheduled pass's drain. A scope whose intent caps are lifted has no
+ * ceiling on its backlog, so the pass stops between intents at this budget and leaves the rest
+ * (`more`) to the next pass or kick, rather than spending the pass on one scope.
+ */
+export const PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS = 30_000;
+
 /** K-69: the two kinds of work a scope's drain object runs, which a kick names. */
 export const PLATFORM_DRAIN_PARTS = ['intents', 'events'] as const;
 

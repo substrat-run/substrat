@@ -175,6 +175,7 @@ import {
   type PlatformRequestInput,
   type PlatformRequestId,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestStatus,
   type PlatformRequestFailure,
@@ -350,9 +351,6 @@ import {
   assertPlatformRequestRoom,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
-  assertBrokerLiveRoom,
-  PENDING_INTENT_LOAD_SQL,
-  pendingIntentLoadOf,
   isUnreachableParent,
   heldPurgePass,
   purgeDueAt,
@@ -490,6 +488,7 @@ import {
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
@@ -583,6 +582,8 @@ import {
   backoffAt,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
   PLATFORM_REQUEST_REDACTION_SQL,
@@ -1550,9 +1551,8 @@ export interface SqliteScopeHostOptions {
    */
   processResume?: boolean;
   /**
-   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way to
-   * the broker-live ceiling and byte budget (`brokerLiveRoomRefusal`, which bound the drain's unpaged read)
-   * while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
+   * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way, so it
+   * refuses at nothing (the drain reads in pages, #4183), while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
    * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
    * object's `SUBSTRAT_INTENT_CAPS=broker`. Default unset: the cap refuses as it always did.
    */
@@ -2946,7 +2946,7 @@ export class SqliteScopeHost implements ScopeHost {
   /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
   /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean }>();
+  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean; relay?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -9518,6 +9518,22 @@ export class SqliteScopeHost implements ScopeHost {
     return rows.map(platformRequestOf);
   }
 
+  async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const page = readPendingPlatformRequestPage((sql, ...params) => db.prepare(sql).all(...params), after);
+    return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
+  }
+
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    const db = this.readDb(rt);
+    const row = readPendingPlatformRequest((sql, ...params) => db.prepare(sql).all(...params), id);
+    return row ? platformRequestOf(row) : null;
+  }
+
   async listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -9589,6 +9605,8 @@ export class SqliteScopeHost implements ScopeHost {
           mode: mode.mode,
           // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
           ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          // K-74: the relay is owed each event too, where the broker has one.
+          ...(mode.mode === 'live' && mode.relay ? { relay: true } : {}),
           ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
         }
       : {};
@@ -9699,10 +9717,13 @@ export class SqliteScopeHost implements ScopeHost {
     mode: DeliveryMode,
     /** A6 (#3472): the lake is the broker's for this scope (`DELIVERY_BROKER_LAKE`); kept only beside live. */
     lake?: boolean,
+    /** K-74: the scope's events go to its app's relay as well (`DELIVERY_BROKER_RELAY`); kept only beside live. */
+    relay?: boolean,
   ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
     const owned = mode === 'live' && lake === true;
+    const relayed = mode === 'live' && relay === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -9712,6 +9733,7 @@ export class SqliteScopeHost implements ScopeHost {
       if (prior) {
         prior.mode = mode;
         prior.lake = owned;
+        prior.relay = relayed;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -9725,7 +9747,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned });
+      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned, relay: relayed });
       await this.handOffCommitted(rt);
     });
   }
@@ -12528,21 +12550,23 @@ export class SqliteScopeHost implements ScopeHost {
         return periods;
       },
       // #2528: the admission is judged, and the row's `before` read, in the transaction that writes.
-      admitVersion: async (actor, versionId: string) => {
+      admitVersion: async (actor, versionId: string, opts?: { review?: { digest: string } }) => {
         let row: { before: unknown; after: unknown } = { before: null, after: null };
+        // #3613: the install review the admission was made on, beside the bundle digest.
+        const reviewed = opts?.review ? { review: { digest: opts.review.digest } } : {};
         this.directoryWriteAndAudit(() => {
           const v = versionAdmission(versionId);
           if (v.admission === 'admitted') {
             // Idempotent — except an AUTO-admitted version, which this upgrades to a
             // manual vouch by clearing the note (what the publish seam requires).
             if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest) } };
+            row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
             return this.directory.prepare('UPDATE vertical_versions SET admission_note = NULL WHERE id = ?').run(versionId).changes > 0;
           }
           if (v.admission === 'rejected') {
             throw substratError('conflict', `version ${versionId} was rejected — publish a new one`);
           }
-          row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(versionId, v.bundle_digest) } };
+          row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
           return this.directory.prepare("UPDATE vertical_versions SET admission = 'admitted' WHERE id = ?").run(versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'admitVersion', { tenantId: null }, row.before, row.after));
       },
@@ -13938,15 +13962,21 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
-      listTenants: async (actor, page): Promise<Tenant[]> => {
+      listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
-        const tail = keysetTail(where, params, 'tenant_id', page);
+        // D-80: one manager's tenants only.
+        if (filter?.provisionedByTenant) {
+          where.push('provisioned_by_tenant = ?');
+          params.push(filter.provisionedByTenant);
+        }
+        const tail = keysetTail(where, params, 'tenant_id', filter);
         const sql =
           'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
         const rows = (this.directory.prepare(sql).all(...params) as TenantRow[]).map(mapTenant);
-        // Enumerating every tenant on the platform is the read this log exists for.
-        this.recordAccess(actor, 'listTenants', {}, page ?? null, rows.length);
+        // Enumerating every tenant on the platform is the read this log exists for; a manager's
+        // list is recorded against the manager.
+        this.recordAccess(actor, 'listTenants', { tenantId: filter?.provisionedByTenant ?? null }, filter ?? null, rows.length);
         return rows;
       },
       getTenant: async (actor, tenantId: TenantId): Promise<Tenant | undefined> => {
@@ -15871,6 +15901,11 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
         return page;
       },
+      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
+        return page;
+      },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {
         let result!: ReturnType<typeof advanceDirectoryLakeBackfill>;
         this.directoryWriteAndAudit(() => {
@@ -17377,17 +17412,12 @@ export class SqliteScopeHost implements ScopeHost {
         assertModuleEnqueueableKind(input.kind);
         // Backpressure (platform-intents.md): refuse when the scope already holds too many pending
         // intents, so a stuck or runaway vertical cannot flood the platform drain. B18: a scope whose
-        // intents its broker owns has the broker's back-pressure instead, and refuses only at the
-        // ceiling and byte budget that bound the drain's unpaged read, this row's stored text included.
+        // intents its broker owns has the broker's back-pressure instead, and refuses at nothing: the
+        // drain reads its pending intents in pages (#4183), so no read grows with them.
         const payloadText = JSON.stringify(input.payload ?? null);
         const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
         const stampText = stamp ? JSON.stringify(stamp) : null;
-        if (this.intentCapsLiftedFor(rt)) {
-          assertBrokerLiveRoom(
-            pendingIntentLoadOf(rt.db.prepare(PENDING_INTENT_LOAD_SQL).get() as { c: unknown; b: unknown } | undefined),
-            input.kind + payloadText + requestedByText + (stampText ?? ''),
-          );
-        } else {
+        if (!this.intentCapsLiftedFor(rt)) {
           const pending = (
             rt.db
               .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)

@@ -4,7 +4,16 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { BROKER_LIVE_HOLD_MS, brokerAskedFor, brokerHoldFrom, deliveryBrokerSwitchesOf, parseTenantSwitch } from '../src/delivery-broker-switch.js';
+import {
+  BROKER_LIVE_HOLD_MS,
+  DRAIN_RETIRED_HOLD_FROM,
+  brokerAskedFor,
+  brokerHoldFrom,
+  deliveryBrokerSwitchesOf,
+  drainRetiredConfigured,
+  drainRetiredTally,
+  parseTenantSwitch,
+} from '../src/delivery-broker-switch.js';
 
 describe('delivery broker switches (A5)', () => {
   const [a, b] = [ulid(), ulid()];
@@ -88,6 +97,20 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.lakeFor(a, app)]).toEqual(['live', false]);
   });
 
+  it('K-74: owes the relay only the production scopes of a live tenant or app it names, and reads a value it cannot read as off', () => {
+    const app = 'acme/shop';
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a }).relayFor(a, app)).toBe(false);
+    for (const named of [a, `${a}:${app}`, 'all']) {
+      const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: named });
+      expect([s.relayFor(a, app), s.relayFor(a, app, 'prod'), s.relayFor(a, app, 'staging')]).toEqual([true, true, false]);
+    }
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a}:${app}` }).relayFor(a, 'acme/crm')).toBe(false);
+    // Relay without live is off, and so is a value it cannot read (live stays).
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_RELAY: 'all' }).relayFor(a, app)).toBe(false);
+    const bad = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a},acme` });
+    expect([bad.modeFor(a, app), bad.relayFor(a, app)]).toEqual(['live', false]);
+  });
+
   it("A6: gives a named environment's lake to its broker only where the environments switch names it too", () => {
     const app = 'acme/shop';
     const on = { DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: a };
@@ -115,5 +138,21 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom('live', false, now)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
     expect(brokerHoldFrom('live', true, now)).toBeUndefined();
     expect(brokerHoldFrom('shadow', false, now)).toBeUndefined();
+  });
+
+  it('G: retires the drain only where the scope is live, holds a retired scope from the epoch, and tallies what it would have run', () => {
+    const app = 'team/app';
+    const on = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `${a}:${app}`, DELIVERY_DRAIN_RETIRED: 'all' });
+    expect([on.drainRetiredFor(a, app), on.drainRetiredFor(a, 'team/other'), on.drainRetiredFor(b, app)]).toEqual([true, false, false]);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_DRAIN_RETIRED: `${a},acme` }).drainRetiredFor(a, app)).toBe(false);
+    expect([drainRetiredConfigured(undefined), drainRetiredConfigured(' off '), drainRetiredConfigured(a)]).toEqual([false, false, true]);
+    const now = Date.parse('2026-11-28T10:00:00Z');
+    expect(brokerHoldFrom('live', false, now, BROKER_LIVE_HOLD_MS, true)).toBe(DRAIN_RETIRED_HOLD_FROM);
+    expect(brokerHoldFrom('live', true, now, BROKER_LIVE_HOLD_MS, true)).toBeUndefined();
+    const tally = drainRetiredTally();
+    const reports = [{ drainRetired: true as const, leftToBroker: 3, brokerOverdue: 1 }, { drainRetired: true as const, crowded: 16 }, { leftToBroker: 9 }, { retirementHeld: true as const, leftToBroker: 2 }];
+    for (const r of reports) tally.add(r);
+    // H (#3473): a scope the guard kept on the hold is counted apart, and none of its intents are the broker's.
+    expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, crowdedScopes: 1, crowdedIntents: 16, heldUnproven: 1 });
   });
 });

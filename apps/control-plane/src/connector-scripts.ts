@@ -1,7 +1,9 @@
 import {
+  connectionId as connectionIdSchema,
   connectionProbe,
   connectorBindResult,
   connectorCallResponse,
+  connectorConnectionSweepResult,
   connectorScriptDescription,
   connectorScriptName,
   connectorSendResult,
@@ -76,7 +78,9 @@ export interface ConnectorScriptCallsBinding {
 export interface ConnectorScriptEnv extends CredentialGuardEnv {
   /**
    * Providers whose calls go to their own script, comma-separated (`bolagsverket`). Unset or empty
-   * runs every connector in-process. A provider with no script registration is ignored.
+   * runs every connector in-process. It selects a placement the registration declares and never adds
+   * one: a provider whose spec declares no script ({@link ConnectorScriptSpec.script}), and a role its
+   * script does not serve, run in-process whatever it says.
    */
   REMOTE_CONNECTORS?: string;
   /**
@@ -84,22 +88,23 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * random order, with one `connector-hop-probe` log line per call comparing the two. The answer
    * the person sees is still the one `REMOTE_CONNECTORS` places; the other is a shadow, which
    * calls the provider but records no use. Set it in TEST only, for as long as a measurement takes.
+   * Like `REMOTE_CONNECTORS`, it names nothing for a provider whose spec declares no script.
    */
   PROBE_CONNECTOR_HOP?: string;
   /**
    * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
    * answer their writes, which this process applies, instead of being handed the state live,
    * comma-separated (`scrive`, `stripe`: Stripe's sweep answers its writes as compare-and-swaps). Still in
-   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in every
-   * environment, every call is handed its state live, as before. A provider whose calls name no rows to
-   * carry is ignored.
+   * this process either way: it is the state a hop would carry, not the hop. Unset, which it is in
+   * production, every call is handed its state live, as before; TEST sets `scrive`. A provider whose
+   * calls name no rows to carry is ignored.
    */
   CONNECTOR_STATE_IN_CALL?: string;
   /**
    * #3377 (D-73's delivery half): providers whose dispatch carries what this process opened for it (its
    * sealed cells, its attachments declared and their bytes beside the call) instead of being handed the
    * delivery's doors, comma-separated (`scrive`). Only where the provider is in `CONNECTOR_STATE_IN_CALL`
-   * too; otherwise the doors are handed as before. Unset in every environment.
+   * too; otherwise the doors are handed as before. Unset in production; TEST sets `scrive`.
    */
   CONNECTOR_DELIVERY_IN_CALL?: string;
   /**
@@ -123,9 +128,20 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
 const listed = (value: string | undefined, provider: string): boolean =>
   (value ?? '').split(',').map((p) => p.trim()).includes(provider);
 
-/** Whether `provider`'s calls go to its script in this environment. */
-export function runsAsScript(env: ConnectorScriptEnv, provider: string): boolean {
-  return listed(env.REMOTE_CONNECTORS, provider);
+/**
+ * Whether `spec` declares a script placement for `role` (D-73: where a connector runs is a registration
+ * fact). Without one, nothing in this environment can send the call there.
+ */
+export function hasScriptFor(spec: Pick<ConnectorScriptSpec, 'script'>, role: ConnectorScriptRole): boolean {
+  return spec.script?.roles.includes(role) ?? false;
+}
+
+/**
+ * Whether `spec`'s `role` calls go to its script in this environment: the registration declares a script
+ * serving the role, and `REMOTE_CONNECTORS` selects it.
+ */
+export function runsAsScript(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider' | 'script'>, role: ConnectorScriptRole): boolean {
+  return hasScriptFor(spec, role) && listed(env.REMOTE_CONNECTORS, spec.provider);
 }
 
 /** Whether `provider`'s calls carry their connector state in the call in this environment (`CONNECTOR_STATE_IN_CALL`). */
@@ -211,9 +227,32 @@ export interface InProcessCall {
   mail?: { attachments: readonly Uint8Array[] };
 }
 
+/**
+ * The roles a call may be placed on a connector's own script for: the connection-level ones the router
+ * sends a script (docs/rfc/connector-scripts.md: the probes in phase 1; a whole connection's sweep in
+ * phase 2, Planima's, whose answer this process lands). A scoped role needs a door into a scope, which
+ * no hop carries yet, so it is served in this process wherever its connector's other roles are placed.
+ */
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection';
+
+/**
+ * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
+ * `substrat-connector-<provider>`, serving {@link roles}. Read from the connector's own export, never
+ * re-listed here, so the registration and the script cannot disagree about what the script serves.
+ */
+export interface ConnectorScriptPlacement {
+  readonly roles: readonly ConnectorScriptRole[];
+}
+
 /** A connector the control plane calls over the contract, in process or as its script. */
 export interface ConnectorScriptSpec {
   readonly provider: string;
+  /**
+   * D-73: the script placement this connector's registration declares. Absent, it runs in this process
+   * only: `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` select a declared placement and never add one,
+   * so naming a provider with no script sends nothing to a script that does not exist.
+   */
+  readonly script?: ConnectorScriptPlacement;
   /** The event types routed to its dispatch; another type is not handed to it. */
   readonly events?: readonly string[];
   /**
@@ -515,11 +554,12 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
   }
   const local = inProcessProbes(spec);
   const bindingsOf = spec.bindings;
-  if (!runsAsScript(env, spec.provider) || !bindingsOf) return local;
+  if (!bindingsOf) return local;
   const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }), { unopenable: 'throws' });
+  const placed = async (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) && (await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local);
   return {
-    probe: async (host, connection) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probe(host, connection),
-    probeCandidate: async (secret) => ((await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local).probeCandidate(secret),
+    probe: async (host, connection) => (await placed('probe')).probe(host, connection),
+    probeCandidate: async (secret) => (await placed('probe-candidate')).probeCandidate(secret),
   };
 }
 
@@ -569,13 +609,21 @@ function scriptProbes(
 
 /**
  * The probes a registration hands over for `spec.provider`: in-process, or through its script,
- * as {@link runsAsScript} says, and both ways at once under the hop probe. A provider whose
- * credential binding is enforced is the exception: {@link enforcedProbes}.
+ * as {@link runsAsScript} says, and both ways at once under the hop probe. Each probe is placed by
+ * its own role, and only where the spec declares a script serving it. A provider whose credential
+ * binding is enforced is the exception: {@link enforcedProbes}.
  */
 export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
   if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(env, spec);
-  const remote = runsAsScript(env, spec.provider);
-  if (!listed(env.PROBE_CONNECTOR_HOP, spec.provider)) return remote ? scriptProbes(env, spec) : inProcessProbes(spec);
+  const local = inProcessProbes(spec);
+  const viaScript = scriptProbes(env, spec);
+  const placed = (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) ? viaScript : local);
+  const hop = (role: ConnectorScriptRole) => hasScriptFor(spec, role) && listed(env.PROBE_CONNECTOR_HOP, spec.provider);
+  if (!hop('probe') || !hop('probe-candidate')) {
+    // The hop probe compares both probes or neither; a spec serving one probe on its script is placed per role.
+    return { probe: (host, connection) => placed('probe').probe(host, connection), probeCandidate: (secret) => placed('probe-candidate').probeCandidate(secret) };
+  }
+  const remote = runsAsScript(env, spec, 'probe');
 
   /**
    * The hop probe. Both samples do the same work and only that work: one provider round over an
@@ -632,6 +680,63 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
     },
     probeCandidate: (secret) =>
       compare('probe-candidate', () => localCall(spec, candidateRequest(spec, secret)), () => callScript(env, spec, null, candidateRequest(spec, secret)), async () => {}),
+  };
+}
+
+/** How a first-party connection's `sweep-connection` calls are served: what `sweepFirstPartyConnection` is handed. */
+export interface PlacedConnectionSweep {
+  serve(request: ConnectorScriptCallRequest, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
+  /** Absent in process (as many as a call carries); 1 over a hop. */
+  bindingsPerCall?: number;
+}
+
+/**
+ * Where a first-party connection's `sweep-connection` calls go (phase 2, Planima first, test environment
+ * only): in this process, as the registration always served them, or to the connector's own script,
+ * where its spec declares the role and `REMOTE_CONNECTORS` selects it.
+ *
+ * Over the hop a call carries ONE binding: the wire's result is strict and has no place for one scope's
+ * failure beside another's landings, so a scope that fails is its call's failure, and one answer stays
+ * under the wire's cap on landings. The answer is held to that strict result before anything of it is
+ * landed. No provider call went through this process's recorded egress, so the uses the answer reports,
+ * a failed one's too, are recorded against the call's connection here. A provider whose credential
+ * binding this environment enforces (D-81) is swept in process, through its guard, whatever
+ * `REMOTE_CONNECTORS` says: no script declares that it enforces a binding carried in a sweep.
+ *
+ * A call that could not be made, or that answered something else, throws, which fails every binding it
+ * carried and lands none of them.
+ */
+export function placedConnectionSweep(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, host: ScopeHost): PlacedConnectionSweep {
+  if (!runsAsScript(env, spec, 'sweep-connection') || enforcesCredentialBinding(env, spec.provider)) {
+    return { serve: (request, io) => spec.serve(request, { fetch: io.fetch }) };
+  }
+  return {
+    bindingsPerCall: 1,
+    serve: async (request) => {
+      if (request.role !== 'sweep-connection') throw new Error(`only a sweep-connection call is placed here, not ${request.role}`);
+      const calls = env.CONNECTOR_CALLS;
+      // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+      if (!calls?.callScript) throw new Error(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
+      let answer: ConnectorCallTransportResult;
+      try {
+        answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId: request.connection.tenantId, hosts: spec.hosts() }, request);
+      } catch (e) {
+        throw new Error(`the ${spec.provider} connector script did not answer: ${message(e)}`);
+      }
+      if (answer.status !== 200) {
+        const detail = (answer.body as { error?: unknown } | null)?.error;
+        throw new Error(`the ${spec.provider} connector script answered HTTP ${answer.status}${typeof detail === 'string' ? `: ${detail}` : ''}`);
+      }
+      const parsed = connectorCallResponse.safeParse(answer.body);
+      if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
+      const response = parsed.data;
+      const id = connectionIdSchema.parse(request.connection.id);
+      for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+      if (response.ok && !connectorConnectionSweepResult.safeParse(response.result).success) {
+        throw new Error(`the ${spec.provider} connector script answered a sweep-connection result that does not read as the wire's`);
+      }
+      return response;
+    },
   };
 }
 
