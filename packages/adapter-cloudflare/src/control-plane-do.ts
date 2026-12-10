@@ -121,8 +121,11 @@ import {
   connectionsLiveIndexHasOwner,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  contractBindingTargetsIn,
   contractBindingsToIn,
+  contractsColumnAfter,
   type ContractBindingTo,
+  type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
   claimEnvironmentServeIn,
   defineEnvironmentIn,
@@ -5206,6 +5209,11 @@ export class ControlPlaneDO extends DurableObject {
     return contractBindingsToIn(this.kernelSql, tenantId, targetScopeId);
   }
 
+  /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  contractBindingTargets(): ContractBindingsOfTarget[] {
+    return contractBindingTargetsIn(this.kernelSql);
+  }
+
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
   homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null {
     return homeScopeIn(this.kernelSql, tenantId, vertical, environment);
@@ -5416,7 +5424,8 @@ export class ControlPlaneDO extends DurableObject {
     const before = this.peerBinding(tenantId, callerScopeId, vertical);
     const previous = before?.target_scope_id ?? null;
     // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
-    if (previous === targetScopeId && before?.invalidated !== 1 && (contracts === null || contracts === before?.contracts)) {
+    const held = contractsColumnAfter(contracts, before?.contracts);
+    if (previous === targetScopeId && before?.invalidated !== 1 && held === (before?.contracts ?? null)) {
       return { ok: true as const, changed: false, previous };
     }
     if (targetScopeId === null) {
@@ -5428,9 +5437,8 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec(
         `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
          VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0,
-           contracts = COALESCE(excluded.contracts, peer_bindings.contracts)`,
-        tenantId, callerScopeId, vertical, targetScopeId, contracts,
+         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts`,
+        tenantId, callerScopeId, vertical, targetScopeId, held,
       );
     }
     return { ok: true as const, changed: true, previous };
@@ -7073,25 +7081,26 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
+    // App contracts step 5b: and the contract bindings it delivered, which the sweep compares with the rows now.
     const cut = this.scopeCutOverTenant(scopeId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.scopeStep(cut, () => {
         const receipt = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
-          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
+          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined);
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
   }
 
   /**

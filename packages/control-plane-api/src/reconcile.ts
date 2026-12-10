@@ -78,16 +78,21 @@ export async function reviewedEntityGrants(
  * table holder (`mayHoldBound`) whose type the deployment answered in `boundShapeTypes`. When the
  * sent shapes have none, that is `[]` without asking; otherwise an answer without the list leaves it
  * unknown, so the gate counts every such shape as bound and the sweep reconciles the install again.
+ *
+ * App contracts step 5b: and the contract bindings the call delivered (`VerticalClient` says which), so
+ * the sweep finds the install due again as soon as the directory's list is another one. A deployment
+ * built before the field counts as delivered: only its next version can take the list, and that
+ * version's receipt is behind anyway.
  */
 export function reconcileOutcomeOf(
   sent: readonly EntityGrantShape[] | undefined,
-  answer: { retirementsLeftOpen?: number; boundShapeTypes?: readonly string[] } | null,
+  answer: { retirementsLeftOpen?: number; boundShapeTypes?: readonly string[]; seatedContracts?: readonly string[] } | null,
 ): ReconcileOutcome {
   const retires = (sent ?? []).some((shape) => retiredKeysOf(shape).length > 0);
   const holding = [...new Set((sent ?? []).filter(mayHoldBound).map((s) => s.entityType))].sort();
   const reported = answer?.boundShapeTypes;
   const boundShapes = holding.length === 0 ? [] : reported ? holding.filter((t) => reported.includes(t)) : undefined;
-  return { retirementsFinished: !retires || answer?.retirementsLeftOpen === 0, ...(boundShapes ? { boundShapes } : {}) };
+  return { retirementsFinished: !retires || answer?.retirementsLeftOpen === 0, ...(boundShapes ? { boundShapes } : {}), ...(answer?.seatedContracts ? { contracts: [...answer.seatedContracts] } : {}) };
 }
 
 /**

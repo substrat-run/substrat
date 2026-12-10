@@ -170,6 +170,8 @@ export type PeerBinding = z.infer<typeof peerBinding>;
 export const contractBindingTo = z.object({
   callerScopeId: scopeId,
   vertical: verticalSlug,
+  /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
+  tenantSlug: z.string().min(1).optional(),
   contracts: z.array(z.string().min(1)).min(1),
 });
 

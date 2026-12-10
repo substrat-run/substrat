@@ -652,6 +652,7 @@ import {
   peerBindingOf,
   type ContractBindingTo,
   type ContractBindingsApplied,
+  type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
   connectorCallRecord,
@@ -1151,6 +1152,7 @@ export interface ControlPlaneStub {
   peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number; contracts?: string | null }[]>;
   /** App contracts step 5: the live contract bindings pointing at a scope (kernel `contractBindingsToIn`). */
   contractBindingsTo(tenantId: string, targetScopeId: string): Promise<ContractBindingTo[]>;
+  contractBindingTargets(): Promise<ContractBindingsOfTarget[]>;
   /** `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's. */
   setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null): Promise<
     { ok: true; changed: boolean; previous: string | null } |
@@ -1271,7 +1273,7 @@ export interface ControlPlaneStub {
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
     after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[]): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -10458,6 +10460,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
         return rows;
       },
+      contractBindingTargets: async (actor: PlatformActorId) => {
+        const rows = await this.cp.contractBindingTargets();
+        await this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
+        return rows;
+      },
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) => {
         const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts));
         if (!answer.ok) throw substratError(answer.code, answer.message);
@@ -11096,7 +11103,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }));
+          }), outcome?.contracts);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);

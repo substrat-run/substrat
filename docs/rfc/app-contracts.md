@@ -202,6 +202,9 @@ app is the registered name of the install that offers it.
   for every contract it offers.
 - A row the install already holds is never replaced by a binding: a different choice is refused, and
   the binding is moved on the app's peers panel, as a peer binding is today.
+- Picking an install on that panel binds the contracts the app's running version uses and that
+  install offers with a fitting shape, and no other. A contract a later version adds is admitted once
+  a person picks the install again: a person confirms a match (guard 2), an update does not.
 - Both ends are active when the row is written; the plan counts only active installs. A row whose
   target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
@@ -310,5 +313,8 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    reconcile and provision of an install carries the live bindings to it, so its deployment writes
    and revives a marker for each, tombstones every other (an unbinding, a move, a retired caller),
    and seats the offered keys. A seated key is never taken back; without its marker it admits
-   nothing. Todo offering and Notes using `@substrat/identity.person@1` is the first pair.
+   nothing. The install's receipt keeps the list that was delivered, and an install whose receipt
+   names another list than the directory holds is reconciled by the next pass, so a delivery that
+   failed, a caller archived and back, and a binding cleared and made again all arrive the same way.
+   A suspended caller stays listed, since its calls are refused before any door. Todo offering and Notes using `@substrat/identity.person@1` is the first pair.
 6. **The install review row** (#3613). After 3.

@@ -511,10 +511,10 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
-  // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
-  'applyContractBindings',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
+  'applyContractBindings',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -684,10 +684,14 @@ export const INDEX_VALUE_EXPORTS = [
   'consumersFor',
   'containerPassRegistration',
   // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
+  'contractBindingTargetsIn',
   'contractBindingsToIn',
   'contractListOf',
   // App contracts step 5: a binding's contracts as the directory stores them, and a row as `peerBinding` answers it; both directories.
+  'contractsColumnAfter',
   'contractsColumnOf',
+  // App contracts step 5b: the fleet's bindings, as the provision reconcile's readers compare them.
+  'contractsToInstalls',
   'copyBackfillParams',
   'copyBackfillRefusal',
   'copyMoveConfirmParams',
@@ -1393,6 +1397,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
   'seatWorldWith',
+  'seatedContractsOf',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
   'secondHomeRefusal',
   // #3464: the canary's read-only preflight, behind a staff route on the control plane.

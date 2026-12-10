@@ -4,13 +4,16 @@
  * staff count add to it.
  */
 import { describe, expect, it } from 'vitest';
-import { instant } from '@substrat-run/contracts';
+import { instant, scopeId } from '@substrat-run/contracts';
+import { seatedContractsOf } from '../src/peer.js';
+import { ulid } from '../src/ulid.js';
 import { provisionReconcileTarget, reconcileProgressOf } from '../src/provision-reconcile.js';
 
 const SERVING = { ref: 'acme-live', versionId: 'v4' };
 const AS_OF = instant.parse('2026-11-25T08:00:00.000Z');
 type Row = Parameters<typeof reconcileProgressOf>[2][number];
 const install = (over: Partial<Row> = {}): Row => ({
+  id: scopeId.parse(ulid()),
   vertical: 'acme',
   status: 'active',
   kind: 'primary',
@@ -27,14 +30,33 @@ describe('provisionReconcileTarget (K-69)', () => {
   it('targets the version the scope runs, not its pointer, and says whether the receipt or only its follow-up is behind', () => {
     // Idle since v1 through three promotes: its pointer is still v1, it runs v4.
     const idle = install({ provisionedVersionId: 'v1', retirementsFinishedVersionId: 'v1', boundShapes: { versionId: 'v1', types: [] } });
-    expect(provisionReconcileTarget(idle, SERVING)).toEqual({ target: 'v4', receiptBehind: true });
-    expect(provisionReconcileTarget(install({ provisionedVersionId: null }), SERVING)).toEqual({ target: 'v4', receiptBehind: true });
-    expect(provisionReconcileTarget(install({ retirementsFinishedVersionId: null }), SERVING)).toEqual({ target: 'v4', receiptBehind: false });
-    expect(provisionReconcileTarget(install({ boundShapes: null }), SERVING)).toEqual({ target: 'v4', receiptBehind: false });
-    expect(provisionReconcileTarget(install(), SERVING)).toBeNull();
+    expect(provisionReconcileTarget(idle, SERVING, [])).toEqual({ target: 'v4', receiptBehind: true });
+    expect(provisionReconcileTarget(install({ provisionedVersionId: null }), SERVING, [])).toEqual({ target: 'v4', receiptBehind: true });
+    expect(provisionReconcileTarget(install({ retirementsFinishedVersionId: null }), SERVING, [])).toEqual({ target: 'v4', receiptBehind: false });
+    expect(provisionReconcileTarget(install({ boundShapes: null }), SERVING, [])).toEqual({ target: 'v4', receiptBehind: false });
+    expect(provisionReconcileTarget(install(), SERVING, [])).toBeNull();
     // Off the serving script it runs its bound version; with none, there is nothing to target.
-    expect(provisionReconcileTarget(install({ servingRef: null }), SERVING)).toEqual({ target: 'v1', receiptBehind: true });
-    expect(provisionReconcileTarget(install({ servingRef: null, verticalVersionId: null }), SERVING)).toBeNull();
+    expect(provisionReconcileTarget(install({ servingRef: null }), SERVING, [])).toEqual({ target: 'v1', receiptBehind: true });
+    expect(provisionReconcileTarget(install({ servingRef: null, verticalVersionId: null }), SERVING, [])).toBeNull();
+  });
+});
+
+describe('the contract bindings an install was last handed (app contracts step 5b)', () => {
+  const PERSON = '@substrat/identity.person@1';
+  const bound = seatedContractsOf([{ callerScopeId: 'S-notes', vertical: 'notes', contracts: [PERSON] }]);
+  const FOLLOW_UP = { target: 'v4', receiptBehind: false };
+
+  it('is due while the directory holds another list than the reconcile delivered, either way round, and not judged unread', () => {
+    const handed = install({ boundShapes: { versionId: 'v4', types: [], contracts: bound } });
+    expect(provisionReconcileTarget(install(), SERVING, bound)).toEqual(FOLLOW_UP);
+    expect(provisionReconcileTarget(handed, SERVING, bound)).toBeNull();
+    expect(provisionReconcileTarget(handed, SERVING, [])).toEqual(FOLLOW_UP);
+    // The same count, another calling install.
+    expect(provisionReconcileTarget(handed, SERVING, seatedContractsOf([{ callerScopeId: 'S-other', vertical: 'notes', contracts: [PERSON] }]))).toEqual(FOLLOW_UP);
+    expect(provisionReconcileTarget(install(), SERVING, null)).toBeNull();
+    // The progress count reads the same rule, each install against its own list.
+    const reading = reconcileProgressOf('acme', 'v4', [handed, install()], SERVING, new Map([[handed.id, bound]]), AS_OF);
+    expect([reading.reconciled, reading.behind.total]).toEqual([2, 0]);
   });
 });
 
@@ -56,6 +78,7 @@ describe('reconcileProgressOf (K-69)', () => {
         install({ vertical: 'other', provisionedVersionId: null }),
       ],
       SERVING,
+      new Map(),
       AS_OF,
     );
     expect(reading).toEqual({
@@ -79,6 +102,6 @@ describe('reconcileProgressOf (K-69)', () => {
       asOf: AS_OF,
     });
     // Complete once nothing is left for a reconcile, an install with no nameable version included.
-    expect(reconcileProgressOf('acme', 'v4', [install(), install({ servingRef: null, verticalVersionId: null })], SERVING, AS_OF).complete).toBe(true);
+    expect(reconcileProgressOf('acme', 'v4', [install(), install({ servingRef: null, verticalVersionId: null })], SERVING, null, AS_OF).complete).toBe(true);
   });
 });

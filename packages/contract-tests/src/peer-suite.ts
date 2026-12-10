@@ -35,7 +35,7 @@ import {
   type TenantId,
   type VerticalCaller,
 } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, seatedContractsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { expectAnswered, expectSettledUnknown, withEmptyOutcomeError, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod } from './modules.js';
@@ -714,6 +714,33 @@ export function verticalResolutionContractSuite(
       expect((await read()).outcome).toBe('resolved');
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
       await expect(read()).resolves.toEqual(home);
+    });
+
+    // App contracts step 5b: what a receipt is compared with (`provisionReconcileTarget`), and what it says.
+    it('answers the contracts bound to an install, and a receipt keeps the list its reconcile delivered', async () => {
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: other });
+      await host.admin.activateScope(staff, t, caller);
+      const CONTRACT = '@acme/board.notes@1';
+      const boundTo = async () => (await host.admin.contractBindingTargets(staff)).find((x) => x.targetScopeId === primary)?.bindings ?? [];
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await boundTo()).toEqual([]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT])).resolves.toMatchObject({ changed: true });
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT])).resolves.toMatchObject({ changed: false });
+      const bindings = await boundTo();
+      expect(bindings).toMatchObject([{ callerScopeId: caller, vertical: other, contracts: [CONTRACT] }]);
+      expect(await host.admin.contractBindingsTo(staff, t, primary)).toEqual(bindings);
+
+      const contracts = seatedContractsOf(bindings);
+      await host.admin.markScopeProvisioned(staff, t, primary, 'v1', { boundShapes: [], contracts });
+      expect((await host.admin.getScopeRecord(staff, t, primary))?.boundShapes).toEqual({ versionId: 'v1', types: [], contracts });
+
+      // An empty list is a choice the row keeps; none given leaves what it holds.
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary, []);
+      expect(await boundTo()).toEqual([]);
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toMatchObject({ targetScopeId: primary, invalidated: false });
+      await host.admin.markScopeProvisioned(staff, t, primary, null);
+      await host.admin.archiveScope(staff, t, caller);
     });
 
     // #2252: a push pinned to a tenant registers `<tenantSlug>/<slug>`, while `calls` and `peers`

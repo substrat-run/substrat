@@ -182,7 +182,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -704,6 +704,8 @@ export interface ProvisionedInstance {
   /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
    *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
   contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 /** The ack fields every provision response carries — everything else is `result` material. */
@@ -725,6 +727,11 @@ function contractBindingsFrom(raw: unknown): { contractBindings?: { bound: numbe
   if (raw === undefined) return {};
   const parsed = contractBindingsApplied.safeParse(raw);
   return parsed.success ? { contractBindings: parsed.data } : {};
+}
+
+/** The contract bindings a provision or reconcile carried, as its receipt records them. */
+function deliveredContracts(sent: readonly ContractBindingTo[] | undefined): { seatedContracts?: string[] } {
+  return sent?.length ? { seatedContracts: seatedContractsOf(sent) } : {};
 }
 
 /** #2185: the reconcile's count of retirements left open, kept only when it is one (a whole number, 0 or more). */
@@ -878,6 +885,8 @@ export interface ReconciledInstance {
   /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
    *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
   contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 export class VerticalClient {
@@ -934,6 +943,7 @@ export class VerticalClient {
       ...switchedOffFrom(body['switchedOff']),
       ...(body['ownerAddressReserved'] === true ? { ownerAddressReserved: true as const } : {}),
       ...contractBindingsFrom(body['contractBindings']),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 
@@ -1025,6 +1035,7 @@ export class VerticalClient {
       ...retirementsLeftOpenFrom(retirementsLeftOpen),
       ...boundShapeTypesFrom(boundShapeTypes),
       ...contractBindingsFrom(contractBindings),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 

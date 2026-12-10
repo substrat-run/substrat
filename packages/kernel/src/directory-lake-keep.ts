@@ -285,6 +285,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
   brokerQueue: FILTER,
+  contractBindingTargets: FILTER,
   contractBindingsTo: FILTER,
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,

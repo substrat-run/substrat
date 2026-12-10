@@ -3809,6 +3809,7 @@ function scopeClass(
           return applyContractBindings(this.switchSql(), {
             scopeId,
             bindings,
+            peers: this.peers,
             offers: this.offers,
             at: new Date().toISOString(),
           });
@@ -8117,7 +8118,7 @@ function scopeClass(
      * unqueued read as the line above: nothing here decides a write.
      */
     async peerGrantsStatus(): Promise<PeerGrantsRow[]> {
-      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers);
+      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers, this.offers);
     }
 
     /**

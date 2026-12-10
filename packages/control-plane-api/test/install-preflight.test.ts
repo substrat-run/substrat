@@ -184,7 +184,7 @@ describe('the install preflight (#3611)', () => {
       }],
     });
     expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false, contracts: [person] });
-    expect(await host.admin.contractBindingsTo(staff, installer, shelf)).toEqual([{ callerScopeId: label, vertical: 'label', contracts: [person] }]);
+    expect(await host.admin.contractBindingsTo(staff, installer, shelf)).toEqual([{ callerScopeId: label, vertical: 'label', tenantSlug: 'installer', contracts: [person] }]);
     // Asked again, the row it holds is kept and nothing is written.
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: null }] });
 

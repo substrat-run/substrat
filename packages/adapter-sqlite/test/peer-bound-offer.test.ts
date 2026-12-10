@@ -7,6 +7,7 @@ import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } 
 import { boundMarker, seatScopeTuple, ulid } from '@substrat-run/kernel';
 import { peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
+import { assertLiveCaller } from '../src/vertical-broker.js';
 
 /**
  * App contracts step 5: an app no `peers` entry names, bound here by a tenant for a contract this
@@ -121,6 +122,21 @@ describe("the directory's contract binding seats the target (pure adapter, app c
       // Bound again: the tombstoned marker is the directory's to revive.
       await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, b, [CONTRACT]);
       expect(await lists(notes, b)).toBe('admitted');
+
+      // Suspended, then the target provisioned again: the caller is refused before any door, by the
+      // gate in front of every one, so its marker is left and it is bound as soon as it is resumed.
+      const asCaller = { vertical: notes.vertical, tenantId: t, scopeId: notes.scope };
+      await host.admin.suspendScope(staff, t, notes.scope);
+      await host.provisionScope(staff, { tenantId: t, scopeId: b, vertical: BOARD });
+      expect(await assertLiveCaller(host, asCaller).catch(errorCodeOf)).toBe('forbidden');
+      await host.admin.unsuspendScope(staff, t, notes.scope);
+      await assertLiveCaller(host, asCaller);
+      expect(await lists(notes, b)).toBe('admitted');
+
+      // Given an empty list, the row keeps its target and admits by contract no more.
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, b, []);
+      expect(await lists(notes, b)).toBe('forbidden');
+      expect(await host.admin.peerBinding(staff, t, notes.scope, BOARD)).toMatchObject({ targetScopeId: b, invalidated: false });
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

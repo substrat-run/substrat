@@ -173,9 +173,21 @@ export interface ContractBindingAnswer {
   readonly outcome: 'no-uses' | 'bound';
   readonly bindings: readonly (ContractBindingTarget & {
     readonly written: { readonly app: string; readonly operationId: string; readonly auditWarning?: string } | null;
-    /** Step 5b: where the target's bound markers stand, for a binding this call wrote. */
+    /** Step 5b: where the target's bound markers stand. Absent from a control plane that predates it. */
     readonly seated?: ContractTargetSeat;
   })[];
+}
+
+/**
+ * The contracts a binding of an install declaring `declared` to `target` carries, sorted: the ones it
+ * uses that `target` offers with a fitting shape. For a person's choice on the peers panel, which names
+ * an install and no contract. A plugin's bindings are its host's alone, so an install that is not a
+ * possible host carries none (§4).
+ */
+export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall): string[] {
+  const plan = contractBindingPlan(declared, [target]);
+  if (plan.plugin && plan.hosts.length === 0) return [];
+  return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
 }
 
 /** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */

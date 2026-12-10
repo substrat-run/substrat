@@ -6,21 +6,21 @@
  * The target's deployment holds the bound markers its peer door admits on, and every reconcile and
  * provision carries the whole list of live bindings to the scope (`switchCarryFor`), so the markers
  * converge on the record whatever happened in between. This is that reconcile, run once for the one
- * target, from the route that wrote the row. It writes no provision receipt: a version receipt is
- * the sweep's, and this reconcile reaches whatever deployment serves the scope now.
+ * target, from the route that wrote the row, with the receipt the sweep would write for it.
  *
- * Convergent on failure: a target whose deployment cannot be reached, refuses, or predates the field
- * is answered `pending`, never as a failed binding. The row stands, and the next reconcile of the
- * target (a promote's, the sweep's, `substrat scope provision`) delivers it.
+ * Convergent on failure: a target whose deployment cannot be reached or refuses is answered `pending`,
+ * never as a failed binding. The row stands, the receipt still names the list last delivered, and the
+ * sweep reconciles an install whose receipt names another list than the directory holds
+ * (`provisionReconcileTarget`). So this is the fast path, and nothing depends on it.
  */
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { reconcilePayloadFor, reconcileThenReassert, type ReconcileGatherAdmin, type SwitchCarryAdmin } from './reconcile.js';
+import { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, type ReconcileGatherAdmin, type SwitchCarryAdmin } from './reconcile.js';
 import { versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 
 /** What `seatContractTarget` reads and writes. */
 export interface ContractTargetSeatDeps {
-  admin: ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches'>;
+  admin: ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches' | 'markScopeProvisioned'>;
   actor: PlatformActorId;
   /** The deployment that serves the scope, by the ladder every reconcile climbs. */
   deploymentFor: (scope: Scope) => Promise<ScopeDeployment | undefined>;
@@ -28,9 +28,9 @@ export interface ContractTargetSeatDeps {
 
 /**
  * Where a target's markers stand after the write. `applied`: its deployment converged them, with the
- * markers it wrote new and tombstoned. `pending`: they arrive with the target's next reconcile:
+ * markers it wrote new and tombstoned. `pending`: they arrive with a later reconcile of the target:
  * - `no-deployment`: nothing serves the scope now;
- * - `predates`: its deployment answered without applying them (built before step 5b);
+ * - `predates`: its deployment answered without applying them (built before step 5b): its next version's;
  * - `failed`: the reconcile was refused or did not complete (`message` says how).
  */
 export type ContractTargetSeat =
@@ -64,6 +64,8 @@ export async function seatContractTarget(
         ...carry,
       }),
     );
+    // As the provision route and the sweep write it (#1172), so neither does the same reconcile again.
+    if (ranAs) await admin.markScopeProvisioned(actor, node.tenantId, node.scopeId, ranAs, reconcileOutcomeOf(payload.entityGrants, result));
     return result.contractBindings
       ? { scopeId: node.scopeId, outcome: 'applied', ...result.contractBindings }
       : { scopeId: node.scopeId, outcome: 'pending', reason: 'predates' };
