@@ -225,6 +225,23 @@ export function brokerHoldFrom(
   return retired ? DRAIN_RETIRED_HOLD_FROM : new Date(now - holdMs).toISOString();
 }
 
+/**
+ * A6 and G (#3473): the hold a kick ships the lake of a scope whose broker owns it with. The broker's
+ * own ask holds nothing. Any other kick holds a young event for the broker and ships the older ones
+ * (the backstop), unless the switch retires the scope's drain: then it holds every event, whatever its
+ * age, and marks as overdue those the backstop would have shipped (`brokerOverdueBefore`).
+ */
+export function lakeHoldOf(
+  retired: boolean,
+  byBroker: boolean,
+  now: number,
+  holdMs = BROKER_LIVE_HOLD_MS,
+): { brokerHoldFrom?: string; brokerOverdueBefore?: string } {
+  const hold = brokerHoldFrom('live', byBroker, now, holdMs, retired);
+  if (hold === undefined) return {};
+  return retired ? { brokerHoldFrom: hold, brokerOverdueBefore: brokerHoldFrom('live', false, now, holdMs) } : { brokerHoldFrom: hold };
+}
+
 /** The parts of a scope's drain answer the retirement tally reads. */
 export interface DrainRetiredReport {
   drainRetired?: true;

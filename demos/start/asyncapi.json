@@ -117,6 +117,32 @@
         }
       }
     },
+    "start.dialog-glomd": {
+      "address": "start.dialog-glomd",
+      "messages": {
+        "start.dialog-glomd.v1": {
+          "name": "start.dialog-glomd",
+          "contentType": "application/json",
+          "x-substrat-schema-version": 1,
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "glomd": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "glomd"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "start.dialog-guidad": {
       "address": "start.dialog-guidad",
       "messages": {
@@ -386,6 +412,23 @@
       "messages": [
         {
           "$ref": "#/channels/start.besokare-svarade/messages/start.besokare-svarade.v1"
+        }
+      ],
+      "x-substrat-module": "@substrat-run/demo-start",
+      "x-substrat-delivery": {
+        "key": null,
+        "ttlMinutes": null,
+        "repeatSafe": true
+      }
+    },
+    "substrat-run.demo-start.send.start.dialog-glomd": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/start.dialog-glomd"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/start.dialog-glomd/messages/start.dialog-glomd.v1"
         }
       ],
       "x-substrat-module": "@substrat-run/demo-start",
