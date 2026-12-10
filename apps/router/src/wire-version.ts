@@ -108,3 +108,31 @@ export async function routerCall(input: {
   if (result.outcome === 'failed') return refuse(result.reason);
   return result.request;
 }
+
+/** What the platform's entry says when it could not verify a call itself (`WIRE_FAULT_BODY` in control-plane-api's `platform-entry/wire-gate.ts`). */
+const ENTRY_FAULT_DETAIL = 'this request could not be verified';
+
+/** Whether an answer is the entry's own fault, which it answers before the vertical is handed the request. */
+async function entryFault(answer: Response): Promise<boolean> {
+  if (answer.status !== 503 || !answer.headers.get('content-type')?.startsWith('application/problem+json')) return false;
+  try {
+    return ((await answer.clone().json()) as { detail?: unknown } | null)?.detail === ENTRY_FAULT_DETAIL;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Send a call the router makes into a deployment, and send it once more when the deployment's entry
+ * answers with its own fault: the nonce store of the scope it names threw or did not answer in a
+ * second, as a scope object that is only now starting may not. The vertical was never handed the
+ * call, so nothing is repeated, and `call` builds and signs it afresh, so the second attempt is no
+ * replay. The second answer stands. A vertical's own 503 is its answer, never resent.
+ */
+export async function sendRouterCall(target: { fetch(request: Request): Promise<Response> }, call: () => Request | Promise<Request>): Promise<Response> {
+  const answer = await target.fetch(await call());
+  if (!(await entryFault(answer))) return answer;
+  console.log(JSON.stringify({ router: 'wire-resend' }));
+  await answer.body?.cancel();
+  return target.fetch(await call());
+}
