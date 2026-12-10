@@ -270,8 +270,9 @@ must pass, and a nudge over an index whose selection is empty reads one index pa
 **K-69's order, the note before the arm (#3540).** A due-work object given
 `indexOrder: 'note-first'` notes first and arms after. The control plane can try that order for one
 tenant by naming its exact ID in `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` alongside
-`TENANT_DUE_INDEX_NOTES=on`. A pilot arm requires a fresh acknowledgment. Clearing the tenant
-setting restores arm-first, keeps the stamp floor and clears what the pilot previously recorded
+`TENANT_DUE_INDEX_NOTES=on`, or for every tenant with the value `all`. Either way it takes the
+per-tenant path, so every arm requires a fresh acknowledgment. Clearing the setting
+restores arm-first, keeps the stamp floor and clears what was previously recorded
 as acknowledged coverage. The reserve pass still checks handoffs.
 
 The object records in its own storage the newest note
