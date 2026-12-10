@@ -196,6 +196,27 @@ describe('a first-party connection sweep over the call contract', () => {
     expect(sizes).toEqual([100, 1]);
     expect(swept).toMatchObject({ found: 101, failed: [] });
   });
+
+  it("carries bindingsPerCall to a call, and each answer's own writes into the next call over a carried row of the same key", async () => {
+    const { h, calls } = world();
+    const [a, b, c] = [binding(), binding(), binding()];
+    // The second binding carries a stale copy of the row the first call's answer writes.
+    b.state = [...b.state, { key: 'window', value: 'stale' }];
+    const seen: ConnectorScriptCallRequest[] = [];
+    const swept = await sweepFirstPartyConnection(h, id, 'planima', { fetch: okFetch }, {
+      bindings: async () => [a, b, c],
+      config: {},
+      bindingsPerCall: 1,
+      serve: async (request) => {
+        seen.push(request);
+        return { ok: true, result: { scopes: [], more: false }, state: [{ key: 'window', value: `after ${seen.length}` }], uses: [] };
+      },
+    });
+    expect(seen.map((r) => (r.role === 'sweep-connection' ? r.bindings.map((x) => x.scopeId) : []))).toEqual([[a.binding.scopeId], [b.binding.scopeId], [c.binding.scopeId]]);
+    expect(seen.map((r) => ('state' in r ? r.state : []))).toEqual([a.state, [b.state[0], { key: 'window', value: 'after 1' }], [...c.state, { key: 'window', value: 'after 2' }]]);
+    expect(calls).toEqual(['put window', 'put window', 'put window']);
+    expect(swept).toMatchObject({ found: 3, failed: [] });
+  });
 });
 
 /**
