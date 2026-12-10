@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type CloudflareUsageDay, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ConnectionBinder } from '@substrat-run/kernel';
+import { MANAGED_MONTHS_MAX } from '../src/billing-allowance.js';
 import { centsDown, createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type BillingCardDoors } from '../src/index.js';
 
 /**
@@ -136,6 +137,23 @@ describe("charging a closed month's overage (D-88)", () => {
     // Every team ahead of the first one owing a charge, and none from it on.
     expect(body.results.map((r) => r.tenantId)).toEqual(order.slice(0, order.indexOf(CARD)));
     expect(asked.length).toBe(before);
+  });
+
+  it('names a team paying for more managed tenants than a month reads, rather than waiting on it', async () => {
+    // Past `MANAGED_MONTHS_MAX` the month is read only in part, in every month: it would never settle.
+    const BIG = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: BIG, slug: 'tenant-big', name: 'tenant-big' });
+    await host.admin.grantEntitlement(staff, BIG, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    for (let i = 0; i <= MANAGED_MONTHS_MAX; i += 1) {
+      await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: `tenant-big-${i}`, name: `tenant-big-${i}`, provisionedByTenant: BIG });
+    }
+    const before = asked.length;
+    const res = await app.request(`/billing/overage/${MONTH}?limit=200`, { method: 'POST', headers: asStaff });
+    const body = (await res.json()) as { results: { tenantId: TenantId; outcome: string; detail?: string }[] };
+    expect(body.results.find((r) => r.tenantId === BIG)).toEqual({
+      tenantId: BIG, outcome: 'too-many-managed', detail: expect.stringContaining('charge it by hand'),
+    });
+    expect(asked.slice(before).some((r) => (r as { holder: TenantId }).holder === BIG)).toBe(false);
   });
 
   it('cuts an amount down to whole cents, never up', () => {

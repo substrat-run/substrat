@@ -4718,6 +4718,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // day after it ends, so from the second or third of the next month. Before that every team with a
   // card reads `not-settled` and nothing is charged; a team's month is charged only when it is read in
   // full, never on a lower bound, so running early is safe and running again later picks the rest up.
+  // The one exception: a team paying for more than `MANAGED_MONTHS_MAX` managed tenants is read only in
+  // part in every month, so it reads `too-many-managed`, never settles, and is charged by hand.
   // A page that stops part-way (no allowance can be read, or no card connection resolves) answers its
   // refusal carrying `month` and the `results` of the teams it reached, so staff can see who was
   // charged before it stopped. A team whose charge Stripe refused reads `failed` and the page goes on.
@@ -4750,6 +4752,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now);
       if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule', { month: month.data, results });
+      // A team past `MANAGED_MONTHS_MAX` managed tenants reads only a lower bound in every month, closed
+      // or not, so waiting would never settle it: name it, so staff charge it by hand.
+      if (allowance.managed?.truncated) {
+        results.push({ tenantId: tenant.id, outcome: 'too-many-managed', detail: `the team pays for more than ${MANAGED_MONTHS_MAX} managed tenants, past which its month is read only in part; charge it by hand` });
+        continue;
+      }
       if (allowance.lowerBound) {
         results.push({ tenantId: tenant.id, outcome: 'not-settled' });
         continue;
