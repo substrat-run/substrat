@@ -585,6 +585,8 @@ export const INDEX_VALUE_EXPORTS = [
   'boundEverOf',
   // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
   'boundMarker',
+  // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
+  'boundOfferedKeys',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
