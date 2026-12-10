@@ -1348,6 +1348,10 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     const direct = typed([HOME, withRecord({ 5: 'directly, through its parent' })]);
     expect(classifyPermissions(direct, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be reached directly/)] });
     expect(classifyPermissions(typed(), direct)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be reached directly/)] });
+    // K-64: the app reaching a child as itself reads back as its own way in.
+    const app = typed([HOME, withRecord({ 5: 'as the app through its parent, through its parent' })]);
+    expect(classifyPermissions(app, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be reached as the app through its parent/)] });
+    expect(classifyPermissions(typed(), app)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be reached as the app through its parent/)] });
   });
 
   it('a key no longer existing on a type, with no module moving, is major; newly existing is a flagged minor', () => {
