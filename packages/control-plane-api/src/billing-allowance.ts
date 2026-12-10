@@ -217,6 +217,54 @@ export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed =
   );
 }
 
+/**
+ * How long D-88's gate trusts a team's month once read (#3186): 60 seconds. The month is a lower bound
+ * that only grows (closed days and calls so far), so a stale figure can only be lower than the truth.
+ * What a stale read can allow: a team that crosses its allowance keeps making changes for up to this
+ * long after the read that found it under. What it cannot do: refuse a team early, or refuse a team
+ * that has just added a card, since the card (`payment-method`) is read fresh on every change and is
+ * never cached. A new month is a new key, so a month's refusal never outlives its month.
+ */
+export const GATE_ALLOWANCE_TTL_MS = 60_000;
+
+/** The most teams one isolate keeps a month for; past it the oldest read is dropped first. */
+export const GATE_ALLOWANCE_CACHE_MAX = 1000;
+
+/**
+ * A short-lived memory of each team's month for D-88's gate, one per isolate (#3186): the control
+ * plane builds its API per request, so the worker holds one of these for the isolate's life and hands
+ * it in. Concurrent asks for one team share one read; a read that throws is forgotten at once, so the
+ * next change asks again (the gate lets a change through on a failed read).
+ */
+export interface GateAllowanceCache {
+  /** The team's month under `key`, read by `load` when absent or older than the TTL. */
+  read<T>(key: string, load: () => Promise<T>): Promise<T>;
+}
+
+export function gateAllowanceCache({
+  ttlMs = GATE_ALLOWANCE_TTL_MS,
+  max = GATE_ALLOWANCE_CACHE_MAX,
+  now = Date.now,
+}: { ttlMs?: number; max?: number; now?: () => number } = {}): GateAllowanceCache {
+  const held = new Map<string, { at: number; value: Promise<unknown> }>();
+  return {
+    read<T>(key: string, load: () => Promise<T>): Promise<T> {
+      const at = now();
+      const hit = held.get(key);
+      if (hit && at - hit.at < ttlMs) return hit.value as Promise<T>;
+      held.delete(key);
+      const value = load();
+      const entry = { at, value };
+      held.set(key, entry);
+      value.catch(() => {
+        if (held.get(key) === entry) held.delete(key);
+      });
+      while (held.size > max) held.delete(held.keys().next().value!);
+      return value;
+    },
+  };
+}
+
 /** One line of a team-month's overage invoice, in whole cents; the free allowance is a negative line. */
 export interface OverageLine {
   key: string;
