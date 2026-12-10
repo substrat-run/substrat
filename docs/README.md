@@ -146,8 +146,6 @@ The plan, the target, the log, this map.
 |---|---|---|
 | [master-plan.md](master-plan.md) | `canonical` | Strategy, architecture decisions, and the D log. Canonical; everything else derives. |
 | [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
-| [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
-| [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
 
 ### `strategy/`
 
