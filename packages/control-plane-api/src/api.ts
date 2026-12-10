@@ -311,7 +311,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { scopeBuildRefusal } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { installPreflightOf } from './install-preflight.js';
+import { builtForScopeOf, installPreflightOf } from './install-preflight.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -18727,7 +18727,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
-  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  /**
+   * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
+   * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
+   * is held to it. Clearing is refused as well: an unbound call resolves by name to the app's home scope.
+   */
   const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
     const actor = c.get('actor');
     const operationId = ulid();
@@ -18735,6 +18739,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
+        const app = (await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
+        const builtFor = app ? await builtForScopeOf(c.var.admin, actor, app) : null;
+        if (builtFor !== null && targetScopeId !== builtFor) {
+          throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+        }
         try {
           return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
         } catch (e) {

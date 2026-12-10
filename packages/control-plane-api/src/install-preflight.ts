@@ -23,6 +23,7 @@ import {
   peopleOfManifestJson,
   type PlatformActorId,
   type Scope,
+  type ScopeId,
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -100,7 +101,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -184,8 +185,15 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, await offeringInstallsOf(deps, tenantId)) : null,
+    contracts: uses
+      ? contractBindingPlan(contracts, await offeringInstallsOf(deps, tenantId), await builtForScopeOf(deps.admin, deps.actor, vertical))
+      : null,
   };
+}
+
+/** The one scope `app` was built for (D-94, `Vertical.builtForScope`), or null: built for no one scope. */
+export async function builtForScopeOf(admin: Pick<HostAdmin, 'listVerticals'>, actor: PlatformActorId, app: string): Promise<ScopeId | null> {
+  return (await admin.listVerticals(actor)).find((v) => v.slug === app)?.builtForScope ?? null;
 }
 
 /**

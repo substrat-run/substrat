@@ -50,7 +50,8 @@ describe('useMisfits — an offer against a use, member by member', () => {
 });
 
 describe('contractBindingPlan — what an install would bind, and what it would be refused for', () => {
-  const plan = (declared: EmittedAppContracts, installs: OfferingInstall[]) => contractBindingPlan(declared, installs);
+  const plan = (declared: EmittedAppContracts, installs: OfferingInstall[], builtForScope: string | null = null) =>
+    contractBindingPlan(declared, installs, builtForScope);
 
   it('lists every offering install as a candidate, fitting or not, and refuses nothing when one fits', () => {
     const p = plan({ uses: { [PERSON]: use({ id: 'string', status: 'string' }) } }, [todoB, crm, todoA]);
@@ -87,6 +88,15 @@ describe('contractBindingPlan — what an install would bind, and what it would 
     // Two installs fitting everything are both hosts: the admin picks one.
     const todoC = install('s-todo-c', 'todo', todoA.offers);
     expect(plan(declared, [todoA, todoC]).hosts).toEqual(['s-todo-a', 's-todo-c']);
+  });
+
+  it('binds an app built for one scope to that scope alone (D-94)', () => {
+    const declared = { plugin: true as const, uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } };
+    const todoC = install('s-todo-c', 'todo', todoA.offers);
+    expect(plan(declared, [todoA, todoC], 's-todo-c')).toMatchObject({ hosts: ['s-todo-c'], refusals: [] });
+    // Another install fits, and its own scope has none: the refusal names the scope, not a missing offer.
+    expect(plan(declared, [todoA], 's-todo-c')).toMatchObject({ hosts: [], refusals: [{ code: 'built_for_another_scope', scopeId: 's-todo-c' }] });
+    expect(plan(declared, [crm], 's-todo-c').refusals[0]).toMatchObject({ code: 'contract_not_offered' });
   });
 
   it("lets an app use a plugin's offer, as a host calls its plugin", () => {

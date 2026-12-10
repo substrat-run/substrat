@@ -16,6 +16,10 @@
  *   plugin does not depend on another plugin), or uses that installs of different apps fit and no
  *   one install fits all.
  *
+ * An app recorded as built for one scope (D-94, `Vertical.builtForScope`) binds to that scope alone:
+ * only it is a candidate, and where other installs would have fitted the refusal names the scope
+ * (`built_for_another_scope`). `auditedPeerBinding` in `api.ts` holds the same at the write.
+ *
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
  */
 import {
@@ -55,7 +59,9 @@ export type ContractBindingRefusal =
   /** A plugin's use that only installs of plugins fit, naming them. */
   | { readonly code: 'plugin_host_is_plugin'; readonly contract: string; readonly scopeIds: readonly string[] }
   /** A plugin whose uses are each fitted, but by no one install: the apps that fit some of them. */
-  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] };
+  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] }
+  /** An app built for one scope (D-94) that only other installs could hold: the scope it was built for. */
+  | { readonly code: 'built_for_another_scope'; readonly scopeId: string };
 
 export interface ContractBindingPlan {
   readonly plugin: boolean;
@@ -96,8 +102,23 @@ function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
   }
 }
 
-/** The plan for an install of an app declaring `declared`, among the tenant's live `installs`. */
-export function contractBindingPlan(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
+/**
+ * The plan for an install of an app declaring `declared`, among the tenant's live `installs`.
+ * `builtForScope` is the app's own record (D-94), null for an app built for no one scope. It is
+ * required, so a caller cannot plan such an app's install into another scope by leaving it out.
+ */
+export function contractBindingPlan(
+  declared: EmittedAppContracts,
+  installs: readonly OfferingInstall[],
+  builtForScope: string | null,
+): ContractBindingPlan {
+  if (builtForScope === null) return planAmong(declared, installs);
+  const own = planAmong(declared, installs.filter((i) => i.scopeId === builtForScope));
+  if (own.refusals.length === 0 || planAmong(declared, installs).refusals.length > 0) return own;
+  return { ...own, refusals: [{ code: 'built_for_another_scope', scopeId: builtForScope }] };
+}
+
+function planAmong(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
   const plugin = declared.plugin === true;
   const sorted = [...installs].sort((a, b) => a.scopeId.localeCompare(b.scopeId));
   const uses: PlannedUse[] = Object.keys(declared.uses ?? {})
