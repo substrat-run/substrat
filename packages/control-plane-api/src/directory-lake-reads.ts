@@ -575,7 +575,8 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  * The data sets whose every history reader reads the lake before the window (this file), so the
  * directory may prune them to it. Listing one here only ALLOWS its prune: `DIRECTORY_LAKE_PRUNE`
  * must still name it, reads must be `on`, and the kernel still refuses a data set that is not
- * captured and backfilled (`pruneDirectoryLakeWindow`).
+ * captured and backfilled (`pruneDirectoryLakeWindow`). The access log is allowed differently
+ * (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
  *
  * - `ops_failures`: `GET /ops-failures`, which every history reader goes through (#3425). The other
  *   readers ask for days (the connection-health and backlog counts, the digest, the refile checks).
@@ -587,8 +588,7 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  *   `before` and `after` (#3481), so the directory keeps the whole record and is never pruned to its
  *   window on the strength of the lake. Its history reads go through this file all the same, and
  *   `on` reads it as `compare`.
- * - `access_log`: no product reader, but its own drain to R2 (K-24) reads every row not yet drained,
- *   however old, and `pruneAccessLog` deletes only drained rows ("age alone is not a licence").
+ * - `access_log`: windowed on its lake copy instead (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
  * - `model_usage`: the ledger list reads the lake, but the summary, billing, reconciliation and
  *   review-spend reads fold the directory's rows over any window asked for.
  * - `build_usage`, `request_days`, `cost_days`, `meter_days`: their readers (Billing, Meters) fold
@@ -597,18 +597,44 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
 export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['ops_failures', 'sweep_runs'];
 
 /**
- * Of the data sets the prune switch lists, those that may be pruned now: their history is read
- * from the lake (`DIRECTORY_LAKE_HISTORY_READ`) and reads are `on`. The rest are refused with the
- * reason, so a switch set ahead of its reader prunes nothing a console still needs.
+ * The data sets the directory windows on their lake copy although that copy is a projection: the
+ * access log alone, by the owner's decision of 2026-12-08 (#3481, K-70). The admin log is not, and
+ * keeps every row until the lake holds a whole archive of it.
+ *
+ * The access log has no product reader of its history, so nothing waits on `DIRECTORY_LAKE_READS`.
+ * Its own drain to R2 (K-24) still runs, and `pruneAccessLog` still deletes each row once drained,
+ * so what this adds is a bound when that drain falls behind: a row older than the window is pruned
+ * once the lake holds it (the kernel's verdict: captured, backfilled, nothing older still queued),
+ * drained to R2 or not. Such a row is then kept only in the lake, as its projection.
+ *
+ * The census (`directory-lake-census.ts`) is read before the switch names it: the verdict cannot
+ * see which lake a backfill went into, or whether the stream committed what it confirmed. So the
+ * switch must name it: `DIRECTORY_LAKE_PRUNE=all`, which a setting made before this data set could
+ * be pruned may already say, does not include it.
+ */
+export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = ['access_log'];
+
+/**
+ * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
+ * its lake copy (`DIRECTORY_LAKE_WINDOWED_ON_COPY`), and those whose history is read from the lake
+ * (`DIRECTORY_LAKE_HISTORY_READ`) while reads are `on`. The rest are refused with the reason, so a
+ * switch set ahead of its reader prunes nothing a console still needs. `spelledAll` says the switch
+ * read `all` rather than a list: a data set windowed on its copy is then refused, since only a
+ * switch that names it says its census was read.
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
   reads: DirectoryLakeReads,
+  spelledAll = false,
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
-    if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
+    if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
+      if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
+      else allowed.push(dataset);
+    }
+    else if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
       refused.push({ dataset, reason: 'its lake row is a projection, so the directory keeps the whole record (#3481)' });
     } else if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
     else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads}, not on` });
