@@ -14,6 +14,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { readTogetherMod } from '@substrat-run/contract-tests';
 import { mountOperations, type MountOperationsOptions } from '../src/operations-routes.js';
 import { problemResponse } from '../src/errors.js';
+import { invocationLog } from '../src/invocation-log.js';
 
 const operations = {
   'together/add': { input: z.object({}), http: { method: 'POST', path: '/notes' } },
@@ -101,6 +102,35 @@ describe('POST /api/reads', () => {
     ]);
     expect(write!['problem']).toMatchObject({ status: 404 });
     expect(unknown!['problem']).toMatchObject({ status: 404 });
+  });
+
+  it('names every read and how it ended on the request\'s own log line, and nothing a caller wrote', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const app = appWith(undefined, (a) => a.use('*', invocationLog({ routerSecret: () => 'shh' })));
+    const routed = { 'x-substrat-router': 'shh', 'x-substrat-tenant': t, 'x-substrat-scope': s, 'x-substrat-vertical': 'acme/widgets', 'x-substrat-surface': 'app' };
+    const count = { operation: 'together/count', input: { label: 'typed by a person' } };
+    const [{ token }] = (await answersOf(app, [{ id: 'a', ...count }])) as [{ token: string }];
+    await ask(app, [
+      { id: 'a', ...count },
+      { id: 'b', ...count, have: token },
+      { id: 'c', operation: 'together/refused' },
+      { id: 'd', operation: 'together/noted' },
+      { id: 'e', operation: 'typed by a person' },
+    ], 1, routed);
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"invocation"'));
+    log.mockRestore();
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      status: 200,
+      reads: [
+        { operation: 'together/count', outcome: 'ok' },
+        { operation: 'together/count', outcome: 'same' },
+        { operation: 'together/refused', outcome: 'permission_denied' },
+        { operation: 'together/noted', outcome: 'alone' },
+        { operation: null, outcome: 'not_found' },
+      ],
+    });
+    expect(lines[0]).not.toContain('typed by a person');
   });
 
   it('refuses a request no page of ours would send', async () => {
