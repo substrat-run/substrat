@@ -55,6 +55,10 @@ import {
 
 const ERROR_MAX = 600;
 
+// The runtime's own, declared rather than taken from a runtime's type package (this package compiles
+// against no platform's globals): the one line a call writes about the uses its answer could not carry.
+declare const console: { warn(line: string): void };
+
 /**
  * The roles Planima's own script serves (D-73: read by the control plane's registration as the
  * script's placement, never re-listed there). The sweep only: its probes stay in the control plane's
@@ -125,6 +129,8 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
   const apiBase = config?.apiBase;
 
   const uses: ConnectionUseOutcomeWire[] = [];
+  /** Uses past the cap that made room for a later one; written as one log line when the call ends. */
+  let dropped = 0;
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
     const record = (settled: Parameters<typeof settleConnectionUse>[2]) => {
@@ -136,6 +142,7 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
       if (uses.length >= CONNECTOR_CALL_MAX_USES) {
         const success = uses.findIndex((u) => u.ok);
         uses.splice(success === -1 ? 0 : success, 1);
+        dropped += 1;
       }
       uses.push(use.ok ? use : { ...use, error: use.error.slice(0, ERROR_MAX) });
     };
@@ -169,6 +176,10 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
   } catch (e) {
     const error = (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
     return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error, uses, ...connectorCallFailureOf(e) } };
+  } finally {
+    // The answer has no field for them, so the count is said where the script's logs keep it: what a
+    // call's recorded uses under-count, with how many it made, so usage is never short silently.
+    if (dropped > 0) console.warn(JSON.stringify({ connector: 'planima', role: req.role, usesDropped: dropped, usesAnswered: uses.length }));
   }
 }
 

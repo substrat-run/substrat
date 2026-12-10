@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONNECTOR_PROBE_PATH, connectorCallResponse, connectorConnectionSweepResult } from '@substrat-run/contracts';
 import { PLANIMA_RATE_WINDOW_KEY, PlanimaMock, planimaSyncOfPages, runPlanimaCall, type PlanimaConnectionSweepResult } from '../src/index.js';
 import script from '../src/script.js';
@@ -114,7 +114,7 @@ describe('planima over the call contract', () => {
         expect(planimaSyncOfPages(A, result.scopes[0]!.land as never)).toEqual(local.report.changed[0]);
       });
 
-      it('keeps a failure past the cap on uses: a large plan whose last request fails answers it, not a run of successes', async () => {
+      it('keeps a failure past the cap on uses, and counts what it dropped: a large plan whose last request fails answers it, not a run of successes', async () => {
         // 40 facilities is 1 + 3 × 40 = 121 requests, past the 100 uses an answer carries.
         const facilities = Array.from({ length: 40 }, (_, i) => ({ ...FACILITIES[0]!, id: 100 + i, organizationId: 1 }));
         const planima = new PlanimaMock({ facilities });
@@ -126,8 +126,12 @@ describe('planima over the call contract', () => {
           if (sent === 121) throw new Error('the last read failed');
           return planima.fetch(input, init);
         };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch, clocks, hop: true });
         expect(sent).toBe(121);
+        // The 21 the answer could not carry are counted where the script's logs keep them.
+        expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ connector: 'planima', role: 'sweep-connection', usesDropped: 21, usesAnswered: 100 }]);
+        warn.mockRestore();
         const body = connectorCallResponse.parse(answer.body);
         expect(body).toMatchObject({ ok: false, error: expect.stringMatching(/the last read failed/) });
         expect(body.uses).toHaveLength(100);
