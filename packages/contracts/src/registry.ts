@@ -660,7 +660,7 @@ export function promoteReviewReasonIn(body: unknown): PromoteReviewReason | unde
 }
 
 /** A problem body's `reason`, when it is one of `reasons`. Text (a transport's raw body) or parsed. */
-function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'stale' | 'unbound', R>>): R | undefined {
+function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<string, R>>): R | undefined {
   let parsed = body;
   if (typeof body === 'string') {
     try {
@@ -670,7 +670,7 @@ function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'sta
     }
   }
   const reason = (parsed as { reason?: unknown } | null)?.reason;
-  return reason === reasons.stale || reason === reasons.unbound ? (reason as R) : undefined;
+  return (Object.values(reasons) as unknown[]).includes(reason) ? (reason as R) : undefined;
 }
 
 /**
@@ -698,4 +698,27 @@ export type RebindReviewReason = (typeof REBIND_REVIEW_REASONS)[keyof typeof REB
 /** Which rebind review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
 export function rebindReviewReasonIn(body: unknown): RebindReviewReason | undefined {
   return reasonIn(body, REBIND_REVIEW_REASONS);
+}
+
+/**
+ * #3613: what a staff admission of a listed app's version carries when it was made on the version's
+ * install review (`GET /verticals/:slug/versions/:id/install-review`): the review's digest. A
+ * published app is reviewed and approved before it is listed (owner decision 2026-12-09), and this
+ * ties the approval to what was read. Optional: an admission that carries none is judged as before.
+ */
+export const admissionReview = z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+export type AdmissionReview = z.infer<typeof admissionReview>;
+
+/**
+ * #3613: the `reason` on an admission's refusal of its review (`precondition_failed`): the stored
+ * rows of the version no longer give the digest the review was read with. Read the review again.
+ */
+export const INSTALL_REVIEW_REASONS = {
+  stale: 'install_review_stale',
+} as const;
+export type InstallReviewReason = (typeof INSTALL_REVIEW_REASONS)[keyof typeof INSTALL_REVIEW_REASONS];
+
+/** Which install review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
+export function installReviewReasonIn(body: unknown): InstallReviewReason | undefined {
+  return reasonIn(body, INSTALL_REVIEW_REASONS);
 }
