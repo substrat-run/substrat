@@ -148,9 +148,9 @@ It runs declared reads by name. It is not a query language, and it offers nothin
 | A read that waits on something outside the scope (K-76) | Not in a batch, since it would hold the others. The client calls its own route. |
 | A read whose answer carries headers the client needs, such as the entity tag that protects the next write | Not in a batch. The generated file says which, and the client calls the method it always had. |
 | Two scopes on one page | One request per scope. They share no moment, and cannot. |
-| The log | One line for the request and one per read, with operation, rows and outcome. Denials go to the denial log as today. |
+| The log | The request's own line names each read and how it ended, as it does with store calls, so a page of 30 reads costs one line and not 31. The number of rows a read looked at stays in the scope, since it says something of the rows a person may not see. Denials go to the denial log as today. |
 | Limits per person | The router counts one request, since it does not read the body. The scope charges each read to the person's allowance (§8), or a batch would be a way around the limit. |
-| OpenAPI | One path, marked as serving the app's own pages, with the operation names listed. The single routes stay the documented API. |
+| OpenAPI | Not in it. The path serves the app's own pages and is versioned with the library. The single routes are the documented API, and they answer everything it does. |
 
 **An app's own route or middleware in front of a declared `GET` must hold here too.** The mount cannot
 run it, so it leaves that read off the list and says so at start. The client then calls the route itself,
