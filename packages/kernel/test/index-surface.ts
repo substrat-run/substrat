@@ -365,6 +365,10 @@ export const INDEX_VALUE_EXPORTS = [
   'REGISTERED_MIGRATIONS',
   // K-68 (directory split), step 3a: the registry's ledger owner, which the Cloudflare adapter's objects check.
   'REGISTRY_OWNER',
+  // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
+  'REGISTRY_TENANTS_DDL',
+  'REGISTRY_TENANTS_PAGE_MAX',
+  'REGISTRY_TENANT_DELETED',
   // K-74 (#3469): the subscription a broker's relay delivers under, beside A4's receivers.
   'RELAY_SUBSCRIPTION',
   'REQUEST_ROLLUP_DDL',
@@ -507,6 +511,7 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
+  'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
   'approveStoreDriverReleaseIn',
@@ -940,6 +945,7 @@ export const INDEX_VALUE_EXPORTS = [
   'listMeterDayRows',
   'listMeterDayTakeRows',
   'listQuery',
+  'listRegistryTenantsIn',
   'listRequestDayRows',
   'listRequestRollupDayRows',
   'listScopeAttachmentStorageRows',
