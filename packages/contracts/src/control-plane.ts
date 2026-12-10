@@ -349,6 +349,10 @@ export const adminAction = z.enum([
   // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
   // names the scope, the app, the version that answered, and the login's issuer and subject.
   'admitStudioBuilder',
+  // D-94 — a login the app lets build for a scope confirmed the install of a plugin built for it.
+  // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
+  // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
+  'confirmStudioInstall',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,

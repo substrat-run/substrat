@@ -355,6 +355,7 @@ import {
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   studioBuilderAdmission,
+  studioInstallConfirmation,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -11444,6 +11445,11 @@ export class CloudflareScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      confirmStudioInstall: async (actor, input) => {
+        const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);
+        if (!(await this.cp.getScopeRecord(tenantId, scopeId))) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        await this.recordAdmin(actor, 'confirmStudioInstall', { tenantId, scopeId, vertical: after.vertical }, null, after);
       },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
