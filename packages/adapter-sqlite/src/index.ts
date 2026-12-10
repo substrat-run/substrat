@@ -299,6 +299,7 @@ import {
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   studioBuilderAdmission,
+  studioInstallConfirmation,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -13424,6 +13425,12 @@ export class SqliteScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      confirmStudioInstall: async (actor, input) => {
+        const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);
+        const scope = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string } | undefined;
+        if (!scope || scope.tenant_id !== tenantId) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        this.recordAdmin(actor, 'confirmStudioInstall', { tenantId, scopeId, vertical: after.vertical }, null, after);
       },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);

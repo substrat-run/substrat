@@ -162,6 +162,20 @@ describe('POST /internal/builder/studio-builder refusals (D-94)', () => {
   });
 });
 
+describe('POST /internal/builder/studio-install refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-install', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio installs nothing for a tenant\u2019s people',
+    );
+  });
+});
+
 /**
  * The relay routes (#113 remainder, PR A): a refusal the route decided carries its code; one a
  * relay's error class threw is `about:blank` by its status, since those classes name no code

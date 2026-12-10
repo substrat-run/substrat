@@ -132,6 +132,7 @@ import type {
   PermissionKey,
   PlatformActorId,
   StudioBuilderAdmission,
+  StudioInstallConfirmation,
   ChannelName,
   ExportBreak,
   ChannelHistoryEntry,
@@ -2992,6 +2993,12 @@ export interface HostAdmin {
    * Optional: a host without it admits nobody.
    */
   admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
+   * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
+   * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.
+   * The caller installs nothing whose row was not written. Optional: a host without it installs nothing.
+   */
+  confirmStudioInstall?(actor: PlatformActorId, confirmation: StudioInstallConfirmation): Promise<void>;
   /**
    * Record what one upload gave the script it went to (RFC wire-signing §7, Q8): the capability
    * record, written by the uploader from what it built and injected, never declared by the
