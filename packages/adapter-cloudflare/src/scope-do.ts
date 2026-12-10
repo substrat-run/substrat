@@ -560,12 +560,6 @@ import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
-  assertBrokerLiveRoom,
-  brokerLiveRoomRefusal,
-  brokerLiveRoutedRoomRefusal,
-  PENDING_INTENT_LOAD_SQL,
-  pendingIntentLoadOf,
-  type PendingIntentLoad,
   MAX_PENDING_CONNECTOR_DISPATCHES,
   purgeDueOf,
   purgeOnlyKeysOf,
@@ -5059,9 +5053,8 @@ function scopeClass(
     }
 
     /**
-     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps give way to
-     * the broker-live ceiling and byte budget over every pending row that bound the drain's read
-     * (`brokerLiveRoomRefusal`):
+     * B18 (K-74, owner decision 2026-12-08): whether this scope's pending-intent caps give way, so
+     * it refuses at nothing (the drain reads in pages, #4183):
      * the switch on (`SUBSTRAT_INTENT_CAPS`), the platform's broker bound, which the uploader binds only
      * for a version whose recorded `platformBroker` says so, and the control plane's last word to this
      * scope `live` for production's broker. Read from what this object holds, never from a new flag.
@@ -9928,14 +9921,10 @@ function scopeClass(
         const source = this.sql
           .exec('SELECT impersonation, tenant_id, scope_id FROM _substrat_outbox WHERE id = ?', eventId)
           .toArray()[0] as { impersonation: string | null; tenant_id: string; scope_id: string } | undefined;
-        // B18: while the scope's intents are its broker's, the ceiling and byte budget on every pending
-        // row, which bound the drain's unpaged read, make a delivery wait, short of the reserve kept for
-        // the module's own intents (`BROKER_LIVE_MODULE_RESERVE_*`), so a connector backlog still never
-        // refuses `ctx.requestPlatform` (#3365). The row's every growing column counts, the kind and the
-        // inherited stamp included.
-        const full = this.intentCapsLifted()
-          ? brokerLiveRoutedRoomRefusal(this.pendingIntentLoad(), kind + payload + requestedBy + (source?.impersonation ?? '')) !== null
-          : this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
+        // B18: while the scope's intents are its broker's, a delivery never waits for room: the drain
+        // reads the scope's pending intents in pages (#4183), so no read grows with them, and a
+        // connector backlog takes no room from `ctx.requestPlatform`, which refuses at nothing either.
+        const full = !this.intentCapsLifted() && this.pendingConnectorDispatches() >= MAX_PENDING_CONNECTOR_DISPATCHES;
         if (full) return null;
         const id = platformRequestId.parse(this.mintIntentId());
         this.sql.exec(
@@ -9982,11 +9971,6 @@ function scopeClass(
           )
           .toArray().length === 0
       );
-    }
-
-    /** B18: every pending row, of any kind, and its bytes: what the drain's pending read carries, and what its ceiling counts. */
-    private pendingIntentLoad(): PendingIntentLoad {
-      return pendingIntentLoadOf(this.sql.exec(PENDING_INTENT_LOAD_SQL).toArray()[0] as { c: unknown; b: unknown } | undefined);
     }
 
     /** #3365: the routed connector deliveries this scope holds pending — their own room. */
@@ -10061,11 +10045,8 @@ function scopeClass(
           CONNECTOR_DISPATCH_REQUESTED_BY,
         )
         .toArray()[0] as { c: number; k: number | null };
-      // B18: lifted, the shared cap gives way to the ceiling and byte budget on every pending row; the
-      // report's own sub-cap stays.
-      const full = this.intentCapsLifted()
-        ? brokerLiveRoomRefusal(this.pendingIntentLoad(), SWEEP_RUNS_KIND + payload + requestedBy) !== null
-        : counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
+      // B18: lifted, the shared cap gives way (the drain pages, #4183); the report's own sub-cap stays.
+      const full = !this.intentCapsLifted() && counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
@@ -12988,17 +12969,13 @@ function scopeClass(
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
           // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
-          // refuses only at the ceiling and byte budget that bound the drain's unpaged read, over every
-          // pending row, this one's stored text included. Routed deliveries count there, but stop short
-          // of a reserve kept for this call (`brokerLiveRoutedRoomRefusal`), so a connector backlog
-          // still never refuses it.
+          // refuses at nothing: the drain reads its pending intents in pages (#4183), so no read grows
+          // with them.
           const payloadText = JSON.stringify(input.payload ?? null);
           const requestedBy = systemActor ?? derivedActor;
           const requestedByText = JSON.stringify(requestedBy);
           const stampText = stamp ? JSON.stringify(stamp) : null;
-          if (this.intentCapsLifted()) {
-            assertBrokerLiveRoom(this.pendingIntentLoad(), input.kind + payloadText + requestedByText + (stampText ?? ''));
-          } else {
+          if (!this.intentCapsLifted()) {
             const pending = Number(
               (
                 sql
