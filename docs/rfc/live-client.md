@@ -129,7 +129,7 @@ measured it.) Sleep is the whole saving, so it is a WebSocket.
 
 // 200
 { "v": 1, "answers": [
-  { "id": "a", "result": { … }, "token": "p9…", "live": "full" },
+  { "id": "a", "result": { … }, "more": true, "token": "p9…" },
   { "id": "b", "problem": { "status": 403, … } } ] }
 ```
 
@@ -143,9 +143,10 @@ It runs declared reads by name. It is not a query language, and it offers nothin
 | One is refused | It answers its own problem document. The others are unaffected, and the request is still `200`. Each runs in its own sub-transaction. |
 | Unchanged answers | `have` is the token of the answer the page holds. The same answer comes back as `"same": true`. |
 | Caching | `no-store`. The token does what an `ETag` does, per read. Single `GET` routes keep their `ETag`. |
-| Limits | 32 reads, 50,000 rows looked at, about 1 MB. What does not fit answers `"later": true` and the client asks again. Rows are counted, not time (§8). |
+| Limits | 32 reads, 50,000 rows looked at, about 1 MB. What does not fit beside the others answers `"later": true`, and the client asks for it again. A read that needs more than the whole limit by itself would get that answer for ever, so it answers `"alone": true`, and the client uses its own route, which goes on from a cursor. Rows are counted, not time (§8). |
 | Who decides what goes together? | The library. It collects everything asked for in the same tick, and everything one signal made stale. A slow read can be marked to travel alone. |
 | A read that waits on something outside the scope (K-76) | Not in a batch, since it would hold the others. The client calls its own route. |
+| A read whose answer carries headers the client needs, such as the entity tag that protects the next write | Not in a batch. The generated file says which, and the client calls the method it always had. |
 | Two scopes on one page | One request per scope. They share no moment, and cannot. |
 | The log | One line for the request and one per read, with operation, rows and outcome. Denials go to the denial log as today. |
 | Limits per person | The router counts one request, since it does not read the body. The scope charges each read to the person's allowance (§8), or a batch would be a way around the limit. |
@@ -156,10 +157,12 @@ run it, so it leaves that read off the list and says so at start. The client the
 as it does for a read with a hand-written `respond`. App code is the same in both cases. The platform's
 own middleware, such as the request log, does not count.
 
-**The token** is a hash of the answer and the scope's write revision, sealed for this person, this read and
-this version of the code. The page can neither read nor compare it, because a revision shows how busy the scope
-is. With it, a poll where nothing was written runs no read at all, as long as the read is `full` (§5). One that
-also looks at the clock or outside the scope is always run.
+**The token is a hash of the answer and nothing else**, so an ask always runs the read. An earlier version put the
+scope's write revision in it too, to answer `same` without running anything while nothing was written. That number
+is not a fact about the answer. Time passes without a commit, so an overdue list or a grant that ran out would have
+stayed on the page. New code answers differently at the same revision. After a rewind, or in another store, the same
+number stands for other data. What it saved was a fraction of a millisecond in a scope the request had already woken.
+The page could have made the hash itself, so it says nothing new and needs no seal.
 
 **The same data has to give the same token.** Today it would not. A list that hides rows hands out a
 sealed cursor with a random part, so two runs over unchanged data differ. A batched read has no cursors.
@@ -169,7 +172,10 @@ expires under a page that has been open for an hour.
 
 Such a list also stops after a random number of rows today, so that a person cannot measure what is
 hidden. These runs do not use that stop. They go on until the pages are full or the data ends. At the row
-limit the answer is `later`, never "no more".
+limit the answer is `later` or `alone`, never "no more". The read's own route keeps the stop and its cursor, so a
+list where a person sees a few of very many rows works there as it does today. The limit is drawn anew for each
+request, between half of it and all of it. Were it fixed, a person could add reads of a known size until the answer
+turned to `later`, and so count rows they may not see.
 
 ## 4. The signal
 
@@ -200,26 +206,35 @@ Lovable's realtime service 88 % of the evaluations after a write find nothing ne
    that it is suspended counts no revision today, so that delivery queues a pass itself.
 2. The writer gets its answer. Today's channel makes the writer wait for the fan-out. This does not.
 3. A pass is queued behind waiting writes. It reads the scope's own lifecycle first, and a suspended scope
-   signals nothing. A watched read is clean if the revision has not moved since it was checked, or if the
-   notes show none of its tables were written since. Everything else is run as the person and rolled back.
+   signals nothing. A watched read marked `full`, or `partly` because of the clock, is clean if the notes show
+   that none of its tables were written since it was checked. The others of those are run as the person and
+   rolled back. A read that is never run on a commit (§5) is left alone.
 4. A changed answer sends `stale`, and its hash is kept as the one to compare with next time.
 5. The page sends one `POST` for everything the signal named.
 
-**Nothing rests on memory.** What a socket watches, the hash and the revision it was checked at are kept in
-the socket's attachment, which survives sleep. After a sleep, a crash or new code the notes are gone, and
-the revision decides: unmoved means clean, moved means suspect. A failed pass leaves the old revision, so
-the next one covers it. A restore closes the sockets, since it can turn the revision back.
+**Nothing rests on memory.** The socket's attachment survives sleep, and it holds, per watch: the read and its
+input, the hash, the `live` mark and, for a read that uses the time, the clock of the run the hash is from. Beside
+them it has the revision they were checked at and the version of the code. After a sleep, which comes after ten quiet
+seconds and so is the ordinary case, the notes are gone. Then the revision decides whether there is anything to do:
+unmoved means no commit was missed, and moved makes every watch suspect that its mark lets a commit run. A failed
+pass leaves the old revision, so the next one covers it.
+
+**The revision never leaves the scope**, and it is compared only with itself: in one store, on one history, under one
+version of the code. Other code makes every watch suspect. A rewind turns the number back, so the scope first closes
+every socket and then rewinds, and a pass looks at open sockets only. A scope that moves is another object and has no
+sockets. In all three cases the page comes back with hashes, and its reads are run.
 
 **After a person's own write** the page does not wait for a signal. It asks again at once. A read started
 after the write answered includes the write, and the consumers in the same scope that ran before that
 answer. What the write sets off elsewhere, in another app or a job, arrives later as its own change. The
 writer's page is then also signalled, asks, and hears `same`. That is one spare request per write.
 
-**After a reconnect** the page sends its watches with the tokens it has. Nothing can have been missed,
-because answers are compared, not positions in a stream.
+**After a reconnect** the page sends its watches with the tokens it has, and each read is run once, with the clock as it
+is now, as if the page had asked. Nothing can have been missed, because answers are compared, not positions in a stream.
 
-**Delivery may fail, on purpose.** A lost signal, a busy scope or a dead socket costs time and never
-correctness, because the poll under it does not depend on any of them.
+**Delivery may fail, on purpose.** A lost signal, a busy scope or a dead socket costs time and never correctness. How
+much time: a read the socket has confirmed is not polled, so what it lost is found when the socket is replaced, after
+five minutes at most, or when the person looks at the tab again. Everything else is found by the next poll.
 
 ## 5. What a read depends on
 
@@ -239,16 +254,19 @@ the model covers the reads the kernel composes and none of the others.
 |---|---|---|
 | A list, a join, engine data, a count, a search | All of it is tables in the scope. Recorded. | `full` |
 | A read that narrows row by row | Its checks read the grant tables. Recorded, and run again for that person. | `full` |
-| A read that uses the time (`ctx.now()`), or a grant that expires | Nothing commits when time passes. On a commit it runs with the clock held where it stood at the last answer, so a difference is a difference in data. The interval covers the rest. | `partly` |
+| A read that uses the time (`ctx.now()`), or a grant that expires | Nothing commits when time passes. On a commit it runs with the clock held where it stood at the last answer, so a difference is a difference in data. The interval covers the rest: that ask runs the read with the real clock. | `partly` |
 | A read that uses something outside the scope (a person's profile, entitlements read from the directory, a wait on another app), or SQLite's own clock | Never run on a commit, so a hundred pages never become a hundred outward calls per write. Polled. | `partly` |
 | A read whose two runs over the same data differ | Found by running it twice the first time it changes, and again if it changes in several passes in a row. Polled. | `poll` |
-| A read that writes, or that costs more than a turn (§8) | Never run on a commit. Polled. | `poll` |
+| A read that writes, that costs more than a turn (§8), or that answers `alone` (§3) | Never run on a commit. Polled. | `poll` |
 
 The mark is set where the value is read, not per member of `OperationContext`. The same `ctx.check` reads the
 scope's own tables in one deployment and asks the directory in another, and only the second is `partly`.
 
-**The floor.** A visible page asks for everything that is not `full` every 60 seconds, and for everything on
-focus. The app can read the state (`items.live`). No read is silently stale.
+**The floor.** A visible page asks for every read it shows every 60 seconds, and on focus. One thing takes a read off
+the interval: the socket that is open now has confirmed it, with `watching`, as `full`. So a page without a socket
+polls everything, whatever the reason it has none. That is every page until PR 6, every page of a self-hosted app, one
+behind a network that blocks upgrades and one seen by a staff member impersonating. The mark is the socket's to give,
+and an answer over HTTP does not carry it. The app can read the state (`items.live`). No read is silently stale.
 
 **A `full` read is checked too.** Just before a socket's time is up (§6), the scope runs its reads whatever
 the notes say. If one changed while the notes called it clean, the notes were wrong, and the scope logs a
@@ -280,8 +298,9 @@ app's start picks the adapter. A lint can hold it: a page that imports `@tanstac
 is allowed and then the app's own choice.
 
 **The generated file still imports nothing.** A descriptor, `reads.listItems(input)`, is a plain object with
-the operation, its input and its route. A constant, `facts`, holds what an adapter needs beyond that. A
-bundler drops it when nobody reads it.
+the operation, its input and the name of the client's own method for the same read, which is what the library calls
+when a read cannot be in a batch. A constant, `facts`, holds what an adapter needs beyond that, and comes with the
+first adapter that needs it. A bundler drops it when nobody reads it.
 
 **Versions.** The exchange has its own number, `v` (§9). The library follows ordinary semver and says which
 `v` it speaks. The file and the library meet only in the shape of the descriptor, which grows by addition.
@@ -424,7 +443,8 @@ only (D-79).** A tab hidden for five minutes closes its socket and comes back on
 for any of this.
 
 **Limits**, each ending in polling and never in an error on the page: one turn per read, 8 sockets per person (as
-today), 32 watches per socket, 2 kB of input per watch, 16 kB for a socket's whole list.
+today), 32 watches per socket, 2 kB of input per watch, and 12 kB for a socket's whole list: what is kept with
+a socket may be 16 kB, and the object keeps fields of its own there.
 
 **Not measured:** anything deployed. Before signals are on by default I would like to run this load in TEST, and
 will ask first.
@@ -456,8 +476,8 @@ rollback an older one.
 - **A sleeping socket survives a deploy**, and the object wakes on the new code. Attachments carry the version that
   wrote them, and another version makes every watch suspect.
 - **A rollback to code from before the socket** leaves one that answers its keep-alive and is dead. Such code never
-  answers `watching`, so a page that reconnects gives up and polls. Until then, five minutes at most, it polls at
-  the interval like any other page.
+  answers `watching`, so a page that reconnects gives up and polls everything. Until then, five minutes at most, the
+  reads the socket had confirmed are asked for only on focus and after the person's own writes.
 - **The exchange has its own number, `v`.** Within a number only additions are allowed. A server speaks its own and
   the one before. An older tab is told to reload, and keeps showing what it has. It never reloads on its own: a
   person may be writing.
@@ -468,7 +488,9 @@ rollback an older one.
 
 **When a scope runs as a facet**, which no deployed scope does yet, the supervisor holds the sockets and the facet
 runs the reads. Every answer from the facet then carries its write revision and an id for its start, and the
-supervisor, which sees every call, decides whether a pass is due. This is its own PR.
+supervisor, which sees every call, decides whether a pass is due. A call that failed carries neither, and then a pass is
+due: a missing revision means unknown, never unchanged. A scope that is fenced or has moved refuses every call, so its
+sockets are closed and not retried. This is its own PR.
 
 ## 10. Where each part lives, and both hosts
 
@@ -487,8 +509,8 @@ The kernel learns no entity, engines change nothing, and the vertical still owns
 **The pure SQLite host** serves `POST /api/reads` and answers the upgrade with `501`, as today. A self-hosted page
 polls every 60 seconds and after each own write, with the same library and the same app code. One suite in
 `packages/contract-tests` holds both hosts to the same answers: one moment, refusals as answers, nothing written
-survives, the same data gives the same token, pages, and the `live` mark. Which commit makes which read suspect is
-the hosted adapter's own suite.
+survives, the same data gives the same token, pages, and what answers `later` or `alone`. Which commit makes which
+read suspect is the hosted adapter's own suite.
 
 `substrat serve` runs the hosted path in workerd, but its local router drops upgrades. It learns to pass them, and
 the scaffold's Vite proxy gets `ws: true`. Then live pages work on a developer's machine.
@@ -585,4 +607,6 @@ Two independent readers looked for the case where an earlier version fails, and 
 | "A hint costs twice as much" compared time inside the scope with time measured outside it. | The numbers, here and in the spike (§8). |
 | The sleep table showed the best case only. At thirty tabs the socket cost what polling does. | Shared moments, and the range in question 1 (§8). |
 | A fault in the filter could not be told from an ordinary change. | It is checked where the revision is known (§5), and counted in the shadow phase (§7). |
+| A token held the scope's write revision, and an unmoved one meant "the same". Time, new code, a rewind and a move all break that. | The token is a hash of the answer, and an ask always runs the read (§3). The revision stays inside the object (§4). |
+| A `full` read was left off the poll even where no socket watched it, and a read over the row limit was told "later" for ever. | Only a confirmed watch leaves the poll (§5). Such a read answers `alone` (§3). |
 | The facet case was one line. A simpler design was dismissed in a sentence. | Its own PR (§9, §14), and question 1 (§12). |

@@ -27,9 +27,12 @@ is an answer, so access that is withdrawn or given is signalled. The one excepti
 elsewhere: until its socket ends, at most five minutes after the handshake, it can learn that a read changed.
 
 **Every commit makes every watched read suspect.** Knowledge of which tables a read used may only skip runs,
-and anything unknown is run. A read that depends on time or on something outside the scope is marked as partly
-live, and the page asks for it on an interval. No read is silently stale. The comparison is of data: a random
-cursor or the passing of time is not a change.
+and anything unknown is run. The page asks on an interval for each read that no open socket has confirmed as fully
+live. One that depends on time or on something outside the scope never is. No read is silently stale. The comparison
+is of data: a random cursor or the passing of time is not a change.
+
+**When a page asks, the read is run.** The token it holds is a hash of the answer and nothing else. The scope's write
+revision says whether a commit was missed, to the object that counted it, and never whether an answer still holds.
 
 **A page asks for many reads in one request**, by the names of declared reads the app already serves. They are
 answered from one moment, each under its own permission, and one that is refused does not fail the others. It is
