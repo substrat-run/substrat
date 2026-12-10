@@ -242,6 +242,7 @@ export {
   type TenantDueEvidenceReading,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
 export {
   sendEmailHandler,
   sendFailureStatus,
