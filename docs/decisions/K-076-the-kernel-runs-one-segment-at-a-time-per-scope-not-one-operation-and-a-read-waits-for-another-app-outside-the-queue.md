@@ -3,7 +3,7 @@ id: K-76
 date: 2026-12-09
 layer: kernel
 title: "The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-6", "K-62"]
 tracking: ["#3475"]
@@ -11,11 +11,12 @@ tracking: ["#3475"]
 
 # K-76 — The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue
 
-> **Proposed 2026-12-09**, as the first of Track C's two records in
+> **Proposed 2026-12-09, ratified 2026-12-10**, as the first of Track C's two records in
 > [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) (§5.1, §5.2, §11), on
-> the evidence of [spikes/scope-read-segments](../../spikes/scope-read-segments/README.md). It waits
-> for the owner. Nothing of it is on `main`: both hosts still run one operation at a time. What is
+> the evidence of [spikes/scope-read-segments](../../spikes/scope-read-segments/README.md). Nothing of it is on `main`: both hosts still run one operation at a time. What is
 > built is in [target-architecture.md](../target-architecture.md) §6, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **A scope runs one segment at a time.** A segment is one queued transaction. An operation that writes
 is exactly one segment, so K-6's guarantee holds for every write as written: no operation sees
@@ -95,9 +96,11 @@ a revoke acknowledged mid-wait takes the second shape, which checks again.
   wait.
 - Nothing is built until a read needs it; until then cross-app reads stay in the worker.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Which shape is the default for a read that waits? | Local, then outward. It leaks nothing that holding the queue would not, and it never reruns. A read that must honour a revoke during its wait declares the second shape |
 | Q2 | How does module code declare the wait, given K-62 declined a verb? | A declaration on the operation naming the outward reads, and a handler in two parts: the local part, and a merge that receives the answers. No `await` of a remote inside a handler |

@@ -3,7 +3,7 @@ id: K-77
 date: 2026-12-09
 layer: kernel
 title: "A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-62"]
 tracking: ["#3475", "#4030", "#4032"]
@@ -11,13 +11,13 @@ tracking: ["#3475", "#4030", "#4032"]
 
 # K-77 — A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it
 
-> **Proposed 2026-12-09**, as the second of Track C's two records in
-> [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) (§5.3 to §5.8, §11). It
-> waits for the owner. Much of it is on `main` already, built on D-85's journal for the assistant's
-> approved tool call (the first flow, named by the owner on 2026-12-06), so code rests on a record the
-> owner has not ratified; this record is what it rests on. It carries the owner's decision of
+> **Proposed 2026-12-09, ratified 2026-12-10**, as the second of Track C's two records in
+> [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md) (§5.3 to §5.8, §11). Much of it is on `main` already, built on D-85's journal for the assistant's
+> approved tool call (the first flow, named by the owner on 2026-12-06), and that code rests on this record. It carries the owner's decision of
 > 2026-12-08 that only an operation declared to wait answers 202. What is built is in
 > [target-architecture.md](../target-architecture.md) §6, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **A write that needs an answer from another app, an outside service or a person is a process.** It is
 a job run (D-85) with a starting person: steps, each committed on its own with its data, the run's
@@ -101,9 +101,11 @@ receiving 202. The owner decided on 2026-12-08 that the declaration is what allo
 - A deployed host registering the assistant's approved-call handler, the first flow.
 - A step's writes stamped with the starting call's trace (D-92).
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | How long does a declared operation wait before it answers 202, and how far may `Prefer: wait=N` stretch it? | 5 seconds by default, at most 25. A request that stays open longer runs into the edge's own limits and buys nothing a status address does not |
 | Q2 | Is the version check on resume always on? | Yes. Switch it on in every environment once a deployed host runs a process, then remove the switch. A process that overwrites a change it did not see is the failure the hold exists to stop |
