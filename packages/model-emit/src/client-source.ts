@@ -26,6 +26,26 @@ export interface RenderedClient {
 const list = (v: string | readonly string[] | undefined): readonly string[] =>
   v === undefined ? [] : typeof v === 'string' ? [v] : v;
 
+const isText = (v: unknown): v is string => typeof v === 'string' && v !== '';
+const isTextOrTexts = (v: unknown): boolean => isText(v) || (Array.isArray(v) && v.length > 0 && v.every(isText));
+/** It becomes part of a type's name in the file, so a name TypeScript would not take is refused here. */
+const isTypeName = (v: unknown): boolean => isText(v) && /^[A-Za-z_$][\w$]*$/.test(v);
+const isTextMap = (v: unknown): v is Record<string, string> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && Object.values(v).every(isText);
+
+/** What each field of a declaration may hold. package.json is typed by nobody else. */
+const FIELDS: readonly (readonly [field: keyof ClientConfig, ok: (v: unknown) => boolean, says: string])[] = [
+  ['model', isTextOrTexts, 'a string or a list of them'],
+  ['operations', isTextOrTexts, 'a string or a list of them'],
+  ['out', isText, 'a string'],
+  ['name', isTypeName, 'one name TypeScript can use in a type'],
+  // `entities` is optional: a declared route set (#2170) stores nothing of its own to name.
+  ['entities', isTextOrTexts, 'a string or a list of them'],
+  ['schemas', (v) => isTextMap(v) && Object.keys(v).every(isTypeName), 'type names, each with the export that holds its schema'],
+  ['types', isTextMap, 'paths, each with a type'],
+];
+const REQUIRED: ReadonlySet<string> = new Set(['model', 'operations', 'out', 'name']);
+
 /** Whether a `substrat.client.model` entry is a file of the app, rather than a package specifier. */
 export const isModelFile = (entry: string): boolean =>
   entry.startsWith('.') || entry.startsWith('/') || /\.[mc]?tsx?$/.test(entry);
@@ -41,24 +61,28 @@ export function clientConfigs(app: string, declared: unknown): ClientConfig[] {
   const fail = (message: string): never => {
     throw new ClientEmitError(`${app}: ${message}`);
   };
-  const configs = (Array.isArray(declared) ? declared : [declared]) as Partial<ClientConfig>[];
+  const configs: readonly unknown[] = Array.isArray(declared) ? declared : [declared];
   if (configs.length === 0) fail('substrat.client is an empty list');
   const outs = new Set<string>();
   for (const config of configs) {
-    if (!config || typeof config !== 'object') fail('substrat.client is an object, or a list of them');
-    // `entities` is optional: a declared route set (#2170) stores nothing of its own to name.
-    for (const field of ['model', 'operations', 'out', 'name'] as const) {
-      const value = config[field];
-      if (!value || (Array.isArray(value) && value.length === 0)) fail(`substrat.client is missing \`${field}\``);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) fail('substrat.client is an object, or a list of them');
+    const given = config as Record<string, unknown>;
+    for (const [field, ok, says] of FIELDS) {
+      const value = given[field];
+      if (value === undefined && !REQUIRED.has(field)) continue;
+      if (value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) fail(`substrat.client is missing \`${field}\``);
+      if (!ok(value)) fail(`substrat.client.${field} is ${JSON.stringify(value)}; it has to be ${says}`);
     }
-    const out = config.out!;
+    const { out } = config as ClientConfig;
     // The file is written where it says, so it has to stay inside the app; and the suffix is what
-    // tells a reviewer nobody wrote it by hand.
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.generated\.ts$/.test(out) || out.split('/').includes('..')) {
-      fail(`substrat.client.out is ${out}; name a *.generated.ts file inside the app`);
+    // tells a reviewer nobody wrote it by hand. One spelling per file, or two entries could name the
+    // same one and the second would overwrite the first.
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.generated\.ts$/.test(out) || out.split('/').some((part) => ['', '.', '..'].includes(part))) {
+      fail(`substrat.client.out is ${out}; name a *.generated.ts file inside the app, as a plain path`);
     }
-    if (outs.has(out)) fail(`two substrat.client entries write ${out}`);
-    outs.add(out);
+    // Two names that differ only in case are one file on many a developer's disk.
+    if (outs.has(out.toLowerCase())) fail(`two substrat.client entries write ${out}`);
+    outs.add(out.toLowerCase());
   }
   return configs as ClientConfig[];
 }
