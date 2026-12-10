@@ -837,12 +837,14 @@ export interface ObservabilityReader {
   /**
    * K-69 (#3540): the rows scope objects executed per UTC day in `[since, until]` (inclusive days),
    * by origin and trigger, so a fixed cadence's cost is counted per tenant. `tenantId` narrows; a
-   * staff read omits it for the fleet. At most `limit` rows, oldest day first.
+   * staff read omits it for the fleet. `scheduledOnly` keeps the declared schedules' origins
+   * (`SCOPE_WORK_SCHEDULED_ORIGINS`) and drops the rest, for a reader of the fixed cadence alone. At
+   * most `limit` rows, oldest day first.
    *
    * Optional for the reason `connectorCallsSeries` is: the backend must be told which dataset the
    * scope host writes, and absent must 501, never answer "no work".
    */
-  scopeWorkDays?(input: { since: string; until: string; tenantId?: string; limit: number }): Promise<ScopeWorkDay[]>;
+  scopeWorkDays?(input: { since: string; until: string; tenantId?: string; scheduledOnly?: boolean; limit: number }): Promise<ScopeWorkDay[]>;
 
   /**
    * ONE tenant's recent log events — the lines their own installations produced (§4.3).
