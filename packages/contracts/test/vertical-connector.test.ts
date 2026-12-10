@@ -458,6 +458,9 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
     // The drain reads any numeric status as the provider's; 0 is no HTTP status, so none is carried.
     ['a transport failure carrying status 0, as the drain reads it', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'provider' }],
     ['a thrown string', 'no', { origin: 'unknown' }],
+    // #2102: a throttle's wait rides with its status, and one past a day is clamped to the day.
+    ["a provider's throttle, with the wait it asked for", Object.assign(new Error('throttled'), { status: 429, retryAfter: 30 }), { status: 429, origin: 'provider', retryAfterSeconds: 30 }],
+    ['a wait of two days', Object.assign(new Error('throttled'), { status: 503, retryAfter: 172_800 }), { status: 503, origin: 'provider', retryAfterSeconds: 86_400 }],
   ])('reads %s', (_, thrown, facts) => {
     expect(connectorCallFailureOf(thrown)).toEqual(facts);
     // Spread into a failed answer, it is one the contract admits.
