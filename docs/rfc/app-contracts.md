@@ -205,7 +205,9 @@ app is the registered name of the install that offers it.
 - Both ends are active when the row is written; the plan counts only active installs. A row whose
   target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
-  version uses a contract the first one offers holds a row naming it that is not invalidated.
+  version uses a contract the first one offers holds a row naming it that is not invalidated. The same
+  holds for an app's own request to archive one of its installs, and for moving an install onto
+  another app, since the row names the app its target runs.
 - A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
   more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
   before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
@@ -223,7 +225,7 @@ app is the registered name of the install that offers it.
 | Install | An app with a use that no active install in the tenant offers with a fitting shape, naming the contract |
 | Install | A plugin whose uses would bind to installs of more than one app, naming the apps. Its host is one install, which offers everything it uses |
 | Install | A plugin with a use bound to an install of a plugin, naming that install (D-84: a plugin does not depend on another plugin) |
-| Retire | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
+| Retire, or move onto another app | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
 
 **Visibility** follows the app that defines a contract. A listed app's definitions can be used by
 anyone. A private app's can be used only within its owner's workspace, and anyone else asking is
