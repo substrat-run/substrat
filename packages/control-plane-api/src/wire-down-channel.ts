@@ -45,6 +45,29 @@ export function wireDownChannelOf(value: unknown): WireDownChannel | { readonly 
 /** The window the cutover counts are read over (RFC §8 proposes a week), within the logs' retention. */
 export const WIRE_CUTOVER_WINDOW_DAYS = Math.min(7, OBSERVABILITY_RETENTION_DAYS);
 
+/** The longest window, and the one read while `WIRE_CUTOVER_WINDOW_HOURS` is unset or refused. */
+export const WIRE_CUTOVER_WINDOW_HOURS_MAX = WIRE_CUTOVER_WINDOW_DAYS * 24;
+
+/**
+ * `WIRE_CUTOVER_WINDOW_HOURS`: how many hours of clean counts the flip's gate asks for, a whole number
+ * from 1 to the week. Unset or empty reads as the week. Anything else is refused and reads as the week,
+ * so a mistyped setting can only make the gate stricter, never shorter.
+ */
+export function wireCutoverWindowOf(value: unknown): { readonly hours: number; readonly refused?: string } {
+  if (value === undefined || value === null) return { hours: WIRE_CUTOVER_WINDOW_HOURS_MAX };
+  const text = typeof value === 'string' ? value.trim() : null;
+  if (text === '') return { hours: WIRE_CUTOVER_WINDOW_HOURS_MAX };
+  const hours = text !== null && /^[0-9]+$/.test(text) ? Number(text) : NaN;
+  if (Number.isInteger(hours) && hours >= 1 && hours <= WIRE_CUTOVER_WINDOW_HOURS_MAX) return { hours };
+  return { hours: WIRE_CUTOVER_WINDOW_HOURS_MAX, refused: `WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to ${WIRE_CUTOVER_WINDOW_HOURS_MAX}` };
+}
+
+/** The window in words: whole days as days, anything shorter in hours. */
+export function wireCutoverWindowText(hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX): string {
+  if (hours % 24 === 0) return `${hours / 24} ${hours === 24 ? 'day' : 'days'}`;
+  return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+}
+
 /** One group of `wire` lines in the window: how many carried this outcome, reason, fault and legacy credential. */
 export interface WireCountRow {
   readonly outcome: string | null;
@@ -122,11 +145,10 @@ export const WIRE_DOWN_CHANNEL_HOLDS = {
   notAdmitted: 'no applied fleet walk has given signed-only yet: the flip is a walk a person runs',
 } as const;
 
-const count = (n: number, what: string) => `${n} ${what} in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
-
-/** What in the counts holds the flip; empty when the cutover criterion holds. */
-export function wireCutoverHolds(counts: WireCounts | { readonly unread: string }): string[] {
+/** What in the counts holds the flip; empty when the cutover criterion holds. `hours` names the window they were read over. */
+export function wireCutoverHolds(counts: WireCounts | { readonly unread: string }, hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX): string[] {
   const H = WIRE_DOWN_CHANNEL_HOLDS;
+  const count = (n: number, what: string) => `${n} ${what} in the last ${wireCutoverWindowText(hours)}`;
   if ('unread' in counts) return [counts.unread];
   const held: string[] = [];
   if (counts.sampled) held.push(H.sampled);
@@ -141,11 +163,15 @@ export function wireCutoverHolds(counts: WireCounts | { readonly unread: string 
   return held;
 }
 
-/** The counts over the window ending at `now`, or why they could not be read. Never throws. */
-export async function readWireCounts(reader: WireCountsReader | undefined, now: Date): Promise<WireCounts | { readonly unread: string }> {
+/** The counts over the `hours` ending at `now`, or why they could not be read. Never throws. */
+export async function readWireCounts(
+  reader: WireCountsReader | undefined,
+  now: Date,
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
+): Promise<WireCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
   const until = now.toISOString();
-  const since = new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString();
+  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
   try {
     return await reader({ since, until });
   } catch {
@@ -217,6 +243,7 @@ export async function wireDownChannelFor(
   if (asked === 'dual') return { asked, admitted: false, verdict: { give: 'dual', held: [] } };
 
   const held: string[] = [];
+  const cutover = wireCutoverWindowOf(deps.settings?.cutoverWindowHours);
   const refused = await wireSettingsRefusal(deps.settings);
   if (refused) {
     held.push(`the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}`);
@@ -232,12 +259,15 @@ export async function wireDownChannelFor(
   }
   const rows = await deps.admin.auditLog(deps.actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_DOWN_CHANNEL_ROWS });
   const admitted = wireDownChannelAdmitted(rows);
+  // The window only shapes the counts, which an admitted flip no longer judges: a refused window
+  // holds a flip not yet admitted, and never takes back one a walk already gave.
+  if (cutover.refused && !admitted) held.push(cutover.refused);
   let counts: WireDownChannelReading['counts'];
   if (options.judgeCounts) {
     const read =
-      deps.counts !== undefined && typeof deps.counts !== 'function' ? deps.counts : await readWireCounts(deps.counts, (deps.now ?? (() => new Date()))());
+      deps.counts !== undefined && typeof deps.counts !== 'function' ? deps.counts : await readWireCounts(deps.counts, (deps.now ?? (() => new Date()))(), cutover.hours);
     counts = 'unread' in read ? read : { since: read.since, until: read.until, tally: wireCutoverTally(read.rows), sampled: read.sampled, complete: read.complete };
-    if (!admitted) held.push(...wireCutoverHolds(read));
+    if (!admitted) held.push(...wireCutoverHolds(read, cutover.hours));
   } else if (!admitted) {
     held.push(H.notAdmitted);
   }
