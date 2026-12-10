@@ -89,6 +89,7 @@ import {
   type ErrorCode,
 } from '@substrat-run/contracts';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
@@ -180,6 +181,7 @@ import {
   type LifecycleRetryOwner,
   analyticsEngineConnectorCallRecorder,
   type AnalyticsEngineDatasetLike,
+  type BrokerRetirementVerdict,
   defineCopyJobDO,
 } from '@substrat-run/adapter-cloudflare';
 import {
@@ -4841,7 +4843,11 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
  * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
  * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
  */
-export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | undefined, reach?: ConnectionReach): Promise<ReturnType<typeof deliveryOfScope>> {
+export async function effectiveDeliveryOfScope(
+  env: Env,
+  rec: Scope | null | undefined,
+  reach?: ConnectionReach,
+): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true }> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
@@ -4852,11 +4858,18 @@ export async function effectiveDeliveryOfScope(env: Env, rec: Scope | null | und
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
   const eligible = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
-  const proven = eligible && await hostFor(env).scopeSupportsTenantBrokerRollout(rec).catch(() => false);
-  if (!proven) return withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected);
+  // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
+  const verdict: BrokerRetirementVerdict | null = eligible
+    ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
+    : null;
+  // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
+  // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
+  const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
+  const proven = verdict === 'withoutSweepHandOff' || verdict === 'leaves';
+  if (!proven) return { ...withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
   // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
-  if (selected.drainRetired && !(await hostFor(env).scopeLeavesDrain(rec).catch(() => false))) return withoutDrainRetired(selected);
+  if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
   return selected;
 }
 
@@ -5117,7 +5130,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -5288,7 +5301,12 @@ async function drainOneScope(
       attempted,
     },
   );
-  return { ...report, attempted, ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}) };
+  return {
+    ...report,
+    attempted,
+    ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}),
+    ...(delivery.retirementHeld ? { retirementHeld: true as const } : {}),
+  };
 }
 
 /**
@@ -7030,6 +7048,21 @@ export default {
         if (e instanceof ReadinessNotFound) return refuse('not_found', e.message);
         throw e;
       }
+    });
+
+    // #3473 (K-74, H): the fleet census H's precondition reads: every active production scope of an app,
+    // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
+    // the service token: the answer names the apps still owed a push. The tail line carries counts only.
+    // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
+    app.get('/api/delivery-broker/retirement-census', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope));
+      const { owedApps: _named, ...counts } = census;
+      console.log('delivery-broker-census', JSON.stringify(counts));
+      return c.json(census);
     });
 
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners

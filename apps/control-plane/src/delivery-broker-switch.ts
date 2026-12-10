@@ -228,6 +228,8 @@ export function brokerHoldFrom(
 /** The parts of a scope's drain answer the retirement tally reads. */
 export interface DrainRetiredReport {
   drainRetired?: true;
+  /** H (#3473): the switch retires this production scope, but its version is not proven to leave the drain. */
+  retirementHeld?: true;
   leftToBroker?: number;
   brokerOverdue?: number;
   crowded?: number;
@@ -240,14 +242,18 @@ export interface DrainRetiredReport {
  * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
  * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
  * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
+ * - `heldUnproven`: production scopes the switch names that keep the time-based hold, because the version
+ *   they run is not recorded as handing a sweeper's report to its broker (`brokerRetirementVerdict`), or
+ *   could not be read. An issuer is not counted. H's precondition reads it at 0 under `all`.
  */
 export function drainRetiredTally(): {
   add(r: DrainRetiredReport): void;
-  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'crowdedScopes' | 'crowdedIntents', number>;
+  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'crowdedScopes' | 'crowdedIntents' | 'heldUnproven', number>;
 } {
-  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, crowdedScopes: 0, crowdedIntents: 0 };
+  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, crowdedScopes: 0, crowdedIntents: 0, heldUnproven: 0 };
   return {
     add(r) {
+      if (r.retirementHeld) t.heldUnproven++;
       if (!r.drainRetired) return;
       t.scopes++;
       t.heldIntents += r.leftToBroker ?? 0;

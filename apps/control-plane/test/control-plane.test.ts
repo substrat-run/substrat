@@ -6,6 +6,7 @@ import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId,
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
+import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { BROKER_LIVE_HOLD_MS, brokerHoldFrom } from '../src/delivery-broker-switch.js';
@@ -841,11 +842,36 @@ describe('router kick — /internal/drain-scope', () => {
     expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'live', drainRetired: true });
     const now = Date.now();
     for (const versionId of [old, supported]) {
+      // H (#3473): held, and marked so, for the pass's `heldUnproven`.
       const unproven = await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: versionId });
-      expect(unproven).toEqual({ mode: 'live' });
+      expect(unproven).toEqual({ mode: 'live', retirementHeld: true });
       expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
     }
     expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: handsOff }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+
+    // H (#3473): the census judges each production scope by the same verdict, once per app and version.
+    const census = await brokerRetirementCensus(
+      [
+        install,
+        { ...install, verticalVersionId: supported },
+        { ...install, verticalVersionId: handsOff },
+        { ...install, slug: `${slug}-2`, verticalVersionId: handsOff },
+        { ...install, verticalVersionId: ulid() },
+        { ...install, vertical: 'acme/auth-server' },
+        { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: old },
+        { ...install, status: 'archived' },
+      ],
+      (scope) => host.brokerRetirementVerdict(scope),
+    );
+    expect(census).toEqual({
+      ready: false,
+      scopes: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 2 },
+      apps: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
+      owedApps: { withoutBroker: [vertical], withoutSweepHandOff: [vertical], unreadable: [vertical] },
+      reads: 5,
+    });
+    const done = await brokerRetirementCensus([{ ...install, verticalVersionId: handsOff }], (scope) => host.brokerRetirementVerdict(scope));
+    expect(done.ready).toBe(true);
   });
 
   it.each([
