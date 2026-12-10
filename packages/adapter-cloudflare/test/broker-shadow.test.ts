@@ -199,6 +199,24 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
     await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
     expect(await recordedIn(broker)).toEqual(asked);
   });
+
+  it("a scope whose only write is its sweeper's report hands that intent to the broker (K-74)", async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `sweep-${t.slice(-6).toLowerCase()}`, name: 'Sweep' });
+    await host.admin.grantEntitlement(staff, t, 'list');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'list-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    await scopeOf(env.SHADOW_WAKE_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+    const scope = env.SHADOW_WAKE_SCOPE.get(env.SHADOW_WAKE_SCOPE.idFromName(s)) as unknown as {
+      enqueueSweepRuns(payload: string, requestedBy: string): Promise<string | null>;
+    };
+    const report = await scope.enqueueSweepRuns(JSON.stringify({ version: null, entries: [] }), JSON.stringify({ kind: 'system' }));
+    expect(report).not.toBeNull();
+    const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
+    await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual([report]);
+  });
 });
 
 describe('the delivery mode on the wake answer (A5)', () => {

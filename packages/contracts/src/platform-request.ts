@@ -173,6 +173,23 @@ export function isPlatformRequest(entry: PlatformRequestEntry): entry is Platfor
 }
 
 /**
+ * #4183: one page of a scope's pending intents, oldest first, as the drain reads it. `next` is the
+ * cursor to pass back for the following page, opaque to the caller, or null when this page reached
+ * the end. `pending` is how many intents the scope held pending when the page was read, all pages
+ * together, so a caller that reads one page still knows how full the scope is.
+ *
+ * A page is bounded by rows and by stored bytes, and always carries at least one row while any
+ * remain, so a row larger than the byte bound is still read, alone. A deployment from before the
+ * pages answers the whole pending list as a bare array instead; a reader treats that as one page
+ * with no `next`.
+ */
+export interface PlatformRequestPage {
+  requests: PlatformRequestEntry[];
+  next: string | null;
+  pending: number;
+}
+
+/**
  * How a caller narrows a read of a scope's intent JOURNAL (#618) — every intent, not just the
  * drainable ones. `listPlatformRequests` answers the drain's question ("what is pending?"); this
  * answers a human's ("what happened to mine, and what did the provider actually say?"). `kind`
@@ -408,6 +425,27 @@ export type SetEntitlementsPayload = z.infer<typeof setEntitlementsPayload>;
 
 /** The well-known intent kind string for `setEntitlementsPayload`. */
 export const SET_ENTITLEMENTS_KIND = 'set-entitlements';
+
+/**
+ * The `set-payment-standing` intent kind (D-88, #3186): the platform's billing app tells the control
+ * plane whether a team has a card on file, after re-reading it from the payment provider. The plane
+ * grants or revokes the team's one `payment-method` entitlement, audited, and nothing else: no plan, no
+ * reconcile, no managed tenant. Only the app the plane names as its billing app, in that app's own
+ * tenant, is admitted; any other requester is refused. It is the narrow bridge #3186 asked for in place
+ * of `set-entitlements`, which reaches only the tenants a manager provisioned.
+ */
+export const setPaymentStandingPayload = z
+  .object({
+    /** The team whose standing this is. */
+    tenantId: z.string().min(1),
+    /** Whether the team has a usable payment method on file now. */
+    hasCard: z.boolean(),
+  })
+  .strict();
+export type SetPaymentStandingPayload = z.infer<typeof setPaymentStandingPayload>;
+
+/** The well-known intent kind string for `setPaymentStandingPayload`. */
+export const SET_PAYMENT_STANDING_KIND = 'set-payment-standing';
 
 /**
  * The `connector:<provider>` intent family (#574 phase 3) — a CP-less host routing one
