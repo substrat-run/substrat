@@ -12,10 +12,15 @@ Only the findings are kept here (D-82). The experiment ran from commit `d84439b8
 `d84439b854ecd5f320f605d248647fccf616b5ae`), on the branch
 `ao/substrat-795/live-rerun-probe-code`, which holds nothing else.
 
-**The short answer.** Running a page's read again inside the scope costs 0.34 ms. A hint first needs a
-permission check per person (0.11 ms), and then the same read arrives as a request. So for the scope a
-hint costs about a quarter more, and the request comes on top. A read's SQL text names every table the
-read touches. A write's text does not: triggers and foreign keys reach tables it does not name.
+**The short answer.** Running a page's read again inside the scope costs 0.34 ms, and a permission check
+alone 0.11 ms. So a scope that runs a read only to see whether the answer changed pays about three times
+what an entity hint's check costs, and the request that follows costs the same read once more. A read's SQL
+text names every table the read touches. A write's text does not: triggers and foreign keys reach tables it
+does not name.
+
+The first question assumed that answers might be sent over the socket. The design that came out of it sends
+none ([live-client.md](../../docs/rfc/live-client.md) §2). The numbers are the same either way, and §8 there
+adds them up.
 
 ## Method
 

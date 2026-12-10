@@ -25,9 +25,9 @@ the release if a byte differs. An app that declares none is not refused.
 to the app's own API is refused by the layer rules, unless a comment beside it says why. In other apps
 it is a warning.
 
-**What behaves is a library, what describes is generated.** Caching, reconnecting and optimistic writes
-live in a permissively licensed package with no runtime dependency. The generated file holds only facts
-from the model.
+**What behaves is a library, what describes is generated.** Batching, reconnecting, caching and optimistic writes
+live in a permissively licensed package. Its core has no runtime dependency. A cache library is an adapter the app
+picks, with its package as an optional peer. The generated file holds only facts from the model.
 
 ## Why
 
