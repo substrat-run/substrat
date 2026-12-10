@@ -352,6 +352,7 @@ import {
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  studioBuilderAdmission,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -11190,6 +11191,19 @@ export class CloudflareScopeHost implements ScopeHost {
           null,
           { vertical: verticalSlug, versionId, digest },
         ));
+      },
+      admitStudioBuilder: async (actor, input) => {
+        const admission = studioBuilderAdmission.parse(input);
+        if (!(await this.cp.getScopeRecord(admission.tenantId, admission.scopeId))) {
+          throw substratError('not_found', `unknown scope ${admission.scopeId} in tenant ${admission.tenantId}`);
+        }
+        await this.recordAdmin(
+          actor,
+          'admitStudioBuilder',
+          { tenantId: admission.tenantId, scopeId: admission.scopeId, vertical: admission.vertical },
+          null,
+          { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
+        );
       },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);

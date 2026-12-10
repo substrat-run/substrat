@@ -60,6 +60,7 @@ const deps = (): StudioBuilderDeps => ({
     scopeSignIn: async (_a, _t, s) => records.get(s) ?? null,
     verticalServing: async () => null,
     versionManifest: async (_a, _slug, v) => (v === VERSION ? manifest : null),
+    admitStudioBuilder: (a, admission) => host.admin.admitStudioBuilder!(a, admission),
   },
   actor: staff,
   ask: async (scope, operation, input) => {
@@ -95,11 +96,21 @@ beforeEach(() => {
 });
 
 describe('studioBuilderAnswerFor — the app holding the scope answers who may build (D-94)', () => {
-  it('asks the operation the running version offers, in the named scope, with the login, and returns its answer', async () => {
+  it('asks the operation the running version offers, in the named scope, with the login, and writes each admission', async () => {
+    const admissions = async () => host.admin.auditLog(staff, { action: ['admitStudioBuilder'], tenantId: t });
     expect(await studioBuilderAnswerFor(deps(), t, login(store))).toEqual({ allowed: true });
     expect(asked).toEqual([{ scope: store, operation: 'managed-product/may-build', input: login(store) }]);
+    expect(await admissions()).toEqual([
+      expect.objectContaining({
+        tenantId: t,
+        scopeId: store,
+        vertical: 'managed-product',
+        after: { vertical: 'managed-product', versionId: VERSION, issuer: ISSUER, sub: 'person-1' },
+      }),
+    ]);
     answer = { allowed: false };
     expect(await studioBuilderAnswerFor(deps(), t, login(home))).toEqual({ allowed: false });
+    expect(await admissions()).toHaveLength(1);
   });
 
   it('lets nobody in, without asking, when the running version does not offer the contract', async () => {
