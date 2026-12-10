@@ -1228,7 +1228,9 @@ export class VerticalClient {
       const raw = await this.getInternal<unknown>(`${ISSUER_DELIVERY_MODE_PATH}?${new URLSearchParams({ tenantId, scopeId })}`);
       return issuerDeliveryModeState.parse(raw);
     } catch (err) {
-      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      // An issuer from before this read: its catch-all answers an `/internal/*` path it does not serve
+      // 501, or an older router 404. Either is unacknowledged; any other failure stays an error.
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
     }
   }

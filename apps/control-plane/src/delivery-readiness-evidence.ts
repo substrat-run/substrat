@@ -100,6 +100,9 @@ export interface RetirementEvidence {
   claim: string | null;
 }
 
+/** The one kind an issuer's window reads (`SEND_EMAIL_KIND` in the readiness read; types only are imported here). */
+const SEND_EMAIL = 'send-email';
+
 const NO_LAKE_EVIDENCE = 'these reports carry no evidence of who shipped a scope\'s lake: configured only';
 
 const keyOf = (tenantId: string, app: string) => `${tenantId}\u0000${app}`;
@@ -232,6 +235,20 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
     if (r.issuer || s.evidenceNotApplicable !== null || s.evidence === null) continue;
     const kicks = s.evidence.brokerKick + (s.evidenceByKind?.kinds ?? []).reduce((n, k) => n + k.brokerKick, 0);
     if (kicks === 0) unproven.push(`scope ${s.scopeId}: no receipt in its window attributes a broker kick`);
+  }
+  // An acknowledged issuer's installs, the same way: its only window is each install's send-email
+  // intents (its journal is never read, so `evidence` is always null), and one install's mail says
+  // nothing of another's.
+  if (issuerOnBroker) {
+    for (const s of scopes) {
+      if (s.evidenceNotApplicable !== null) continue;
+      if (s.evidenceByKind === null) {
+        unproven.push(`scope ${s.scopeId}: its send-email window was not read`);
+        continue;
+      }
+      const kicks = s.evidenceByKind.kinds.filter((k) => k.kind === SEND_EMAIL).reduce((n, k) => n + k.brokerKick, 0);
+      if (kicks === 0) unproven.push(`scope ${s.scopeId}: no send-email receipt in its window attributes a broker kick`);
+    }
   }
   if (receipts.unattributed > 0) unproven.push(`${receipts.unattributed} provision-reconcile receipts record no path`);
   if (receipts.unreadable > 0) unproven.push(`${receipts.unreadable} provision-reconcile receipts unreadable`);
