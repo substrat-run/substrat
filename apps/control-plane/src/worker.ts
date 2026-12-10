@@ -143,6 +143,7 @@ import {
 import {
   CloudflareScopeHost,
   ControlPlaneDO,
+  durableRegistryReads,
   createD1TenantStores,
   createR2BlobStores,
   defineScopeDO,
@@ -881,17 +882,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   ENVIRONMENT_PAIRED_PEER_CALLS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
-  /**
-   * K-68: the cross-tenant index, the one D1 database the staff list and the hostname lookup read
-   * instead of walking tenants. Bound in no environment yet: unbound, both reads answer 501.
-   */
-  CROSS_TENANT_INDEX?: D1Database;
-  /**
-   * K-68: `on` makes each tenant's directory object project itself into `CROSS_TENANT_INDEX` from its
-   * alarm, at most every four minutes and only after a write (`directory-object-index.ts` in
-   * adapter-cloudflare). Anything else, or no binding, projects nothing. Set in no environment.
-   */
-  CROSS_TENANT_INDEX_PROJECT?: string;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**
@@ -2342,6 +2332,12 @@ function platformRuntimeFor(env: Env): PlatformRuntime | undefined {
  * The Tier-2 lake's query engine (#1334). All three of the account, the read-only token and
  * the bucket, or nothing — and nothing is what keeps `GET …/lake/events` answering 501.
  */
+/** K-68: the registry's staff reads that cross tenants, where the deployment binds `DIRECTORY_REGISTRY`. */
+function directoryRegistryFor(env: Env) {
+  const reads = durableRegistryReads(env);
+  return reads ? { directoryRegistry: reads } : {};
+}
+
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {
   if (!env.CF_ACCOUNT_ID || !env.R2_SQL_TOKEN || !env.LAKE_BUCKET) return undefined;
   return createR2SqlEngine({ accountId: env.CF_ACCOUNT_ID, bucket: env.LAKE_BUCKET, token: env.R2_SQL_TOKEN });
@@ -7352,8 +7348,8 @@ export default {
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
-        // K-68: the cross-tenant index. Absent until the binding exists ⇒ its two staff reads 501.
-        ...(env.CROSS_TENANT_INDEX ? { crossTenantIndex: env.CROSS_TENANT_INDEX } : {}),
+        // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
+        ...directoryRegistryFor(env),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),

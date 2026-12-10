@@ -16,13 +16,22 @@ tracking: ["#3325", "#3326", "#1343"]
 >
 > **Ratified 2026-12-09 by the owner.**
 >
-> **Owner decision 2026-12-10: the cross-tenant index comes first, before the write cut-over (3f).** It is
-> one D1 database, created by the owner in each account, with its binding off until then. Its store, its
-> reads and the two staff routes are built (`packages/kernel/src/cross-tenant-index.ts`,
-> `GET /api/cross-tenant-index/tenants` and `GET /api/cross-tenant-index/hostnames/:hostname`), and with no
-> binding both reads answer 501. Each tenant object projects itself into it from its alarm, at most every
-> four minutes and only after a write, behind `CROSS_TENANT_INDEX_PROJECT` (off). The per-(login, tenant)
-> rows and the binding are not built yet.
+> **Owner decision 2026-12-10: no separate database for the cross-tenant reads; they come before the write
+> cut-over (3f).** This replaces the D1 index in "Cross-tenant reads read a projection" and "D1 for the
+> index" below. Of the reads that cross tenants, a connection id or a scope id is always reached with its
+> tenant named (in the path, the route the router resolved, or the callback's own state), so 3f makes those
+> calls carry the tenant instead of looking it up. Three start from something that names no tenant:
+>
+> - **A hostname**'s tenant is the registry's claim already, and the router reads its route from the edge
+>   read model (K-72).
+> - **The staff team list and search** is read from the registry: each tenant object projects a summary
+>   row into it (slug, name, status, jurisdiction, provisioning tenant, scope and hostname counts), whole
+>   and versioned, at most every four minutes and only after a write. Built:
+>   `packages/kernel/src/directory-registry-tenants.ts`, the registry's `applyTenantSummary` and
+>   `listTenantSummaries`, and `GET /api/directory-registry/tenants` and
+>   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log).
+> - **Which teams a person is in** is published from the directory to KV, the way the route read model is.
+>   Not built.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
