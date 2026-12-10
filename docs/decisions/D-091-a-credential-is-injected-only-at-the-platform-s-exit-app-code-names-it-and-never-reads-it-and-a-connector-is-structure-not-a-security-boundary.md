@@ -3,7 +3,7 @@ id: D-91
 date: 2026-12-09
 layer: plan
 title: "A credential is injected only at the platform's exit; app code names it and never reads it, and a connector is structure, not a security boundary"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-46", "D-64"]
 tracking: ["#3476", "#3786"]
@@ -11,13 +11,15 @@ tracking: ["#3476", "#3786"]
 
 # D-91 — A credential is injected only at the platform's exit; app code names it and never reads it, and a connector is structure, not a security boundary
 
-> **Proposed 2026-12-09**, as Track D of [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md)
+> **Proposed 2026-12-09, ratified 2026-12-10**, as Track D of [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md)
 > (§8, §11), which proposes two records there; they are one decision here, since the second (a
 > connector is structure) follows from the first. Binding a credential to its host was decided
-> separately, as D-81. It waits for the owner. It records the owner's decision of 2026-12-08 that the
+> separately, as D-81. It records the owner's decision of 2026-12-08 that the
 > gate runs in a platform worker and not in the app's own script. The injection, the gate's decision,
 > its packaged entrypoint and the resolver are on `main`, each behind a switch that is off; what is
 > built is in [target-architecture.md](../target-architecture.md) §8, and only there.
+>
+> **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 
 **Traffic to the internet leaves through one exit, in two parts.**
 
@@ -107,9 +109,11 @@ moment.
   `@substrat-run/vertical-host`.
 - Schemes beyond bearer and header, one at a time.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommendation |
+The owner took each recommendation as the answer, ratifying on 2026-12-10.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | Which scheme beyond a bearer token or a header does the platform implement first? | OAuth refresh: most providers an app connects to use it, and it is the case where the app would otherwise hold a long-lived refresh token. Request signing (HMAC) next; SigV4 and mTLS only when an app needs them |
 | Q2 | May an app capture a credential in its own form? | Yes, declared as "sees the credential at capture" and shown at install and in the permission diff. The platform's form is the default and the generated screens use it |
