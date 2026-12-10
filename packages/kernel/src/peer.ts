@@ -37,6 +37,7 @@
  * guarantees are the ones above; the caller's liveness and tenancy are the platform's gate.
  */
 import {
+  PLATFORM_CALLED_CONTRACTS,
   substratError,
   type CheckSubject,
   type OfferSpec,
@@ -136,6 +137,22 @@ export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[
     }
   }
   return out;
+}
+
+/**
+ * The keys a module's offers of a contract the platform itself calls (`PLATFORM_CALLED_CONTRACTS`)
+ * check, which its system principal holds on every scope of a type that runs the module, seated at
+ * provision as its schedules' keys are (D-94). The platform is the caller of such a contract, so
+ * there is no install to admit and no binding: the offer is the opt-in, and PERMISSIONS.md renders
+ * its keys. An offer of any other contract seats nothing here.
+ */
+export function platformCalledOfferKeysOf(offers: readonly OfferSpec[] | undefined): string[] {
+  const keys = new Set<string>();
+  for (const offer of offers ?? []) {
+    if (!PLATFORM_CALLED_CONTRACTS.includes(offer.contract)) continue;
+    for (const p of offer.permissions) keys.add(p);
+  }
+  return [...keys].sort();
 }
 
 /**

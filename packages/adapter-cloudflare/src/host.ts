@@ -356,6 +356,7 @@ import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
+  platformCalledOfferKeysOf,
   containerPassRegistration,
   registeredContainerPasses,
   serveContainerPassDoor,
@@ -3990,7 +3991,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Module id → its declared recurring schedules (#383), for `registeredSchedules`/`runDueSchedules`. */
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
-  private readonly moduleJobKeys = new Map<string, readonly string[]>();
+  private readonly moduleSystemKeys = new Map<string, readonly string[]>();
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
   private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
@@ -6050,8 +6051,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
-    const jobKeys = jobSystemKeysOf(registration.jobs);
-    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
+    // #3752: the keys its declared jobs' passes hold, and D-94: the keys its offers of a contract the
+    // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
+    const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
+    if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -6235,13 +6238,13 @@ export class CloudflareScopeHost implements ScopeHost {
     // not a grant, so no reconcile can seat it away; `restoreToSystem` is the only way back.
     // (`grantToSystem` still clears a tuple's tombstone, but it does not move the switch.)
     const seats: { subject: string; relation: string; object: string; expires_at: string | null }[] = [];
-    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])) {
+    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])) {
       // #2993 part 3: only the modules this scope's type runs seat their schedules' grants.
       if (!scopeTypeRuns(this.scopeTypePlan, scopeType, moduleId)) continue;
       const perms = new Set<string>();
       for (const s of this.moduleSchedules.get(moduleId) ?? []) for (const p of s.permissions) perms.add(p);
-      // #3752: and the keys its declared jobs' passes hold, seated the same way.
-      for (const p of this.moduleJobKeys.get(moduleId) ?? []) perms.add(p);
+      // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+      for (const p of this.moduleSystemKeys.get(moduleId) ?? []) perms.add(p);
       for (const perm of perms) {
         seats.push({ subject: `system:${moduleId}`, relation: `granted:${perm}`, object: `scope:${input.scopeId}`, expires_at: null });
       }
@@ -15372,11 +15375,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeType: string,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
-      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
+      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
         const perms = new Set<string>();
         for (const s of this.moduleSchedules.get(modId) ?? []) for (const p of s.permissions) perms.add(p);
-        // #3752: and the keys its declared jobs' passes hold.
-        for (const p of this.moduleJobKeys.get(modId) ?? []) perms.add(p);
+        // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+        for (const p of this.moduleSystemKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
       ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),

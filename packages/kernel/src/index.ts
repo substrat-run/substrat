@@ -1167,6 +1167,7 @@ export {
   boundMarker,
   collectOffers,
   collectPeers,
+  platformCalledOfferKeysOf,
   peerGrantsStatus,
   peerSeats,
   boundToPeerDeclarations,

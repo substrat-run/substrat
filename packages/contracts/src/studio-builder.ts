@@ -17,6 +17,14 @@ import { scopeId } from './ids.js';
  */
 export const STUDIO_BUILDER_CONTRACT = '@substrat/studio.builder@1';
 
+/**
+ * The platform contracts the PLATFORM itself calls, as opposed to one an install calls through a
+ * binding (`@substrat/identity.person@1` is called by a dependent app). A module's offer of one of
+ * these seats the keys its operations check for the module's system principal at provision, as a
+ * schedule's keys are, since the platform has no install to admit (D-94). Nothing else does.
+ */
+export const PLATFORM_CALLED_CONTRACTS: readonly string[] = [STUDIO_BUILDER_CONTRACT];
+
 /** The contract's one operation member: whether a login may build for a scope. */
 export const STUDIO_BUILDER_MEMBER = 'mayBuild';
 
