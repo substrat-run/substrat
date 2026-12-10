@@ -87,17 +87,30 @@ export type VerticalInstance = z.infer<typeof verticalInstance>;
  * everywhere it is asked (the control plane's directory, the pure host, the local broker), because
  * all of them apply `resolveVerticalInstanceFrom` from the kernel.
  *
- * Only a PRIMARY (neither a fork nor a preview) and ACTIVE scope of that tenant is a candidate:
- * - `resolved` — exactly one.
+ * Only a PRIMARY (neither a fork nor a preview), ACTIVE and parentless scope of that tenant is a
+ * candidate (a child scope, K-64, is reached through its parent's door):
+ * - `resolved` — exactly one, or, of several, the app's home scope in the tenant (K-64, #3625): the
+ *   earliest live install, the one `homeScopeOf` names, with `among` saying how many there are.
+ *   That is the rule, not a tie-break: what concerns the whole tenant within the app is the home
+ *   scope's.
  * - `not-installed` — none. The tenant has not installed Y, or only a preview/fork of it, or its
  *   instance is suspended or archived. One answer, deliberately: which of those it is belongs to
  *   the tenant's console, not to another app's error message.
- * - `ambiguous` — more than one. Refused rather than guessed: a tenant may run two instances of
- *   one vertical, and picking one would route one app's data into the other. A binding that names
- *   the instance is what settles it (the auth-server pick's shape), not a tie-break rule.
+ * - `ambiguous` — several, and the home scope is not one of them (it is suspended). Refused rather
+ *   than guessed: another install never stands in for the home scope. A binding that names the
+ *   instance is what settles it (the auth-server pick's shape).
  */
 export const verticalResolution = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('resolved'), instance: verticalInstance }),
+  z.object({
+    outcome: z.literal('resolved'),
+    instance: verticalInstance,
+    /**
+     * Present only when the home scope was chosen among several live installs: how many there are
+     * (#3625). What needs the tenant's ONE install (an edge's ends, its replay lever) reads a
+     * resolution carrying it as ambiguous, since a grant naming a slug cannot tell installs apart.
+     */
+    among: z.number().int().min(2).optional(),
+  }),
   z.object({ outcome: z.literal('not-installed'), tenantId, vertical: verticalSlug }),
   z.object({
     outcome: z.literal('ambiguous'),

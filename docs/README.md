@@ -115,7 +115,7 @@ These are recorded rather than fixed:
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->170 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->171 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -145,6 +145,8 @@ The plan, the target, the log, this map.
 | document | status | |
 |---|---|---|
 | [master-plan.md](master-plan.md) | `canonical` | Strategy, architecture decisions, and the D log. Canonical; everything else derives. |
+| [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
+| [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
 | [target-architecture.md](target-architecture.md) | `canonical` | The target architecture in one place: what the platform is being built toward, each part marked with whether it is decided and whether it is built. Read it before any architecture/ or rfc/ document. Where one of them disagrees with it about where the platform is going, this document wins. |
 
 ### `strategy/`

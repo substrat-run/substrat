@@ -9,6 +9,7 @@ import {
   delegatedReadParams,
   operationSeriesCount,
   fromWireFailure,
+  CAPTURE_REFUSALS,
   isSubstratError,
   type ErrorCode,
   type WireFailure,
@@ -3503,6 +3504,12 @@ export interface CloudflareScopeHostOptions {
  * K-3's refusal of a (tenant, scope) pair the host does not hold — the same answer for a scope that
  * does not exist and for one of another tenant (#1718), in one wording.
  */
+/** How many times a pre-promote snapshot starts again on a source written under it, as a carry does (#2450). */
+const SNAPSHOT_ATTEMPTS = 3;
+
+/** How many change batches a snapshot catches up on before it starts again (#2450), as a carry does. */
+const SNAPSHOT_CATCH_UP_BATCHES = 50;
+
 const unknownScopeForTenant = (tenantId: string, scopeId: string) =>
   substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
 
@@ -5069,25 +5076,133 @@ export class CloudflareScopeHost implements ScopeHost {
    * #2016: `tenantId`, the tenant the platform snapshots for (absent from an older platform). The
    * source must not be foreign to it — a copy never reads another tenant's scope — and the fork
    * records it as its own receipt, not the source's.
+   *
+   * Paged (#2450's verbs): the source serves a page at a time and the fork stages each one, then
+   * loads the stage in one transaction, reading it back a batch at a time. Neither object, nor this
+   * isolate, ever holds the whole dump, so a scope larger than a Durable Object's memory still copies
+   * (it used to be one `exportDump` and one `importDump`, which ran the source out of memory on a
+   * large scope and failed the promote that asked for the pre-promote snapshot). The copy is true at
+   * one moment the way a carry's is (`transferScope` in control-plane-api): the source captures the
+   * writes made after its first page and the fork catches up on them; a source that cannot capture
+   * is read at a quiet moment, its write revision unchanged across the pages. A copy that does not
+   * come true starts again, `SNAPSHOT_ATTEMPTS` times, and is then refused (409) with nothing loaded.
+   * `maxBytes`: a smaller page, for a test that wants many.
    */
   async snapshotScopeLocal(
     sourceScopeId: ScopeId,
     destScopeId: ScopeId,
     tenantId?: TenantId,
-  ): Promise<{ tables: number }> {
+    opts?: { maxBytes?: number },
+  ): Promise<{ tables: number; pages: number }> {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
-    const tables = await this.scopeStub(sourceScopeId).exportDump();
-    // #2009: a snapshot is a fork by construction (the control plane's row names `forkedFrom`, so
-    // the directory never calls it primary), and a load classifies nothing by itself: marked here.
-    await this.scopeStub(destScopeId).importDump(tables, destScopeId, {
-      sourceScopeId,
-      exact: true,
-      markCopy: true,
-      provisionedFor: tenantId,
-    });
-    return { tables: tables.length };
+    const source = this.scopeStub(sourceScopeId);
+    const dest = this.scopeStub(destScopeId);
+    const size = opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
+    /** Whether `e` is the source's capture refusing for one of `kinds`, not another refusal. */
+    const captureRefused = (e: unknown, ...kinds: (keyof typeof CAPTURE_REFUSALS)[]): boolean =>
+      errorCodeOf(e) === 'precondition_failed' && e instanceof Error && kinds.some((k) => e.message.includes(CAPTURE_REFUSALS[k]));
+    let capture = true;
+    for (let attempt = 1; ; attempt++) {
+      // The stage's id names the capture too, as a carry's does.
+      const stageId = ulid();
+      let captured = false;
+      /** The copy, staged and caught up; false when the source moved under it and it starts again. */
+      const staged = async (): Promise<{ pages: number } | false> => {
+        let first: ScopeDumpPage;
+        if (capture) {
+          try {
+            first = unwrapReply(await source.exportDumpPage(null, { ...size, capture: stageId }));
+          } catch (e) {
+            // A table no row trigger can key: this copy, and any restart, is read at a quiet moment.
+            if (!captureRefused(e, 'expressionIndex')) throw e;
+            capture = false;
+            first = unwrapReply(await source.exportDumpPage(null, size));
+          }
+        } else {
+          first = unwrapReply(await source.exportDumpPage(null, size));
+        }
+        captured = capture && first.captured === true;
+        unwrapReply(await dest.stageDumpPage(stageId, 0, first.tables));
+        let seq = 0;
+        let pages = 1;
+        for (let cursor = first.next; cursor !== null; ) {
+          let page: ScopeDumpPage;
+          try {
+            page = unwrapReply(await source.exportDumpPage(cursor, captured ? { ...size, capture: stageId } : size));
+          } catch (e) {
+            // A capture that is gone (expired, its schema moved) cannot vouch for the pages.
+            if (captured && captureRefused(e, 'gone', 'schemaMoved')) return false;
+            throw e;
+          }
+          if (!captured && page.revision !== first.revision) return false;
+          unwrapReply(await dest.stageDumpPage(stageId, ++seq, page.tables));
+          pages++;
+          cursor = page.next;
+        }
+        if (!captured) return { pages };
+        for (let batch = 0; batch < SNAPSHOT_CATCH_UP_BATCHES; batch++) {
+          let changes: ScopeDumpChanges;
+          try {
+            changes = unwrapReply(await source.exportDumpChanges(stageId, batch, size));
+          } catch (e) {
+            if (captureRefused(e, 'gone', 'schemaMoved')) return false;
+            throw e;
+          }
+          if (changes.tables.length > 0) {
+            // A number the stage already took (`staged: false`) is skipped, as a carry skips it.
+            for (;;) {
+              if (unwrapReply(await dest.stageDumpChanges(stageId, ++seq, changes.tables)).staged) break;
+            }
+          }
+          if (changes.final) {
+            captured = false; // The final batch ended the capture.
+            return { pages };
+          }
+        }
+        return false;
+      };
+      let done: { pages: number } | false;
+      try {
+        done = await staged();
+      } catch (e) {
+        await this.abandonSnapshot(source, dest, stageId, captured);
+        throw e;
+      }
+      if (done === false) {
+        await this.abandonSnapshot(source, dest, stageId, captured);
+        if (attempt >= SNAPSHOT_ATTEMPTS) {
+          throw substratError(
+            'conflict',
+            `scope ${sourceScopeId} took writes while each of ${SNAPSHOT_ATTEMPTS} attempts was copying it, so no snapshot ` +
+              'was true at one moment and nothing was loaded (#2450). Retry when it is quieter.',
+          );
+        }
+        continue;
+      }
+      // #2009: a snapshot is a fork by construction (the control plane's row names `forkedFrom`, so
+      // the directory never calls it primary), and a load classifies nothing by itself: marked here.
+      const out = await dest.commitStagedDumpChecked(stageId, destScopeId, {
+        sourceScopeId,
+        exact: true,
+        markCopy: true,
+        provisionedFor: tenantId,
+      });
+      if (out.refused === false) return { tables: out.tables ?? 0, pages: done.pages };
+      // A refused load keeps its stage; nothing commits it, so it goes now.
+      await this.abandonSnapshot(source, dest, stageId, false);
+      if (out.refused === 'kept') throw substratError('conflict', KEPT_COPY_REFUSAL);
+      if (out.refused === 'tenant' || out.refused === 'roles') throw substratError('conflict', out.message);
+      if (out.refused === 'lapsed') throw substratError('precondition_failed', COPY_RESTORE_FENCE_LAPSED);
+      throw substratError('precondition_failed', `the snapshot of scope ${sourceScopeId} was refused by its destination (${out.refused}); nothing was loaded`);
+    }
+  }
+
+  /** A snapshot that stops, best effort: its stage discarded at the fork and its capture ended at the source. */
+  private async abandonSnapshot(source: ScopeStubRpc, dest: ScopeStubRpc, stageId: string, captured: boolean): Promise<void> {
+    await dest.discardStagedDump(stageId).catch(() => undefined);
+    if (captured) await source.endDumpCapture(stageId).catch(() => undefined);
   }
 
   /**

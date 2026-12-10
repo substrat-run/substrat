@@ -525,6 +525,9 @@
 				// D-80, D-85: see the prod entries.
 				"MANAGED_TENANT_USAGE": "on",
 				"PASS_APPLICATION_RESTORE": "on",
+				// D-88 rollout step 1 (#3186), TEST only: a team's month against its free allowance, read only.
+				// Production leaves it unset until TEST has proven it. Off again: remove the line.
+				"BILLING_ALLOWANCE": "on", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
