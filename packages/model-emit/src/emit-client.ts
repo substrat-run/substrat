@@ -170,6 +170,8 @@ interface PrintContext {
   readonly named: Map<unknown, string>;
   /** Where we are, for a diagnostic that names the actual defect. */
   readonly where: string;
+  /** The app's label, which every `where` starts with and no key in `types` does. It may hold a dot. */
+  readonly app: string;
   /**
    * Declared type overrides, keyed by the SAME path the refusal prints.
    *
@@ -274,7 +276,7 @@ function tsType(schema: unknown, ctx: PrintContext): string {
           `  Remedy, in order of preference: teach tsType() this case; declare the field with a\n` +
           `  shape the client can carry; or, when the schema genuinely has no inferable input\n` +
           `  type (a preprocess does not), state the type yourself in package.json —\n` +
-          `    "substrat": { "client": { "types": { ${JSON.stringify(ctx.where.split('.').slice(1).join('.'))}: "unknown" } } }`,
+          `    "substrat": { "client": { "types": { ${JSON.stringify(ctx.where.slice(ctx.app.length + 1))}: "unknown" } } }`,
       );
   }
 }
@@ -292,7 +294,7 @@ function maybeParen(printed: string, _ctx: PrintContext): string {
  * name rather than as an inline shape.
  */
 export function tsTypeOf(schema: unknown, named: Map<unknown, string> = new Map()): string {
-  return tsType(schema, { named, where: 'schema', overrides: new Map(), used: new Set() });
+  return tsType(schema, { named, where: 'schema', app: 'schema', overrides: new Map(), used: new Set() });
 }
 
 function tsObject(shape: Record<string, unknown>, ctx: PrintContext): string {
@@ -558,7 +560,7 @@ export function renderClient(
   // repeated in every entry; `where` carries the prefix, so add it here.
   const overrides = new Map(Object.entries(config.types ?? {}).map(([k, v]) => [`${vertical}.${k}`, v]));
   const used = new Set<string>();
-  const ctx: PrintContext = { named, where: vertical, overrides, used };
+  const ctx: PrintContext = { named, where: vertical, app: vertical, overrides, used };
 
   // Every named type gets a block: an entity's `fields`, and each extra schema. A name
   // in the identity map with no interface behind it is a file that references a type it
