@@ -274,25 +274,39 @@ describe('the install preflight (#3611)', () => {
     })]);
     const dropped = await push(undefined);
     expect([dropped.status, JSON.stringify(await dropped.json())]).toEqual([409, expect.stringContaining('the new version no longer offers it')]);
-    // The builder hands an accepted build's release over as staff, and its refusal ends on the build
-    // record the pushing workspace reads: another workspace's install is a count there, never named.
+    // The studio's release and an accepted build's are staff calls for a workspace, which reads the
+    // refusal: another workspace's install is a count there, never named.
     const deployVertical = vi.fn(async () => {});
-    const form = new FormData();
-    form.set('tenant', publisher);
-    form.set('buildResult', JSON.stringify({ projectId: 'p1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } }));
-    form.set('manifest', JSON.stringify({
-      version: '9.0.0', entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: [], bindings: [], migrations: [],
-      registry: { permissions: [], roles: [], entityGrants: [] },
-      digests: { manifest: 'm', permission: 'p', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
-      build: { id: 'b1', projectId: 'p1', revision: 'a'.repeat(40), toolchain: 't' },
-    }));
-    const handedOver = await createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical })
-      .request('/verticals/shelf/builds/b1/release', { method: 'POST', headers: asStaff, body: form });
-    const kept = await handedOver.json();
-    expect([handedOver.status, kept]).toEqual([409, expect.objectContaining({
-      detail: expect.stringContaining('bound uses in 1 other workspace'), contractBreaks: { affected: [], otherTenants: 1 },
-    })]);
-    expect(JSON.stringify(kept)).not.toContain(label);
+    const digests = { manifest: 'm', permission: 'p', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) };
+    const result = { projectId: 'p1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } } as const;
+    const release = () => {
+      const form = new FormData();
+      form.set('manifest', JSON.stringify({
+        version: '9.0.0', entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: [], bindings: [], migrations: [],
+        registry: { permissions: [], roles: [], entityGrants: [] }, digests,
+        build: { id: 'b1', projectId: 'p1', revision: result.revision, toolchain: 't' },
+      }));
+      return form;
+    };
+    const accepted = release();
+    accepted.set('tenant', publisher);
+    accepted.set('buildResult', JSON.stringify(result));
+    const platform = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical,
+      sourceBuilds: { build: async () => ({ form: release(), ...result }), projects: vi.fn(), record: vi.fn(), changes: vi.fn() },
+    });
+    const json = { ...asStaff, 'content-type': 'application/json' };
+    for (const [path, init] of [
+      ['deploy', { headers: json, body: JSON.stringify({ version: '9.0.0', revision: result.revision, tenant: publisher }) }],
+      ['builds/b1/release', { headers: asStaff, body: accepted }],
+    ] as const) {
+      const refused = await platform.request(`/verticals/shelf/${path}`, { method: 'POST', ...init });
+      const told = await refused.json();
+      expect([path, refused.status, told]).toEqual([path, 409, expect.objectContaining({
+        detail: expect.stringContaining('bound uses in 1 other workspace'), contractBreaks: { affected: [], otherTenants: 1 },
+      })]);
+      expect(JSON.stringify(told)).not.toContain(label);
+    }
     expect(deployVertical).not.toHaveBeenCalled();
 
     const unchanged = { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } };

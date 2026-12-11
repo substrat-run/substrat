@@ -1774,19 +1774,19 @@ function narrowToCaller<T extends { tenantId: string }>(
 /**
  * App-contracts §6 (build step 4): a push of a version of `slug` whose offers no longer fit a use
  * bound to an install of it, in any tenant, refused before anything is uploaded or published, with
- * the breaks narrowed to the caller as the export-break listing is. `heardBy` names the workspace the
- * answer ends up with when the caller is not it: an accepted build's release is the builder's own
- * call, and its refusal is kept on the build record that workspace reads. Null when nothing breaks.
+ * the breaks narrowed to the caller as the export-break listing is. `pushedFor` is the workspace a
+ * staff call pushes for: the studio's release and an accepted build's are the platform's own calls,
+ * and that workspace reads their refusal. Null when nothing breaks.
  */
 async function boundUseRefusal(
   c: Context<{ Variables: Vars }>,
   slug: string,
   manifestJson: string,
-  heardBy?: string,
+  pushedFor: TenantId | null = null,
 ): Promise<Response | null> {
   const breaks = await boundUseBreaksOf({ admin: c.var.admin, actor: c.get('actor') }, slug, appContractsOfManifestJson(manifestJson)?.offers);
   if (breaks.length === 0) return null;
-  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')) ?? heardBy ?? null);
+  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')) ?? pushedFor);
   return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
     contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
   });
@@ -15225,7 +15225,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const publishRelease = async (
     c: Context<{ Variables: Vars }>,
     form: FormData,
-    { bare, built, requestedVersion, builtFor }: { bare: string; built?: BuiltSource; requestedVersion?: string; builtFor?: string },
+    { bare, built, requestedVersion }: { bare: string; built?: BuiltSource; requestedVersion?: string },
   ): Promise<Response> => {
     const p = c.get('principal');
     const raw = form.get('manifest');
@@ -15386,7 +15386,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
     // App-contracts §6 (build step 4): a version that breaks a contract use bound to an install of
     // this app is refused here, before the upload, so a refused push leaves no script behind.
-    const broken = await boundUseRefusal(c, slug, raw, builtFor);
+    const broken = await boundUseRefusal(c, slug, raw, pin ? ownerTenant : null);
     if (broken) return broken;
 
     // Two kinds of part in one body (#340): worker MODULES (unprefixed) and static ASSETS
@@ -19298,7 +19298,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (replayed) {
       return c.json({ ...replayed, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
     }
-    return publishRelease(c, form, { bare: slug, built, builtFor: tenantId, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
+    return publishRelease(c, form, { bare: slug, built, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------
