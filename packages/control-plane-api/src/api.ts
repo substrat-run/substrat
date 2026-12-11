@@ -2099,8 +2099,15 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
-/** A reap's backup that holds none of the scope's data (`backupScope`). */
-class EmptyScopeBackup extends ControlPlaneError {}
+/** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
+class ReapBackupRefused extends ControlPlaneError {
+  constructor(
+    readonly reason: 'backup_empty' | 'kept_copy',
+    message: string,
+  ) {
+    super(409, message);
+  }
+}
 
 const reapScopeBody = z
   .object({
@@ -10206,8 +10213,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (await (await keptHolder(script)).keptCopy(scope.id)) kept.push(script);
     }
     if (kept.length > 0) {
-      throw new ControlPlaneError(
-        409,
+      throw new ReapBackupRefused(
+        'kept_copy',
         `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
           `(${kept.join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
@@ -10218,7 +10225,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return taken.backup;
     } catch (e) {
-      const earlier = e instanceof EmptyScopeBackup ? await backupSinceArchive(tenantId, scope) : null;
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
       if (earlier) return earlier;
       throw e;
     }
@@ -10293,8 +10300,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let stores: MovedStore[] = [];
     try {
       if (opts.refuseEmpty && !backup.holdsData()) {
-        throw new EmptyScopeBackup(
-          409,
+        throw new ReapBackupRefused(
+          'backup_empty',
           `the backup of scope ${scope.id} holds none of the app's data: the store it was read from has no migration, grant, event ` +
             `or row, so the app's data may be in the script of an earlier version. It was NOT reaped. ` +
             `Reap this scope with backup=false to accept an unrecoverable wipe`,
@@ -11376,21 +11383,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
       for (const member of family) {
         const fenced = await refuseBackupOfFenced(c, member);
-        if (fenced) return relayRefusal(c, fenced);
+        if (fenced) return relayRefusal(c, fenced, { reason: 'backup_failed' });
       }
       for (const member of family) {
         try {
           backups.set(member.id, await backupScope(c, tenantId, member));
         } catch (e) {
           if (e instanceof ControlPlaneError) {
-            return relayRefusal(c, e);
+            return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
           }
           return refuseStatus(
             c,
             502,
             'backup failed — the scope was NOT reaped and its data is intact; ' +
               'retry, or reap with backup=false to accept an unrecoverable wipe',
-            { detail: e instanceof Error ? e.message : String(e) },
+            { detail: e instanceof Error ? e.message : String(e), reason: 'backup_failed' },
           );
         }
       }

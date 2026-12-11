@@ -994,7 +994,8 @@ const listAppsOp: OperationHandler<Partial<z.infer<typeof listAppsInput>> & Page
     : keysetPage<DashboardAppRow>(ctx, `${live} AND app_scope_id = ?`, [input.appScopeId], ['id'], input);
 };
 
-const deleteAppInput = z.object({ appScopeId: z.string().min(1) });
+/** The app by its scope, or by its row `id`, which also finds one already deleted. */
+const deleteAppInput = z.object({ appScopeId: z.string().min(1).optional(), id: z.string().min(1).optional() });
 
 /**
  * Soft-delete an app's record (same authority as creating it). The scope is
@@ -1005,20 +1006,24 @@ const deleteAppInput = z.object({ appScopeId: z.string().min(1) });
 const deleteAppOp: OperationHandler<z.infer<typeof deleteAppInput>, DashboardAppRow> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = deleteAppInput.parse(raw);
+  const named =
+    input.appScopeId ??
+    ctx.sql.query<{ app_scope_id: string }>('SELECT app_scope_id FROM dashboard_apps WHERE id = ?', [input.id ?? ''])[0]?.app_scope_id;
+  if (named === undefined) throw substratError('not_found', 'app not found');
   const wasLive = ctx.sql.query<{ deleted_at: string | null }>(
     'SELECT deleted_at FROM dashboard_apps WHERE app_scope_id = ?',
-    [input.appScopeId],
+    [named],
   )[0];
   ctx.sql.exec('UPDATE dashboard_apps SET deleted_at = ? WHERE app_scope_id = ? AND deleted_at IS NULL', [
     ctx.now(),
-    input.appScopeId,
+    named,
   ]);
   // Only record on the transition (first delete), not on an idempotent repeat.
-  if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, input.appScopeId, 'deleted');
+  if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, named, 'deleted');
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
-    input.appScopeId,
+    named,
   ])[0];
-  if (!row) throw new Error(`no app for scope ${input.appScopeId}`);
+  if (!row) throw new Error(`no app for scope ${named}`);
   return row;
 };
 

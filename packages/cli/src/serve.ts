@@ -43,7 +43,9 @@
  * local egress (`serve-peers.ts`): a call to the reserved peer address is carried to the target's
  * `/internal/vertical-invoke` as the router carries it, the caller named by this process, never by
  * the request, and held to its declared `substrat.calls` and the chain depth. The target's own door
- * then decides what runs. A peer given a port is served there too, for its screens. Served with
+ * then decides what runs: its declared `peers`, or a contract it offers that the caller is bound to.
+ * What binds them is each app's `model.json` (`serve-contracts.ts`), delivered on the offering app's
+ * provision as the control plane delivers an install's bindings. A peer given a port is served there too, for its screens. Served with
  * peers, each app signs in at the issuer as a client of its own, named by its slug, and is told the
  * issuer is shared (as on a team auth-server), so the person contract can tell them apart and a
  * bearer minted for one is refused by another (`localClientIds`); a project served alone keeps
@@ -109,13 +111,15 @@ import {
   type ScopeId,
   type SeededPersona,
   type AssetsNeed,
+  type EmittedAppContracts,
   type TenantId,
   foldDependencies,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
+import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
 import { localOutboundOf } from './dev-outbound.js';
@@ -287,6 +291,7 @@ export function localConfigFor(
   if (typeof main !== 'string' || main.length === 0) throw new Error(`the deploy config in ${project} names no entry (main)`);
   const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
   const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
+  const build = cfg.build && typeof cfg.build === 'object' ? (cfg.build as { cwd?: unknown }) : undefined;
   const { assets: _authored, ...rest } = cfg;
   const buckets = Array.isArray(cfg.r2_buckets) ? (cfg.r2_buckets as { binding?: unknown }[]) : [];
   // An authored bucket under the attachment store's name would be a second meaning for it, which
@@ -314,6 +319,9 @@ export function localConfigFor(
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
+    // The declared build runs in the project it belongs to, as a push runs it. Unset, wrangler runs it
+    // in this process's own directory, which for a peer is another project's.
+    ...(build ? { build: { ...build, cwd: resolve(project, typeof build.cwd === 'string' ? build.cwd : '.') } } : {}),
     ...(brokerFacet !== undefined
       ? {
           durable_objects: { ...objects, bindings: [...bindings, { name: DELIVERY_BROKER_BINDING, class_name: DELIVERY_BROKER_CLASS }] },
@@ -497,8 +505,14 @@ export function localPlatform(deps: LocalPlatformDeps) {
       clientSecret: string;
       /** The issuer signs other served apps in too: their bearers are not this app's (#1683). */
       sharedIssuer: boolean;
+      /** The whole list of served apps bound to a contract this one offers (`serve-contracts.ts`). */
+      contractBindings: readonly LocalContractBinding[];
     }): Promise<SeededPersona[] | null> {
-      await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner });
+      const provisioned = await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner, contractBindings: input.contractBindings });
+      if (input.contractBindings.length > 0 && !(provisioned as { contractBindings?: unknown } | null)?.contractBindings) {
+        const names = input.contractBindings.map((b) => b.vertical).join(', ');
+        log(`the entry did not take the contract bindings of ${names}: its @substrat-run packages predate them, so only its \`peers\` admits a caller`);
+      }
       await call('POST', '/internal/mark-copy', { scopeId: LOCAL_NODE.scopeId, lineage: { kind: 'preview', forkedFrom: null } });
       let personas: SeededPersona[] | null = null;
       try {
@@ -649,6 +663,16 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   return { slug: meta.slug, calls };
 }
 
+/** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
+function servedContracts(project: string): EmittedAppContracts {
+  try {
+    return readDeclaredModel(project) ?? {};
+  } catch (e) {
+    process.stderr.write(`no contract of ${project} is bound: ${e instanceof Error ? e.message : String(e)}\n`);
+    return {};
+  }
+}
+
 /** The part of wrangler's programmatic API a local run uses (`unstable_startWorker`). */
 interface StartedWorker {
   ready: Promise<void>;
@@ -693,6 +717,8 @@ interface Served {
   outboxDir: string;
   /** Serves its broker through the supervisor (#3466): checked before any workerd starts. */
   broker: boolean;
+  /** The contracts its checked-in `model.json` offers and uses. */
+  contracts: EmittedAppContracts;
   /** The hosts its own fetches are held to; absent for a run with `--any-outbound`. */
   outbound?: LocalOutbound;
 }
@@ -738,12 +764,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       mkdirSync(p.local, { recursive: true });
       const { outbound, problem } = localOutboundOf(p.dir);
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, ...(anyOutbound ? {} : { outbound }) });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
       { node: LOCAL_NODE, issuer },
     );
+    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
+    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;
@@ -786,7 +814,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       const { state, fresh } = loadState(stateFile);
       const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
       const clientId = clients.get(s.slug)!;
-      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1 });
+      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1, contractBindings: bindings.to.get(s.slug)! });
       writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
       // One drain at a time: a kick that lands while one runs is answered by one more after it.
       let draining: Promise<unknown> = Promise.resolve();
