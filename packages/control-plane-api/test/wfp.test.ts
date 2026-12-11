@@ -15,7 +15,7 @@ import {
   OUTBOX_LAKE_TRACE_ID_BINDING,
 } from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
+import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
@@ -509,6 +509,40 @@ describe('createWfpModulesFetcher', () => {
     const modules = await fetchModules('callout-01k');
     expect(modules).toHaveLength(1);
     expect(modules[0]!.name).toBe('worker.js');
+  });
+
+  // Cloudflare answers /content 404 for about a minute after the upload that wrote the script, and a
+  // promote made right after its push reads inside that minute (TEST, 2026-12-11).
+  const missing = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }] }), { status: 404 });
+  const found = () => new Response('export default {}', { headers: { 'content-type': 'application/javascript+module', 'cf-entrypoint': 'worker.js' } });
+  const recorded = () => {
+    const waits: number[] = [];
+    return { waits, sleep: async (ms: number) => void waits.push(ms) };
+  };
+
+  it('reads a 404 again while a fresh upload settles, and fails as before once the window is waited', async () => {
+    const settling = recorded();
+    const sent = vi.fn().mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing()).mockResolvedValueOnce(found());
+    vi.stubGlobal('fetch', sent);
+    const modules = await createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: settling.sleep })('callout-01k');
+    expect([modules.map((m) => m.name), sent.mock.calls.length, settling.waits]).toEqual([['worker.js'], 3, [1_000, 2_000]]);
+
+    // Missing for good: read again until the default window is waited, then the failure it always was.
+    const gone = recorded();
+    vi.stubGlobal('fetch', vi.fn(async () => missing()));
+    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k'))
+      .rejects.toThrow(/WfP content read failed \(404\) for 'callout-01k'/);
+    expect(gone.waits).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000]);
+    expect(gone.waits.reduce((a, b) => a + b, 0)).toBe(CONTENT_READ_WAIT_MS);
+  });
+
+  it('fails any status but 404 at once, without waiting', async () => {
+    const none = recorded();
+    const sent = vi.fn(async () => new Response('upstream', { status: 500 }));
+    vi.stubGlobal('fetch', sent);
+    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: none.sleep })('callout-01k'))
+      .rejects.toThrow(/WfP content read failed \(500\)/);
+    expect([sent.mock.calls.length, none.waits]).toEqual([1, []]);
   });
 });
 
