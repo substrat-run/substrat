@@ -217,6 +217,9 @@ The row is keyed by (tenant, caller install, app) and names one target install.
   decision first, so an install the binding would refuse is refused before anything is made; a
   refusal at the step itself (something moved since, or a resume) is recorded on the step and the
   install completes, as the people step's does.
+- **The people master and the contract choice are one choice where they come from one app**, since both are
+  the one row: at install and at resume the dashboard answers either from the other, and refuses two
+  installs of that app before anything is made (`oneInstallChoice`).
 - A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
   more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
   before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
