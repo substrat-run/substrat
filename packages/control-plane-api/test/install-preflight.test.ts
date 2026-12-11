@@ -315,6 +315,7 @@ describe('the install preflight (#3611)', () => {
     // Moved on the peers panel, under the name the app declares: the install it left admits it no longer,
     await pick('rack', second);
     expect([await admitted(first), await admitted(second)]).toEqual([[], [[person]]]);
+    expect(await rows()).toEqual([['installer/rack', second], ['rack', second]]);
     // and the one it moved to is guarded against retire and held to its use by a push.
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
     expect([(await archive(second)).status, (await archive(first)).status]).toEqual([409, 200]);

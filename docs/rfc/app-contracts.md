@@ -218,9 +218,8 @@ app is the registered name of the install that offers it.
   target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
   version uses a contract the first one offers holds a row naming it that carries the contract and is not
-  invalidated. The same
-  holds for an app's own request to archive one of its installs, and for moving an install onto
-  another app, since the row names the app its target runs.
+  invalidated. The same holds for an app's own request to archive one of its installs, and for moving
+  an install onto another app, since the row names the app its target runs.
 - The dashboard's install makes the binding as its last step, after the people step, with the
   admin's choice where one is needed. The install route judges the preflight's plan by the same
   decision first, so an install the binding would refuse is refused before anything is made; a
