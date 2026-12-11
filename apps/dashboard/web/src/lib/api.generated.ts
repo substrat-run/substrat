@@ -1525,7 +1525,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string }): Promise<{ removed: true }>;
+  removeApp(input: { id: string }): Promise<{ removed: true; dataKept?: string }>;
 
   /**
    * Unbind one hostname (409 for the app's default hostname)

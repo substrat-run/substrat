@@ -293,6 +293,26 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect(await appsOf(tenant)).toEqual(before);
     });
 
+    it('a delete whose data was kept says so again on a second delete, and is plain once the data is gone', async () => {
+      // This plane has no backup store (#493), so it refuses the wipe.
+      const id = mine.active;
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: VERTICAL });
+      await host.admin.activateScope(staff, tenant, id);
+      const path = `/api/teams/${tenant}/apps/${(await byScope(tenant, id))!.id}`;
+      const kept = { removed: true, dataKept: `No backup could be made before the delete, so the data was kept. Contact Substrat support to finish it, and quote this app id: ${id}` };
+      for (const attempt of ['first', 'second']) {
+        const res = await send('DELETE', path);
+        expect([res.status, await res.json()], attempt).toEqual([200, kept]);
+        expect(await byScope(tenant, id)).toBeUndefined();
+      }
+
+      await host.admin.reapScope(staff, tenant, id);
+      const done = await send('DELETE', path);
+      expect([done.status, await done.json()]).toEqual([200, { removed: true }]);
+      // Another team's path still finds no such app.
+      expect((await send('DELETE', path.replace(tenant, second))).status).toBe(404);
+    });
+
     it('an unknown app is a 404 on all three', async () => {
       const ghost = scopeId.parse(ulid());
       for (const [method, path] of [

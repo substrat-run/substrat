@@ -96,7 +96,7 @@ import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, reti
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
+import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
@@ -4638,14 +4638,16 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   };
 }
 
-/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<void> {
+/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
+async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
-  const appRow = apps.find((a) => a.id === id);
-  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  // One already deleted is deleted again, not a 404: its data may have been kept, and a 404 would
+  // read as done. The second delete tries the wipe again and answers as the first did.
+  const appRow =
+    apps.find((a) => a.id === id) ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Where its MCP endpoint is registered, so the delete can un-register it (#1619).
   // Resolved before the delete, while the app's stored identity is still readable.
@@ -4654,7 +4656,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<
     appRow.app_scope_id,
     await teamIssuersFor(host, cp, apps),
   );
-  await deleteApp(host, {
+  return deleteApp(host, {
     node,
     appScopeId: scopeId.parse(appRow.app_scope_id),
     controlPlane: cp,
@@ -6655,8 +6657,8 @@ const routeHandlers = {
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id }) => {
-    await thenSyncDelegations(ctx, removeAppIn(ctx, id));
-    return { removed: true as const };
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id));
+    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
@@ -7286,16 +7288,6 @@ const problem = (c: Context, status: number, detail?: string, extra: object = {}
   c.body(JSON.stringify(withRequestIdOf({ ...problemForStatus(status, detail), ...extra }, c)), status as ContentfulStatusCode, {
     'content-type': PROBLEM_CONTENT_TYPE,
   });
-
-/** The `reason` slug in a plane problem body (text), when it carries one. */
-function problemReasonOf(body: string | undefined): string | undefined {
-  try {
-    const reason = (JSON.parse(body ?? 'null') as { reason?: unknown } | null)?.reason;
-    return typeof reason === 'string' ? reason : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 app.onError((err, c) => {
   const m = err instanceof Error ? err.message : String(err);

@@ -112,6 +112,28 @@ import {
 // One class, owned by the package that throws it from its own client (#971).
 export { ControlPlaneError };
 
+/** The `reason` slug in a plane problem body (text), when it carries one. */
+export function problemReasonOf(body: string | undefined): string | undefined {
+  try {
+    const reason = (JSON.parse(body ?? 'null') as { reason?: unknown } | null)?.reason;
+    return typeof reason === 'string' ? reason : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the plane refused to wipe an app that is already offline, by the `reason` its reap names. */
+const WIPE_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
+  ['backup_empty', 'The backup made before the delete came out empty, so the data was kept: it may still be in an earlier version of the app.'],
+  ['kept_copy', 'An earlier version of the app holds data that the backup does not include, so the data was kept.'],
+  ['backup_failed', 'No backup could be made before the delete, so the data was kept.'],
+]);
+
+/** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
+export const wipeRefusal = (e: ControlPlaneError, scopeId: string): string =>
+  `${WIPE_REFUSALS.get(problemReasonOf(e.body)) ?? 'Deleting the data did not finish.'} ` +
+  `Contact Substrat support to finish it, and quote this app id: ${scopeId}`;
+
 /**
  * Bytes of `&service=…` params one bucketed-metrics request may carry (#1236). A Workers
  * request URL is capped at 16 KB; a quarter of that leaves ample room for the base URL
