@@ -6,10 +6,11 @@ import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from '.
  * ONE DEPENDENCY between two apps (target §3, one-model §5.4), first slice: package.json
  * `substrat.dependencies`, one entry per other app this app depends on.
  *
- * The declarations it stands for keep working, and nothing reads the dependency in their place
- * yet. A push folds each entry into the declaration that runs today ({@link foldDependencies}), so
- * the router, the drain, the erasure fan-out and the install preflight read the same `calls` and
- * `people` whichever spelling the app wrote:
+ * The declarations it stands for keep working. A push folds each entry into the declaration that
+ * runs today ({@link foldDependencies}), and every reader of a version's dependencies takes the
+ * one reader, `appDependenciesOf` (deploy.ts), which folds the same way, so the router, the drain,
+ * the erasure fan-out and the install preflight read the same `calls` and `people` whichever
+ * spelling the app wrote:
  *
  * - `{ "app": "todo" }` is a peer call to `todo`, as `substrat.calls: ["todo"]` is;
  * - `{ "app": "todo", "people": { "ttlSeconds": 30 } }` also takes this app's people from `todo`,
