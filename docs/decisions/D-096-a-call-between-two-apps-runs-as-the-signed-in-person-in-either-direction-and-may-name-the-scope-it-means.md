@@ -3,7 +3,7 @@ id: D-96
 date: 2026-12-11
 layer: plan
 title: "A call between two apps runs as the signed-in person in either direction, and may name the scope it means"
-status: proposed
+status: accepted
 aliases: []
 amends: [D-90, K-63]
 tracking: ["#3161", "#3436"]
@@ -11,9 +11,10 @@ tracking: ["#3161", "#3436"]
 
 # D-96 — A call between two apps runs as the signed-in person in either direction, and may name the scope it means
 
-> **Proposed 2026-12-11**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md) §5.6.
-> The questions below are the owner's. What is built is in
-> [target-architecture.md](../target-architecture.md) §3, and only there.
+> **Proposed and ratified 2026-12-11**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md) §5.6.
+> What is built is in [target-architecture.md](../target-architecture.md) §3, and only there.
+>
+> **Ratified 2026-12-11 by the owner, with the recommended answer to each question below.**
 
 **An app calls another as itself, or as the person signed in to it.** The dependency says which, per
 contract, and as itself is the default (D-89). Both work the same way whichever app is the plugin and
@@ -134,9 +135,11 @@ data in it. Data from another install of the same app has the right shape and be
 - `demos/notes` reads a list of `demos/todo` as the person, in place of the question it asks as itself.
 - All of it is off for an app until it declares a use. No app changes by upgrading.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommended answer |
+The owner took each recommendation as the answer, ratifying on 2026-12-11.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | May a person's call reach an app that has never seen them, and create them there? | No. They are refused, and the app's own invite or sign-in lets them in. A dependent is no exception: it admits whoever the host vouches for, as today |
 | Q2 | Is what one install of a host says about a person kept for calls from its other installs? | No. The answer holds for calls from that install, and its roles for the one call. They are not seated, which amends K-63 |
