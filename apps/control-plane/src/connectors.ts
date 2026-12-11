@@ -9,7 +9,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
 import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -282,6 +282,19 @@ export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, CredentialG
    * the tenant's key, not a separate origin, so there is no wrong environment to default into.
    */
   STRIPE_API_BASE?: string;
+}
+
+/**
+ * K-68: the connection a provider's callback names, with its tenant. The URL a provider was registered
+ * with carries the id alone, so the directory is asked once whose it is (`HostAdmin.connectionTenant`)
+ * and every later read names that tenant. Only an id nobody holds is refused here: a directory that
+ * cannot answer throws, so the route answers 500 and the provider retries.
+ */
+async function callbackConnection(host: ScopeHost, given: string | undefined): Promise<{ id: ConnectionId; of: ConnectionOfTenant } | { reason: string }> {
+  const id = connectionId.safeParse(given ?? '');
+  if (!id.success) return { reason: 'malformed connection id' };
+  const tenant = await host.admin.connectionTenant({ connectionId: id.data });
+  return tenant === null ? { reason: 'unknown connection' } : { id: id.data, of: { tenantId: tenant } };
 }
 
 /** One uniform answer for every callback rejection; the WHY stays server-side. */
@@ -672,12 +685,9 @@ const SCRIVE: ConnectorRegistration = {
     route: SCRIVE_CALLBACK_ROUTE,
     handle: async (env, host, ref) => {
       required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-      let door: ScriveReturnDoor;
-      try {
-        door = scriveDoor(env, host, ref.connectionId ?? '', { fetch: globalFetch });
-      } catch {
-        return { accepted: false, reason: 'malformed connection id' };
-      }
+      const named = await callbackConnection(host, ref.connectionId);
+      if ('reason' in named) return { accepted: false, reason: named.reason };
+      const door = scriveDoor(env, host, named.id, { fetch: globalFetch, of: named.of });
       const outcome = await handleScriveCallback(door, { instanceId: ref.instanceId ?? '', token: ref.token ?? '' });
       if (!outcome.accepted) return { accepted: false, reason: outcome.reason };
       const { recorded, complete, documentStatus } = outcome.result;
@@ -950,12 +960,14 @@ const PLANIMA: ConnectorRegistration = {
  * call, in this process, and never the platform. Which connection a binding, a request or an
  * inspection opens (the store it records, a scope's own), the landing-key wait and the bindings are
  * the platform's (`keyedSweeper`, `keyedDispatch`, `keyedInspection`, `keyedBindings`), at the keys and
- * in the shape the connector wrote them before, so no row moved.
+ * in the shape the connector wrote them before, so no row moved. Its cursor is written back only over
+ * the binding the pass read (`syncWrite: 'swap'`), so a scope taken off while a pass ran stays off.
  */
 const woocommerceSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: WOOCOMMERCE_PROVIDER,
   guard: guardFor(env, WOOCOMMERCE_PROVIDER),
   serve: (request, io) => runWooCommerceCall(request, io),
+  syncWrite: 'swap',
   dispatch: { events: WOOCOMMERCE_DISPATCHED_EVENTS, connectionOf: woocommerceRequestedConnection },
 });
 const WOOCOMMERCE_BINDINGS = keyedBindings(WOOCOMMERCE_PROVIDER);
@@ -1242,12 +1254,9 @@ const STRIPE: ConnectorRegistration = {
   callback: {
     route: STRIPE_CALLBACK_ROUTE,
     handle: async (env, host, ref, request) => {
-      let door: ReturnType<typeof firstPartyConnectionDoor>;
-      try {
-        door = firstPartyConnectionDoor(host, ref.connectionId ?? '', 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CALLBACK_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
-      } catch {
-        return { accepted: false, reason: 'malformed connection id' };
-      }
+      const named = await callbackConnection(host, ref.connectionId);
+      if ('reason' in named) return { accepted: false, reason: named.reason };
+      const door = firstPartyConnectionDoor(host, named.id, 'stripe', { fetch: globalFetch, of: named.of, timeoutMs: STRIPE_CALLBACK_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const outcome = await handleStripeCallback(
         door,
         { token: ref.token ?? '' },

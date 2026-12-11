@@ -322,12 +322,19 @@ import {
   contractInstallsOf,
   installBoundRefusal,
   installPreflightOf,
+  namedAppsOf,
   offeringInstallsIn,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
+  type ContractInstall,
 } from './install-preflight.js';
-import { contractBindingPlan, contractBindingTargets, boundContractsWith, heldBindingsOf, sameContracts, targetsWithOtherContracts, usesMovedBy, type ContractBindingAnswer } from './contract-binding.js';
+import {
+  CONTRACT_BACKFILL_PAGE_MAX, backfillUndecided, boundContractsWith, choiceHeld, contractBindingPlan, contractBindingTargets, heldBindingsOf, peopleAtHomeScopeText, sameContracts,
+  targetsWithOtherContracts, usesMovedBy,
+  type ContractBackfillEntry, type ContractBackfillPage, type ContractBindingAnswer, type ContractBindingChoice, type ContractBindingPlan,
+  type ContractBindingTarget, type ContractBindingWrite, type HeldBinding,
+} from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -362,6 +369,7 @@ import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
+import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
@@ -2092,8 +2100,15 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
-/** A reap's backup that holds none of the scope's data (`backupScope`). */
-class EmptyScopeBackup extends ControlPlaneError {}
+/** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
+class ReapBackupRefused extends ControlPlaneError {
+  constructor(
+    readonly reason: 'backup_empty' | 'kept_copy',
+    message: string,
+  ) {
+    super(409, message);
+  }
+}
 
 const reapScopeBody = z
   .object({
@@ -2791,6 +2806,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #3410: the end of a scope's own consent round; the signed state must name the path's tenant too.
   { method: 'POST', re: /\/tenants\/[^/]+\/connections\/consented$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
+  // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/credential$/, pin: 'path' },
   // #2100: the PUBLIC certificate a connection signs in with — same pin as the credential view.
@@ -5902,6 +5919,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       .parse(await c.req.json());
     try {
       return c.json(await chooseScopeConnection(c.var.host, c.get('actor'), { ...choiceInput(c), ...body }, { landings }));
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+
+  /**
+   * Take one app off a tenant's connection, leaving the connection and its other apps
+   * (`removeConnectionBinding`). Tenant-callable, as disconnecting it whole is: the dashboard checks
+   * the person's right first and names them in `removedBy`. Binding stays staff's (above).
+   */
+  app.delete('/tenants/:tenantId/connections/:id/bindings/:scopeId', async (c) => {
+    const landings = options.connectionLandings;
+    if (!landings) return refuseStatus(c, 501, 'this control plane binds no connection landings');
+    const removedBy = z.string().min(1).max(200).optional().parse(c.req.query('removedBy') || undefined);
+    try {
+      return c.json(
+        await removeConnectionBinding(
+          c.var.host,
+          c.get('actor'),
+          {
+            tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+            scopeId: scopeIdSchema.parse(c.req.param('scopeId')),
+            connectionId: c.req.param('id'),
+            ...(removedBy ? { removedBy } : {}),
+          },
+          { landings },
+        ),
+      );
     } catch (err) {
       return choiceRefusal(c, err);
     }
@@ -10169,8 +10214,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (await (await keptHolder(script)).keptCopy(scope.id)) kept.push(script);
     }
     if (kept.length > 0) {
-      throw new ControlPlaneError(
-        409,
+      throw new ReapBackupRefused(
+        'kept_copy',
         `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
           `(${kept.join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
@@ -10181,7 +10226,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return taken.backup;
     } catch (e) {
-      const earlier = e instanceof EmptyScopeBackup ? await backupSinceArchive(tenantId, scope) : null;
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
       if (earlier) return earlier;
       throw e;
     }
@@ -10256,8 +10301,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let stores: MovedStore[] = [];
     try {
       if (opts.refuseEmpty && !backup.holdsData()) {
-        throw new EmptyScopeBackup(
-          409,
+        throw new ReapBackupRefused(
+          'backup_empty',
           `the backup of scope ${scope.id} holds none of the app's data: the store it was read from has no migration, grant, event ` +
             `or row, so the app's data may be in the script of an earlier version. It was NOT reaped. ` +
             `Reap this scope with backup=false to accept an unrecoverable wipe`,
@@ -11339,21 +11384,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
       for (const member of family) {
         const fenced = await refuseBackupOfFenced(c, member);
-        if (fenced) return relayRefusal(c, fenced);
+        if (fenced) return relayRefusal(c, fenced, { reason: 'backup_failed' });
       }
       for (const member of family) {
         try {
           backups.set(member.id, await backupScope(c, tenantId, member));
         } catch (e) {
           if (e instanceof ControlPlaneError) {
-            return relayRefusal(c, e);
+            return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
           }
           return refuseStatus(
             c,
             502,
             'backup failed — the scope was NOT reaped and its data is intact; ' +
               'retry, or reap with backup=false to accept an unrecoverable wipe',
-            { detail: e instanceof Error ? e.message : String(e) },
+            { detail: e instanceof Error ? e.message : String(e), reason: 'backup_failed' },
           );
         }
       }
@@ -19244,6 +19289,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * Why `scope` may not be bound to `target`: a child scope of the app it takes its people from, which
+   * answers for nobody (`oneInstallChoice` says why). Undefined for any other pair.
+   */
+  const peopleAtChild = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
+    if (!target?.vertical || target.parentScopeId == null) return undefined;
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const master = scope.vertical && versionId ? peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master : undefined;
+    if (!master || !samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null)) return undefined;
+    return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
+  };
+
+  /**
    * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
    * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
    * is held to it. Clearing is refused as well: an unbound call resolves by name to the app's home scope.
@@ -19341,6 +19399,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // A pick the name does not reach is written as asked, and the directory refuses it. A clear names no
     // app: the directory clears the row the name reaches.
     const target = body.targetScopeId === null ? null : await c.var.admin.getScopeRecord(actor, tenantId, body.targetScopeId);
+    const refused = await peopleAtChild(c, scope, target);
+    if (refused) return refuse(c, 'conflict', refused);
     const app = target?.vertical;
     const reaches = app && samePeerVertical(app, body.vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null);
     const name = reaches ? await bindingNameOf(c, scope, app, { asked: body.vertical }) : body.vertical;
@@ -19395,6 +19455,89 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
 
+  /**
+   * What binding `scope`'s contract uses would write (`contractBindingPlan`, `contractBindingTargets`), judged
+   * whole before any row is, so a refusal leaves the scope as it was. `choose` answers from the plan and the
+   * scope's rows: the tenant's own choice, or what its rows already say (the backfill). `refused` is a 409's
+   * message: what the plan refuses, a choice it does not offer, or a binding held to another install.
+   */
+  const judgeContractBindings = async (
+    c: ReqCtx,
+    scope: Scope,
+    choose: (plan: ContractBindingPlan, rows: readonly HeldBinding[]) => ContractBindingChoice,
+    tenantInstalls?: () => Promise<ContractInstall[]>,
+  ): Promise<
+    | { readonly noUses: true }
+    | { readonly refused: string }
+    | { readonly bind: readonly ContractBindingTarget[]; readonly toWrite: readonly ContractBindingWrite[]; readonly rows: readonly HeldBinding[] }
+  > => {
+    const [actor, node] = [c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }];
+    const deps = { admin: c.var.admin, actor };
+    // The install's own declaration first: most use nothing, and the walk over the tenant's installs,
+    // a manifest read per running version, is then never made. The dashboard runs this on every install.
+    if (!usesContracts(await runningContractsOf(deps, scope))) return { noUses: true };
+    // The plan counts only installs a row can be written for, and the caller is one end of the row.
+    if (!BINDABLE_INSTALL_STATUSES.includes(scope.status)) {
+      return { refused: `app_not_active: this app is ${scope.status}; its contracts are bound while it is active` };
+    }
+    const installs = await (tenantInstalls?.() ?? contractInstallsOf(deps, scope.tenantId, BINDABLE_INSTALL_STATUSES));
+    // Not among the tenant's primary installs (a fork, a preview): nothing to bind.
+    const own = installs.find((i) => i.scope.id === scope.id)?.declared ?? null;
+    if (!usesContracts(own)) return { noUses: true };
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scope.id)), await builtForScopeOf(c.var.admin, actor, scope.vertical!));
+    // A row already held to the same install is written again only to record contracts it does not carry yet
+    // (a people binding made before the contract binding, say): the target is never moved here.
+    const rows = await heldBindingsOf(c.var.admin, actor, node);
+    const decision = contractBindingTargets(plan, choose(plan, rows));
+    if ('refused' in decision) return { refused: `${decision.refused.code}: ${decision.refused.message}` };
+    // Each row stands under the name the app's calls use (`bindingNameOf`).
+    const toWrite: ContractBindingWrite[] = [];
+    for (const target of decision.bind) {
+      const atChild = await peopleAtChild(c, scope, installs.find((i) => i.scope.id === target.targetScopeId)?.scope);
+      if (atChild) return { refused: atChild };
+      const held = await c.var.admin.peerBinding(actor, node.tenantId, node.scopeId, target.app);
+      if (held && held.targetScopeId !== target.targetScopeId) {
+        return { refused: `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel` };
+      }
+      // A contract held by another app's live install is refused too: a use has one install, a plugin one host.
+      const other = rows.find((b) => b.app !== target.app && !b.invalidated && b.contracts?.some((x) => target.contracts.includes(x)));
+      if (other) {
+        return { refused: `binding_held: this app is already bound to ${other.targetScopeId} (${other.app}) for a contract ${target.app} would be bound for; change it on the app's peers panel` };
+      }
+      const name = await bindingNameOf(c, scope, target.app, { alongside: decision.bind.filter((t) => t !== target).map((t) => t.app) });
+      // Also the same install whose row stopped working when that install was archived, or stands under the
+      // app's other name.
+      if (!held || held.invalidated || held.vertical !== name || !sameContracts(held.contracts, target.contracts)) {
+        toWrite.push({ ...target, name, stopped: held?.invalidated === true });
+      }
+    }
+    return { bind: decision.bind, toWrite, rows };
+  };
+
+  /** Write the rows a judgement named, each audited. The first one the directory refuses ends it; what was written before it is kept by the next call. */
+  const writeContractBindings = async (c: ReqCtx, scope: Scope, toWrite: readonly ContractBindingWrite[]) => {
+    const written: { app: string; operationId: string; auditWarning?: string }[] = [];
+    for (const target of toWrite) {
+      const done = await auditedPeerBinding(c, scope.tenantId, scope.id, target.name, scopeIdSchema.parse(target.targetScopeId), target.contracts, { keepHeld: true });
+      if ('error' in done) {
+        // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
+        // plane that predates the route.
+        const error = done.error instanceof ControlPlaneError && done.error.status === 404
+          ? new ControlPlaneError(409, `binding_unavailable: ${target.app} (${target.targetScopeId}): ${done.error.message}`)
+          : done.error;
+        return { written, failed: { ...done, error } };
+      }
+      written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
+    }
+    return { written };
+  };
+
+  const seatContractBindingTarget = (c: ReqCtx, tenantId: TenantId, targetScopeId: string) =>
+    seatContractTarget(
+      { admin: c.var.admin, actor: c.get('actor'), deploymentFor: (s) => deploymentForScope(c, s) },
+      { tenantId, scopeId: scopeIdSchema.parse(targetScopeId) },
+    );
+
   // D-84, D-89, app-contracts §6: the install binding each contract the app USES to one live install
   // that offers it with a fitting shape, written as the scope's peer binding for that install's app
   // (`contract-binding.ts` says what the row means). The tenant's alone, as people-master. The body
@@ -19412,67 +19555,85 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    // The install's own declaration first: most use nothing, and the walk over the tenant's installs,
-    // a manifest read per running version, is then never made. The dashboard runs this on every install.
-    const noUses: ContractBindingAnswer = { outcome: 'no-uses', bindings: [] };
-    if (!usesContracts(await runningContractsOf({ admin: c.var.admin, actor }, scope))) return c.json(noUses);
-    // The plan counts only installs a row can be written for, and the caller is one end of the row.
-    if (!BINDABLE_INSTALL_STATUSES.includes(scope.status)) {
-      return refuse(c, 'conflict', `app_not_active: this app is ${scope.status}; its contracts are bound while it is active`);
-    }
-    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES);
-    // Not among the tenant's primary installs (a fork, a preview): nothing to bind.
-    const own = installs.find((i) => i.scope.id === scopeId)?.declared ?? null;
-    if (!usesContracts(own)) return c.json(noUses);
-    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)), await builtForScopeOf(c.var.admin, actor, scope.vertical!));
-    const decision = contractBindingTargets(plan, body);
-    if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
-    // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
-    // held to the same install is written again only to record contracts it does not carry yet (a
-    // people binding made before the contract binding, say): the target is never moved here.
-    const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
-    // Each row stands under the name the app's calls use (`bindingNameOf`).
-    const toWrite = [];
-    for (const target of decision.bind) {
-      const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
-      if (held && held.targetScopeId !== target.targetScopeId) {
-        return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
-      }
-      // A contract held by another app's live install is refused too: a use has one install, a plugin one host.
-      const other = rows.find((b) => b.app !== target.app && !b.invalidated && b.contracts?.some((x) => target.contracts.includes(x)));
-      if (other) {
-        return refuse(c, 'conflict', `binding_held: this app is already bound to ${other.targetScopeId} (${other.app}) for a contract ${target.app} would be bound for; change it on the app's peers panel`);
-      }
-      const name = await bindingNameOf(c, scope, target.app, { alongside: decision.bind.filter((t) => t !== target).map((t) => t.app) });
-      // Also the same install whose row stopped working when that install was archived, or stands under the
-      // app's other name.
-      if (!held || held.invalidated || held.vertical !== name || !sameContracts(held.contracts, target.contracts)) toWrite.push({ ...target, name });
-    }
-    const written: { app: string; operationId: string; auditWarning?: string }[] = [];
-    for (const target of toWrite) {
-      const done = await auditedPeerBinding(c, tenantId, scopeId, target.name, scopeIdSchema.parse(target.targetScopeId), target.contracts, { keepHeld: true });
-      if ('error' in done) {
-        // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
-        // plane that predates the route. What was written before it is kept by the next call.
-        const error = done.error instanceof ControlPlaneError && done.error.status === 404
-          ? new ControlPlaneError(409, `binding_unavailable: ${target.app} (${target.targetScopeId}): ${done.error.message}`)
-          : done.error;
-        return auditedAnswer(c, { ...done, error }, 'the contract binding', () => c.body(null));
-      }
-      written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
-    }
+    const judged = await judgeContractBindings(c, scope, () => body);
+    if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [] } satisfies ContractBindingAnswer);
+    if ('refused' in judged) return refuse(c, 'conflict', judged.refused);
+    const { written, failed } = await writeContractBindings(c, scope, judged.toWrite);
+    if (failed) return auditedAnswer(c, failed, 'the contract binding', () => c.body(null));
     // Step 5b: each target is reconciled now, so its peer door admits the install at once. Also one
     // whose row was held already, whose seat may have failed. One that cannot be reached now is
     // `pending`, and the sweep finds it due (`seatContractTarget`).
     const bindings = [];
-    for (const target of decision.bind) {
-      const seated = await seatContractTarget(
-        { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
-        { tenantId, scopeId: scopeIdSchema.parse(target.targetScopeId) },
-      );
+    for (const target of judged.bind) {
+      const seated = await seatContractBindingTarget(c, tenantId, target.targetScopeId);
       bindings.push({ ...target, written: written.find((w) => w.app === target.app) ?? null, seated });
     }
     const answer: ContractBindingAnswer = { outcome: 'bound', bindings };
+    return c.json(answer);
+  });
+
+  // App-contracts §6: the contract bindings of installs made before an install bound its contracts, one
+  // page of one app's active installs per call, resumed with the `nextCursor` it answers. A dry run unless
+  // the body says otherwise. It decides nothing for a tenant: it records the contracts on the row the
+  // install already holds, and writes a row only where one install of the tenant fits, the one its calls
+  // reach today (`backfillUndecided`). Every other install is answered `undecided`, with why, for the tenant to choose on the
+  // app's peers panel. Staff only, by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
+  const contractBackfillBody = z.object({
+    vertical: verticalSlug,
+    dryRun: z.boolean().default(true),
+    cursor: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(CONTRACT_BACKFILL_PAGE_MAX).default(CONTRACT_BACKFILL_PAGE_MAX),
+  }).strict();
+  app.post('/contract-bindings/backfill', async (c) => {
+    const body = await readJsonBody(c, contractBackfillBody);
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    const page = await c.var.admin.listScopes(deps.actor, {
+      vertical: body.vertical, status: [...BINDABLE_INSTALL_STATUSES], limit: body.limit, ...(body.cursor ? { cursor: body.cursor } : {}),
+    });
+    const byTenant = new Map<string, Promise<ContractInstall[]>>();
+    const installsOf = (tenantId: TenantId) => {
+      if (!byTenant.has(tenantId)) byTenant.set(tenantId, contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES));
+      return byTenant.get(tenantId)!;
+    };
+    /** Whether the scope's running version calls an app or takes its people from it, under either of the app's names. */
+    const appsNamedBy = async (scope: Scope): Promise<(registered: string) => boolean> => {
+      const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+      const manifest = scope.vertical && versionId ? await deps.admin.versionManifest(deps.actor, scope.vertical, versionId) : null;
+      const { named } = namedAppsOf(manifest, body.vertical);
+      const tenantSlug = (await deps.admin.getTenant(deps.actor, scope.tenantId))?.slug ?? null;
+      return (registered) => named.some((n) => samePeerVertical(registered, n.app, tenantSlug));
+    };
+    const installs: ContractBackfillEntry[] = [];
+    for (const scope of page) {
+      const node = { tenantId: scope.tenantId, scopeId: scope.id };
+      const judged = await judgeContractBindings(c, scope, choiceHeld, () => installsOf(scope.tenantId));
+      if ('noUses' in judged) continue;
+      if ('refused' in judged) {
+        installs.push({ ...node, outcome: 'undecided', reason: judged.refused });
+        continue;
+      }
+      const undecided = judged.toWrite.length === 0 ? null : backfillUndecided(judged.toWrite, judged.rows, await appsNamedBy(scope));
+      if (undecided !== null) {
+        installs.push({ ...node, outcome: 'undecided', reason: undecided });
+        continue;
+      }
+      const bindings = judged.toWrite.map(({ app: boundApp, targetScopeId, contracts }) => ({ app: boundApp, targetScopeId, contracts }));
+      if (bindings.length === 0) {
+        installs.push({ ...node, outcome: 'current' });
+      } else if (body.dryRun) {
+        installs.push({ ...node, outcome: 'would-bind', bindings });
+      } else {
+        const { failed } = await writeContractBindings(c, scope, judged.toWrite);
+        if (failed) {
+          installs.push({ ...node, outcome: 'failed', bindings, reason: failed.error instanceof ControlPlaneError ? failed.error.message : 'the binding could not be written; see the admin log' });
+          continue;
+        }
+        const seated = [];
+        for (const b of bindings) seated.push(await seatContractBindingTarget(c, scope.tenantId, b.targetScopeId));
+        installs.push({ ...node, outcome: 'bound', bindings, seated });
+      }
+    }
+    const answer: ContractBackfillPage = { vertical: body.vertical, dryRun: body.dryRun, nextCursor: page.length < body.limit ? null : page.at(-1)!.id, installs };
     return c.json(answer);
   });
 

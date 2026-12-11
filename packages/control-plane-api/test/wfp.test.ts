@@ -52,7 +52,7 @@ async function metadataOf(
     scopePrompts?: { service: string };
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
-    intentCapsBrokerApps?: ReadonlySet<string>;
+    intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -354,7 +354,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
   });
 
   it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
-    const switched = async (slug: string | undefined, apps?: ReadonlySet<string>) => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
         bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
@@ -369,6 +369,10 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched(undefined, selected)).toEqual([]);
     expect(await switched('acme/todo')).toEqual([]);
     expect(await switched('acme/auth-server', selected)).toEqual([]);
+    // `all` names every app, and still neither the issuer nor a script with no app of its own.
+    expect(await switched('other/todo', 'all')).toHaveLength(1);
+    expect(await switched(undefined, 'all')).toEqual([]);
+    expect(await switched('acme/auth-server', 'all')).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

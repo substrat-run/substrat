@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -96,7 +96,7 @@ import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, reti
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
+import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
@@ -3293,14 +3293,14 @@ async function revocableProvider(
   verticalSlug: string,
   provider: string,
   appScopeId: string,
-): Promise<{ spec: ProviderSpec; rows: Connection[] }> {
+): Promise<{ spec: ProviderSpec; rows: Connection[]; principal: string }> {
   const declared = await appProviderSpec(host, env, node.tenantId, verticalSlug, provider);
   if (!declared && !isVerticalConnectorProvider(provider)) throw new HTTPException(404, { message: 'unknown provider' });
-  await dash.invoke('dashboard/begin-connection', { provider });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider })) as { principal: string };
   const rows = await connectionsFor(env, node.tenantId, node.principal, verticalSlug, appScopeId);
   const spec = declared ?? (liveConnectionsFor(rows, provider).length > 0 ? undeclaredConnectorSpec(provider) : undefined);
   if (!spec) throw new HTTPException(404, { message: 'unknown provider' });
-  return { spec, rows };
+  return { spec, rows, principal };
 }
 
 /**
@@ -3420,6 +3420,17 @@ async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, p
 }
 
 /**
+ * Take one app off a connection that other apps of the team share, where disconnecting would end it
+ * for them all. Gated exactly as disconnecting is, on the in-scope `dashboard:manage-integrations`
+ * check, resolved among this app's own live rows, and attributed to the person whose check passed.
+ */
+async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
+  const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId, { revoke: true });
+  await cp.removeConnectionBinding(connectionId, scopeId.parse(appScopeId), principal);
+  return { removed: connectionId };
+}
+
+/**
  * Resolve one app's live connection for a provider, with the caller's own permission
  * proven first — the shared preamble of the two inspection routes below.
  *
@@ -3444,6 +3455,8 @@ async function inspectableConnection(
   connectionId: string;
   cp: ReturnType<typeof controlPlaneFor>;
   spec: ProviderSpec;
+  /** The person whose `dashboard:manage-integrations` check passed, for an act attributed to them. */
+  principal: string;
   /** The row as the directory holds it RIGHT NOW — health included. */
   connection: Connection;
   /** Re-read the SAME row — after a probe has rewritten its health. */
@@ -3453,13 +3466,14 @@ async function inspectableConnection(
   const { dash, appRow } = await appIntegrationTarget(ctx, appScopeId);
   let spec: ProviderSpec;
   let rows: Connection[];
+  let principal: string;
   if (opts.revoke) {
-    ({ spec, rows } = await revocableProvider(host, c.env, node, dash, appRow.vertical_slug, provider, appScopeId));
+    ({ spec, rows, principal } = await revocableProvider(host, c.env, node, dash, appRow.vertical_slug, provider, appScopeId));
   } else {
     const declared = await appProviderSpec(host, c.env, node.tenantId, appRow.vertical_slug, provider);
     if (!declared) throw new HTTPException(404, { message: 'unknown provider' });
     spec = declared;
-    await dash.invoke('dashboard/begin-connection', { provider: spec.provider });
+    ({ principal } = (await dash.invoke('dashboard/begin-connection', { provider: spec.provider })) as { principal: string });
     rows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId);
   }
   const live =
@@ -3475,7 +3489,7 @@ async function inspectableConnection(
     (await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId)).find(
       (r) => r.id === live.id && r.status !== 'revoked',
     );
-  return { connectionId: live.id, cp, spec, connection: live, reread };
+  return { connectionId: live.id, cp, spec, principal, connection: live, reread };
 }
 
 /**
@@ -4631,7 +4645,7 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
   return {
     plugin: plan.plugin,
-    hosts: plan.hosts.map(named),
+    hosts: offeredHostsOf(plan).map(named),
     uses: plan.plugin
       ? []
       : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
@@ -4639,14 +4653,16 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   };
 }
 
-/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<void> {
+/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
+async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
-  const appRow = apps.find((a) => a.id === id);
-  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  // One already deleted is deleted again, not a 404: its data may have been kept, and a 404 would
+  // read as done. The second delete tries the wipe again and answers as the first did.
+  const appRow =
+    apps.find((a) => a.id === id) ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Where its MCP endpoint is registered, so the delete can un-register it (#1619).
   // Resolved before the delete, while the app's stored identity is still readable.
@@ -4655,7 +4671,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<
     appRow.app_scope_id,
     await teamIssuersFor(host, cp, apps),
   );
-  await deleteApp(host, {
+  return deleteApp(host, {
     node,
     appScopeId: scopeId.parse(appRow.app_scope_id),
     controlPlane: cp,
@@ -6656,8 +6672,8 @@ const routeHandlers = {
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id }) => {
-    await thenSyncDelegations(ctx, removeAppIn(ctx, id));
-    return { removed: true as const };
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id));
+    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
@@ -6715,6 +6731,8 @@ const routeHandlers = {
     disconnectAppIntegrationIn(ctx, app, provider),
   'dashboard/disconnect-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     disconnectAppConnectionIn(ctx, app, provider, id),
+  'dashboard/remove-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
+    removeAppConnectionIn(ctx, app, provider, id),
   'dashboard/choose-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     chooseAppConnectionIn(ctx, app, provider, id),
   'dashboard/verify-app-integration': async (ctx, { scopeId: app, provider }) =>
@@ -7287,16 +7305,6 @@ const problem = (c: Context, status: number, detail?: string, extra: object = {}
   c.body(JSON.stringify(withRequestIdOf({ ...problemForStatus(status, detail), ...extra }, c)), status as ContentfulStatusCode, {
     'content-type': PROBLEM_CONTENT_TYPE,
   });
-
-/** The `reason` slug in a plane problem body (text), when it carries one. */
-function problemReasonOf(body: string | undefined): string | undefined {
-  try {
-    const reason = (JSON.parse(body ?? 'null') as { reason?: unknown } | null)?.reason;
-    return typeof reason === 'string' ? reason : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 app.onError((err, c) => {
   const m = err instanceof Error ? err.message : String(err);

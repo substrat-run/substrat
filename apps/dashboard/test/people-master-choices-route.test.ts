@@ -164,7 +164,9 @@ describe("the install form's choice of master (K-63)", () => {
   it('offers the contract choice the install owes, and refuses, before anything is made, an install the binding would refuse (app-contracts §6)', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
-    await served('shelf', { model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
+    const type = (name: string, children: string[]) => ({ name, modules: ['shelf'], roles: [], stores: [], children, accepts: ['direct'] });
+    const typed = { registry: { scopeTypes: [type('home', ['store']), type('store', [])] } };
+    await served('shelf', { ...typed, model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
     await served('label', { model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
     const installLabel = (body: Record<string, unknown> = {}) => post('apps', { verticalSlug: 'label', name: 'Label', ...body });
 
@@ -182,8 +184,14 @@ describe("the install form's choice of master (K-63)", () => {
     // No install of the team offers what the plugin uses: the form says so, and the install is refused.
     expect(await contractChoices()).toMatchObject({ plugin: true, hosts: [], refusal: expect.stringContaining('no active install') });
     expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
+    // One install with a store of its own: the form offers the install alone, so a store asks nobody anything (D-94).
+    const a = await install(tenant, 'shelf');
+    const store = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: store, vertical: 'shelf', scopeType: 'store', parentScopeId: a });
+    await host.admin.activateScope(staff, tenant, store);
+    expect((await contractChoices()).hosts.map((h) => h.scopeId)).toEqual([a]);
     // Two could host it: the form offers both by name, and the person chooses, never the platform.
-    const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    const b = await install(tenant, 'shelf');
     const offered = await contractChoices();
     expect(offered).toMatchObject({ plugin: true, uses: [], refusal: null });
     expect(offered.hosts.map((h) => h.scopeId).sort()).toEqual([a, b].sort());
