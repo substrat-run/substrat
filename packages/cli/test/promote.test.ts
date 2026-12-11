@@ -482,6 +482,53 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(seen).toHaveLength(1);
   });
 
+  describe('a promote whose answer is lost says what prod says, and never more', () => {
+    /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
+    const lost = async (die: () => Response, prod: string | null, acknowledge = {}) => {
+      globalThis.fetch = (async (input: string) => {
+        if (new URL(input).pathname.endsWith('/promote')) return die();
+        return prod === null ? new Response('gone', { status: 500 }) : Response.json({ entries: [{ channel: 'prod', versionId: prod }], nextCursor: null });
+      }) as typeof fetch;
+      return promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge })
+        .then(() => 'released', (e: Error) => e.message);
+    };
+    const killed = () => new Response('error code: 1102', { status: 503 });
+    const dropped = () => { throw new TypeError('fetch failed'); };
+
+    it.each([['a killed request', killed, '503'], ['a dropped connection', dropped, 'fetch failed']])(
+      '%s, prod unmoved: not released, how to check, and the way past a copy that never fits', async (_, die, cause) => {
+        const text = await lost(die, 'v1', { migrationChange: true });
+        expect(text).toContain(cause);
+        expect(text).toContain('this version has not been released: prod still names v1.');
+        expect(text).toContain('\n  substrat versions desk\n');
+        expect(text).toContain('\n  substrat promote desk --version v2 --ack-migrations --without-copy');
+      });
+
+    it('a release that copies nothing is not told about a copy', async () => {
+      expect(await lost(killed, 'v1')).not.toContain('--without-copy');
+      expect(await lost(killed, 'v1', { migrationChange: true, withoutCopy: true })).not.toContain('--without-copy');
+    });
+
+    it('prod names the version: released at least that far', async () => {
+      const text = await lost(killed, 'v2', { migrationChange: true });
+      expect(text).toContain('prod names this version');
+      expect(text).not.toContain('has not been released');
+    });
+
+    it('prod cannot be read: says so and claims nothing', async () => {
+      const text = await lost(killed, null);
+      expect(text).toContain('whether the version was released could not be read');
+      expect(text).not.toContain('has not been released');
+    });
+
+    it('a 5xx the control plane wrote itself is left as it was', async () => {
+      const own = () => Response.json({ type: 'about:blank', title: 'Internal', status: 500, code: 'internal', detail: 'boom' }, { status: 500 });
+      const text = await lost(own, 'v1', { migrationChange: true });
+      expect(text).toContain('boom');
+      expect(text).not.toContain('has not been released');
+    });
+  });
+
   it('a release says which copies it took and when each ends', () => {
     expect(safetyCopyLines({
       safetyCopies: [

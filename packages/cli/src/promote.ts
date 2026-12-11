@@ -53,7 +53,7 @@ import {
   type PromoteReviewBinding,
 } from '@substrat-run/control-plane-client';
 import { planeFor, viaPlane, walkAll } from './plane.js';
-import { failureMessage, readRefused } from './problem.js';
+import { failureMessage, readProblem, readRefused } from './problem.js';
 
 export interface PromoteOptions {
   controlPlaneUrl: string;
@@ -114,7 +114,9 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
               ...(opts.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : {}),
               ...(opts.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {}),
             }
-          : undefined),
+          : undefined).catch(async (e: unknown) => {
+            throw e instanceof ControlPlaneError && answerLost(e) ? new Error(await lostAnswer(opts, e)) : e;
+          }),
       (e) => e,
     );
   } catch (e) {
@@ -152,6 +154,42 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     });
     throw new Error(`${message}${listing}\n\n${lines.join('\n')}\n\n${waitingLine(opts.slug)}`);
   }
+}
+
+/** A promote nobody answered: the connection went, or what came back is not the control plane's own (a killed request). */
+const answerLost = (e: ControlPlaneError): boolean =>
+  e.status === 0 || (e.status >= 500 && readProblem(e.body ?? '').code === undefined);
+
+/**
+ * What to say of a promote whose answer was lost (K-79). It may have died while it copied the data,
+ * with nothing released, or after the release. So prod is read, and only what it says is said. The
+ * likeliest cause of the first is an app too large to copy in one request, which no refusal names.
+ */
+async function lostAnswer(opts: PromoteOptions, e: ControlPlaneError): Promise<string> {
+  const cause = e.cause instanceof Error ? e.cause.message : e.message;
+  const lost = e.status === 0 ? `promote: no answer from the control plane (${cause})` : failureMessage('promote failed', e.status, e.body ?? '');
+  const check = `substrat versions ${idOf(opts.slug)}`;
+  const channels = await walkAll((page) => planeFor(opts.controlPlaneUrl, opts.header).listChannels(opts.slug, page)).catch(() => null);
+  if (channels === null) return `${lost}\nwhether the version was released could not be read. Check with:\n  ${check}`;
+  const now = channels.find((c) => c.channel === opts.channel);
+  if (now?.versionId === opts.versionId) {
+    return `${lost}\n${opts.channel} names this version, so the release got at least that far. Promote it again to finish what is left.`;
+  }
+  const lines = [
+    lost,
+    `this version has not been released: ${opts.channel} ${now ? `still names ${idOf(now.versionId)}` : 'names no version'}. ` +
+      'The request may still be running, so check again in a minute before you retry:',
+    `  ${check}`,
+  ];
+  if (opts.acknowledge?.migrationChange && !opts.acknowledge.withoutCopy) {
+    lines.push(
+      '',
+      'This version changes the database, so the data is copied before it is released, and a very large app can take',
+      'longer than one request allows. If it stops here every time, release it without a copy:',
+      `  ${withoutCopyCommand(opts)}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 /** The promote that was refused for want of a safety copy (K-79), with what it acknowledged, and without the copy. */
