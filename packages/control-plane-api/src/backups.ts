@@ -116,8 +116,12 @@ export interface ScopeBackupWriter {
 
 export interface ScopeBackupStore {
   /** Start writing one full-fidelity backup. Nothing is listed or read until its `commit`. */
-  /** `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`). */
-  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten }): ScopeBackupWriter;
+  /**
+   * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).
+   * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
+   * even a copy that never finished goes then. Without it the copy is kept.
+   */
+  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string }): ScopeBackupWriter;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */

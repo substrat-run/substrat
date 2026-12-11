@@ -110,7 +110,7 @@ export {
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
 export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
-export { scopeBuildRefusal } from './scope-build.js';
+export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
@@ -634,6 +634,7 @@ export {
   // phase has been complete on both adapters and unreachable from any deployment.
   createR2EventSink,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event

@@ -1,5 +1,11 @@
 # @substrat-run/boundary-lint
 
+## 0.10.5
+
+### Patch Changes
+
+- 0e2dbbe: `boundary-lint` and `substrat push` let an app's own connector file (`substrat.connectors`) call the `fetch` its context hands it; the global `fetch` there, and any `fetch` in module code, are still refused
+
 ## 0.10.4
 
 ### Patch Changes
