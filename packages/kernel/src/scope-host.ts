@@ -4095,8 +4095,8 @@ export interface HostAdmin {
    *
    * The producer is resolved HERE, from the directory, in this scope's tenant, by the sweep's
    * own rule (`importCursorSourceOf`). The caller names a vertical, never a scope. The consumer
-   * must itself be its vertical's one primary instance, since a fork or a preview is no end of
-   * an edge. Audited as an admin write, with an intent row before the move and its outcome after,
+   * must itself be its vertical's home scope in the tenant, since a fork, a preview or a second
+   * install is no end of an edge. Audited as an admin write, with an intent row before the move and its outcome after,
    * both carrying the act's `replayId`.
    *
    * Takes effect on the next pass: a sweep or a kick reads from the new watermark. A pass already

@@ -131,8 +131,7 @@ export const verticalResolution = z.discriminatedUnion('outcome', [
     instance: verticalInstance,
     /**
      * Present only when the home scope was chosen among several live installs: how many there are
-     * (#3625). What needs the tenant's ONE install (an edge's ends, its replay lever) reads a
-     * resolution carrying it as ambiguous, since a grant naming a slug cannot tell installs apart.
+     * (#3625). An event edge's ends and its replay lever take the home scope as a peer call does.
      */
     among: z.number().int().min(2).optional(),
   }),
