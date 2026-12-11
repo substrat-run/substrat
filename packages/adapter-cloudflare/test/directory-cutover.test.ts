@@ -950,6 +950,29 @@ const withMeridianScope = (sql: SqlStorage, w: World): void => {
 };
 
 describe('directory cut-over, connections (K-68 step 3e)', () => {
+  it('a connection call that names its tenant is held to it: the right one is served, another is refused before anything is written', async () => {
+    // A directory with no cut-over: the check holds whichever store has the connection.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`named-${ulid()}`)) as unknown as Directory;
+    const world = { t: ulid(), other: ulid(), connection: `conn-${ulid()}` };
+    await runInDurableObject(directory as unknown as DurableObjectStub, (_i, state) => {
+      for (const id of [world.t, world.other]) insertOf(state.storage.sql, 'tenants', { tenant_id: id, slug: `n-${id.toLowerCase()}`, name: 'N', status: 'active', created_at: NOW });
+      insertOf(state.storage.sql, '_substrat_connections', { id: world.connection, tenant_id: world.t });
+    });
+    await directory.putConnectorState(world.connection, 'named', '"mine"', NOW, world.t);
+    expect(await directory.getConnectorState(world.connection, 'named', world.t)).toBe('"mine"');
+    expect(await directory.listConnectorState(world.connection, 'named', world.t)).toEqual([{ key: 'named', value: '"mine"' }]);
+    for (const call of [
+      () => directory.putConnectorState(world.connection, 'named', '"theirs"', NOW, world.other),
+      () => directory.swapConnectorState(world.connection, 'named', '"mine"', '"theirs"', NOW, world.other),
+      () => directory.putConnectorStateFenced(world.connection, 'named', '"mine"', [{ key: 'named', value: '"theirs"' }], NOW, world.other),
+      () => directory.getConnectorState(world.connection, 'named', world.other),
+      () => directory.listConnectorState(world.connection, undefined, world.other),
+    ]) {
+      await expect(call).rejects.toThrow(/does not belong to tenant/);
+    }
+    expect(await directory.getConnectorState(world.connection, 'named')).toBe('"mine"');
+  });
+
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withMeridianScope);
     const t = world.t;
