@@ -225,7 +225,7 @@ alarm and clears itself without polling the provider.
   the walk is what arms them.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
-- **One read per connection (#3376).** With the switch on, a namespaced connector whose
+- **One read per connection (#3376), with or without the switch.** A namespaced connector whose
   serving version declares `sweepsConnection` is called once per run for every scope the connection
   is bound to (`sweep-connection`), and the platform lands its answer in each scope
   ([vertical-connectors.md §6.1](vertical-connectors.md)). A platform connector is already called

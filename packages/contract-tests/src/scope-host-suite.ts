@@ -58,6 +58,7 @@ import {
   type DrainedEvent,
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
+  MAIL_IN_PROVIDER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -6340,6 +6341,18 @@ export function scopeHostContractSuite(
       it('isolates tenants: t2 sees nothing of t1', async () => {
         expect(await host.admin.listConnections(staff, { tenantId: t2 })).toEqual([]);
         expect(await host.admin.openConnection(t2, 'callout', 'scrive')).toBeUndefined();
+      });
+
+      it('names the tenant of a connection id or a minted mail tag, revoked or not, and nobody’s as null (K-68)', async () => {
+        const [address, tag, code] = [connectionId.parse(ulid()), `docs-${ulid().toLowerCase()}`, `5566-${ulid()}`];
+        await host.admin.createConnection(staff, { id: address, tenantId: t2, vertical: 'callout', provider: MAIL_IN_PROVIDER, label: tag, externalAccountRef: tag, secret: { address: tag } });
+        await host.admin.revokeConnection(staff, address);
+        expect(await host.admin.connectionTenant({ connectionId: address })).toBe(t2);
+        expect(await host.admin.connectionTenant({ mailAddress: tag })).toBe(t2);
+        // Another provider's account is not an address, whoever holds it.
+        await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: t2, vertical: 'callout', provider: 'fortnox', label: 'F', externalAccountRef: code, secret: { token: 'x' } });
+        expect(await host.admin.connectionTenant({ mailAddress: code })).toBeNull();
+        expect(await host.admin.connectionTenant({ connectionId: connectionId.parse(ulid()) })).toBeNull();
       });
 
       // -- multi-account providers (the Vercel git-namespace shape) ------------

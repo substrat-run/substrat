@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ENTITY_STATE_MOVE_TYPES } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
+import { ENTITY_SEQ_SQL, entitySeqParams } from '../src/entity-seq.js';
 import { OUTBOX_PRUNED_DDL, outboxPruneDue, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
 import { COPY_ORIGIN_DDL } from '../src/scope-copy.js';
 import type { SwitchSql } from '../src/system-switch.js';
@@ -19,7 +20,7 @@ const store = (): { db: DatabaseSync; sql: SwitchSql } => {
   const db = new DatabaseSync(':memory:');
   db.exec(`
     CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY, type TEXT NOT NULL, entity_type TEXT NOT NULL,
-      entity_id TEXT NOT NULL, caused_by TEXT, drained_at TEXT);
+      entity_id TEXT NOT NULL, caused_by TEXT, drained_at TEXT, entity_seq INTEGER);
     CREATE TABLE _substrat_deliveries (event_id TEXT NOT NULL, consumer_module TEXT NOT NULL,
       delivered_at TEXT NOT NULL, error TEXT, next_attempt_at TEXT, PRIMARY KEY (event_id, consumer_module));
     CREATE TABLE _substrat_imports (event_id TEXT PRIMARY KEY, hops INTEGER NOT NULL);
@@ -35,11 +36,11 @@ const store = (): { db: DatabaseSync; sql: SwitchSql } => {
   };
 };
 
-type Row = { id: string; type?: string; entity?: string; causedBy?: string; drainedAt?: string | null };
+type Row = { id: string; type?: string; entity?: string; causedBy?: string; drainedAt?: string | null; seq?: number };
 const put = (db: DatabaseSync, r: Row): void =>
   void db
-    .prepare('INSERT INTO _substrat_outbox (id, type, entity_type, entity_id, caused_by, drained_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(r.id, r.type ?? 'x.happened', 'thing', r.entity ?? 'a', r.causedBy ?? null, r.drainedAt === undefined ? OLD : r.drainedAt);
+    .prepare('INSERT INTO _substrat_outbox (id, type, entity_type, entity_id, caused_by, drained_at, entity_seq) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(r.id, r.type ?? 'x.happened', 'thing', r.entity ?? 'a', r.causedBy ?? null, r.drainedAt === undefined ? OLD : r.drainedAt, r.seq ?? null);
 const deliver = (db: DatabaseSync, eventId: string, module: string, outcome: { error?: string; due?: string } = {}): void =>
   void db
     .prepare('INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, error, next_attempt_at) VALUES (?, ?, ?, ?, ?)')
@@ -113,6 +114,20 @@ describe('pruneDrainedOutbox (#1334)', () => {
     const input = { ...base, ...(change(s) ?? {}) };
     expect(pruneDrainedOutbox(s.sql, input)).toBe(0);
     expect(ids(s.db)).toContain(T);
+  });
+
+  // K-75: what the next event is numbered from stays, whichever build wrote the newest row.
+  it.each<[string, [string, number?][], string[], number]>([
+    ['a rollback wrote the newest row', [['E03', 49], ['E04', 50], ['E05']], ['E04', 'E05'], 52],
+    ['a rollback wrote several', [['E03', 50], ['E04'], ['E05']], ['E03', 'E04', 'E05'], 53],
+    ['the newest is numbered again', [['E03', 50], ['E04'], ['E05', 52]], ['E05'], 53],
+  ])('numbers on after a prune when %s', (_case, rows, left, next) => {
+    const s = store();
+    for (const [id, seq] of rows) put(s.db, { id, seq });
+    put(s.db, { id: 'E09', entity: 'other' });
+    pruneDrainedOutbox(s.sql, base);
+    expect(ids(s.db)).toEqual([...left, 'E09']);
+    expect(s.sql.all(`SELECT ${ENTITY_SEQ_SQL} AS n`, ...entitySeqParams({ entityType: 'thing', entityId: 'a' }))).toEqual([{ n: next }]);
   });
 
   it('keeps the floor at the highest id ever pruned', () => {

@@ -44,6 +44,8 @@ export interface OutboxEnvelopeRow {
   /** #3176: optional, for a row read from a store that predates the column. */
   delegation?: string | null;
   operation: string | null;
+  /** K-75: optional, for a row read from a store that predates the column. */
+  entity_seq?: number | null;
   payload: string | null;
 }
 
@@ -67,6 +69,7 @@ const COLUMN_OF: Record<string, string> = {
   causedBy: 'caused_by',
   invocationId: 'invocation_id',
   traceId: 'trace_id',
+  entitySeq: 'entity_seq',
 };
 
 /** The failures one decode has collected, and the columns already named in them. */
@@ -117,6 +120,8 @@ function envelopeCandidate(row: OutboxEnvelopeRow, into: Collected): Record<stri
     ...(row.delegation != null ? { delegation: json('delegation', row.delegation) } : {}),
     // #1231: absent rather than null, the same shape rule as the stamp above.
     ...(row.operation != null ? { operation: row.operation } : {}),
+    // K-75: absent on a row from before the column, the same shape rule again.
+    ...(row.entity_seq != null ? { entitySeq: row.entity_seq } : {}),
     payload: row.payload == null ? undefined : json('payload', row.payload),
   };
 }

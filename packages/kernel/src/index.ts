@@ -18,6 +18,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ConnectionNamedBy,
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
@@ -819,6 +820,7 @@ export {
   type RoleState,
   type StoredRoles,
 } from './reserved-roles.js';
+export { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,
@@ -1170,10 +1172,19 @@ export {
 export type { SplitManifest } from './version-migrations.js';
 export {
   admitPeer,
+  applyContractBindings,
   boundMarker,
   boundOfferedKeys,
   collectOffers,
   collectPeers,
+  contractBindingTargetsIn,
+  contractBindingsToIn,
+  contractListOf,
+  contractsColumnAfter,
+  contractsColumnOf,
+  contractsToInstalls,
+  peerBindingOf,
+  seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   peerGrantsStatus,
@@ -1235,8 +1246,8 @@ export {
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerBindingFor, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
