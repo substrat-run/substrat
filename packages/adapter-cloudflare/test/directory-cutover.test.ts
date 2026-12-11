@@ -36,10 +36,19 @@ async function verified(more?: (sql: SqlStorage, w: World) => void): Promise<{ d
     sql.exec(`DELETE FROM directory_mirror_outbox`);
     return w;
   });
-  await directory.settleDirectoryBackfill();
+  await refilled(directory);
   await compareAgain(directory);
   await directory.settleDirectoryMirror();
   return { directory, world };
+}
+
+/** The backfill settled until it has nothing left to do: one settle stops early where a pass defers. */
+async function refilled(directory: Directory): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if ((await directory.settleDirectoryBackfill())?.length === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the backfill did not finish');
 }
 
 /**
@@ -232,7 +241,10 @@ describe('directory cut-over (K-68 step 3e)', () => {
       refused: expect.stringMatching(/finished in an earlier run.*compare again$/),
     });
 
-    // Compared again, every family read: admitted, and every one frozen in.
+    // Compared again, every family read: admitted, and every one frozen in. The moved `since` starts a new
+    // backfill run from the directory's alarm, and a comparison that began before it refilled the tenant is refused.
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
   });
