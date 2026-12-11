@@ -2043,6 +2043,12 @@ export interface ConnectionOfTenant {
 }
 
 /**
+ * What a message from outside the platform names instead of a tenant (`HostAdmin.connectionTenant`): the
+ * connection id in a provider's callback URL, or the minted tag of a receiving mail address.
+ */
+export type ConnectionNamedBy = { readonly connectionId: ConnectionId } | { readonly mailAddress: string };
+
+/**
  * Admin surface for enforcement input (design doc §4; control-plane.md §4.4).
  *
  * Every mutation is a control-plane action: it takes a `PlatformActorId` — the
@@ -4910,6 +4916,15 @@ export interface HostAdmin {
    * keys alone, as before.
    */
   connectionSealingKeys(tenantId: TenantId, vertical: string, scopeId?: ScopeId): Promise<ProjectedConnectionKey[]>;
+
+  /**
+   * K-68: the tenant a message from outside is for, by the only thing it names. `null` when nothing
+   * holds that id or tag. A caller asks once, then names the tenant on every call after
+   * (`ConnectionOfTenant`), so this is the one lookup across tenants a callback or a delivered mail
+   * makes. It answers which tenant, never whether the connection is live: a revoked one still has its
+   * tenant, and the caller's own read of the connection refuses it.
+   */
+  connectionTenant(by: ConnectionNamedBy): Promise<TenantId | null>;
 
   /** Metadata only — never the credential, at any privilege level. */
   listConnections(actor: PlatformActorId, filter?: ConnectionFilter): Promise<Connection[]>;

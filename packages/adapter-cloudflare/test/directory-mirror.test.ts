@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { durableDirectoryObjects, durableMirrorSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { durableDirectoryObjects, durableMirrorSender, durableRegistryReads, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { DIRECTORY_PLACEMENT } from '../src/directory-placement.js';
 import { MIRRORED_TABLES, mirrorKeyColumns, mirrorKeySql, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
 
@@ -175,6 +175,8 @@ describe('directory dual-write (K-68 step 3b)', () => {
     for (const [namespace, key] of [['tenant-id', t], ['tenant-slug', slug], ['hostname', hostname]] as const) {
       expect(await registry.readClaim(namespace, key)).toMatchObject({ holder: t, state: 'confirmed' });
     }
+    // The staff read of a hostname's tenant, over the claim as the dual-write makes it.
+    expect(await durableRegistryReads(env)!.hostnameClaim(hostname)).toMatchObject({ hostname, tenantId: t, state: 'confirmed' });
     await sqlIn(directory, `DELETE FROM hostnames WHERE hostname = ?`, hostname);
     await directory.settleDirectoryMirror();
     expect(await registry.readClaim('hostname', hostname)).toBeNull();

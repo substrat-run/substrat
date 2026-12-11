@@ -301,6 +301,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
+import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
@@ -318,7 +319,7 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
-import { durableMirrorSender } from './directory-objects.js';
+import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -393,6 +394,7 @@ import {
   listConnectorStateIn,
   putConnectorStateFencedIn,
   putConnectorStateIn,
+  mailAddressTenantIn,
   readConnectionIn,
   readConnectionKeysIn,
   readLiveConnectionIn,
@@ -8035,6 +8037,38 @@ export class ControlPlaneDO extends DurableObject {
       return this.connectionRead<ConnectionDoRow[]>(filter.tenantId, { kind: 'connections', filter });
     }
     return listConnectionsIn(this.sql, filter);
+  }
+
+  /**
+   * K-68: the tenant a provider's callback (a connection id) or a delivered mail (its address's minted
+   * tag) is for (`HostAdmin.connectionTenant`). Each tenant's object claims both in the registry
+   * (`directory-mirror-claims.ts`), so the lookup needs no copy of any tenant's connections once 3f
+   * drops this directory's. `DIRECTORY_CONNECTION_LOOKUP` says who answers: unset or `off`, this copy;
+   * `compare`, this copy, with a line where the registry says otherwise; `registry`, the registry, and
+   * this copy where it has no claim or cannot be asked, since a message turned away is lost.
+   */
+  async connectionTenant(by: ConnectionNamedBy): Promise<string | null> {
+    const here = () =>
+      'connectionId' in by
+        ? this.directoryCutover ? connectionTenantIn(this.sql, by.connectionId) : (readConnectionIn(this.sql, by.connectionId)?.tenant_id ?? null)
+        : mailAddressTenantIn(this.sql, by.mailAddress);
+    const lookup = Reflect.get(this.env as object, 'DIRECTORY_CONNECTION_LOOKUP') as string | undefined;
+    const registry = lookup === 'compare' || lookup === 'registry' ? durableRegistryReads(this.env) : null;
+    if (!registry) return here();
+    let claimed: string | null;
+    try {
+      claimed = await registry.connectionTenant(by);
+    } catch (err) {
+      console.error('directory: the registry could not be asked for a connection’s tenant', err);
+      return here();
+    }
+    if (lookup === 'registry' && claimed !== null) return claimed;
+    const held = here();
+    if (held !== claimed) {
+      // Neither the id nor the tag: a tag is an address somebody can write to.
+      console.warn(JSON.stringify({ msg: 'directory: the registry and the directory name different tenants for a connection', by: Object.keys(by)[0], directory: held, registry: claimed }));
+    }
+    return held;
   }
 
   readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {

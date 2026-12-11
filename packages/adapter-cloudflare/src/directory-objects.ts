@@ -34,6 +34,7 @@ import {
   settleCrossingIn,
   tenantOwnerOf,
   type ClaimInput,
+  type ConnectionNamedBy,
   type ClaimNamespace,
   type ClaimOutcome,
   type ClaimRow,
@@ -767,24 +768,34 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
 export function durableRegistryReads(env: unknown): {
   listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
   hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
+  /** The tenant a connection id or a minted mail tag is claimed for, or null. */
+  connectionTenant(by: ConnectionNamedBy): Promise<string | null>;
 } | null {
   const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
   if (!isNamespace(registry)) return null;
   const stub = registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>);
-  const tenantPrefix = tenantOwnerOf('');
   return {
     listTenants: async (query) => (await stub.listTenantSummaries(query)) as RegistryTenantPage,
     hostnameClaim: async (hostname) => {
-      const claim = (await stub.readClaim('hostname', hostname)) as ClaimRow | null;
-      if (!claim || claim.state === 'tombstone' || !claim.holder.startsWith(tenantPrefix)) return null;
-      // A lease that ran out is nobody's (`directory-crossing.ts`), though its row stays until the next claim.
-      if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
-      return {
-        hostname, tenantId: claim.holder.slice(tenantPrefix.length), scopeId: claim.scopeId, state: claim.state,
+      const claim = liveClaim((await stub.readClaim('hostname', hostname)) as ClaimRow | null);
+      return claim && {
+        hostname, tenantId: claim.holder, scopeId: claim.scopeId, state: claim.state,
         claimedAt: claim.claimedAt, confirmedAt: claim.confirmedAt,
       };
     },
+    connectionTenant: async (by) => {
+      const claim = 'connectionId' in by ? await stub.readClaim('connection', by.connectionId) : await stub.readClaim('mail-address', by.mailAddress);
+      return liveClaim(claim as ClaimRow | null)?.holder ?? null;
+    },
   };
+}
+
+/** A claim somebody holds now, its holder the tenant's id. A lease that ran out is nobody's
+ *  (`directory-crossing.ts`), though its row stays until the next claim. */
+function liveClaim(claim: ClaimRow | null): (ClaimRow & { state: 'leased' | 'confirmed' }) | null {
+  if (!claim || claim.state === 'tombstone') return null;
+  if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
+  return { ...claim, state: claim.state };
 }
 
 export function durableMirrorSender(env: unknown): MirrorSender | null {

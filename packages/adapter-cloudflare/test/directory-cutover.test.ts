@@ -997,6 +997,9 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     // A second live one for the same account is refused in the object, as the directory refuses it, and routes nowhere.
     await expect(() => directory.insertConnection(connRow(world, C.twin), entry(t, 'connect') as never)).rejects.toThrow(/already has a live 'fortnox' connection/);
     expect(await directory.readConnection(C.twin)).toBeUndefined();
+    // Its id is claimed in the registry, by which a provider's callback finds the tenant.
+    await directory.settleDirectoryMirror();
+    expect(await registryStub(env.DIRECTORY_REGISTRY).readClaim('connection', C.fresh)).toMatchObject({ holder: t, state: 'confirmed' });
 
     // Its sealing key is minted once, and a racing second mint adopts it (#687).
     const key = { connectionId: C.fresh, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };

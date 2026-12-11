@@ -146,6 +146,7 @@ import {
   type ConnectionGrant,
   type ConnectionRevoke,
   type ConnectionFilter,
+  type ConnectionNamedBy,
   type ConnectionId,
   type ConnectionSecret,
   type CreateConnectionInput,
@@ -299,6 +300,7 @@ import {
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   studioBuilderAdmission,
+  MAIL_IN_PROVIDER,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -15530,6 +15532,15 @@ export class SqliteScopeHost implements ScopeHost {
         // #3530 step 6: the scope of an environment given connections of its own seals to its own.
         if (!scopeId) return out;
         return sealingKeysForReach(connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId), out, await this.ownSealingKeys(tenantId, vertical, scopeId));
+      },
+
+      connectionTenant: async (by: ConnectionNamedBy) => {
+        const row = (
+          'connectionId' in by
+            ? this.directory.prepare('SELECT tenant_id FROM _substrat_connections WHERE id = ?').get(by.connectionId)
+            : this.directory.prepare('SELECT tenant_id FROM _substrat_connections WHERE provider = ? AND external_account_ref = ? LIMIT 1').get(MAIL_IN_PROVIDER, by.mailAddress)
+        ) as { tenant_id: TenantId } | undefined;
+        return row?.tenant_id ?? null;
       },
 
       listConnections: async (actor: PlatformActorId, filter?: ConnectionFilter) => {
