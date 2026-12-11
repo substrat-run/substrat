@@ -755,7 +755,8 @@ imports are refused. The allowance stops applying if that dependency's source gu
 
 An app may only call the third-party hosts it lists in `substrat.outbound`; any other call is
 refused at run time with `403 outbound refused`, which from the outside reads like an upstream
-error. `substrat push`, `substrat preview` and `substrat push --check` read the worker entry and
+error. A local run refuses it the same way, under [`substrat dev`](/reference/cli#dev) and
+[`substrat serve`](/reference/cli#serve). `substrat push`, `substrat preview` and `substrat push --check` read the worker entry and
 the modules it imports for `https://host` literals (and `new URL('https://…')`) and name each one
 `outbound` does not cover, with the file, the line and the exact line to add:
 

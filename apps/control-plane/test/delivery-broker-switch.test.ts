@@ -80,6 +80,22 @@ describe('delivery broker switches (A5)', () => {
     }
   });
 
+  it('says what a version must prove to be live: nothing where named, the broker for an additional tenant, all of it under `all`', () => {
+    const app = 'acme/todo';
+    const proofs = (live: string, extra?: string) => {
+      const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: live, DELIVERY_BROKER_LIVE_TENANTS: extra });
+      return [s.liveProofFor(a, app, true), s.liveProofFor(b, app, true), s.liveProofFor(b, app, false)];
+    };
+    expect(proofs('off', b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs(a, b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs('all')).toEqual(['leaves', 'leaves', null]);
+    // `all` asks nothing of a scope that is no production install, whoever else names its tenant.
+    expect(proofs(`all,${a}:${app}`, b)).toEqual([null, 'broker', null]);
+    // Unproven, `all` and the additional tenants fall away together, and what is named stays.
+    const prior = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `all,${a}:${app}`, DELIVERY_BROKER_LIVE_TENANTS: b, DELIVERY_BROKER_SHADOW: b }, false);
+    expect([prior.modeFor(a, app), prior.modeFor(a, 'acme/notes'), prior.modeFor(b, app)]).toEqual(['live', 'off', 'shadow']);
+  });
+
   it.each(['invalid-tenant:drive', 'extra/path/name', 'drive:extra', ''])(
     'reads the entire live switch as off when a pair is malformed (%s)',
     (badApp) => {

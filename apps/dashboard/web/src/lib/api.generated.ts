@@ -1490,7 +1490,7 @@ export interface DashboardClient {
    *
    * `GET /billing/allowance` — `dashboard/read-billing-allowance`
    */
-  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string } }>;
+  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string }; servingCeiling?: { ceilingUsd: string; heldUntil: string | null } }>;
 
   /**
    * Whether this team has a card on file (owner or admin)
@@ -1847,6 +1847,8 @@ export const reads = {
   businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
+  /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
+  contractChoices: read("dashboard/contract-choices", "contractChoices"),
   /** Whether this deployment writes AI text, and the caller’s budget for today */
   explanationsStatus: read("dashboard/explanations-status", "explanationsStatus"),
   /** Export this app’s data as a dump */

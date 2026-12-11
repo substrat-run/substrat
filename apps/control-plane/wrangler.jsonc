@@ -169,6 +169,12 @@
 		// Off until set (D-88, #3186): BILLING_OVERAGE=on, with BILLING_CARD, lets staff charge a closed
 		// month's overage (POST /billing/overage/:month, a page of teams at a time) to each card-holding
 		// team, once per team-month. Unset, that route answers 501 and nothing is charged.
+		// Off until set (D-88, #3186): BILLING_SERVING_CEILING=on holds every tenant a payer with no
+		// `payment-method` entitlement pays for from serving (503 at the router) once the payer's month
+		// reaches BILLING_SERVING_CEILING_USD (default 50), until a card is added, staff clear it (POST
+		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
+		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
+		// before setting it: a platform-owned team without the entitlement would stop serving.
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -328,7 +334,11 @@
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
-		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" }
+		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
+		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
+		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING=on;
+		// a call that fails (the dashboard deployed without the entrypoint yet) is logged, never retried.
+		{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard", "entrypoint": "BillingNotices" }
 	],
 	// Cloudflare Email Service — the email RELAY (#303). The control plane is the ONE worker
 	// that holds an outbound-mail credential: a hosted vertical cannot bind `send_email` (a WfP
@@ -512,9 +522,19 @@
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.
 				"DIRECTORY_TENANT_SUMMARY": "on", // differs
-				// D-88 rollout step 1 (#3186), TEST only: a team's month against its free allowance, read only.
-				// Production leaves it unset until TEST has proven it. Off again: remove the line.
+				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
+				// its free allowance, its card through the billing app installed on TEST, the refusal past the
+				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
+				// The ceiling is 6 USD here, so a test team reaches it; production keeps the default 50. Production
+				// leaves all of them unset until TEST has proven each. Off again: remove the line. With the ceiling,
+				// also clear each held team (POST /tenants/:tenantId/billing/serving-hold/clear).
 				"BILLING_ALLOWANCE": "on", // differs
+				"BILLING_APP": "billing-test/billing", // differs
+				"BILLING_CARD": "on", // differs
+				"BILLING_GATE": "on", // differs
+				"BILLING_SERVING_CEILING": "on", // differs
+				"BILLING_SERVING_CEILING_USD": "6", // differs
+				"BILLING_OVERAGE": "on", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
@@ -569,7 +589,8 @@
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },
-				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" }
+				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" },
+				{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard-test", "entrypoint": "BillingNotices" }
 			], // differs
 				"send_email": [{ "name": "EMAIL" }], // relay binding (#303); a named env inherits no bindings
 			// #1691: TEST's own dataset — test calls stay out of prod's connector charts.
