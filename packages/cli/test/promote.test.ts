@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
+import { problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
 import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
@@ -480,6 +480,65 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     // It waits on nobody's reading of a diff, so it does not point at the pane that shows them.
     await expect(refused).rejects.not.toThrow('waiting for a person');
     expect(seen).toHaveLength(1);
+  });
+
+  describe('a promote whose answer is lost says what prod says, and never more', () => {
+    /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
+    const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}) => {
+      globalThis.fetch = (async (input: string) => {
+        if (new URL(input).pathname.endsWith('/promote')) return die();
+        return prod === null ? new Response('gone', { status: 500 }) : Response.json({ entries: [{ channel: 'prod', versionId: prod }], nextCursor: null });
+      }) as typeof fetch;
+      return promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge, ...major })
+        .then(() => 'released', (e: Error) => e.message);
+    };
+    const killed = () => new Response('error code: 1102', { status: 503 });
+    const dropped = () => { throw new TypeError('fetch failed'); };
+
+    it.each([['a killed request', killed, '503'], ['a dropped connection', dropped, 'fetch failed']])(
+      '%s, prod unmoved: not released, how to check, and the way past a copy that never fits', async (_, die, cause) => {
+        const text = await lost(die, 'v1', { migrationChange: true });
+        expect(text).toContain(cause);
+        expect(text).toContain('this version has not been released: prod still names v1.');
+        expect(text).toContain('\n  substrat versions desk\n');
+        expect(text).toContain('\n  substrat promote desk --version v2 --ack-migrations --without-copy');
+      });
+
+    it('a release that copies nothing is not told about a copy', async () => {
+      expect(await lost(killed, 'v1')).not.toContain('--without-copy');
+      expect(await lost(killed, 'v1', { migrationChange: true, withoutCopy: true })).not.toContain('--without-copy');
+    });
+
+    it('prod names the version: released at least that far', async () => {
+      const text = await lost(killed, 'v2', { migrationChange: true });
+      expect(text).toContain('prod names this version');
+      expect(text).not.toContain('has not been released');
+    });
+
+    it('prod cannot be read: says so and claims nothing', async () => {
+      const text = await lost(killed, null);
+      expect(text).toContain('whether the version was released could not be read');
+      expect(text).not.toContain('has not been released');
+    });
+
+    it.each([502, 503])('a %i the control plane wrote itself, with no code, is left as it was', async (status) => {
+      const own = () => Response.json(problemForStatus(status, 'Nothing was promoted; retry the promote'), { status });
+      expect(await lost(own, 'v1', { migrationChange: true })).toMatch(/^promote failed \(\d+\): Nothing was promoted; retry the promote$/);
+    });
+
+    it('a release into an earlier major, which prod never shows, is not judged by prod', async () => {
+      for (const prod of ['v1', 'v2']) {
+        const text = await lost(killed, prod, { migrationChange: true }, { earlierMajor: 1 });
+        expect(text).toContain('whether this version was released into major 1 is not known');
+        expect(text).not.toMatch(/has not been released|names this version|--without-copy/);
+      }
+    });
+
+    it('a listed app’s new major is judged by prod, with no word of a copy it never takes', async () => {
+      const text = await lost(killed, 'v1', { migrationChange: true }, { earlierMajorEndsAt: '2027-06-01T00:00:00.000Z' });
+      expect(text).toContain('prod still names v1');
+      expect(text).not.toContain('--without-copy');
+    });
   });
 
   it('a release says which copies it took and when each ends', () => {
