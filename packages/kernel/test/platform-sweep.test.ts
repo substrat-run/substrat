@@ -2408,6 +2408,41 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(h.shipped).toEqual([[young, old]]);
   });
 
+  it('#4364: hands over the rest of a full batch once it is stamped, and leaves a scope alone while it is', async () => {
+    const scope = sid();
+    const at = (n: number) => `2026-09-01T00:0${n}:00.000Z`;
+    const batch = [drained(scope, { occurredAt: at(1) }), drained(scope, { occurredAt: at(2) })];
+    let reads = batch;
+    const h = eventHost(scope, () => [...reads]);
+    const calls: string[] = [];
+    let running = false;
+    const run = (eventDrainBatch: number, events = batch) => {
+      calls.length = 0;
+      reads = events;
+      return runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainBatch,
+        eventDrainBacklog: {
+          handOver: async (s) => void calls.push(`handOver ${s.id === scope} stamped=${h.marked.length}`),
+          resume: async (s) => (calls.push(`resume ${s.id === scope}`), running),
+        },
+      }).then((report) => report.eventDrain);
+    };
+
+    expect(await run(2)).toEqual({ scopes: 1, shipped: 2, incomplete: 1, behindSince: at(2) });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=1']);
+    // Caught up: asked, shipped, and nothing to hand over.
+    expect(await run(3)).toEqual({ scopes: 1, shipped: 2, incomplete: 0 });
+    expect(calls).toEqual(['resume true']);
+
+    running = true;
+    expect(await run(2)).toEqual({ scopes: 0, shipped: 0, incomplete: 0, backlogRunning: 1, behindSince: at(1) });
+    expect(calls).toEqual(['resume true']);
+    expect([h.shipped.length, h.marked.length]).toEqual([2, 2]);
+    // A scope with no events is never asked about.
+    expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
+    expect(calls).toEqual([]);
+  });
+
   it('A6: ships nothing for a scope its broker owns the lake of, and ships the rest as before', async () => {
     const scope = sid();
     const event = drained(scope);

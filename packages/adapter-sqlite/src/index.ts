@@ -1543,6 +1543,12 @@ interface DeclaredGuard {
 
 export interface SqliteScopeHostOptions {
   /**
+   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the
+   * app's home scope stands for several live installs. Give it with the sweep's setting, so a move is
+   * never recorded on an edge no pass runs. Default off.
+   */
+  eventEdgeHomeScope?: boolean;
+  /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
    * reaches. Omitted, a container-placed job is run by the handler `registerJob` gave it, if any.
@@ -2934,6 +2940,7 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
   private readonly clock: Clock;
+  private readonly eventEdgeHomeScope: boolean;
   /** K-63: `SqliteScopeHostOptions.personProfiles`, the read behind `ctx.personProfile`. */
   private readonly personProfiles: PersonProfileReader | undefined;
   /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
@@ -2987,6 +2994,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.streamIdleMs = options.streamIdleTimeoutMs;
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
+    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
@@ -12205,12 +12213,13 @@ export class SqliteScopeHost implements ScopeHost {
           }
           if (targetScopeId !== null) {
             const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?',
+              'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?',
             ).get(targetScopeId) as {
               tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null;
+              kind: string | null; forked_from: string | null; parent_scope_id: string | null;
             } | undefined;
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+            // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
@@ -13573,6 +13582,7 @@ export class SqliteScopeHost implements ScopeHost {
           (t, v) => this.admin.resolveVerticalInstance(t, v),
           { tenantId, scopeId, vertical: rec.vertical },
           move.from,
+          { homeScope: this.eventEdgeHomeScope },
         );
         // #2114: the replay's id is also its audit `operationId`, so the scheduled settle pairs
         // and closes the lever's rows exactly as it does the kill switches'.

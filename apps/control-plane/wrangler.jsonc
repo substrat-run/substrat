@@ -503,6 +503,10 @@
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
+				// K-68, TEST only: a tenant's object projects its summary into the registry, the staff team list, at most
+				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
+				// has proven it. Off again: remove the line.
+				"DIRECTORY_TENANT_SUMMARY": "on", // differs
 				// D-88 rollout step 1 (#3186), TEST only: a team's month against its free allowance, read only.
 				// Production leaves it unset until TEST has proven it. Off again: remove the line.
 				"BILLING_ALLOWANCE": "on", // differs
