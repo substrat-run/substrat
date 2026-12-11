@@ -116,6 +116,7 @@ function fakeAuth() {
           previewCalls.push({ doName, verb: 'ensure-managed', input });
           return previewAnswer.next as never;
         },
+        pauseManagedClient: async (input) => ({ ok: true, value: { clientId: input.appScopeId } }),
         removeManagedClient: async (input) => {
           previewCalls.push({ doName, verb: 'remove-managed', input });
           return previewAnswer.next as never;
@@ -204,6 +205,7 @@ it.each([
   ['POST', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid(), clientName: 'Desk', scopes: ['read:users'] })],
   ['DELETE', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), hostname: 'acme.test', clientName: 'Acme' })],
+  ['PATCH', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), paused: true })],
   ['DELETE', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), hostname: 'build.acme.test', clientName: 'Studio' })],
   ['DELETE', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid() })],

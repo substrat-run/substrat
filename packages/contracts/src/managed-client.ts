@@ -16,6 +16,8 @@ import { placeRegistration } from './places.js';
  *
  *   - `POST   /internal/managed-client` — ensure the managed app's client: register it, or give
  *     the one recorded for it a new secret.
+ *   - `PATCH  /internal/managed-client` — pause the managed app's client while the app is archived,
+ *     or resume it.
  *   - `DELETE /internal/managed-client` — remove the managed app's client, and its place and
  *     redirect record at this issuer.
  *
@@ -51,7 +53,7 @@ import { placeRegistration } from './places.js';
  * no call can register an arbitrary redirect.
  */
 
-/** The issuer-side path of both verbs. */
+/** The issuer-side path of the three verbs. */
 export const MANAGED_CLIENT_PATH = '/internal/managed-client';
 
 /** The issuer the call addresses: its own scope, and the tenant (the manager's) it must belong to. */
@@ -123,6 +125,28 @@ export const removedManagedClient = z.object({
   unlisted: z.boolean(),
 });
 export type RemovedManagedClient = z.infer<typeof removedManagedClient>;
+
+/**
+ * `PATCH /internal/managed-client` — pause the managed app's client, or resume it (D-94). An archived
+ * app is offline but can be restored, so its client is neither used nor deleted: paused, nobody signs
+ * in with it, the tokens it holds are gone, and no account page lists the app. Resuming gives back
+ * what the pause took: a client an operator had disabled before it stays disabled. Repeating either
+ * is a no-op.
+ */
+export const managedClientPause = z
+  .object({
+    ...issuerAddress,
+    ...managedApp,
+    paused: z.boolean(),
+  })
+  .strict();
+export type ManagedClientPause = z.infer<typeof managedClientPause>;
+
+/** The client the pause or resume was for, or null when this issuer holds none for the app. */
+export const pausedManagedClient = z.object({
+  clientId: z.string().nullable(),
+});
+export type PausedManagedClient = z.infer<typeof pausedManagedClient>;
 
 /**
  * THE STUDIO'S sign-in client at a tenant's issuer (D-94).

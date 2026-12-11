@@ -198,7 +198,8 @@ export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistra
  * THE read: the places of one `sub`, and nothing else. Its only parameter is the subject,
  * and its only caller takes that from the signed-in session, so there is no request shape in
  * which it answers for someone else. Each row is parsed through `place` on the way out, which
- * is what holds the entry to exactly its four keys.
+ * is what holds the entry to exactly its four keys. An app whose client the platform paused is
+ * archived (`pauseManagedClient`), so it is no place to go until it is restored.
  */
 export function placesOf(sql: SqlExec, sub: string): Place[] {
   const rows = sql
@@ -206,6 +207,7 @@ export function placesOf(sql: SqlExec, sub: string): Place[] {
       `SELECT a.tenant_id AS tenantId, a.app_scope_id AS scopeId, a.hostname AS hostname, a.name AS name
          FROM place_member m JOIN place_app a ON a.app_scope_id = m.app_scope_id
         WHERE m.sub = ?
+          AND NOT EXISTS (SELECT 1 FROM managed_client p WHERE p.client_id = a.client_id AND p.paused_disabled_before IS NOT NULL)
         ORDER BY a.name, a.app_scope_id`,
       sub,
     )
