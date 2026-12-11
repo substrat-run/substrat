@@ -216,6 +216,14 @@ app is the registered name of the install that offers it.
   decision first, so an install the binding would refuse is refused before anything is made; a
   refusal at the step itself (something moved since, or a resume) is recorded on the step and the
   install completes, as the people step's does.
+- The offering install converges on the directory's rows. A binding records its contracts on its row,
+  and every reconcile and provision of an install carries the live bindings to it: its deployment
+  writes or revives a marker for each, tombstones every other, and seats the offered keys. A seated key
+  is never taken back, and admits nothing without its marker. The install's receipt keeps the list that
+  was delivered, and an install whose receipt names another list than the directory holds is reconciled
+  by the next pass, so a delivery that failed, a caller archived and back, and a binding cleared and
+  made again all arrive the same way. A suspended caller stays listed, since its calls are refused
+  before any door.
 - A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
   more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
   before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
@@ -314,12 +322,7 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
-   the control plane writing that marker: a binding records its contracts on its row, and every
-   reconcile and provision of an install carries the live bindings to it, so its deployment writes
-   and revives a marker for each, tombstones every other (an unbinding, a move, a retired caller),
-   and seats the offered keys. A seated key is never taken back; without its marker it admits
-   nothing. The install's receipt keeps the list that was delivered, and an install whose receipt
-   names another list than the directory holds is reconciled by the next pass, so a delivery that
-   failed, a caller archived and back, and a binding cleared and made again all arrive the same way.
-   A suspended caller stays listed, since its calls are refused before any door. Todo offering and Notes using `@substrat/identity.person@1` is the first pair.
+   the control plane seating that marker and the offered keys when it binds, and taking both back
+   when it unbinds or retires the caller, with Todo offering and Notes using
+   `@substrat/identity.person@1`.
 6. **The install review row** (#3613). After 3.
