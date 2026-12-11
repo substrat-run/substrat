@@ -7806,6 +7806,11 @@ export default {
         // no credential — and absent when the account is not configured, which is the
         // self-host shape (the console then renders plain identifiers).
         platformRuntime: platformRuntimeFor(env),
+        // The windows the sweep below reaps and prunes by, so the console can say until when a delete is undone.
+        platformRetention: {
+          archivedScopeDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
+          scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
+        },
         doNamespaces: doNamespacesFor(env),
         // #493 — the recoverable copy a reap leaves behind. Undefined when the bucket
         // is not bound, which is what makes an asked-for backup refuse rather than

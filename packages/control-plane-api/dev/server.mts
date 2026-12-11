@@ -18,8 +18,10 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import type { DirectoryDump } from '@substrat-run/contracts';
+import { fakeBucket } from '../test/fake-r2-bucket.js';
 import {
   createControlPlaneApi,
+  createR2BackupStore,
   createWfpUploader,
   DEV_ACTOR_HEADER,
   sessionPlatformAuth,
@@ -58,6 +60,8 @@ const world = [
     scopes: [
       { slug: 'hq', kind: 'branch', name: 'Nordan Bygg HQ', vertical: 'fsm', status: 'active' },
       { slug: 'syd', kind: 'branch', name: 'Nordan Bygg Syd', vertical: 'fsm', status: 'suspended' },
+      // Pinned to a jurisdiction, so the backup door refuses it (K-32).
+      { slug: 'vast', kind: 'branch', name: 'Nordan Bygg Väst', vertical: 'fsm', status: 'active', jurisdiction: 'eu' },
     ] },
   // Suspended tenant: its scopes stay stored-active but every one fails closed.
   // This is the cascade the console renders as "via tenant".
@@ -77,7 +81,7 @@ for (const t of world) {
     const sid = scopeId.parse(ulid());
     await host.provisionScope(staff, {
       tenantId: tid, scopeId: sid, slug: s.slug, kind: s.kind, name: s.name,
-      vertical: s.vertical, jurisdiction: 'eu',
+      vertical: s.vertical, jurisdiction: 'jurisdiction' in s ? s.jurisdiction : 'global',
     });
     // A provisioned scope lands `provisioning` (K-31); the fake fleet wants live
     // scopes, so activate before any suspend/archive — those transitions are
@@ -137,6 +141,21 @@ if (firstTenant) {
     vertical: 'housing',
     binding: 'FILES',
   });
+}
+
+// What the Scopes page reads beside the directory: a kept copy and a preview of a live scope, some
+// routed requests, and a daily report that finds the copy has no expiry.
+const DAY_MS = 86_400_000;
+const live = firstTenant && (await host.admin.listScopes(staff, { tenantId: firstTenant.id })).find((s) => s.status === 'active');
+if (firstTenant && live) {
+  await host.snapshotScope(staff, firstTenant.id, live.id);
+  await host.snapshotScope(staff, firstTenant.id, live.id, { kind: 'preview', expiresAt: new Date(Date.now() + 14 * DAY_MS).toISOString() });
+  const at = new Date(Date.now() - DAY_MS).toISOString();
+  const requests = { requests: 40, class2xx: 40, class3xx: 0, class4xx: 0, class5xx: 0, rateLimited: 0, sampled: false };
+  await host.admin.recordRequestDay?.(staff, {
+    day: at.slice(0, 10), attemptedAt: at, counts: [{ tenantId: firstTenant.id, vertical: live.vertical, scopeId: live.id, ...requests }],
+  });
+  await host.admin.recordStaleScopes?.(staff, { at: new Date().toISOString() });
 }
 
 const port = Number(process.env.PORT ?? 8788);
@@ -223,6 +242,9 @@ const cpApp = createControlPlaneApi({
   authenticate,
   deployVertical,
   directoryBackups,
+  // In memory, like the directory copies above.
+  scopeBackups: createR2BackupStore(fakeBucket().bucket),
+  platformRetention: { archivedScopeDays: 30, scopeBackupDays: 90 },
   platformRuntime,
 });
 const app = new Hono();

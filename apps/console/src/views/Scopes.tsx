@@ -1,712 +1,339 @@
-import { useEffect, useMemo, useState } from 'react';
-import type {
-  EntitlementGrant,
-  HostnameBinding,
-  MigrationProgress,
-  Scope,
-  ScopeId,
-  Tenant,
-  TenantId,
-} from '@substrat-run/contracts';
-import { Badge, Button, Card, Checkbox, Dialog, Input, Select, SelectBox, Stat, Table, Tabs, Tag } from '../components';
-import {
-  availableActions,
-  effectiveStatus,
-  fleetCounts,
-  isSuspended,
-  scopeHandle,
-  statusLabel,
-  statusTone,
-} from '../lib/fleet';
-import { boundHostnames } from '../lib/portal';
-import { retireScope } from '../lib/retire';
-import { walkAll } from '../lib/api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import type { HostnameBinding, Scope, ScopeId, StaleScope, StaleScopeFindingKind, Tenant, TenantId } from '@substrat-run/contracts';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import { Badge, Button, Card, Checkbox, Input, Select, SelectBox, Table, Tag, useRequest } from '../components';
+import type { TableColumn, TableSort } from '../components';
+import { ApiError } from '../lib/api';
 import type { Api } from '../lib/api';
-import { StaleScopes } from './StaleScopes';
+import { effectiveStatus, scopeHandle, statusLabel, statusTone } from '../lib/fleet';
+import {
+  NO_FILTERS,
+  STALE_LABEL,
+  daysFound,
+  filterScopes,
+  hostnamesByScope,
+  readFilters,
+  readLastUse,
+  readSort,
+  refusal,
+  restorableUntil,
+  sayDay,
+  shapeOf,
+  writeFilters,
+  type BulkScopeAction,
+  type ScopeFilters,
+  type ScopeShape,
+  type StatusFilter,
+} from '../lib/scope-list';
+import type { ScopeRuns } from '../lib/use-scope-run';
+import { ScopeActionDialog, type AskedScopeAction } from '../patterns/ScopeActionDialog';
 
 export interface ScopesProps {
   api: Api;
   scopes: Scope[];
   tenants: Map<TenantId, Tenant>;
-  entitlements: Map<TenantId, EntitlementGrant[]>;
-  /** The whole fleet's hostname bindings (loaded once by App) — joined per row to mark
-   *  the scopes that are actually serving, so a live install never reads like dead cruft. */
+  /** The whole fleet's hostname bindings, joined per row so a live install never reads like a dead one. */
   hostnames: HostnameBinding[];
-  /** Open a scope's routed detail view (App owns the URL + which scope is open). */
+  retention: PlatformRetention | null;
+  runs: ScopeRuns;
+  /** Open a scope's routed detail view (App owns the URL and which scope is open). */
   onOpen: (id: ScopeId) => void;
-  onChanged: () => void;
-  onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
+
+const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
+  { value: 'active', label: 'Active' },
+  { value: 'suspended', label: 'Suspended' },
+  { value: 'archived', label: 'Archived' },
+  { value: 'reaped', label: 'Reaped (erased)' },
+  { value: 'all', label: 'All statuses' },
+];
+const SHAPE_LABEL: Record<ScopeShape, string> = { primary: 'Primary', preview: 'Preview', copy: 'Copy' };
+const ACTIONS: { action: BulkScopeAction; label: string }[] = [
+  { action: 'backup', label: 'Back up' },
+  { action: 'delete', label: 'Delete' },
+  { action: 'restore', label: 'Restore' },
+];
+const SORTED = ['Name', 'Tenant', 'App', 'Kind', 'Status', 'Last used', 'Stale'];
+const quiet = { color: 'var(--text-tertiary)' } as const;
+const clip = { maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const;
+const none = <span style={{ color: 'var(--text-placeholder)' }}>—</span>;
 
 /**
- * The §5.3 ops view (#49): "release N: X/Y migrated, P pending, F failed",
- * computed directory-side against the deployment's migration frontier. This is
- * what makes "0 failed" a measurement instead of an artifact of nobody having
- * woken the stragglers — the reconciliation sweep keeps the numbers honest.
+ * Every scope in the directory as one list: search, filters, and what can be done to the rows picked.
+ * The filters live in the URL, so a link shows the same list. What a row's act does, and which rows it
+ * applies to, is `scope-list.ts`'s and the dialog's to say.
  */
-function MigrationProgressCard({ progress, tenants }: { progress: MigrationProgress; tenants: Map<TenantId, Tenant> }) {
-  const flagged = progress.stragglers.filter((s) => s.flagged);
-  return (
-    <Card
-      title="Migrations"
-      description={progress.summary}
-      actions={
-        progress.complete ? (
-          <Badge status="success">Skew window closed</Badge>
-        ) : (
-          <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6 }}>
-            {progress.failed > 0 && <Badge status="danger">{progress.failed} failed</Badge>}
-            {progress.pending > 0 && <Badge status="warning">{progress.pending} pending</Badge>}
-            {flagged.length > 0 && <Badge status="danger">{flagged.length} past threshold</Badge>}
-          </span>
-        )
-      }
-    >
-      {progress.complete ? (
-        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-          Every live scope is at the deployed frontier — the expand–contract gate is open:
-          a destructive follow-up release may ship (kernel-design §5.3).
-        </p>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {progress.stragglers.map((s) => (
-            <div key={s.scopeId} style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12.5 }}>
-              <Badge status={s.state === 'failed' ? 'danger' : 'warning'}>{s.state}</Badge>
-              <code style={{ fontSize: 12 }}>
-                {tenants.get(s.tenantId)?.slug ?? '?'}/{s.slug}
-              </code>
-              <span style={{ color: 'var(--text-tertiary)' }}>
-                schema {s.schemaVersion}/{progress.release}
-                {s.failure &&
-                  ` · ${s.failure.version} · ${s.failure.attempts} attempt${s.failure.attempts === 1 ? '' : 's'}${s.flagged ? ' · FLAGGED' : ''}`}
-              </span>
-            </div>
-          ))}
-          <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-tertiary)' }}>
-            Pending scopes migrate on next wake or sweep pass; failed scopes fail closed and are
-            retried with backoff — recovery is per-scope PITR plus a patched forward release.
-          </p>
-        </div>
-      )}
-    </Card>
-  );
-}
-
-/** The bulk levers, in the order they render. Reap is destructive and armed separately. */
-type BulkAction = 'suspend' | 'unsuspend' | 'archive' | 'unarchive' | 'reap';
-const BULK_ACTIONS: {
-  action: BulkAction;
-  label: string;
-  variant: 'secondary' | 'danger';
-  past: string;
-}[] = [
-  { action: 'unsuspend', label: 'Unsuspend', variant: 'secondary', past: 'unsuspended' },
-  { action: 'unarchive', label: 'Restore', variant: 'secondary', past: 'restored' },
-  { action: 'suspend', label: 'Suspend', variant: 'danger', past: 'suspended' },
-  { action: 'archive', label: 'Archive', variant: 'secondary', past: 'archived' },
-  { action: 'reap', label: 'Reap storage', variant: 'danger', past: 'reaped' },
-];
-
-export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, onChanged, onToast }: ScopesProps) {
-  // How many hostnames each scope binds — the fact that tells a live install apart from
-  // dead cruft, and the one the reap guard turns on. Counted once over the whole fleet's
-  // bindings so a row's "Serving" badge is a Map lookup, not a per-row filter. Any binding
-  // counts (matching the server guard), not just `active` ones.
-  const bindingCounts = useMemo(() => {
-    const m = new Map<ScopeId, number>();
-    for (const h of hostnames) m.set(h.scopeId, (m.get(h.scopeId) ?? 0) + 1);
-    return m;
-  }, [hostnames]);
-  const [tab, setTab] = useState('all');
-  // Null until it loads; stays null where the API predates /fleet/migrations —
-  // the card simply does not render, nothing else degrades.
-  const [migrations, setMigrations] = useState<MigrationProgress | null>(null);
-
-  // Filters — all client-side over the walked `scopes` prop (the whole fleet is
-  // already in memory, App-level `walkAll`). The tabs above own the status facet;
-  // these narrow within it.
-  const [q, setQ] = useState('');
-  const [tenantFilter, setTenantFilter] = useState('all');
-  const [verticalFilter, setVerticalFilter] = useState('all');
-  const [jurisFilter, setJurisFilter] = useState('all');
-
-  // Bulk selection, keyed by scope id so it survives the re-sliced page window.
-  const [selectedIds, setSelectedIds] = useState<Set<ScopeId>>(new Set());
-  // The bulk reap gate (destructive, no restore) — armed by typing the count.
-  const [bulkReap, setBulkReap] = useState(false);
-  // The bulk PRUNE gate — the cleanup counterpart: retire every dead scope in the
-  // selection at once (a fork is deleted; anything else is unbound → archived → reaped),
-  // spanning the states the plain lifecycle levers can't (forks, provisioning). Same
-  // type-the-count arming as reap, since it, too, wipes storage with no restore.
-  const [bulkPrune, setBulkPrune] = useState(false);
-  const [bulkArmed, setBulkArmed] = useState('');
-  const [bulkBusy, setBulkBusy] = useState(false);
+export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpen }: ScopesProps) {
+  const [filters, setFilters] = useState<ScopeFilters>(() => readFilters(window.location.search));
+  const [sort, setSort] = useState<TableSort | null>(() => readSort(window.location.search, SORTED));
+  const [selected, setSelected] = useState<Set<ScopeId>>(new Set());
+  const [asked, setAsked] = useState<AskedScopeAction | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .migrationProgress()
-      .then((p) => {
-        if (!cancelled) setMigrations(p);
-      })
-      .catch(() => {
-        if (!cancelled) setMigrations(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, scopes]);
+    const search = writeFilters(window.location.search, filters, sort);
+    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
+  }, [filters, sort]);
+  const narrow = useCallback((next: Partial<ScopeFilters>) => setFilters((prev) => ({ ...prev, ...next })), []);
 
-  const counts = useMemo(() => fleetCounts(scopes, tenants), [scopes, tenants]);
-  const tenantList = useMemo(() => [...tenants.values()], [tenants]);
-  const skuTotal = useMemo(
-    () => [...entitlements.values()].reduce((n, keys) => n + keys.length, 0),
-    [entitlements],
+  // Both reads only add to the list: a control plane without them shows no Stale filter or no column.
+  const stale = useRequest(() => api.readStaleScopes({ limit: 5000 }), [api]);
+  const reading = stale.state.state === 'ok' ? stale.state.value : null;
+  const lastUse = useRequest(() => readLastUse(api), [api]);
+  const usedOn = lastUse.state.state === 'ok' ? lastUse.state.value : null;
+
+  const findings = useMemo(() => {
+    const m = new Map<ScopeId, StaleScope[]>();
+    for (const f of reading?.findings ?? []) m.set(f.scopeId, [...(m.get(f.scopeId) ?? []), f]);
+    return m;
+  }, [reading]);
+  const bound = useMemo(() => hostnamesByScope(hostnames), [hostnames]);
+  const { rows, hidden } = useMemo(() => filterScopes(scopes, filters, { tenants, findings }), [scopes, filters, tenants, findings]);
+
+  // Only rows on screen count as picked: one a filter hides never rides along with an act.
+  const picked = useMemo(() => rows.filter((s) => selected.has(s.id)), [rows, selected]);
+  const pick = (ids: ScopeId[], on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) if (on) next.add(id);
+        else next.delete(id);
+      return next;
+    });
+
+  // A row that went through is let go of when the run ends. One that did not stays picked.
+  const { run } = runs;
+  useEffect(() => {
+    if (!run || run.running) return;
+    const through = run.items.filter((i) => i.state === 'done').map((i) => i.scope.id);
+    setSelected((prev) => new Set([...prev].filter((id) => !through.includes(id))));
+  }, [run]);
+
+  const tenantOptions = useMemo(
+    () => [...tenants.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) => ({ value: t.slug, label: `${t.name} (${t.slug})` })),
+    [tenants],
   );
+  const appOptions = useMemo(() => [...new Set(scopes.flatMap((s) => s.vertical ?? []))].sort(), [scopes]);
+  const staleOptions = useMemo(() => {
+    const counts = new Map<StaleScopeFindingKind, number>();
+    for (const f of reading?.findings ?? []) counts.set(f.finding, (counts.get(f.finding) ?? 0) + 1);
+    return (Object.keys(STALE_LABEL) as StaleScopeFindingKind[])
+      .filter((k) => counts.has(k) || filters.stale === k)
+      .map((k) => ({ value: k, label: `${STALE_LABEL[k]} (${counts.get(k) ?? 0})` }));
+  }, [reading, filters.stale]);
 
-  // The vertical facet — every distinct binding present in the fleet, so the
-  // dropdown only offers verticals that can actually match.
-  const verticals = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of scopes) if (s.vertical) set.add(s.vertical);
-    return [...set].sort();
-  }, [scopes]);
-
-  // The full filter pipeline, client-side over the walked fleet. The tab owns the
-  // effective-status facet (cascade is a client computation the server cannot
-  // filter); the rest narrow within it. Order is the directory's own.
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return scopes.filter((s) => {
-      const eff = effectiveStatus(s, tenants.get(s.tenantId));
-      if (tab === 'suspended' && !isSuspended(eff)) return false;
-      if (tab === 'archived' && !(eff === 'archived' || eff === 'archiving' || eff === 'reaped')) return false;
-      if (tenantFilter !== 'all' && s.tenantId !== tenantFilter) return false;
-      if (verticalFilter !== 'all' && (s.vertical ?? '') !== verticalFilter) return false;
-      if (jurisFilter !== 'all' && s.jurisdiction !== jurisFilter) return false;
-      if (needle) {
-        const hay = `${s.name} ${scopeHandle(s, tenants)} ${s.slug} ${s.vertical ?? ''} ${s.kind} ${s.id}`.toLowerCase();
-        if (!hay.includes(needle)) return false;
-      }
-      return true;
-    });
-  }, [scopes, tenants, tab, tenantFilter, verticalFilter, jurisFilter, q]);
-
-
-  // Selection is scoped to what the filters currently show: everything derived
-  // from `filtered`, so a hidden-but-still-selected row never silently rides
-  // along a bulk action. `selectedIds` may retain hidden ids; they simply don't
-  // count until they match again.
-  const selectedRows = useMemo(() => filtered.filter((s) => selectedIds.has(s.id)), [filtered, selectedIds]);
-  const allSelected = filtered.length > 0 && selectedRows.length === filtered.length;
-  const someSelected = selectedRows.length > 0 && !allSelected;
-
-  function toggleOne(id: ScopeId, on: boolean) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  const columns: TableColumn<Scope>[] = [
+    {
+      header: '',
+      width: 44,
+      render: (s) => <SelectBox checked={selected.has(s.id)} onChange={(on) => pick([s.id], on)} ariaLabel={`Select ${scopeHandle(s, tenants)}`} />,
+    },
+    {
+      header: 'Name',
+      sort: (s) => s.name.toLowerCase(),
+      render: (s) => (
+        <span style={{ display: 'flex', flexDirection: 'column', padding: '4px 0' }}>
+          <span style={clip} title={s.name}>
+            {s.name}
+          </span>
+          <span style={{ ...quiet, ...clip, fontFamily: 'var(--font-mono)', fontSize: 12 }} title={scopeHandle(s, tenants)}>
+            {scopeHandle(s, tenants)}
+          </span>
+        </span>
+      ),
+    },
+    { header: 'Tenant', sort: (s) => tenants.get(s.tenantId)?.name.toLowerCase(), render: (s) => tenants.get(s.tenantId)?.name ?? s.tenantId },
+    { header: 'App', sort: (s) => s.vertical, render: (s) => (s.vertical ? <Tag mono>{s.vertical}</Tag> : none) },
+    { header: 'Kind', sort: (s) => shapeOf(s), render: (s) => madeFrom(s) },
+    ...(filters.stale
+      ? ([
+          {
+            header: 'Stale',
+            sort: (s) => Math.max(...staleOf(s.id).map(daysFound)),
+            render: (s) => (
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', fontSize: 12.5, lineHeight: '17px', whiteSpace: 'normal', overflowWrap: 'anywhere', width: 240 }}>
+                {staleOf(s.id).map((f) => (
+                  <span key={f.finding}>
+                    {filters.stale === 'any' && `${STALE_LABEL[f.finding]}: `}
+                    {f.detail} <span style={quiet}>({daysFound(f)} d)</span>
+                  </span>
+                ))}
+              </span>
+            ),
+          },
+        ] satisfies TableColumn<Scope>[])
+      : []),
+    ...(usedOn
+      ? ([{ header: 'Last used', sort: (s) => lastUsed(s.id), render: (s) => lastUsed(s.id) ?? none }] satisfies TableColumn<Scope>[])
+      : []),
+    {
+      header: 'Status',
+      align: 'right',
+      sort: (s) => statusLabel(effectiveStatus(s, tenants.get(s.tenantId))),
+      render: (s) => {
+        const eff = effectiveStatus(s, tenants.get(s.tenantId));
+        const names = bound.get(s.id)?.length ?? 0;
+        const until = s.status === 'archived' ? restorableUntil(s, retention) : null;
+        return (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {/* A cascade-suspended scope's own row still says `active`: the lever is the tenant. */}
+            {eff === 'suspended-via-tenant' && <span style={{ ...quiet, fontSize: 11 }}>via tenant</span>}
+            {until?.kind === 'until' && <span style={{ ...quiet, fontSize: 11 }}>kept until {sayDay(until.at)}</span>}
+            {names > 0 && s.status === 'active' && <Badge status="info">Serving · {names}</Badge>}
+            {s.migrationFailure && <Badge status="danger">Migration failed</Badge>}
+            <Badge status={statusTone(eff)}>{statusLabel(eff)}</Badge>
+          </span>
+        );
+      },
+    },
+  ];
+  function staleOf(id: ScopeId): StaleScope[] {
+    return (findings.get(id) ?? []).filter((f) => filters.stale === 'any' || f.finding === filters.stale);
+  }
+  // The stale report looks further back than the month the rollup read covers.
+  function lastUsed(id: ScopeId): string | null {
+    return usedOn?.get(id) ?? findings.get(id)?.find((f) => f.lastRequestDay)?.lastRequestDay ?? null;
   }
 
-  function toggleAll(on: boolean) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const s of filtered) {
-        if (on) next.add(s.id);
-        else next.delete(s.id);
-      }
-      return next;
-    });
-  }
-
-  function clearSelection() {
-    setSelectedIds(new Set());
-  }
-
-  /** Selected rows for which `action` is a legal transition (its eligible subset). */
-  function eligibleFor(action: BulkAction): Scope[] {
-    return selectedRows.filter((s) =>
-      availableActions(effectiveStatus(s, tenants.get(s.tenantId))).includes(action),
+  function madeFrom(s: Scope): ReactNode {
+    const source = s.forkedFrom && scopes.find((o) => o.id === s.forkedFrom);
+    if (!source) return SHAPE_LABEL[shapeOf(s)];
+    return (
+      <span style={{ display: 'flex', flexDirection: 'column' }}>
+        <span>{SHAPE_LABEL[shapeOf(s)]}</span>
+        <span style={{ ...quiet, fontSize: 12 }}>of {source.slug}</span>
+      </span>
     );
   }
 
-  const apiForAction: Record<BulkAction, (t: TenantId, s: ScopeId) => Promise<unknown>> = {
-    suspend: api.suspendScope,
-    unsuspend: api.unsuspendScope,
-    archive: api.archiveScope,
-    unarchive: api.unarchiveScope,
-    reap: api.reapScope,
-  };
-
-  // Fan the per-scope endpoints out sequentially — each stays its own audited
-  // transition, and a mid-run failure (illegal transition, race) is counted, not
-  // fatal. The whole selection is refreshed and cleared once at the end.
-  async function runBulk(action: BulkAction, targets: Scope[]) {
-    const label = BULK_ACTIONS.find((a) => a.action === action)!.past;
-    setBulkBusy(true);
-    let ok = 0;
-    let failed = 0;
-    // Backups that landed alongside a reap (#493) — counted so the toast can say the
-    // copies exist. A reap that reports fewer backups than scopes is the signal worth
-    // seeing, which is why this is a count and not a boolean.
-    let backedUp = 0;
-    for (const s of targets) {
-      try {
-        const res = await apiForAction[action](s.tenantId, s.id);
-        if (action === 'reap' && (res as { backup?: unknown } | null)?.backup) backedUp++;
-        ok++;
-      } catch {
-        failed++;
-      }
-    }
-    setBulkBusy(false);
-    clearSelection();
-    onChanged();
-    const detail = [
-      failed > 0 ? `${failed} failed` : null,
-      action === 'reap' && ok > 0 ? `${backedUp} of ${ok} backed up` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    onToast(
-      `${ok} scope${ok === 1 ? '' : 's'} ${label}`,
-      detail || undefined,
-      failed > 0 ? 'danger' : 'success',
-    );
-  }
-
-  const reapTargets = eligibleFor('reap');
-  // Reap refuses (409) while a scope still binds a hostname. Archived scopes usually
-  // don't, but an archived-yet-still-bound one is exactly the near-miss #500 is about —
-  // flag them so the operator unbinds (or uses Prune) instead of hitting a raw refusal.
-  const boundReapTargets = reapTargets.filter((s) => (bindingCounts.get(s.id) ?? 0) > 0);
-
-  // "No active app" — a scope safe to prune: a snapshot fork (deleted, not reaped), or
-  // one that is archived or stuck provisioning. Deliberately EXCLUDES a live `active`
-  // primary (a serving app) and a `suspended` one (a deliberate pause) — the lifecycle
-  // levers own those. This is what closes the gaps the plain bulk actions leave: forks
-  // (no reap transition) and provisioning (no legal transition at all).
-  function isPrunable(s: Scope): boolean {
-    if (s.forkedFrom) return true;
-    const eff = effectiveStatus(s, tenants.get(s.tenantId));
-    return eff === 'archived' || eff === 'provisioning';
-  }
-  const pruneTargets = selectedRows.filter(isPrunable);
-
-  // Retire one dead scope, in `retireScope`'s order.
-  async function pruneOne(s: Scope) {
-    const hostnames = (await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }))).map((h) => h.hostname);
-    await retireScope(api, s, { archived: effectiveStatus(s, tenants.get(s.tenantId)) === 'archived', hostnames });
-  }
-
-  // Fan the prune out sequentially — each step is its own audited action, and a mid-run
-  // failure is counted, not fatal — then refresh and clear the selection once.
-  async function runPrune(targets: Scope[]) {
-    setBulkBusy(true);
-    let ok = 0;
-    let failed = 0;
-    for (const s of targets) {
-      try {
-        await pruneOne(s);
-        ok++;
-      } catch {
-        failed++;
-      }
-    }
-    setBulkBusy(false);
-    clearSelection();
-    onChanged();
-    onToast(
-      `${ok} scope${ok === 1 ? '' : 's'} pruned`,
-      failed > 0 ? `${failed} failed` : undefined,
-      failed > 0 ? 'danger' : 'success',
-    );
-  }
-
-  const anyFilter = q !== '' || tenantFilter !== 'all' || verticalFilter !== 'all' || jurisFilter !== 'all';
+  const narrowed = writeFilters('', filters, null) !== '';
+  const busy = run?.running ?? false;
+  const latest = reading?.latest;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div>
-        <h1 style={{ margin: 0, fontSize: 22, lineHeight: '29px', fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-          Scopes
-        </h1>
-        <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-tertiary)' }}>
-          Fleet-wide directory — every scope is its own database and consistency domain.
-        </p>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <h1 style={{ margin: 0, fontSize: 22, lineHeight: '29px', fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>Scopes</h1>
 
-      {/* Only what the directory and entitlement store can actually answer.
-          Event counts and queue telemetry are not computable and are not shown. */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-        <Stat label="Active scopes" value={counts.active} meta={`of ${counts.scopes} in the directory`} />
-        <Stat
-          label="Tenants"
-          value={tenantList.length}
-          meta={`${tenantList.filter((t) => t.status === 'active').length} active · ${tenantList.filter((t) => t.status !== 'active').length} not`}
-        />
-        <Stat
-          label="Suspended scopes"
-          value={counts.suspended}
-          meta={counts.viaCascade > 0 ? `${counts.viaCascade} via tenant cascade` : 'none via cascade'}
-        />
-        <Stat label="Entitlements held" value={skuTotal} meta={`across ${entitlements.size} tenants`} />
-      </div>
-
-      {migrations && <MigrationProgressCard progress={migrations} tenants={tenants} />}
-
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { value: 'all', label: 'All', count: counts.scopes },
-          { value: 'suspended', label: 'Suspended', count: counts.suspended },
-          { value: 'archived', label: 'Archived', count: counts.archived },
-        ]}
-      />
-
-      {/* Filter row — the AdminLog convention: free-text search plus the facets
-          the fleet actually varies over. All client-side against the walked set. */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <Input
-          placeholder="Search name, slug, tenant, app, or id…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          style={{ width: 320 }}
+          type="search"
+          ariaLabel="Search scopes"
+          placeholder="Search name, tenant, app or id…"
+          value={filters.q}
+          onChange={(e) => narrow({ q: e.target.value })}
+          style={{ width: 250 }}
         />
+        <Select ariaLabel="Status" options={STATUS_OPTIONS} value={filters.status} onChange={(e) => narrow({ status: e.target.value as StatusFilter })} style={{ width: 170 }} />
         <Select
-          options={[{ value: 'all', label: 'All tenants' }, ...tenantList.map((t) => ({ value: t.id, label: t.slug }))]}
-          value={tenantFilter}
-          onChange={(e) => setTenantFilter(e.target.value)}
+          ariaLabel="Tenant"
+          options={[{ value: '', label: 'All tenants' }, ...tenantOptions]}
+          value={filters.tenant}
+          onChange={(e) => narrow({ tenant: e.target.value })}
           style={{ width: 170 }}
         />
         <Select
-          options={[
-            { value: 'all', label: 'All verticals' },
-            ...verticals.map((v) => ({ value: v, label: v })),
-          ]}
-          value={verticalFilter}
-          onChange={(e) => setVerticalFilter(e.target.value)}
-          style={{ width: 170 }}
+          ariaLabel="App"
+          options={[{ value: '', label: 'All apps' }, ...appOptions]}
+          value={filters.app}
+          onChange={(e) => narrow({ app: e.target.value })}
+          style={{ width: 150 }}
         />
         <Select
-          options={[
-            { value: 'all', label: 'All jurisdictions' },
-            { value: 'global', label: 'Global' },
-            { value: 'eu', label: 'EU' },
-            { value: 'us', label: 'US' },
-          ]}
-          value={jurisFilter}
-          onChange={(e) => setJurisFilter(e.target.value)}
-          style={{ width: 160 }}
+          ariaLabel="Kind"
+          options={[{ value: '', label: 'All kinds' }, ...(Object.keys(SHAPE_LABEL) as ScopeShape[]).map((k) => ({ value: k, label: SHAPE_LABEL[k] }))]}
+          value={filters.kind}
+          onChange={(e) => narrow({ kind: e.target.value as ScopeShape | '' })}
+          style={{ width: 130 }}
         />
-        <Checkbox
-          label={`Select all ${filtered.length}`}
-          checked={allSelected}
-          indeterminate={someSelected}
-          onChange={toggleAll}
-          disabled={filtered.length === 0}
+        {/* A finding can be about an archived scope, so asking for one looks at every status. */}
+        <Select
+          // Drawn anew once the report is read: the shown label keeps the count it was first drawn with.
+          key={reading ? 'read' : 'unread'}
+          ariaLabel="Stale"
+          options={[{ value: '', label: 'Stale or not' }, { value: 'any', label: `Any stale (${findings.size})` }, ...staleOptions]}
+          value={filters.stale}
+          disabled={!reading}
+          onChange={(e) => narrow({ stale: e.target.value as ScopeFilters['stale'], status: e.target.value === '' ? 'active' : 'all' })}
+          style={{ width: 170 }}
         />
-        {anyFilter && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setQ('');
-              setTenantFilter('all');
-              setVerticalFilter('all');
-              setJurisFilter('all');
-            }}
-          >
-            Clear filters
-          </Button>
-        )}
       </div>
 
-      {/* Bulk action bar — only the levers legal for at least one selected scope.
-          Each button carries its eligible count; the rest of the selection is left
-          untouched. Reap is armed behind a confirm because it does not restore. */}
-      {selectedRows.length > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            padding: '10px 14px',
-            borderRadius: 8,
-            border: '1px solid var(--border-default)',
-            background: 'var(--surface-inset)',
-            flexWrap: 'wrap',
-          }}
-        >
-          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
-            {selectedRows.length} selected
-          </span>
-          <span style={{ flex: 1 }} />
-          {BULK_ACTIONS.map(({ action, label, variant }) => {
-            const targets = eligibleFor(action);
-            if (targets.length === 0) return null;
-            return (
-              <Button
-                key={action}
-                variant={variant}
-                size="sm"
-                disabled={bulkBusy}
-                onClick={
-                  action === 'reap'
-                    ? () => {
-                        setBulkArmed('');
-                        setBulkReap(true);
-                      }
-                    : () => void runBulk(action, targets)
-                }
-              >
-                {label} ({targets.length})
-              </Button>
-            );
-          })}
-          {/* Prune — the cleanup lever the lifecycle buttons can't be: it spans forks and
-              provisioning, and does the whole unbind → archive → reap (or fork-delete) in
-              one pass. Armed like reap because it also wipes storage. */}
-          {pruneTargets.length > 0 && (
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', minHeight: 32 }}>
+        <Checkbox
+          label={picked.length > 0 ? `${picked.length} selected` : `Select all ${rows.length}`}
+          checked={rows.length > 0 && picked.length === rows.length}
+          indeterminate={picked.length > 0 && picked.length < rows.length}
+          onChange={(on) => pick(rows.map((s) => s.id), on)}
+          disabled={rows.length === 0}
+        />
+        {ACTIONS.map(({ action, label }) => {
+          const n = picked.filter((s) => refusal(action, s) === null).length;
+          return (
             <Button
-              variant="danger"
+              key={action}
+              variant="secondary"
               size="sm"
-              disabled={bulkBusy}
-              onClick={() => {
-                setBulkArmed('');
-                setBulkPrune(true);
-              }}
+              disabled={busy || n === 0}
+              {...(picked.length === 0 ? { title: 'Select one or more scopes first' } : {})}
+              onClick={() => setAsked({ action, scopes: picked })}
             >
-              Prune ({pruneTargets.length})
+              {n > 0 ? `${label} ${n}` : label}
+            </Button>
+          );
+        })}
+        <span style={{ ...quiet, marginLeft: 'auto', fontSize: 12.5 }}>
+          {rows.length} shown
+          {hidden.total > 0 && `, ${hidden.total} hidden by the filters: ${hidden.by.map((h) => `${h.count} ${h.label}`).join(', ')}`}
+          {hidden.total > 0 && (
+            <Button variant="link" size="sm" style={{ marginLeft: 8 }} onClick={() => setFilters({ ...NO_FILTERS, status: 'all' })}>
+              Show all
             </Button>
           )}
-          <Button variant="ghost" size="sm" disabled={bulkBusy} onClick={clearSelection}>
-            Clear
-          </Button>
-        </div>
-      )}
+          {narrowed && (
+            <Button variant="link" size="sm" style={{ marginLeft: 8 }} onClick={() => setFilters(NO_FILTERS)}>
+              Clear filters
+            </Button>
+          )}
+        </span>
+      </div>
 
-      {/* #3313 — the daily report of scopes nothing will clean up; a row opens the scope to act on it. */}
-      <StaleScopes api={api} tenants={tenants} onOpen={onOpen} />
+      {filters.stale && (
+        <p style={{ ...quiet, margin: 0, fontSize: 12.5, lineHeight: '18px' }}>
+          {latest
+            ? `From the daily report of ${latest.day}${latest.takenAt ? '' : `, which failed: ${latest.error ?? 'unknown error'}`}${reading?.truncated ? ', cut at 5000 findings' : ''}. ${
+                latest.idleJudged ? '' : 'Idle was not judged: the request counts do not cover the whole window yet. '
+              }Nothing here is removed automatically.`
+            : 'No daily report has run yet.'}
+        </p>
+      )}
+      {stale.state.state === 'error' && !(stale.state.error instanceof ApiError && stale.state.error.status === 501) && (
+        <p style={{ ...quiet, margin: 0, fontSize: 12.5 }}>The stale report could not be read: {(stale.state.error as Error).message}</p>
+      )}
 
       <Card padding={0}>
         <Table
           label="Scopes"
-          rows={filtered}
+          rows={rows}
           rowKey={(s) => s.id}
           paged
-          resetKey={`${tab}|${tenantFilter}|${verticalFilter}|${jurisFilter}|${q}`}
+          resetKey={JSON.stringify(filters)}
+          sort={sort}
+          onSort={setSort}
           onRowClick={(s) => onOpen(s.id)}
-          emptyText="No scopes match this filter."
-          columns={[
-            {
-              header: '',
-              width: 44,
-              render: (s) => (
-                <SelectBox
-                  checked={selectedIds.has(s.id)}
-                  onChange={(on) => toggleOne(s.id, on)}
-                  ariaLabel={`Select ${scopeHandle(s, tenants)}`}
-                />
-              ),
-            },
-            { header: 'Scope', key: 'name' },
-            { header: 'Slug', mono: true, muted: true, render: (s) => scopeHandle(s, tenants) },
-            { header: 'Kind', render: (s) => <Tag mono>{s.kind}</Tag> },
-            { header: 'Shape', align: 'center', mono: true, key: 'storageShape' },
-            { header: 'Jurisdiction', render: (s) => <Tag mono>{s.jurisdiction}</Tag> },
-            { header: 'Schema', mono: true, muted: true, key: 'schemaVersion' },
-            {
-              header: 'Status',
-              align: 'right',
-              render: (s) => {
-                const rowEff = effectiveStatus(s, tenants.get(s.tenantId));
-                return (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
-                    {/* A cascade-suspended scope's own row still says `active`. The note
-                        keeps the badge from looking like a per-scope suspend to undo here. */}
-                    {rowEff === 'suspended-via-tenant' && <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>via tenant</span>}
-                    {/* Serving badge: this scope resolves ≥1 hostname, i.e. it is (or will
-                        be) live — the load-bearing fact when the row sits in a reap flow.
-                        It also means reap is guarded until the names are unbound (#500). */}
-                    {(bindingCounts.get(s.id) ?? 0) > 0 && <Badge status="info">Serving · {bindingCounts.get(s.id)}</Badge>}
-                    {/* Migration failure is orthogonal to lifecycle status — shown beside it. */}
-                    {s.migrationFailure && <Badge status="danger">Migration failed</Badge>}
-                    <Badge status={statusTone(rowEff)}>{statusLabel(rowEff)}</Badge>
-                  </span>
-                );
-              },
-            },
-          ]}
+          emptyText={scopes.length === 0 ? 'No scopes yet.' : 'No scopes match these filters.'}
+          columns={columns}
         />
       </Card>
 
-      {/* Bulk reap confirmation. Reap is irreversible, and a bulk reap multiplies
-          that — so the gate is typing the exact count, forcing the operator to
-          register the magnitude before it arms. Only the eligible (archived)
-          subset of the selection is reaped. */}
-      <Dialog
-        open={bulkReap}
-        title={`Reap ${reapTargets.length} scope${reapTargets.length === 1 ? '' : 's'}?`}
-        danger
-        confirmLabel="Reap storage"
-        width={520}
-        confirmDisabled={bulkArmed !== String(reapTargets.length)}
-        onConfirm={
-          bulkArmed === String(reapTargets.length)
-            ? () => {
-                const targets = reapTargets;
-                setBulkReap(false);
-                setBulkArmed('');
-                void runBulk('reap', targets);
-              }
-            : undefined
-        }
-        onCancel={() => {
-          setBulkReap(false);
-          setBulkArmed('');
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            This permanently wipes the Durable Object storage of{' '}
-            <strong>
-              {reapTargets.length} scope{reapTargets.length === 1 ? '' : 's'}
-            </strong>{' '}
-            — every table, event, and migration record. It <strong>cannot be undone</strong>: unlike
-            archive, there is no restore. Each directory row is kept as a tombstone.
-          </p>
-          {/* #493 — the copy is taken by the control plane BEFORE any byte is wiped, and a
-              store that refuses aborts the reap. Said here because it is the difference
-              between "irreversible" and "unrecoverable", and the operator is deciding
-              exactly that. */}
-          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: '18px' }}>
-            A <strong>full backup is taken first</strong> and kept in the platform's backup
-            store — the reap is refused if it cannot be written. The scope's data stays
-            recoverable from that copy (Restore), even though the scope itself does not
-            come back.
-          </p>
-          {/* Still-bound targets are refused by the reap guard, not wiped — call it out
-              here rather than let the operator watch them fail one by one. Prune is the
-              lever that unbinds first; plain reap does not. */}
-          {boundReapTargets.length > 0 && (
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--status-warning-fg)', lineHeight: '18px' }}>
-              <strong>
-                {boundReapTargets.length} of these still serve a hostname
-              </strong>{' '}
-              and will be <strong>refused</strong> — a serving scope can't be reaped. Unbind
-              them first, or use <strong>Prune</strong> (it releases hostnames before reaping).
-            </p>
-          )}
-          {/* The eligible subset — the selection may hold rows that are not
-              archived (and so cannot be reaped); those are left untouched. */}
-          <div
-            style={{
-              maxHeight: 140,
-              overflowY: 'auto',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 6,
-              padding: '6px 10px',
-              fontFamily: 'var(--font-mono)',
-              fontSize: 12,
-              color: 'var(--text-tertiary)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 2,
-            }}
-          >
-            {reapTargets.map((s) => {
-              const bound = bindingCounts.get(s.id) ?? 0;
-              return (
-                <span key={s.id}>
-                  {scopeHandle(s, tenants)}
-                  {bound > 0 && (
-                    <span style={{ color: 'var(--status-warning-fg)' }}> · serving {bound}, will be refused</span>
-                  )}
-                </span>
-              );
-            })}
-          </div>
-          <Input
-            label={`Type ${reapTargets.length} to arm this action`}
-            mono
-            placeholder={String(reapTargets.length)}
-            value={bulkArmed}
-            onChange={(e) => setBulkArmed(e.target.value)}
-          />
-        </div>
-      </Dialog>
-
-      {/* Prune confirmation — same type-the-count arming as reap (it, too, is
-          irreversible), but the copy names what prune does that reap alone can't:
-          release hostnames, delete forks, and reap the archived/provisioning rest. */}
-      <Dialog
-        open={bulkPrune}
-        title={`Prune ${pruneTargets.length} scope${pruneTargets.length === 1 ? '' : 's'}?`}
-        danger
-        confirmLabel="Prune"
-        width={520}
-        confirmDisabled={bulkArmed !== String(pruneTargets.length)}
-        onConfirm={
-          bulkArmed === String(pruneTargets.length)
-            ? () => {
-                const targets = pruneTargets;
-                setBulkPrune(false);
-                setBulkArmed('');
-                void runPrune(targets);
-              }
-            : undefined
-        }
-        onCancel={() => {
-          setBulkPrune(false);
-          setBulkArmed('');
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Retires{' '}
-            <strong>
-              {pruneTargets.length} scope{pruneTargets.length === 1 ? '' : 's'}
-            </strong>{' '}
-            with no active app — each has its hostnames released, then a snapshot fork is
-            deleted and every other scope is archived and reaped. It{' '}
-            <strong>cannot be undone</strong>: storage is wiped, there is no restore. Live
-            (active) and suspended scopes are never included.
-          </p>
-          <div
-            style={{
-              maxHeight: 140,
-              overflowY: 'auto',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 6,
-              padding: '6px 10px',
-              fontFamily: 'var(--font-mono)',
-              fontSize: 12,
-              color: 'var(--text-tertiary)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 2,
-            }}
-          >
-            {pruneTargets.map((s) => (
-              <span key={s.id}>
-                {scopeHandle(s, tenants)}
-                {s.forkedFrom ? ' · fork' : ` · ${statusLabel(effectiveStatus(s, tenants.get(s.tenantId)))}`}
-              </span>
-            ))}
-          </div>
-          <Input
-            label={`Type ${pruneTargets.length} to arm this action`}
-            mono
-            placeholder={String(pruneTargets.length)}
-            value={bulkArmed}
-            onChange={(e) => setBulkArmed(e.target.value)}
-          />
-        </div>
-      </Dialog>
+      <ScopeActionDialog
+        asked={asked}
+        onClose={() => setAsked(null)}
+        api={api}
+        scopes={scopes}
+        tenants={tenants}
+        hostnames={hostnames}
+        retention={retention}
+        runs={runs}
+      />
     </div>
   );
 }

@@ -30,6 +30,7 @@ import {
 } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
+import type { PlatformRetention } from '../src/platform-runtime.js';
 
 /**
  * The transport contract (control-plane.md §4.5). These drive the HTTP surface
@@ -8704,7 +8705,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     dispatchNamespace: 'substrat-verticals',
   };
 
-  const appWith = (platformRuntime?: typeof RUNTIME) =>
+  const appWith = (platformRuntime?: typeof RUNTIME, platformRetention?: PlatformRetention) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -8713,6 +8714,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
           ? { actor: platformActorId.parse(ulid()), tenantId: builderTenant, tenantSlug: 'builder-co' }
           : null,
       platformRuntime,
+      ...(platformRetention ? { platformRetention } : {}),
     });
 
   beforeAll(async () => {
@@ -8739,6 +8741,13 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     expect(await res.json()).toBeNull();
   });
 
+  it('answers the retention windows, telling "no window" from "the host did not say"', async () => {
+    const read = async (retention?: PlatformRetention) =>
+      (await appWith(undefined, retention).request('/platform/retention', { headers: asStaff })).json();
+    expect(await read({ archivedScopeDays: 30, scopeBackupDays: null })).toEqual({ archivedScopeDays: 30, scopeBackupDays: null });
+    expect(await read()).toBeNull();
+  });
+
   it('lists a tenant’s minted stores with the provider refs the dashboard addresses', async () => {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'stores-co', name: 'Stores Co' });
@@ -8763,6 +8772,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     const app = appWith(RUNTIME);
     const asBuilder = { [BUILDER_HEADER]: '1', 'content-type': 'application/json' };
     expect((await app.request('/platform/runtime', { headers: asBuilder })).status).toBe(403);
+    expect((await app.request('/platform/retention', { headers: asBuilder })).status).toBe(403);
     expect((await app.request(`/tenants/${builderTenant}/stores`, { headers: asBuilder })).status).toBe(403);
   });
 

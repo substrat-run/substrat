@@ -574,7 +574,7 @@ export {
   readStoragePage,
 } from './storage-meter.js';
 export type { StoragePageInput, StorageScope } from './storage-meter.js';
-export type { PlatformRuntime } from './platform-runtime.js';
+export type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 export { createCfDoNamespaceReader, namespacesForScript } from './do-namespaces.js';
 export type { DoNamespaceReader, DoNamespaceRecord, CfDoNamespaceOptions } from './do-namespaces.js';
 export {

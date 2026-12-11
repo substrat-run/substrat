@@ -496,7 +496,7 @@ import {
   scriptFamiliesOfScopes,
   type QueryReader,
 } from './tenant-request-query.js';
-import type { PlatformRuntime } from './platform-runtime.js';
+import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import type { DirectoryCopyByReference } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
 import type {
@@ -1395,6 +1395,8 @@ export interface ControlPlaneApiOptions {
    * exactly the self-host / pure-adapter shape (no provider console to point at).
    */
   platformRuntime?: PlatformRuntime;
+  /** The retention windows the host's sweep runs with. Absent: `GET /platform/retention` answers `null`. */
+  platformRetention?: PlatformRetention;
   /**
    * Resolves a script's Durable Object namespaces to the ids the provider's dashboard
    * addresses them by (`do-namespaces.ts`) — what turns "your DO is named `<scopeId>`,
@@ -15939,6 +15941,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // unconfigured runtime is the ordinary self-host shape, and the console degrades to
   // plain identifiers rather than treating it as a failure. No credential crosses here.
   app.get('/platform/runtime', (c) => c.json(options.platformRuntime ?? null));
+  // The two windows a delete is judged by. `null` when the host did not say, which a surface must
+  // tell from "no window set": one is unknown, the other is kept until somebody erases it.
+  app.get('/platform/retention', (c) => c.json(options.platformRetention ?? null));
 
   // Which Durable Object namespaces one script defines — the id the dashboard addresses a
   // namespace by, which nothing else in the platform record carries. Narrowed to the asked-

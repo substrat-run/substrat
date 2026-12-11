@@ -29,7 +29,7 @@ export type { AssistantProps } from './Assistant';
 export { Dialog } from './Dialog';
 export type { DialogProps } from './Dialog';
 export { Table } from './Table';
-export type { TableColumn, TableProps } from './Table';
+export type { TableColumn, TableProps, TableSort } from './Table';
 export { RequestError, RequestView } from './RequestView';
 export type { RequestErrorProps, RequestViewProps } from './RequestView';
 // Plain React with no Web Awesome of its own, re-exported so a view on this subpath draws its

@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import type { Scope, ScopeId, StaleScope, Tenant, TenantId } from '@substrat-run/contracts';
+import {
+  NO_FILTERS,
+  childrenFirst,
+  filterScopes,
+  readFilters,
+  readLastUse,
+  readSort,
+  refusal,
+  restorableUntil,
+  writeFilters,
+  type ScopeFilters,
+} from '../src/lib/scope-list';
+
+const acme = { id: 't1' as TenantId, slug: 'acme', name: 'Acme', status: 'active' } as Tenant;
+const nordan = { id: 't2' as TenantId, slug: 'nordan', name: 'Nordan', status: 'suspended' } as Tenant;
+const tenants = new Map([acme, nordan].map((t) => [t.id, t]));
+
+const scope = (slug: string, over: Partial<Scope> = {}): Scope =>
+  ({
+    id: slug as ScopeId, slug, name: slug, tenantId: acme.id, status: 'active', vertical: 'todo', kind: 'main', jurisdiction: 'global',
+    parentScopeId: null, forkedFrom: null, expiresAt: null, archivedAt: null, archivedFromStatus: null, ...over,
+  }) as Scope;
+
+const fleet = [
+  scope('live'),
+  scope('preview', { forkedFrom: 'live' as ScopeId, kind: 'preview' }),
+  scope('copy', { forkedFrom: 'live' as ScopeId, kind: 'archive' }),
+  scope('paused', { status: 'suspended' }),
+  scope('cascaded', { tenantId: nordan.id, vertical: 'shop' }),
+  scope('gone', { status: 'archived', archivedAt: '2026-12-01T00:00:00.000Z' as Scope['archivedAt'] }),
+  scope('erased', { status: 'reaped' }),
+];
+const findings = new Map<ScopeId, StaleScope[]>([['copy' as ScopeId, [{ finding: 'no-expiry' } as StaleScope]]]);
+const shown = (f: Partial<ScopeFilters>) => filterScopes(fleet, { ...NO_FILTERS, ...f }, { tenants, findings }).rows.map((s) => s.slug);
+
+describe('filterScopes', () => {
+  it('shows what is neither archived nor reaped by default, and says what it hides', () => {
+    const { rows, hidden } = filterScopes(fleet, NO_FILTERS, { tenants, findings });
+    expect(rows.map((s) => s.slug)).toEqual(['live', 'copy', 'preview', 'paused', 'cascaded']);
+    expect(hidden).toEqual({ total: 2, by: [{ label: 'archived', count: 1 }, { label: 'reaped', count: 1 }] });
+  });
+
+  it.each<[Partial<ScopeFilters>, string[]]>([
+    [{ status: 'suspended' }, ['paused', 'cascaded']],
+    [{ status: 'archived' }, ['gone']],
+    [{ status: 'reaped' }, ['erased']],
+    [{ tenant: 'nordan' }, ['cascaded']],
+    [{ app: 'shop' }, ['cascaded']],
+    [{ kind: 'preview' }, ['preview']],
+    [{ kind: 'copy' }, ['copy']],
+    [{ stale: 'any' }, ['copy']],
+    [{ stale: 'idle' }, []],
+    [{ q: 'NORDAN/casc' }, ['cascaded']],
+  ])('%o', (f, slugs) => expect(shown(f)).toEqual(slugs));
+});
+
+describe('the URL', () => {
+  it('carries the filters and the sort there and back, beside params that are not its own', () => {
+    const f: ScopeFilters = { q: 'a b', status: 'all', tenant: 'acme', app: 'acme/todo', kind: 'copy', stale: 'idle' };
+    const search = `?${writeFilters('?actor=me&q=old', f, { header: 'Last used', order: 'desc' })}`;
+    expect(readFilters(search)).toEqual(f);
+    expect(readSort(search, ['Name', 'Last used'])).toEqual({ header: 'Last used', order: 'desc' });
+    expect(new URLSearchParams(search).get('actor')).toBe('me');
+  });
+
+  it('is clean at the defaults, and reads a value it does not know as no filter', () => {
+    expect(writeFilters('', NO_FILTERS, null)).toBe('');
+    expect(readFilters('?status=nope&kind=x&stale=y')).toEqual(NO_FILTERS);
+    expect(readSort('?sort=nope', ['Name'])).toBeNull();
+  });
+});
+
+describe('what may be done', () => {
+  it('goes by the stored status, as the server does', () => {
+    const takes = (action: Parameters<typeof refusal>[0]) => fleet.filter((s) => refusal(action, s) === null).map((s) => s.slug);
+    expect(takes('delete')).toEqual(['live', 'preview', 'copy', 'paused', 'cascaded']);
+    expect(takes('restore')).toEqual(['gone']);
+    expect(takes('erase')).toEqual(['gone']);
+    expect(takes('backup')).toEqual(['live', 'preview', 'copy', 'paused', 'cascaded', 'gone']);
+    expect(refusal('backup', scope('pinned', { jurisdiction: 'eu' }))).toMatch(/pinned to EU/);
+  });
+
+  it('takes a child before its parent, which would otherwise take it along and leave it refused', () => {
+    const child = scope('child', { parentScopeId: 'live' as ScopeId });
+    expect(childrenFirst([fleet[0]!, child]).map((s) => s.slug)).toEqual(['child', 'live']);
+  });
+});
+
+describe('restorableUntil', () => {
+  const retention = { archivedScopeDays: 30, scopeBackupDays: null };
+  const now = new Date('2026-12-11T00:00:00.000Z');
+  it.each([
+    ['archived: from the day it was', fleet[5]!, retention, { kind: 'until', at: '2026-12-31T00:00:00.000Z' }],
+    ['live: from now', fleet[0]!, retention, { kind: 'until', at: '2027-01-10T00:00:00.000Z' }],
+    [
+      'a copy that expires sooner',
+      scope('p', { forkedFrom: 'live' as ScopeId, kind: 'preview', expiresAt: '2026-12-15T00:00:00.000Z' as Scope['expiresAt'] }),
+      retention,
+      { kind: 'until', at: '2026-12-15T00:00:00.000Z' },
+    ],
+    ['no window set', fleet[0]!, { archivedScopeDays: null, scopeBackupDays: null }, { kind: 'kept' }],
+    ['not told', fleet[0]!, null, { kind: 'unknown' }],
+  ])('%s', (_, s, r, until) => expect(restorableUntil(s, r, now)).toEqual(until));
+});
+
+describe('readLastUse', () => {
+  const row = (scopeId: string, day: string, requests = 1) => ({ scopeId, day, requests });
+  const api = (...answers: { truncated: boolean; rows: unknown[] }[]) => ({ readRequestRollup: () => Promise.resolve(answers.shift()) }) as never;
+
+  it('keeps the newest day with a request', async () => {
+    const rows = [row('a', '2026-12-01'), row('a', '2026-12-09'), row('a', '2026-12-10', 0)];
+    expect(await readLastUse(api({ truncated: false, rows }))).toEqual(new Map([['a', '2026-12-09']]));
+  });
+
+  it('asks about a week when a month is cut, and shows nothing when that is cut too', async () => {
+    const cut = { truncated: true, rows: [row('a', '2026-12-01')] };
+    expect(await readLastUse(api(cut, { truncated: false, rows: [row('b', '2026-12-10')] }))).toEqual(new Map([['b', '2026-12-10']]));
+    expect(await readLastUse(api(cut, cut))).toBeNull();
+  });
+});

@@ -1,5 +1,6 @@
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ViewKey } from '../ConsoleShell';
+import { SCOPE_PARAMS } from './scope-list';
 
 /**
  * Navigation lives in the URL path — `/scopes`, `/verticals`, and one drilled-in
@@ -7,8 +8,8 @@ import type { ViewKey } from '../ConsoleShell';
  * a shared link lands where you were, not back on the start page. Clean paths, not
  * `?view=` query params (the control-plane worker serves the SPA with
  * `not_found_handling: single-page-application`, so a deep path resolves on refresh).
- * The `actor` search param is left untouched (App's `useDevActor` owns it). Per-view
- * state (a filter tab, a text query) is not encoded, yet.
+ * The `actor` search param is left untouched (App's `useDevActor` owns it). The Scopes page
+ * keeps its filters there too (`scope-list.ts`); no other view encodes its own state, yet.
  *
  * Detail identifier per view: id for tenant and scope, slug for vertical.
  *
@@ -73,6 +74,8 @@ export function navPath(view: ViewKey, detail: string | undefined, search: strin
   // to `/scopes` rather than lingering as `/scopes?view=scopes`.
   const p = new URLSearchParams(search);
   p.delete('view');
+  // The Scopes page's filters belong to it and the scopes opened from it, and to no other view.
+  if (view !== 'scopes') for (const key of SCOPE_PARAMS) p.delete(key);
   const q = p.toString();
   return { path, url: `${path}${q ? `?${q}` : ''}` };
 }

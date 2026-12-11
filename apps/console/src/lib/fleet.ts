@@ -158,44 +158,11 @@ export function sidebarCounts(fleet: RequestState<Fleet>): SidebarCounts {
   return { tenantCount: tenants.length, scopeCount: scopes.length, hostnameCount: hostnames.length };
 }
 
-export interface FleetCounts {
-  scopes: number;
-  active: number;
-  suspended: number;
-  viaCascade: number;
-  archived: number;
-}
-
-/** Only what the directory and entitlement store can actually answer (§5). */
-export function fleetCounts(scopes: Scope[], tenants: Map<TenantId, Tenant>): FleetCounts {
-  const counts: FleetCounts = { scopes: scopes.length, active: 0, suspended: 0, viaCascade: 0, archived: 0 };
-  for (const s of scopes) {
-    const e = effectiveStatus(s, tenants.get(s.tenantId));
-    if (e === 'active') counts.active++;
-    // `reaped` folds under Archived — it is a deleted app whose storage is now gone, the
-    // terminal end of the same tombstone, so the Archived tab stays its home.
-    if (e === 'archived' || e === 'archiving' || e === 'reaped') counts.archived++;
-    if (isSuspended(e)) counts.suspended++;
-    if (e === 'suspended-via-tenant') counts.viaCascade++;
-  }
-  return counts;
-}
-
-/**
- * Which lifecycle actions to render. Only legal transitions appear — the graph
- * is enforced below the seam and an illegal one is a 409, so offering it would
- * be drawing a button whose only purpose is to fail.
- *
- * A cascade-suspended scope gets NO per-scope unsuspend: its row is already
- * `active`, so `unsuspendScope` would be rejected as an illegal transition. The
- * lever is the tenant.
- */
 /**
  * May this scope's provisioning be re-run?
  *
- * Deliberately NOT part of `availableActions`: that list is the status ladder, and every
- * entry on it is a transition the server would accept from the current status. Re-running
- * a provision changes no status at all — it re-delivers what a provision delivers
+ * Not a status transition, unlike what `pauseAction` and `refusal` (`scope-list.ts`) answer
+ * for. Re-running a provision changes no status at all — it re-delivers what a provision delivers
  * (entitlements, identity links, connection grants, and the vertical's own `onProvision`
  * hook) to a scope that already exists.
  *
@@ -223,35 +190,13 @@ export function reprovisionedDetail(slug: string, answer: { owner?: string | nul
     : `${slug} · entitlements, identity links and the app's own provision hook re-delivered`;
 }
 
-export function availableActions(
-  s: EffectiveStatus,
-): ('suspend' | 'unsuspend' | 'archive' | 'unarchive' | 'reap')[] {
-  switch (s) {
-    case 'active':
-      return ['suspend', 'archive'];
-    case 'suspended':
-      return ['unsuspend', 'archive'];
-    // An archived scope can be restored (unarchive) OR reaped — the latter frees its DO
-    // storage for good (§4.4), which is why it is the one destructive, unrestorable action.
-    case 'archived':
-      return ['unarchive', 'reap'];
-    // Terminal: storage is gone, the row is a tombstone. Nothing to offer.
-    case 'reaped':
-      return [];
-    // Provisioning is meant to be transient, but it stalls — a failed migration or a
-    // dispatch gap can strand a scope here indefinitely (#49), and with nothing to offer
-    // the console becomes a dead-end (#500). The server permits `provisioning → archived`
-    // (host.ts archiveScope allows it) precisely so a stuck scope can be abandoned, then
-    // reaped once archived; bulk Prune already relies on this edge. Offer it here too so a
-    // single stranded scope has the same escape.
-    case 'provisioning':
-      return ['archive'];
-    // `archiving` is genuinely mid-flight (it settles into `archived` on its own), and a
-    // cascade-suspended scope's lever is the tenant, not the scope — its row is `active`,
-    // so a per-scope action would either be an illegal transition or a wrong one. Both are
-    // handled by an explanatory note in the detail view rather than a button.
-    case 'archiving':
-    case 'suspended-via-tenant':
-      return [];
-  }
+/**
+ * The pause lever a scope offers, if any: suspend and its way back. What else may be done to a scope
+ * (back up, delete, restore, erase) is `refusal` in `scope-list.ts`.
+ *
+ * A cascade-suspended scope gets none: its row is already `active`, so `unsuspendScope` would be
+ * rejected as an illegal transition. The lever is the tenant.
+ */
+export function pauseAction(s: EffectiveStatus): 'suspend' | 'unsuspend' | null {
+  return s === 'active' ? 'suspend' : s === 'suspended' ? 'unsuspend' : null;
 }
