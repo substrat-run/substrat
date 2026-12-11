@@ -1,4 +1,4 @@
-import { scopeId as scopeIdSchema } from '@substrat-run/contracts';
+import { ownNameEntitlement, scopeId as scopeIdSchema } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
 import { installEntitlements } from './provision.js';
@@ -55,19 +55,25 @@ export interface StudioApproval {
  * The plugins built for one of the team's running apps that need an entitlement the team does not
  * have (D-94). The studio refuses to install one: who runs a store may not give the team an
  * entitlement, only the team's owner may, and this is the list they answer. The keys are the ones the
- * studio's install asks for.
+ * studio's install asks for, so a plugin's own name is left out while no other app goes by it: the
+ * install adds that one.
  */
 export async function studioApprovals(
-  cp: Pick<TenantNarrowedControlPlane, 'listVerticals' | 'listLiveScopes' | 'listEntitlements'>,
+  cp: Pick<TenantNarrowedControlPlane, 'listCatalog' | 'listLiveScopes' | 'listEntitlements'>,
 ): Promise<StudioApproval[]> {
-  const built = (await cp.listVerticals()).filter((v) => v.builtForScope);
+  const catalog = await cp.listCatalog();
+  const built = catalog.filter((v) => v.owned && v.builtForScope);
   if (built.length === 0) return [];
   const [live, grants] = await Promise.all([cp.listLiveScopes(), cp.listEntitlements()]);
   const scopes = new Set<string>(live.map((s) => s.id));
   const held = new Set(grants.map((g) => g.entitlementKey));
+  const apps = [...catalog.map((v) => v.slug), ...live.flatMap((s) => (s.vertical ? [s.vertical] : []))];
   return built
     .filter((v) => scopes.has(v.builtForScope!))
-    .map((v) => ({ slug: v.slug, name: v.name, entitlements: installEntitlements(v.slug, v.entitlements).filter((key) => !held.has(key)).sort() }))
+    .map((v) => {
+      const name = ownNameEntitlement(v.slug, apps);
+      return { slug: v.slug, name: v.name, entitlements: installEntitlements(v.slug, v.entitlements).filter((key) => key !== name && !held.has(key)).sort() };
+    })
     .filter((v) => v.entitlements.length > 0);
 }
 
@@ -77,7 +83,7 @@ export async function studioApprovals(
  * store's person confirms that in the studio.
  */
 export async function approveStudioPlugin(
-  cp: Pick<TenantNarrowedControlPlane, 'listVerticals' | 'listLiveScopes' | 'listEntitlements' | 'grantEntitlement'>,
+  cp: Pick<TenantNarrowedControlPlane, 'listCatalog' | 'listLiveScopes' | 'listEntitlements' | 'grantEntitlement'>,
   slug: string,
   shown: readonly string[],
 ): Promise<'approved' | 'not-waiting' | 'changed'> {

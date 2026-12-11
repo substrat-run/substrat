@@ -172,11 +172,12 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     const store = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: tenant, scopeId: store, vertical: 'acme/widgets' });
     await host.admin.activateScope(staff, tenant, store);
-    await plugin('first/stickers', ['stickers', 'labels'], store);
-    await plugin('first/plain', [], store);
+    await plugin('first/stickers', ['stickers', 'protocol', 'invoicing'], store);
+    await plugin('first/plain', [], store); // its own name, which its install adds
+    await plugin('first/widgets', [], store); // named after an app the team runs
     await plugin('first/desk', ['desk']); // the team's own app, built for no scope
     await plugin('first/gone', ['gone'], ulid()); // its store no longer runs
-    await host.admin.grantEntitlement(staff, tenant, 'labels');
+    await host.admin.grantEntitlement(staff, tenant, 'protocol');
     const orgId = orgIdSchema.parse(ulid());
     await host.admin.createOrg(staff, { id: orgId, tenantId: tenant, slug: 'team', name: 'First' });
     await dash.invoke('dashboard/init-team', { orgId, ownerEmail: 'owner@acme.test' });
@@ -190,9 +191,8 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
         env,
         { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
       );
-    const stickers = { slug: 'first/stickers', name: 'Stickers', entitlements: ['stickers'] };
-    // An app declaring none needs its own name, as everywhere else.
-    expect(await waiting()).toEqual([{ slug: 'first/plain', name: 'Stickers', entitlements: ['plain'] }, stickers]);
+    const stickers = { slug: 'first/stickers', name: 'Stickers', entitlements: ['invoicing'] };
+    expect(await waiting()).toEqual([stickers, { slug: 'first/widgets', name: 'Stickers', entitlements: ['widgets'] }]);
 
     // An admin runs the team's apps, and still may not give the team an entitlement.
     const admin = principalId.parse(ulid());
@@ -200,18 +200,18 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     await (await host.getScope(admin, tenant, dashScope)).invoke('dashboard/accept-invite', { invitationId, identifier: 'jane@acme.test' });
     await host.admin.assignRole(staff, { principalId: admin, roleKey: 'admin', node: { tenantId: tenant, scopeId: null } });
     await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: tenant, scopeId: dashScope });
-    const refused = await approve({ vertical: 'first/stickers', entitlements: ['stickers'] }, 'sub-admin');
+    const refused = await approve({ vertical: 'first/stickers', entitlements: ['invoicing'] }, 'sub-admin');
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/Only the team owner/) });
     // A push asked for more since the owner looked, and an app that waits for nothing.
     expect((await approve({ vertical: 'first/stickers', entitlements: ['other'] })).status).toBe(409);
     expect((await approve({ vertical: 'first/desk', entitlements: ['desk'] })).status).toBe(404);
-    expect(await held()).not.toContain('stickers');
+    expect(await held()).not.toContain('invoicing');
 
-    expect((await approve({ vertical: 'first/stickers', entitlements: ['stickers'] })).status).toBe(200);
-    expect(await held()).toContain('stickers');
-    expect(await held()).not.toContain('plain');
-    expect(await waiting()).toEqual([{ slug: 'first/plain', name: 'Stickers', entitlements: ['plain'] }]);
+    expect((await approve({ vertical: 'first/stickers', entitlements: ['invoicing'] })).status).toBe(200);
+    expect(await held()).toContain('invoicing');
+    expect(await held()).not.toContain('stickers');
+    expect(await waiting()).toMatchObject([{ slug: 'first/widgets' }]);
   });
 
   it('the remaining app reads use the path team when another tab has moved the cookie', async () => {
