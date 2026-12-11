@@ -510,8 +510,10 @@ describe('router kick — /internal/drain-scope', () => {
       const wakeOf = async (over: Record<string, unknown>, body: object) => ((await (await kickRoute(over, body)).json()) as { wake: unknown }).wake;
       expect(await wakeOf({ DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, broker: 'shadow' });
       // Live: the scope keeps looking on its back-off, which is the backstop behind its broker.
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, platformRequests: 'scope', broker: 'live' });
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(fork))).toMatchObject({ broker: 'off' });
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, platformRequests: 'scope', broker: 'live' });
+      // `all` follows the running version, and this install's is on no record.
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(fork))).toMatchObject({ broker: 'off' });
       // A value the switch cannot read switches nothing on.
       expect(await wakeOf({ DELIVERY_BROKER_SHADOW: `${t},not-a-tenant` }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
 
@@ -836,6 +838,21 @@ describe('router kick — /internal/drain-scope', () => {
     expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
     const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
     expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
+
+    // `all` follows the running version: live once it hands everything to the broker, and until then the mode
+    // the install has without `all`. What is named is live as named, and so are the additional tenants.
+    const everyone = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_SHADOW: 'all', DELIVERY_DRAIN_RETIRED: 'all' };
+    const modeUnder = async (over: object, versionId: string, rec: object = {}, reach?: 'own') =>
+      effectiveDeliveryOfScope({ ...everyone, ...over } as never, { ...install, verticalVersionId: versionId, ...rec } as Scope, reach);
+    expect(await modeUnder({}, handsOff)).toEqual({ mode: 'live', drainRetired: true });
+    for (const versionId of [old, supported, ulid()]) {
+      expect(await modeUnder({}, versionId)).toEqual({ mode: 'shadow', retirementHeld: true });
+      expect(await modeUnder({ DELIVERY_BROKER_SHADOW: undefined, DELIVERY_DRAIN_RETIRED: undefined }, versionId)).toEqual({ mode: 'off' });
+    }
+    expect(await modeUnder({ DELIVERY_BROKER_LIVE: `all,${tenant}:${vertical}` }, supported)).toEqual({ mode: 'live', retirementHeld: true });
+    expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, supported)).toEqual({ mode: 'live', retirementHeld: true });
+    expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, old)).toEqual({ mode: 'shadow', retirementHeld: true });
+    expect(await modeUnder({ DELIVERY_DRAIN_RETIRED: undefined }, old, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
 
     // G (#3473): the drain is retired only for a live install whose version carries the broker AND was
     // recorded as handing a sweeper's report to it (#4281). One on a version without either, or a named

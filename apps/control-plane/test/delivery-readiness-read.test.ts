@@ -260,6 +260,23 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(reads.journal).toEqual([live.id, live.id]);
   });
 
+  it('reads `all` as the drain does: live only for an install whose version hands everything to the broker', async () => {
+    const install = scope({ tenantId: a });
+    const staging = scope({ tenantId: a, kind: 'preview', slug: 'crm--staging' });
+    const read = async (manifest: object) => {
+      const { deps } = depsOf({
+        scopes: [install, staging],
+        reach: { [staging.id]: 'own' },
+        switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_SHADOW: 'all' },
+        manifests: { 'v-new': JSON.stringify(manifest) },
+      });
+      const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+      return [install, staging].map((s) => r.scopes.find((x) => x.scopeId === s.id)?.mode);
+    };
+    expect(await read({ platformBroker: true })).toEqual(['shadow', 'live']);
+    expect(await read({ platformBroker: true, platformBrokerSweepHandOff: true })).toEqual(['live', 'live']);
+  });
+
   it('reads only a primary issuer’s settled mail receipts and keeps its configuration verdict', async () => {
     const issuer = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in' });
     const archive = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in-snapshot', kind: 'archive', forkedFrom: issuer.id });
