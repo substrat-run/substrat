@@ -1243,7 +1243,11 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical, request.scopeId);
+  // D-96 (#3436): only a call made as the app is a person question. A call for a person goes back to
+  // the install it serves as any named call does, so the resolver is not told what it serves.
+  const { serving: _serving, ...unserving } = caller;
+  const resolveAs = request.onBehalf === undefined ? caller : unserving;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1306,9 +1310,11 @@ export async function handlePeerCall(
           vertical: caller.vertical,
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
-          // D-96: the resolver reached the target only as the install this caller serves.
-          ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         },
+        // D-96: the resolver reached the target only as the install this caller serves. A field of
+        // the body, never of `caller`: the door's body is strict, so a door from before it answers 400
+        // and runs nothing, where one inside `caller` would be dropped and the call judged by `peers`.
+        ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         tenantId: decision.tenantId,
         scopeId: decision.scopeId,
         operation: request.operation,

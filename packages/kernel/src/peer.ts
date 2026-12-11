@@ -577,7 +577,8 @@ export function boundToPeerDeclarations(
     };
   }
   // Only narrows, so the built-in evaluator's node-wide `all` still holds for it. A person question
-  // is the one widening, and it enumerates nothing (`grantedEntities` above).
+  // is the one widening, and it enumerates nothing: here, and in `grantedEntitiesForContext`, which
+  // answers it before its node-wide `all`.
   return inheritTupleTrust(inner, bounded);
 }
 
@@ -1011,8 +1012,9 @@ export function resolveNamedPeerScopeFrom(
   invalidated = false,
   /**
    * D-96 (#3436): the install whose call the caller is serving, as the platform recorded it. Named
-   * exactly, and a live install (never a child) of `vertical` the caller may not otherwise name, it is
-   * reached as `via: 'serving'`: the one install a dependent may ask who a person is besides its own.
+   * exactly, and a live install (never a child) of `vertical` that the caller's binding does not point
+   * at, it is reached as `via: 'serving'`: the one install a dependent may ask who a person is besides
+   * its own. A caller bound to it is judged by its binding instead.
    */
   serving: string | null = null,
 ): VerticalResolution {
@@ -1023,13 +1025,17 @@ export function resolveNamedPeerScopeFrom(
     isBoundPeerTarget(target, all, tenant, vertical, true) &&
     (!exact || target.vertical === vertical) &&
     (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
-  if (mayName) return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } };
-  // Only after the caller's own binding: a dependent bound to this very install keeps every contract it bound.
+  // A dependent bound to this very install keeps every contract it bound: its binding judges the call.
+  // An unbound one naming the install it serves asks the person question, whether or not it could
+  // name that install anyway, so what it may ask there does not hang on which install is the home scope.
+  if (mayName && boundScopeId !== null) return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } };
   if (serving !== null && named === serving && target !== undefined && target.parentScopeId == null) {
     const install = resolvePeerInstanceFrom(all, tenant, vertical, target.id);
     if (install.outcome === 'resolved' && install.instance.scopeId === target.id) {
       return { outcome: 'resolved', instance: install.instance, via: 'serving' };
     }
   }
-  return { outcome: 'not-installed', tenantId: tenant.id, vertical };
+  return mayName
+    ? { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } }
+    : { outcome: 'not-installed', tenantId: tenant.id, vertical };
 }

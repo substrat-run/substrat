@@ -18,6 +18,7 @@ import { mockAsk } from './lib/ask';
 import { mergePaletteModels, type PaletteContext, type PaletteGo } from './lib/palette';
 import { openRecordInUrl, openRequestInUrl } from './lib/request-url';
 import { MOCK_TIMELINE_TARGETS } from './lib/mock-timeline';
+import { StudioApprovals } from './components/StudioApprovals';
 import { NotificationsPopover } from './components/NotificationsPopover';
 import { PromoteDialog } from './components/PromoteDialog';
 import { failureDetail } from './components/RequestIdNote';
@@ -1242,6 +1243,7 @@ export function App() {
             verticals={deploymentsReq}
             onRetryVerticals={refreshLive}
             onOpenVertical={(slug) => go(`/verticals/${encodeURIComponent(slug)}`)}
+            approvals={me.roleKey === 'owner' && !DEV_MOCK ? <StudioApprovals teamId={me.currentTeamId} /> : undefined}
             fromCode={<AddFromCode teamId={me.currentTeamId} loadGitRepos={loadGitRepos} />}
           />
         )

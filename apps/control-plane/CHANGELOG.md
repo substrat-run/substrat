@@ -1,5 +1,59 @@
 # @substrat-run/control-plane
 
+## 0.21.1
+
+### Patch Changes
+
+- 59da625: A schedule with a fixed cadence can run from its scope's own alarm instead of the scope sweeper's pass. Off by default.
+- 1bf98cb: Every signed call the control plane makes to a deployment names the tenant and scope it is for, so each one that changes state can be verified on its signature alone.
+- 38662bd: A promote that changes the database of a private app copies every install before the new code is served, and is refused with nothing changed when a copy fails. `substrat promote … --without-copy` (`acknowledge.withoutCopy`) releases it without one, and is recorded. The copy is a backup the platform deletes after 30 days; `promoteVersion` takes `judgeOnly` (K-79).
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- bd96d2b: A script moves to `signed-only` on its own counts: one app's refusals or faults hold that app, not the fleet. The counts are read by the hour, so a day or a week is exact, and the version must have run for the whole window, which no schedule of the app may be slower than.
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+- 7176ba5: The platform's own workers can call each other over a binding that names the caller, with no shared credential. `SocialRelayOptions` takes a `door`, and `platformSecret` is optional.
+- 47e9645: An install that no version ask reaches (no receipt yet, or one that left something open) can be reconciled from its tenant's alarm instead of the scheduled pass. Off by default.
+- c383787: One tenant's directory object can be restored from its export into a fresh object, under a new epoch. Staff list a tenant's exports and load one through the control plane's directory-split routes. The restore is audited first, as the new `restoreDirectoryObject` admin action, and never brings back the key of an erased person. The backfill fills a restored or rewound tenant again.
+- 2eedf53: D-94: reaping a scope deletes the studio workspace kept for the people its app let build there: the source and its repositories, the sandboxes and the chats. It is the last step before the directory ends the scope, after the scope can no longer be restored. While a turn or a build runs in the workspace, or the studio cannot be reached, the reap is refused before it backs up or wipes anything. A scope nobody was ever let in to build for has no workspace, and is reaped without asking the studio. A reap asked again with a backup after an earlier try was cut short still takes no second one, and its refusal now names the backup the earlier try stored. The dashboard's Delete and Retire then finish with that backup instead of failing.
+- a595ebf: The texts about a team with no card say that running apps serve up to the limit, and that paused apps resume within about five minutes of a card being added.
+- bd96d2b: The wire-key walk and readiness report cover live scripts only, and now include named environments and earlier majors.
+- Updated dependencies [59da625]
+- Updated dependencies [1bf98cb]
+- Updated dependencies [75c84cd]
+- Updated dependencies [139c10c]
+- Updated dependencies [38662bd]
+- Updated dependencies [b2e6275]
+- Updated dependencies [7b4f0dc]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [bd96d2b]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [7176ba5]
+- Updated dependencies [29a4cf1]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [95b850d]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [a595ebf]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+- Updated dependencies [bd96d2b]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/control-plane-api@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/vertical-host@0.261.0
+
 ## 0.21.0
 
 ### Minor Changes

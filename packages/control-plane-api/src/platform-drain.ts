@@ -1629,8 +1629,13 @@ export interface ManagedTenantDeps {
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
 const AUTH_CONFIG_KEY = 'substrat:auth';
 
+/** What binding a default hostname and registering a sign-in need of the platform. */
+export type InstallSignInDeps = Pick<ManagedTenantDeps, 'actor' | 'recordSignIns' | 'hostnameDomain'> & {
+  host: Pick<ScopeHost, 'admin'>;
+};
+
 /** A managed tenant's sign-in issuer (#3202, D-72), resolved and checked before any write. */
-interface ManagedSignIn {
+export interface ManagedSignIn {
   /** The issuer as the new scope's `substrat:auth` names it: `https://<its hostname>`. */
   issuer: string;
   /** The auth-server instance behind it — always the manager's own tenant. */
@@ -2028,11 +2033,15 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
  * Who appears under the place is not this function's to say: the vertical reports the subjects
  * bound in its scope, as this client, and the issuer keeps one only if it has itself issued to
  * this client for it. So an invited member is listed after their first sign-in, and nobody else.
+ *
+ * `beside` is for an app a tenant adds to others (a plugin the studio installs, D-94): its place is
+ * listed by the ensure, in the issuer's own transaction, and the tenant's set is not delivered, since
+ * it would drop the apps already listed and this function does not hold them.
  */
-async function registerManagedSignIn(
-  deps: ManagedTenantDeps,
+export async function registerManagedSignIn(
+  deps: InstallSignInDeps,
   signIn: ManagedSignIn,
-  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; vertical: VerticalClient },
+  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; vertical: VerticalClient; beside?: boolean },
 ): Promise<{ clientId: string } | 'unconfigurable'> {
   const client = await signIn.client.ensureManagedClient({
     tenantId: signIn.tenantId,
@@ -2041,6 +2050,7 @@ async function registerManagedSignIn(
     appScopeId: app.scopeId,
     hostname: app.hostname,
     clientName: app.name,
+    ...(app.beside ? { place: app.name } : {}),
   });
   const delivered = [
     { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) },
@@ -2073,7 +2083,7 @@ async function registerManagedSignIn(
     scopeId: signIn.scopeId,
     entries: [
       { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${app.scopeId}`, value: JSON.stringify(redirects) },
-      { key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) },
+      ...(app.beside ? [] : [{ key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) }]),
     ],
   });
   return { clientId: client.clientId };
@@ -2092,10 +2102,11 @@ const ownerSeatNotReserved = (vertical: string): string =>
  * DNS is never tried. A retry finds the name an earlier pass bound and keeps it, so the drain's
  * at-least-once delivery binds one name. Null when no domain is configured or every candidate is
  * taken, which leaves the tenant without an address rather than failing a provision that
- * otherwise completed. Any other refusal throws, and the request is retried.
+ * otherwise completed. Any other refusal throws, and the request is retried. A plugin the studio
+ * installs is given its address here too (D-94).
  */
-async function bindManagedTenantHostname(
-  deps: ManagedTenantDeps,
+export async function bindManagedTenantHostname(
+  deps: InstallSignInDeps,
   input: { tenantId: TenantId; scopeId: ScopeId; tenantSlug: string; vertical: string },
 ): Promise<string | null> {
   const { host, actor, hostnameDomain } = deps;

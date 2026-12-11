@@ -26,7 +26,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -77,6 +77,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
+import { adoptStudioInstalls, approveStudioPlugin, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
@@ -183,6 +184,11 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * back to the platform default plus the app's own zone, which is what it always did.
    */
   PLATFORM_BASE_DOMAINS?: string;
+  /**
+   * The domain an install's hostname is minted under, when it is not the first of
+   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   */
+  PLATFORM_HOSTNAME_DOMAIN?: string;
   /**
    * Scope-local permissions (#1343, scope-local-permissions.md Phase 2). `'1'` makes
    * this host PROJECT the tenant's roles/tuples/entitlements/identity links into its
@@ -1535,7 +1541,14 @@ async function acceptTeamInvite({ c, user }: SessionContext, { token }: { token:
 /** The Apps list, healed and reconciled — behind the team-path list route (#2170). */
 async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, node: DashboardNode, page: ListPageQuery) {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
-  const listed = await dash.invoke<Page<DashboardAppRow>>('dashboard/list-apps', { limit: page.limit, cursor: page.cursor });
+  const list = () => dash.invoke<Page<DashboardAppRow>>('dashboard/list-apps', { limit: page.limit, cursor: page.cursor });
+  // A plugin somebody installed from the studio has no row here yet (D-94). Asked beside the list, on
+  // its first page only, and the list read again when one was joined. A failure joins nothing.
+  const [before, adopted] = await Promise.all([
+    list(),
+    page.cursor ? 0 : adoptStudioInstalls(dash, controlPlaneFor(c.env, node.tenantId, node.principal)).catch(() => 0),
+  ]);
+  const listed = adopted > 0 ? await list() : before;
   const apps = listed.entries;
   // Self-heal the URL from the live directory: the hostname column is a snapshot
   // taken at install time, and an install whose bind was recorded late (or repaired
@@ -2425,7 +2438,11 @@ async function signInSetupsFor(
       // A failed catalog read leaves only the verticals that needed it unjudged.
       remote ??= await cp.listCatalog().catch(() => null);
       if (!remote) continue;
-      spec = (remote.find((v) => v.slug === slug)?.envSpec as EnvVarSpec[] | undefined) ?? [];
+      const row = remote.find((v) => v.slug === slug);
+      // The platform gave a plugin built for a scope its sign-in (D-94), which is stored nowhere here,
+      // so reading it as unmet would be wrong.
+      if (row?.builtForScope) continue;
+      spec = (row?.envSpec as EnvVarSpec[] | undefined) ?? [];
     }
     specs.set(slug, spec);
   }
@@ -4516,6 +4533,12 @@ async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string |
 }
 
 /** Create an app — provisioned into the team's tenant, authorized in-scope. */
+/** The domain an install's hostname is minted under; absent, `createApp` keeps its own default. */
+function installBaseDomain(env: Env): { baseDomain?: string } {
+  const domain = platformHostnameDomain(env);
+  return domain ? { baseDomain: domain } : {};
+}
+
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
   // Provision on the shared control plane through the tenant-narrowed seam, so the app
   // is reachable via the router.
@@ -4562,6 +4585,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     appEntitlements: entitlements,
     appOwnerGrants: ownerGrants,
     teamHandle,
+    ...installBaseDomain(c.env),
     controlPlane: cp,
     // The TEAM's name, never the login's — this seeds the shared directory's tenant
     // row, which the CLI's workspace picker displays.
@@ -4766,6 +4790,7 @@ async function resumeAppIn(
     appOwnerGrants: ownerGrants,
     // Same hostname scheme as create, so the resume mints the URL the install would have.
     teamHandle: team?.name ? slugify(team.name) : undefined,
+    ...installBaseDomain(c.env),
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),
@@ -6388,6 +6413,12 @@ async function assertMayReadBilling(ctx: TeamContext): Promise<void> {
   }
 }
 
+/** D-94: only the team's owner gives the team an entitlement a plugin built in the studio asks for. */
+async function assertMayApproveStudio(ctx: TeamContext): Promise<void> {
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  if (role !== 'owner') throw new HTTPException(403, { message: 'Only the team owner may approve a plugin built in the studio.' });
+}
+
 /** Keep the projection literal and turn unexpected structured status data into unknown. */
 function projectPlaneScalar(value: unknown): string | number | boolean | null | undefined {
   if (value === undefined || value === null) return value;
@@ -6403,6 +6434,17 @@ const routeHandlers = {
       ...(grant.quota === null ? {} : { quota: grant.quota }),
       ...(grant.expiresAt === null ? {} : { expiresAt: grant.expiresAt }),
     }));
+  },
+  'dashboard/list-studio-approvals': async (ctx) => {
+    await assertMayApproveStudio(ctx);
+    return studioApprovals(teamPlane(ctx));
+  },
+  'dashboard/approve-studio-plugin': async (ctx, { vertical, entitlements }) => {
+    await assertMayApproveStudio(ctx);
+    const answer = await approveStudioPlugin(teamPlane(ctx), vertical, entitlements);
+    if (answer === 'not-waiting') throw new HTTPException(404, { message: `'${vertical}' is not waiting for an approval` });
+    if (answer === 'changed') throw new HTTPException(409, { message: `'${vertical}' needs something else than what you were shown. Look again before approving.` });
+    return { approved: entitlements };
   },
   'dashboard/read-metered-usage': async (ctx) => {
     await assertMayReadBilling(ctx);

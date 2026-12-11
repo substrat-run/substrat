@@ -177,8 +177,10 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
   row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
     'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
+  row('setServingHoldApart', 'writeAndAudit → crossing', 'both', 'projection',
+    'setServingHold where one of the payer’s tenants keeps its own row (K-68): each tenant’s object written in turn, the payer’s first with the admin row; a failure throws and the call made again sets the rest.'),
   row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
-  row('reapTenant', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone.'),
+  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),
 ];
 

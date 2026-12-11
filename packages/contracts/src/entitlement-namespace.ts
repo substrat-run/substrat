@@ -57,6 +57,17 @@ export function grantableEntitlements(slug: string, declared: readonly string[],
 }
 
 /**
+ * The key spelled by `slug`'s own name while it means that app alone, else `undefined` (D-94). An app
+ * is named by whoever makes it, so a name an engine or another app already goes by is theirs, and so
+ * is their key. `others` is the slug of every app to tell it from; `slug` itself may be among them.
+ */
+export function ownNameEntitlement(slug: string, others: readonly string[]): string | undefined {
+  const name = bareSlug(slug);
+  if (!declarableEntitlementKey(slug, name) || ENGINE_ENTITLEMENT_KEYS.includes(name)) return undefined;
+  return others.some((other) => other !== slug && bareSlug(other) === name) ? undefined : name;
+}
+
+/**
  * The refusal for a push declaring a key its vertical may not, or `undefined`. A fixed sentence:
  * it echoes the key the pusher wrote and names the pusher's own vertical, nothing else.
  */

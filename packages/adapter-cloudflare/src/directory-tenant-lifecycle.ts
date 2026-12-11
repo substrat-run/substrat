@@ -7,15 +7,16 @@
  * failing (`scope_lifecycle_failures`, #3119).
  *
  * A revision is counted in the transaction of the change it counts. A scope's change is the object's
- * (`applyTransitionIn`, the ninth family), so its count is too. The tenant's own row is still the
- * directory's, so a status change counts it here first and carries the status (`tenantStatusSet`): the
- * directory writes both in the fallback's one transaction.
+ * (`applyTransitionIn`, the ninth family), so its count is too. The tenant's status is written with its count
+ * where the object holds the tenant's row (the eighteenth family, `directory-tenant-row.ts`); for a tenant
+ * flipped before that it is carried (`tenantStatusSet`), and the directory writes both in the fallback's one transaction.
  *
  * `directory:epoch` is nobody's: each object mints its own (`directory-placement.ts`), and the directory
  * writes its own as before.
  */
 import type { TenantStatus } from '@substrat-run/contracts';
 import type { CarriedWrite } from './directory-cutover.js';
+import { writeTenantStatusIn } from './directory-tenant-row.js';
 
 export const LIFECYCLE_REVISIONS = 'lifecycle_revisions';
 /** The delivery bookkeeping of one scope, each keyed by the scope id alone. */
@@ -190,8 +191,8 @@ export type LifecycleOp =
   | { kind: 'asks'; scopeIds: string[]; at: string }
   | { kind: 'receipt'; receipt: LifecycleReceiptRecord }
   | { kind: 'failure'; failure: LifecycleFailureRecord }
-  /** The tenant's status, judged by the directory in the same exclusive step: counted here, written there. */
-  | { kind: 'tenantStatus'; status: TenantStatus; deletingAt: string | null; audit: LifecycleAdminEntry | null };
+  /** The tenant's status, judged by the directory in the same exclusive step and counted here; `row`: written here too, else there. */
+  | { kind: 'tenantStatus'; status: TenantStatus; deletingAt: string | null; row?: boolean; audit: LifecycleAdminEntry | null };
 
 export type LifecycleOpResult = { lifecycle: LifecycleFailureCount | null };
 
@@ -214,7 +215,8 @@ export function runLifecycleOp(store: LifecycleOpStore, tenantId: string, op: Li
       return { lifecycle: recordLifecycleFailureIn(store, op.failure) };
     case 'tenantStatus':
       bumpLifecycleRevisionIn(store, `tenant:${tenantId}`);
-      store.carry({ kind: 'tenantStatusSet', tenantId, status: op.status, deletingAt: op.deletingAt });
+      if (op.row) writeTenantStatusIn(store, tenantId, op.status, op.deletingAt);
+      else store.carry({ kind: 'tenantStatusSet', tenantId, status: op.status, deletingAt: op.deletingAt });
       if (op.audit) store.admin(op.audit);
       return { lifecycle: null };
     default:

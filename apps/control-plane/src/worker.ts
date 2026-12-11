@@ -44,6 +44,7 @@ import {
   LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
   parsePlatformBaseDomains,
+  platformHostnameDomain,
   personaIssuerUrl,
   platformActorId,
   tenantId,
@@ -52,6 +53,7 @@ import {
   STUDIO_BUILDER_MEMBER,
   STUDIO_BUILDER_ANSWER_TTL_MS,
   studioBuilderInput,
+  studioInstallRequest,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
   socialRelaySelfRequest,
@@ -274,6 +276,8 @@ import {
   type SocialRelayOptions,
   firstBuilderAuth,
   mintScopeBuilderToken,
+  mintTenantToken,
+  SERVICE_TOKEN_HEADER,
   scopeBuilderTokenAuth,
   type ScopeBuilderGrant,
   firstPlatformActorAuth,
@@ -386,6 +390,8 @@ import {
   removeManagedSignIn,
   studioSignInFor,
   studioBuilderAnswerFor,
+  type StudioBuilderDeps,
+  studioInstallFor,
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
@@ -2048,6 +2054,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * to `txt` for the two-record flow that can validate before the CNAME resolves.
    */
   CF_SAAS_SSL_METHOD?: string;
+  /**
+   * The domain platform hostnames are minted under, when it is not the first of
+   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   */
+  PLATFORM_HOSTNAME_DOMAIN?: string;
   PLATFORM_BASE_DOMAINS?: string;
   /**
    * Cloudflare Email Service `send_email` binding + sender address (#303). The control
@@ -3973,6 +3984,20 @@ function wireSettingsFor(env: Env) {
   });
 }
 
+/** D-94: ask a scope's deployment, as the platform, whether a login may build for the scope (`@substrat/studio.builder@1`). */
+const askStudioBuilder = (env: Env): StudioBuilderDeps['ask'] => async (scope, operation, input) => {
+  const client = await resolveVerticalForScopeFor(env)(scope);
+  if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
+  return client.answerPlatformContract({
+    tenantId: scope.tenantId,
+    scopeId: scope.id,
+    contract: STUDIO_BUILDER_CONTRACT,
+    member: STUDIO_BUILDER_MEMBER,
+    operation,
+    input,
+  });
+};
+
 /**
  * Resolve the `VerticalClient` serving a scope — the serving-ref → bound-version → prod
  * ladder the control-plane API's `verticalForScope` uses. Shared by the platform-intent
@@ -5730,7 +5755,7 @@ async function drainOneScope(
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
-    hostnameDomain: platformBaseDomains(env)[0],
+    hostnameDomain: platformHostnameDomain(env),
     recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
@@ -6982,7 +7007,6 @@ export default {
       const id = tenantId.safeParse(body.tenantId);
       const login = studioBuilderInput.safeParse(body);
       if (!id.success || !login.success) return refuse('validation_failed', 'tenantId, scopeId, issuer, sub and verifiedEmail are required');
-      const resolve = resolveVerticalForScopeFor(c.env);
       try {
         return c.json(await studioBuilderAnswerFor(
           {
@@ -6994,21 +7018,62 @@ export default {
                     mintScopeBuilderToken(c.env.TENANT_TOKEN_SECRET!, grant, Date.now(), STUDIO_BUILDER_ANSWER_TTL_MS),
                 }
               : {}),
-            ask: async (scope, operation, input) => {
-              const client = await resolve(scope);
-              if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
-              return client.answerPlatformContract({
-                tenantId: scope.tenantId,
-                scopeId: scope.id,
-                contract: STUDIO_BUILDER_CONTRACT,
-                member: STUDIO_BUILDER_MEMBER,
-                operation,
-                input,
-              });
-            },
+            ask: askStudioBuilder(c.env),
           },
           id.data,
           login.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
+    // D-94: a login the app lets build for a scope installs a plugin built for it (`studioInstallFor`).
+    // The same credential and setting as the two above; the app is asked again on every call. Each
+    // step is a request to this worker's own `/api` with a credential of the tenant holding the scope,
+    // the one its dashboard installs with, so every refusal a tenant meets there holds here.
+    app.post('/internal/builder/studio-install', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const secret = c.env.TENANT_TOKEN_SECRET;
+      if (!c.env.STUDIO_TENANT_SIGN_IN || !secret) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio installs nothing for a tenant\u2019s people');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      const request = studioInstallRequest.safeParse(body);
+      if (!id.success || !request.success) {
+        // outward-words-allow: the message names the request's own field
+        return refuse('validation_failed', 'tenantId, scopeId, issuer, sub, verifiedEmail, vertical and versionId are required, and review only as { digest, promote }');
+      }
+      let ctx: typeof c.executionCtx | undefined;
+      try {
+        ctx = c.executionCtx;
+      } catch {
+        // Outside a Worker there is none, and nothing to hand on.
+      }
+      try {
+        return c.json(await studioInstallFor(
+          {
+            admin: hostFor(c.env).admin,
+            actor: SERVICE_ACTOR,
+            ask: askStudioBuilder(c.env),
+            resolveVerticalForScope: resolveVerticalForScopeFor(c.env),
+            hostnameDomain: platformBaseDomains(c.env)[0],
+            recordSignIns: c.env.SCOPE_SIGN_IN_RECORD === 'on',
+            asTenant: async (tenant, path, init) =>
+              app.fetch(
+                new Request(new URL(`/api${path}`, c.req.url), {
+                  ...init,
+                  headers: { 'content-type': 'application/json', [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: tenant }) },
+                }),
+                c.env,
+                ctx,
+              ),
+          },
+          id.data,
+          request.data,
         ));
       } catch (e) {
         if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);

@@ -40,8 +40,10 @@ export const verticalCaller = z.object({
    * D-96 (#3436): this call is a dependent asking the install whose call it is serving who a person
    * is. The router sets it, from the caller it verified and the install that caller is serving, never
    * from anything the dependent sends. The door admits such a call to the person contract's questions
-   * this app offers and nothing more, with that offer's keys for this one call, and seats nothing. A
-   * door that predates it strips it and judges the call as before, which refuses it.
+   * this app offers and nothing more, with that offer's keys for this one call, and seats nothing.
+   * Never on the wire inside a caller: the router sends it as a field of the strict invoke body, which a
+   * door that predates it refuses whole, and the door sets it here. One read inside a caller would be
+   * dropped by such a door, and the call judged by its `peers` entry instead.
    */
   asks: z.literal('person').optional(),
 });

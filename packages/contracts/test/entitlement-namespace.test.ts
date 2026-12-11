@@ -5,6 +5,7 @@ import {
   ENGINE_ENTITLEMENT_KEYS,
   entitlementNamespaceRefusal,
   grantableEntitlements,
+  ownNameEntitlement,
 } from '../src/entitlement-namespace.js';
 
 describe('entitlement key namespace (#2388)', () => {
@@ -30,6 +31,13 @@ describe('entitlement key namespace (#2388)', () => {
 
   it('keeps only declarable keys of a row pushed before the rule', () => {
     expect(grantableEntitlements('helpdesk', ['crm', 'helpdesk', 'builder'])).toEqual(['helpdesk']);
+  });
+
+  it("gives an app its own name's key only while no engine, platform key or other app goes by it (D-94)", () => {
+    expect(ownNameEntitlement('t-abc/stickers', ['t-abc/stickers', 'crm'])).toBe('stickers');
+    for (const [slug, others] of [['t-abc/crm', ['crm']], ['t-abc/invoicing', []], ['t-abc/builder', []]] as const) {
+      expect(ownNameEntitlement(slug, others), slug).toBeUndefined();
+    }
   });
 
   it('lists every engine key the engines declare', () => {

@@ -260,15 +260,26 @@ request is handed on as it came, so `dual` still refuses nothing new: a valid le
 served as today, and anything else meets the vertical's own checks. The count blocks the flip. In
 `signed-only` either is the fixed 5xx.
 
-**A store that exists and throws, or does not answer within a second**, is the 5xx in `signed-only`,
+**Refined for step 7 (row 11).** A missing nonce store with no valid legacy credential beside it is
+handed on as a proven call is, not as it came: the envelope passed every check but the claim, so the
+vertical is handed the identity it proved and the script's own value, and the fault is still counted.
+A script holding values of its own (the withdrawal) has nothing else to be reached on, and a record
+can say a bundle keeps nonces when its host is never registered (an app with no kernel scope host,
+such as the auth server), so without this it refused every state-changing platform call. It admits
+nothing `dual` did not: a valid shared value with no envelope is served with no nonce spent either.
+
+**A store that exists and throws, or does not answer within five seconds**, is the 5xx in `signed-only`,
 and in `dual` for a call with no valid legacy credential beside it. In `dual` with one, the fault is
 counted as `nonce-store` and the request is served on the legacy credential, as it came. This amends
 the rule as first written, which answered the 5xx in every state. A scope object that is only now
-starting can take longer than the second, so that rule made `dual` refuse calls it served before
+starting can take longer than that, so that rule made `dual` refuse calls it served before
 signing existed. Serving admits nothing new: the same credential with no envelope at all is served in
 `dual`, so an attacker who could make the store fail gains nothing by it. The claims of an envelope
 whose nonce was not spent are never handed to the vertical, and the count still blocks the flip. The
-control plane also resends such a call once where it is answered (#4356). The store (§10, follow-on 5) reaches a version only when it is
+control plane also resends such a call once where it is answered (#4356). The wait was one second until
+production showed a scope object busy with its own work (the drain after a paused store resumed, a
+connector pass writing into it) miss it twice in a row, resend included; it is five seconds, which only
+the platform's own state-changing calls ever wait. The store (§10, follow-on 5) reaches a version only when it is
 rebuilt on a vertical-host and adapter that carry it, so a version built before counts that fault on
 every call that keeps nonces (§4), and §7's gate on `signed-only` names the store as a standing
 blocker until a record can say which versions carry it.
@@ -380,13 +391,14 @@ payload (Q7).
   last second the verifier still allows, answers `false` and is counted as `replay`.
 
 The entry's seam (step 1) is filled by the store (follow-on 5): a call that keeps nonces and names
-a scope claims its nonce in that scope, bounded at a second. The seam is reached only when the
+a scope claims its nonce in that scope, bounded at five seconds. The seam is reached only when the
 nonce is claimed, which is the verifier's last check: after the signature, the body and the scope
 pin, so only for the scope the verified envelope names, and never for an envelope refused for
 anything else. With the seam empty, or a seam that answers it has no store for that scope (a bundle
 that registers no host, or a host from before the store), such a call meets §3.4's statically
-absent store: counted, and in `dual` handed on as it came. One that names no scope is the same,
-counted as `unscoped`.
+absent store: counted, and in `dual` handed on as it came beside a valid legacy credential, as a
+proven call beside none (§3.4, refined for step 7). One that names no scope is the same, counted as
+`unscoped`.
 Except a claim that would come too late: with the seam set, the verifier is handed a store, so it
 reads its claim clock before the seam is asked, and a call whose body finishes after `until` is
 refused as `claim-after-until` (a `reason`: served by a valid legacy credential in `dual`, the 401
