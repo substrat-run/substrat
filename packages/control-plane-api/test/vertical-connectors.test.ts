@@ -70,6 +70,8 @@ describe('vertical-defined connectors — the platform side', () => {
   let calls: { target: VerticalConnectorTarget; request: ConnectorCallRequest }[];
   let answer: (request: ConnectorCallRequest, target: VerticalConnectorTarget) => Promise<{ status: number; body: unknown }>;
   let landedInputs: { scopeId: unknown; input: unknown }[] = [];
+  /** The scopes whose data is on the serving script; any other resolves to a deployment of its own. */
+  let onServing: Set<ScopeId | null>;
 
   const docs: ModuleRegistration = {
     manifest: moduleManifest.parse({
@@ -110,7 +112,7 @@ describe('vertical-defined connectors — the platform side', () => {
     now: () => NOW,
     resolve: async ({ scopeId: scope }) => ({
       declaration,
-      target: { deploymentRef: `ref-${scope ?? 'serving'}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
+      target: { deploymentRef: scope === null || onServing.has(scope) ? 'ref-serving' : `ref-${scope}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
     }),
     call: async (target, request) => {
       calls.push({ target, request });
@@ -130,6 +132,7 @@ describe('vertical-defined connectors — the platform side', () => {
     b = scopeId.parse(ulid());
     calls = [];
     landedInputs = [];
+    onServing = new Set();
     declaration = declare();
     answer = async () => ok();
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
@@ -178,7 +181,9 @@ describe('vertical-defined connectors — the platform side', () => {
   });
 
   describe('a whole connection in one call (#3376)', () => {
-    const whole = (): VerticalConnectorDeps => ({ ...deps(), connectionSweep: true });
+    beforeEach(() => {
+      onServing = new Set([a, b]);
+    });
 
     it('reads the provider once for every bound scope, lands each answer in its own scope, and moves only a landed scope\'s cursor', async () => {
       declaration = declare({ sweepsConnection: true });
@@ -199,7 +204,7 @@ describe('vertical-defined connectors — the platform side', () => {
           uses: [{ ok: true, status: 200 }],
         });
 
-      const result = await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH });
+      const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
       expect(calls).toHaveLength(1);
       expect(calls[0]!.target.scopeId).toBeNull();
@@ -213,29 +218,52 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(await host.admin.getConnectorState(row.id, 'vc:sweep:-')).toBeNull(); // given back
     });
 
-    it.each([
-      ['the switch is off', false, true],
-      ['the serving version does not sweep whole connections', true, false],
-    ])('sweeps per binding as before when %s', async (_, on, declared) => {
-      declaration = declare(declared ? { sweepsConnection: true } : {});
+    it('sweeps per binding when the serving version does not sweep whole connections', async () => {
       await bind(a);
       await bind(b);
       answer = async () => ok({ result: { landed: 1, more: false } });
-      const d = on ? whole() : deps();
-      expect(await verticalConnectorSweeper(d, row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
       expect(calls.map((c) => c.request.role)).toEqual(['sweep', 'sweep']);
+    });
+
+    it('carries only the scopes on the serving script, and sweeps an install on an earlier major through its own (K-65)', async () => {
+      declaration = declare({ sweepsConnection: true });
+      onServing = new Set([a]);
+      await bind(a);
+      await bind(b);
+      answer = async (request) =>
+        request.role === 'sweep-connection'
+          ? ok({ result: { scopes: [{ scopeId: a, land: [{ n: 1 }], state: [] }], more: false } })
+          : ok({ result: { landed: 1, more: false } });
+
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
+      expect(calls).toMatchObject([
+        { target: { deploymentRef: 'ref-serving', scopeId: null }, request: { role: 'sweep-connection', bindings: [{ scopeId: a }] } },
+        { target: { deploymentRef: `ref-${b}`, scopeId: b }, request: { role: 'sweep', binding: { scopeId: b } } },
+      ]);
+    });
+
+    it("sweeps a connection a scope owns through that scope's own deployment, never the serving version", async () => {
+      declaration = declare({ sweepsConnection: true });
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(staff, { id, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Box', scopes: [], secret: { token: 'own' }, ownerScopeId: b });
+      const own = (await host.admin.listConnections(staff, { tenantId: t })).find((c) => c.id === id)!;
+      await host.admin.putConnectorState(id, verticalConnectorBindingKey(b), { scopeId: b, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+      answer = async () => ok({ result: { landed: 1, more: false } });
+      expect(await verticalConnectorSweeper(deps(), own)(host, id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 1 });
+      expect(calls).toMatchObject([{ request: { role: 'sweep', connection: { secret: { token: 'own' } } }, target: { scopeId: b } }]);
     });
 
     it('stands back while another sweep holds the connection, and lands nothing for a scope the call did not carry', async () => {
       declaration = declare({ sweepsConnection: true });
       await bind(a);
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', { holder: 'other', until: new Date(Date.parse(NOW) + 60_000).toISOString() });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
       expect(calls).toEqual([]);
 
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', null);
       answer = async () => ok({ result: { scopes: [{ scopeId: b, land: [{ n: 9 }], state: [{ key: 'cursor', value: 'x' }] }], more: false } });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({
         found: 1,
         failed: [{ scopeId: b, error: expect.stringMatching(/did not carry/) }],
         landed: 0,
