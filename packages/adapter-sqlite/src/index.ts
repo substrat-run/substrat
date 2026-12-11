@@ -298,6 +298,7 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  studioBuilderAdmission,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -13400,6 +13401,22 @@ export class SqliteScopeHost implements ScopeHost {
           recordVersionMigrationsExtracted(db, versionId, digest);
           return true;
         }, () => this.recordAdmin(actor, 'recordMigrationsExtracted', { tenantId: null, vertical: verticalSlug }, null, { vertical: verticalSlug, versionId, digest }));
+      },
+      admitStudioBuilder: async (actor, input) => {
+        const admission = studioBuilderAdmission.parse(input);
+        const scope = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(admission.scopeId) as
+          | { tenant_id: string }
+          | undefined;
+        if (!scope || scope.tenant_id !== admission.tenantId) {
+          throw substratError('not_found', `unknown scope ${admission.scopeId} in tenant ${admission.tenantId}`);
+        }
+        this.recordAdmin(
+          actor,
+          'admitStudioBuilder',
+          { tenantId: admission.tenantId, scopeId: admission.scopeId, vertical: admission.vertical },
+          null,
+          { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
+        );
       },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
