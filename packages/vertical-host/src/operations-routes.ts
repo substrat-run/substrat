@@ -509,6 +509,7 @@ export function mountOperations(
           operation,
           path: `${base}${toHonoPath(op.http.path)}`,
           paged: op.paged !== undefined,
+          tagged: op.concurrency !== undefined,
           pinned: pinnedFields(op.input),
           takesInput: op.input !== undefined || pathParams(op.http.path).length > 0,
         })),

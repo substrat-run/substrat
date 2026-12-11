@@ -10,6 +10,7 @@
  *
  *  - the app put a route or a middleware of its own in front of the read's path, and it would not
  *    also run here (`readsLeftOff`);
+ *  - the read's answer carries an entity tag, in a header (#129);
  *  - the read failed with an error the platform has no name for, or one the app's `onError` answers.
  */
 import type { Context, Hono } from 'hono';
@@ -35,6 +36,8 @@ export interface ReadDecl {
   /** The path it is served at, as Hono registers it. */
   readonly path: string;
   readonly paged: boolean;
+  /** Its answer carries the entity tag the next write needs (#129), which a batch has nowhere to put. */
+  readonly tagged: boolean;
   /** Fields the model pins to one value, which no caller may set. */
   readonly pinned: Readonly<Record<string, unknown>>;
   /** Whether it declares an input. One that does not is run with none, as its route runs it. */
@@ -70,11 +73,13 @@ const requestOf = (limits: ReadTogetherLimits) =>
   });
 
 const segmentsOf = (path: string) => path.split('/').filter((s) => s !== '');
-const open = (segment: string) => segment.startsWith(':') || segment.includes('*');
+/** A segment Hono may match against no segment or several: a `*`, a parameter's regex, an optional one. */
+const stretches = (segment: string | undefined) => segment !== undefined && /[*{?]/.test(segment);
 
 /**
  * Whether some request could reach both patterns. Wide on purpose: a pair it cannot tell apart counts
- * as overlapping, and the read is then called at its own route, which is always right.
+ * as overlapping, and the read is then called at its own route, which is always right. So nothing is
+ * said of what follows a segment that stretches: Hono's routers do not agree on it either.
  */
 function overlap(a: string, b: string): boolean {
   const as = segmentsOf(a);
@@ -82,10 +87,9 @@ function overlap(a: string, b: string): boolean {
   for (let i = 0; ; i++) {
     const x = as[i];
     const y = bs[i];
-    if (x === '*' && i === as.length - 1) return true;
-    if (x?.startsWith(':') && x.endsWith('?') && i === as.length - 1 && bs.length <= as.length) return true;
+    if (stretches(x) || stretches(y)) return true;
     if (x === undefined || y === undefined) return x === y;
-    if (!open(x) && !open(y) && x !== y) return false;
+    if (!x.startsWith(':') && !y.startsWith(':') && x !== y) return false;
   }
 }
 
@@ -98,7 +102,7 @@ function overlap(a: string, b: string): boolean {
  * out of sight: it sees the batch as one request to one path. So is one on a PARENT app this one is
  * later mounted under with `route()`: mount the operations on the app that carries the middleware.
  */
-export function readsLeftOff(routes: readonly RegisteredRoute[], reads: readonly ReadDecl[], at: string): ReadonlySet<string> {
+export function readsLeftOff(routes: readonly RegisteredRoute[], reads: readonly Pick<ReadDecl, 'operation' | 'path'>[], at: string): ReadonlySet<string> {
   const standing = routes.filter((route) =>
     route.method === 'GET' || (route.method === 'ALL' && routeAnsweringAt([{ method: 'GET', path: route.path }], at) === undefined));
   return new Set(reads.filter((read) => standing.some((route) => overlap(route.path, read.path))).map((read) => read.operation));
@@ -174,7 +178,7 @@ export function mountReads(
       const read = reads.get(operation);
       // One answer for a write, an operation with no route and a name nobody has: not told apart.
       if (!read) answers.set(id, await problem(id, operation, substratError('not_found', `no read named '${operation}' is served here`)));
-      else if (leftOff.has(operation) || !stub.readTogether) answers.set(id, { id, alone: true });
+      else if (leftOff.has(operation) || read.tagged || !stub.readTogether) answers.set(id, { id, alone: true });
       else {
         try {
           together.push({
