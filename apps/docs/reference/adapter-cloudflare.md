@@ -101,6 +101,9 @@ pnpm add @substrat-run/adapter-cloudflare
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
   set to `registry`, the registry object, whose recorded want the directory then adopts.
+  A provider's callback and a delivered mail name no tenant, only a connection id or a minted
+  address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
+  default) or the registry, where each tenant's object claims them.
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope

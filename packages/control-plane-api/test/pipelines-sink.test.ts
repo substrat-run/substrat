@@ -5,7 +5,7 @@ import { createPipelinesEventSink } from '../src/pipelines-sink.js';
 /** The schema the live stream is created from (`pnpm lint:lake-schema` holds it to the outbox). */
 const declared = JSON.parse(
   readFileSync(new URL('../../../scripts/lake/outbox-stream-schema.generated.json', import.meta.url), 'utf8'),
-) as { fields: { name: string }[] };
+) as { fields: { name: string; type: 'string' | 'int64' | 'timestamp' | 'json'; required: boolean }[] };
 
 /** Captures what a `[[pipelines]]` binding would have received. */
 function fakeStream(onSend?: (n: number) => void) {
@@ -60,6 +60,28 @@ describe('createPipelinesEventSink', () => {
     expect(row.occurred_at).toBe(Date.parse('2026-08-01T23:30:00.000Z'));
     expect(typeof row.occurred_at).toBe('number');
     expect(row.caused_by).toBeNull();
+  });
+
+  // Pipelines does not refuse a row whose value is of another type than its column: `send` resolves,
+  // the row is left out of the table, and the drain stamps the event as shipped. An object in the
+  // text column `actor` lost every event no person emitted.
+  it.each([
+    ['a principal', '01J0000000000000000000000C', '01J0000000000000000000000C'],
+    ['the system', { system: 'mod' }, '{"system":"mod"}'],
+    ['a connection', { connection: 'c1' }, '{"connection":"c1"}'],
+    ['a capability', { capability: '01J0000000000000000000000E' }, '{"capability":"01J0000000000000000000000E"}'],
+    ['another app', { vertical: 'acme', scope: '01J0000000000000000000000F' }, '{"vertical":"acme","scope":"01J0000000000000000000000F"}'],
+  ])('writes every column in its declared type when the actor is %s', async (_who, actor, stored) => {
+    const { requests, stream } = fakeStream();
+    await createPipelinesEventSink(stream, { traceId: true }).ship(scope, [event({ actor })]);
+    const row = requests[0]![0]!;
+    expect(row.actor).toBe(stored);
+    const wrong = declared.fields.filter((f) => {
+      const value = row[f.name];
+      if (value === null) return f.required;
+      return f.type === 'json' ? false : typeof value !== (f.type === 'string' ? 'string' : 'number');
+    });
+    expect(wrong).toEqual([]);
   });
 
   it('states absent optional fields as null rather than omitting them', async () => {
