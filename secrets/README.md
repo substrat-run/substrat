@@ -303,8 +303,9 @@ again before replacing it with one of another shape:
 
 ```bash
 pnpm --filter @substrat-run/control-plane-api build
-pnpm lake:smoke                # every query shape the control plane compiles, matching no row
-pnpm lake:smoke --sample       # also the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke                # the event, trace and directory queries the control plane compiles, matching no row
+pnpm lake:smoke --sample       # also one event, and the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke --trace-id     # also the read by trace id, once the events table has that column
 ```
 
 The engine has three readers: the events reads of staff and of a team's owners and admins
