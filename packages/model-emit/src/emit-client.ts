@@ -1,7 +1,7 @@
 /**
  * A vertical's browser client, rendered from its model.
  *
- * The pure half of `tools/client-emit.mts` — everything from "a Zod schema" to "a
+ * The pure half of `tools/client-emit.mts` and `substrat client` — everything from "a Zod schema" to "a
  * string of TypeScript", with no filesystem and no `process.exit` in it. It lives here
  * rather than in the tool for one reason: a Zod→TypeScript printer is the kind of code
  * that is wrong in ways a drift check cannot see. `--check` re-emits and compares, so it
@@ -51,8 +51,8 @@ export interface ClientConfig {
    * A list because a vertical is free to split it: todo keeps entities and operations
    * in one `spec/model.ts`, callout has `src/entities.ts` and `src/operations.ts`, and
    * an entry that is not a path is a package specifier — which is how a composed
-   * engine's published schemas are reached. Resolving the names across them is the
-   * caller's job (`tools/client-emit.mts`); this module is handed the values.
+   * engine's published schemas are reached. Resolving the names across them is
+   * `renderClientFrom`'s job (`client-source.ts`); this module is handed the values.
    */
   readonly model: string | readonly string[];
   /**
@@ -170,6 +170,8 @@ interface PrintContext {
   readonly named: Map<unknown, string>;
   /** Where we are, for a diagnostic that names the actual defect. */
   readonly where: string;
+  /** The app's label, which every `where` starts with and no key in `types` does. It may hold a dot. */
+  readonly app: string;
   /**
    * Declared type overrides, keyed by the SAME path the refusal prints.
    *
@@ -274,7 +276,7 @@ function tsType(schema: unknown, ctx: PrintContext): string {
           `  Remedy, in order of preference: teach tsType() this case; declare the field with a\n` +
           `  shape the client can carry; or, when the schema genuinely has no inferable input\n` +
           `  type (a preprocess does not), state the type yourself in package.json —\n` +
-          `    "substrat": { "client": { "types": { ${JSON.stringify(ctx.where.split('.').slice(1).join('.'))}: "unknown" } } }`,
+          `    "substrat": { "client": { "types": { ${JSON.stringify(ctx.where.slice(ctx.app.length + 1))}: "unknown" } } }`,
       );
   }
 }
@@ -292,7 +294,7 @@ function maybeParen(printed: string, _ctx: PrintContext): string {
  * name rather than as an inline shape.
  */
 export function tsTypeOf(schema: unknown, named: Map<unknown, string> = new Map()): string {
-  return tsType(schema, { named, where: 'schema', overrides: new Map(), used: new Set() });
+  return tsType(schema, { named, where: 'schema', app: 'schema', overrides: new Map(), used: new Set() });
 }
 
 function tsObject(shape: Record<string, unknown>, ctx: PrintContext): string {
@@ -413,8 +415,9 @@ ${stated.map((line) => `//   ${line}`).join('\n')}`
       : ''
   }
 //
-// Re-emit with \`pnpm lint:client\`; CI runs \`pnpm lint:client --check\` and fails on
-// drift, so the client cannot fall behind the model the way a hand-written one did.
+// Re-emit with \`substrat client\` (in the Substrat repository, \`pnpm lint:client\`). With
+// \`--check\` in CI it fails on drift, so the client cannot fall behind the model the way a
+// hand-written one did.
 //
 // Standalone on purpose: no imports, so the browser bundle carries no schema library
 // and \`tools/declared-deps.mjs\` has nothing to object to.
@@ -519,7 +522,7 @@ export function renderClient(
   // repeated in every entry; `where` carries the prefix, so add it here.
   const overrides = new Map(Object.entries(config.types ?? {}).map(([k, v]) => [`${vertical}.${k}`, v]));
   const used = new Set<string>();
-  const ctx: PrintContext = { named, where: vertical, overrides, used };
+  const ctx: PrintContext = { named, where: vertical, app: vertical, overrides, used };
 
   // Every named type gets a block: an entity's `fields`, and each extra schema. A name
   // in the identity map with no interface behind it is a file that references a type it

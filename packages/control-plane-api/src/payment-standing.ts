@@ -17,6 +17,7 @@
  */
 import {
   PAYMENT_METHOD_ENTITLEMENT,
+  SET_PAYMENT_STANDING_KIND,
   setPaymentStandingPayload,
   tenantId as tenantIdSchema,
   type PlatformActorId,
@@ -47,6 +48,14 @@ export function setPaymentStandingHandler(deps: PaymentStandingDeps): PlatformRe
       return { status: 'failed', error: `not a payment standing: ${parsed.error.issues[0]?.message ?? 'invalid payload'}` };
     }
     const tenantId = tenantIdSchema.parse(parsed.data.tenantId);
+    // The app asks only when its newest read of a team differs from what it last asked, so a later
+    // standing replaces an earlier one. Retried after it, the earlier would undo it: while an earlier
+    // standing for this team is still open in the scope, this one waits, counting no attempt. The
+    // earlier settles (applied, or given up at the ceiling) and the next drain applies this one.
+    const earlier = ctx.unsettledBefore?.some(
+      (r) => r.kind === SET_PAYMENT_STANDING_KIND && setPaymentStandingPayload.safeParse(r.payload).data?.tenantId === tenantId,
+    );
+    if (earlier) return { status: 'deferred' };
     if (!(await admin.getTenant(actor, tenantId))) {
       return { status: 'failed', error: `unknown team ${tenantId}` };
     }

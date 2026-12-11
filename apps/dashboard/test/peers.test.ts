@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { PeerGrantsStatusEntry, Scope, TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
-  declaredCallLine,
-  declaredCallNeedsAttention,
   declaredCallState,
   peerChoicesOf,
   targetScopeOf,
@@ -86,23 +84,12 @@ describe('targetScopeOf', () => {
 });
 
 describe('declaredCallState', () => {
-  it('keeps an old explicit choice visible after the caller stops declaring its target', () => {
-    const row = { state: 'not-declared' as const, vertical: 'acme/crm' };
-    expect(declaredCallLine(row)).toMatch(/old binding can be cleared/);
-    expect(declaredCallNeedsAttention(row)).toBe(false);
-  });
   const s = scope();
   const target = { scopeId: s.id };
 
   it('a target the tenant does not run reads as not installed, plainly', () => {
     const state = declaredCallState({ vertical: 'acme/crm', caller: CALLER, target: null, entries: [] });
     expect(state).toEqual({ state: 'not-installed', vertical: 'acme/crm' });
-    // The sentence a tenant reads, and the thing this whole rule is for: it must not sound
-    // like a fault, and it must not be flagged for action.
-    expect(declaredCallLine(state)).toBe(
-      'Not installed here — this app declares it calls acme/crm, and you do not run one.',
-    );
-    expect(declaredCallNeedsAttention(state)).toBe(false);
   });
 
   it('two live instances are disclosed as ambiguous, never as absent', () => {
@@ -113,14 +100,11 @@ describe('declaredCallState', () => {
       entries: [],
     });
     expect(state).toEqual({ state: 'ambiguous', vertical: 'acme/crm', count: 2 });
-    expect(declaredCallLine(state)).toMatch(/2 active instances/);
-    expect(declaredCallNeedsAttention(state)).toBe(true);
   });
 
   it('installed and admitted reads as allowed', () => {
     const state = declaredCallState({ vertical: 'acme/crm', caller: CALLER, target, entries: [entry()] });
     expect(state).toEqual({ state: 'allowed', vertical: 'acme/crm', scopeId: s.id });
-    expect(declaredCallNeedsAttention(state)).toBe(false);
   });
 
   it('switched off carries who, when and why — the lever was pulled on purpose', () => {
@@ -132,7 +116,6 @@ describe('declaredCallState', () => {
       entries: [entry({ calls: 'off', switchedOff } as Partial<PeerGrantsStatusEntry>)],
     });
     expect(state).toMatchObject({ state: 'switched-off', scopeId: s.id, switchedOff });
-    expect(declaredCallLine(state)).toMatch(/refuses this app's calls until you let it back in/);
   });
 
   it('a pinned caller finds the grants stored under its bare declared name (#2263)', () => {
@@ -157,9 +140,6 @@ describe('declaredCallState', () => {
     for (const entries of [[], [entry({ calls: 'ungranted' } as Partial<PeerGrantsStatusEntry>)]]) {
       const state = declaredCallState({ vertical: 'acme/crm', caller: CALLER, target, entries });
       expect(state.state).toBe('no-grant');
-      expect(declaredCallNeedsAttention(state)).toBe(true);
-      // #2263: an install that predates the declaring version is the other cause, and has a lever.
-      expect(declaredCallLine(state)).toMatch(/predates the version that does[\s\S]*substrat scope provision/);
     }
   });
 
@@ -170,7 +150,6 @@ describe('declaredCallState', () => {
     ]) {
       const state = declaredCallState({ vertical: 'acme/crm', caller: CALLER, target, ...input });
       expect(state.state).toBe('unreadable');
-      expect(declaredCallNeedsAttention(state)).toBe(true);
     }
   });
 

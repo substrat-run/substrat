@@ -133,7 +133,7 @@ dispatches a connector call into a vertical.
 
 ### 3.6 Measurement
 
-`PROBE_CONNECTOR_HOP` (a control-plane var, unset everywhere) runs each probe both ways, in a random
+`PROBE_CONNECTOR_HOP` (a control-plane var, set in the test environment only) runs each probe both ways, in a random
 order, answers from where `REMOTE_CONNECTORS` places it, and writes one `connector-hop-probe` log line
 per call: each side's wall clock, the provider's share of it (the sum of its calls' durations), and
 `hopMs`, the extra time beyond the provider. The shadow side calls the provider and records no use.

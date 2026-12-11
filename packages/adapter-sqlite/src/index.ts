@@ -74,6 +74,7 @@ import {
   verticalSlug as verticalSlugOf,
   type Coverage,
   type PeerCoverage,
+  type OfferSpec,
   type PeerSpec,
   type PeerSwitch,
   type PeerSwitchResult,
@@ -643,7 +644,9 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitPeer,
+  boundOfferedKeys,
   boundToPeerDeclarations,
+  collectOffers,
   peerCallerAt,
   collectPeers,
   peerSeats,
@@ -653,6 +656,7 @@ import {
   samePeerVertical,
   type PeerTenant,
   type VerticalInstanceCandidate,
+  type OfferDeclarations,
   type PeerDeclarations,
   peerGrantsStatus,
   systemGrantsStatus,
@@ -1115,6 +1119,7 @@ import {
   observeStoreCall,
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
+  payerSql,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -1519,6 +1524,8 @@ interface RegisteredModule {
   freshness: FreshnessSpec[];
   /** The module's declared peers (#1706), empty if it declares none. */
   peers: PeerSpec[];
+  /** The contracts it offers (app contracts step 5), empty if it offers none. */
+  offers: OfferSpec[];
   /** Keys its system principal holds only for its purge schedules (#119) — `purgeOnlyKeysOf`. */
   purgeOnlyKeys: ReadonlySet<string> | undefined;
   /** #3752: keys its declared jobs' passes hold as its system principal — `jobSystemKeysOf`. */
@@ -3027,6 +3034,11 @@ export class SqliteScopeHost implements ScopeHost {
           clock: () => this.clock(),
         }),
         () => this.peerDeclarations(),
+        // App contracts step 5: a bound install holds the keys its live markers open on the scope checked.
+        (caller, node) => {
+          const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
+          return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
+        },
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -4176,6 +4188,7 @@ export class SqliteScopeHost implements ScopeHost {
     // #1705: validated whole and kept only if it passes, so a refused module leaves nothing.
     this.crossVertical.register(manifest, registration.imports);
     this.peerUnion = undefined; // #2263: the next check reads the new module set's declarations
+    this.offerUnion = undefined;
     this.senderManifests.push(manifest);
     this.senders = senders;
     this.modules.set(manifest.id, {
@@ -4188,6 +4201,7 @@ export class SqliteScopeHost implements ScopeHost {
       schedules: manifest.schedules ?? [],
       freshness: manifest.freshness ?? [],
       peers: manifest.peers ?? [],
+      offers: manifest.offers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
       jobKeys: jobSystemKeysOf(registration.jobs),
     });
@@ -6434,6 +6448,7 @@ export class SqliteScopeHost implements ScopeHost {
           this.peerDeclarations(),
           { vertical: source.vertical, scope: source.scopeId },
           null,
+          this.offerDeclarations(),
         );
       } catch (err) {
         return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
@@ -6952,6 +6967,11 @@ export class SqliteScopeHost implements ScopeHost {
     return (this.peerUnion ??= collectPeers(this.modules.values()));
   }
   private peerUnion: PeerDeclarations | undefined;
+  /** App contracts step 5: every registered module's `offers`, one per contract — `peerDeclarations`' twin. */
+  private offerDeclarations(): OfferDeclarations {
+    return (this.offerUnion ??= collectOffers(this.modules.values()));
+  }
+  private offerUnion: OfferDeclarations | undefined;
   /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
   private senders: SenderDeliveryIndex = new Map();
   private readonly senderManifests: ModuleManifest[] = [];
@@ -8220,7 +8240,7 @@ export class SqliteScopeHost implements ScopeHost {
           // allowlist is refused `forbidden` before anything opens; no key was checked.
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
-          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null);
+          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8228,7 +8248,7 @@ export class SqliteScopeHost implements ScopeHost {
                   id: resolveCapabilitySession(spineSql(rt.db), authority.hash, this.clock(), operation),
                 }
               : authority.kind === 'vertical-peer'
-                ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation)
+                ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation, this.offerDeclarations())
                 : authority;
           // Fresh per operation: the context carries the K-34 authorization accumulator,
           // which must not leak across operations (invokes are serialized per scope).
@@ -12233,6 +12253,8 @@ export class SqliteScopeHost implements ScopeHost {
                          THEN json_extract(sv.manifest_json, '$.publicRead')
                          ELSE json_extract(vv.manifest_json, '$.publicRead') END AS public_read_json,
                     s.kind, s.forked_from,
+                    -- D-88: the tenant's own copy of its payer's serving hold, as the Cloudflare read lifts it.
+                    t.serving_held_until,
                     -- #2005: the scope's own addresses, bounded as the Cloudflare read bounds them.
                     (SELECT json_group_array(sh.hostname) FROM (
                        -- Pinned like the Cloudflare read: a range on the scope, never every
@@ -12264,6 +12286,7 @@ export class SqliteScopeHost implements ScopeHost {
               public_read_json: string | null;
               kind: string | null;
               forked_from: string | null;
+              serving_held_until: string | null;
               scope_hostnames_json: string;
             }
           | undefined;
@@ -12291,6 +12314,8 @@ export class SqliteScopeHost implements ScopeHost {
           // #2005: the egress worker holds a fork or a preview to no third-party egress.
           primary: isPrimaryScopeRow(r),
           hostnames: JSON.parse(r.scope_hostnames_json) as string[],
+          // D-88: a malformed hold reads as none and never breaks routing, as the Cloudflare read's does.
+          servingHeldUntil: instant.safeParse(r.serving_held_until).data ?? null,
         });
       },
       registerVertical: async (actor: PlatformActorId, input: RegisterVerticalInput) => {
@@ -13912,16 +13937,18 @@ export class SqliteScopeHost implements ScopeHost {
         if (slugOwner) {
           throw substratError('conflict', `tenant slug '${parsed.slug}' is already taken (slugs are unique)`);
         }
+        // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
         this.directoryWriteAndAudit(() => this.directory
           .prepare(
-            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant)
-             VALUES (?, ?, ?, 'active', ?, ?)`,
+            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
+             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
           )
           .run(
             parsed.id,
             parsed.slug,
             parsed.name,
             new Date().toISOString(),
+            parsed.provisionedByTenant ?? null,
             parsed.provisionedByTenant ?? null,
           ).changes > 0,
           () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
@@ -13977,6 +14004,25 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
+      setServingHold: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
+        // D-88's serving ceiling: one statement writes the hold onto every tenant the payer of
+        // `tenantId` pays for (`payerSql`), the payer included. A write that changes nothing is not
+        // audited. The admin row names the payer, whichever of its tenants the caller named.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const covered = `${payerSql('tenants.tenant_id')} = ?`;
+        const tenants = (this.directory.prepare(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`).all(payer) as { tenant_id: TenantId }[])
+          .map((r) => r.tenant_id);
+        const before = (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(payer) as { until: string | null }).until;
+        this.directoryWriteAndAudit(
+          () => this.directory.prepare(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`)
+            .run(until, payer, until).changes > 0,
+          () => this.recordAdmin(actor, 'setServingHold', { tenantId: payer }, { until: before }, { until, tenants: tenants.length }),
+        );
+        return { payer, tenants };
+      },
+      servingHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -16890,6 +16936,8 @@ export class SqliteScopeHost implements ScopeHost {
       'provisioned_by_tenant',
       'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)',
     );
+    // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving).
+    this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');
