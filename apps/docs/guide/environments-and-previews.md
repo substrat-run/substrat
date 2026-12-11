@@ -399,7 +399,7 @@ a model choice, can be given a value for one environment:
 ```bash
 substrat environment set test SUPPORT_EMAIL=qa@example.com   # delivered now, and on every serve
 substrat environment set test API_TOKEN                      # a secret: asked for, not shown
-substrat environment set test API_TOKEN < token.txt          # or read from a file
+substrat environment set test API_TOKEN < token.txt          # from a file: needed for a value of several lines
 substrat environment unset test SUPPORT_EMAIL                # no longer delivered
 ```
 
