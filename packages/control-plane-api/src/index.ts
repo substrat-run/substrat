@@ -213,6 +213,7 @@ export {
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
 export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
+export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
@@ -284,6 +285,21 @@ export {
 } from './platform-scope-stores.js';
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
+export {
+  contractBindingTargets,
+  oneInstallChoice,
+  refusalText,
+  type ContractBindingAnswer,
+  type ContractBindingChoice,
+  type ContractBindingDecision,
+  type ContractBindingPlan,
+  type ContractBindingRefusal,
+  type ContractBindingTarget,
+  type InstallChoice,
+  type PeopleChoice,
+  type PlannedUse,
+  type UseCandidate,
+} from './contract-binding.js';
 export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
 export {
   assertSandboxContract,

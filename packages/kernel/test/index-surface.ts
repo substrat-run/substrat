@@ -1087,6 +1087,9 @@ export const INDEX_VALUE_EXPORTS = [
   'payerOf',
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
+  'peerBindingFor',
+  'peerBindingName',
+  'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
   'peerSeats',
@@ -1104,6 +1107,10 @@ export const INDEX_VALUE_EXPORTS = [
   'planDumpSample',
   'planExportBatch',
   'planMigrations',
+  // D-94: the keys a platform-called offer seats for its module's system principal, and which module
+  // answers the platform's ask; both adapters apply them.
+  'platformCalledOfferKeysOf',
+  'platformCalledOffererOf',
   'platformIntentFailureMessage',
   'platformRequestHistoryQuery',
   'platformRequestOf',

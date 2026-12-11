@@ -961,7 +961,9 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     await directory.putConnectorState(world.connection, 'named', '"mine"', NOW, world.t);
     expect(await directory.getConnectorState(world.connection, 'named', world.t)).toBe('"mine"');
     expect(await directory.listConnectorState(world.connection, 'named', world.t)).toEqual([{ key: 'named', value: '"mine"' }]);
+    expect(await directory.recordConnectionUse(world.connection, null, NOW, world.t)).toMatchObject({ tenantId: world.t });
     for (const call of [
+      () => directory.recordConnectionUse(world.connection, 'boom', NOW, world.other),
       () => directory.putConnectorState(world.connection, 'named', '"theirs"', NOW, world.other),
       () => directory.swapConnectorState(world.connection, 'named', '"mine"', '"theirs"', NOW, world.other),
       () => directory.putConnectorStateFenced(world.connection, 'named', '"mine"', [{ key: 'named', value: '"theirs"' }], NOW, world.other),
@@ -971,6 +973,7 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
       await expect(call).rejects.toThrow(/does not belong to tenant/);
     }
     expect(await directory.getConnectorState(world.connection, 'named')).toBe('"mine"');
+    expect(await directory.readConnection(world.connection)).toMatchObject({ last_error: null });
   });
 
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {

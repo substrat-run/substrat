@@ -37,6 +37,7 @@
  * guarantees are the ones above; the caller's liveness and tenancy are the platform's gate.
  */
 import {
+  PLATFORM_CALLED_CONTRACTS,
   substratError,
   type CheckSubject,
   type Node,
@@ -137,6 +138,43 @@ export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[
     }
   }
   return out;
+}
+
+/**
+ * The keys a module's offers of a contract the platform itself calls (`PLATFORM_CALLED_CONTRACTS`)
+ * check, which its system principal holds on every scope of a type that runs the module, seated at
+ * provision as its schedules' keys are (D-94). The platform is the caller of such a contract, so
+ * there is no install to admit and no binding: the offer is the opt-in, and PERMISSIONS.md renders
+ * its keys. An offer of any other contract seats nothing here.
+ */
+export function platformCalledOfferKeysOf(offers: readonly OfferSpec[] | undefined): string[] {
+  const keys = new Set<string>();
+  for (const offer of offers ?? []) {
+    if (!PLATFORM_CALLED_CONTRACTS.includes(offer.contract)) continue;
+    for (const p of offer.permissions) keys.add(p);
+  }
+  return [...keys].sort();
+}
+
+/**
+ * D-94: the module whose offer of a contract the platform itself calls serves `operation` — the one
+ * whose system principal the platform's ask runs as, holding the keys `platformCalledOfferKeysOf`
+ * seated for it — or null. Null for a contract outside `PLATFORM_CALLED_CONTRACTS` whatever is
+ * offered: the platform's door reaches only what the platform is the caller of, never another app's
+ * contract, which runs only for a bound install through the peer door.
+ */
+export function platformCalledOffererOf(
+  modules: Iterable<{ readonly id: string; readonly offers?: readonly OfferSpec[] | undefined }>,
+  contract: string,
+  operation: string,
+): string | null {
+  if (!PLATFORM_CALLED_CONTRACTS.includes(contract)) return null;
+  for (const module of modules) {
+    for (const offer of module.offers ?? []) {
+      if (offer.contract === contract && offer.operations.includes(operation)) return module.id;
+    }
+  }
+  return null;
 }
 
 /**
@@ -551,6 +589,84 @@ export function resolveVerticalInstanceFrom(
     return { outcome: 'resolved', instance: { tenantId: home.tenantId, scopeId: home.id, vertical }, among: chosen.length };
   }
   return { outcome: 'ambiguous', tenantId, vertical, count: chosen.length };
+}
+
+/** One `peer_bindings` row of a caller, as much of it as the name rule reads. */
+export interface HeldPeerBinding {
+  readonly vertical: string;
+  readonly targetScopeId: string;
+  readonly invalidated: boolean;
+}
+
+/**
+ * The caller's binding a name reaches: the one read rule for `peer_bindings.vertical` (#2252). A pinned
+ * app has two names, `<tenantSlug>/<slug>` and the bare one, and its row may stand under either, so:
+ *
+ * - the row of exactly that name;
+ * - else the row naming an install of an app the name reaches, whichever name the row carries. Where an
+ *   app registered under exactly that name is live, the name means that app, as it does unbound
+ *   (`resolveVerticalInstanceFrom`), and another app's row is not its.
+ *
+ * `scopes` are the tenant's scopes registered under a spelling of `name`, whatever their status.
+ */
+export function peerBindingFor<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+): B | undefined {
+  const named = bindings.find((b) => b.vertical === name);
+  if (named || bindings.length === 0) return named;
+  const all = [...scopes];
+  const exact = all.some((s) => s.vertical === name && isPeerInstanceOf(s, tenant, name));
+  return bindings.find((b) => {
+    const app = all.find((s) => s.id === b.targetScopeId)?.vertical;
+    return samePeerVertical(app, name, tenant.slug) && (!exact || app === name);
+  });
+}
+
+/**
+ * The name a caller's binding to an install of `app` (a registered name) is written under: the one name
+ * rule for every writer. It is the name the caller's running version declares in `calls`, so a call finds
+ * the row by its own name, the registered one first where it declares both; a name that already means
+ * another app to this caller (`elsewhere`) is not this app's. `asked` is the name a person or a
+ * declaration picked by, which stands when the version declares it, or declares none for this app.
+ */
+export function peerBindingName(input: {
+  readonly app: string;
+  readonly tenantSlug: string | null;
+  readonly declared: readonly string[];
+  readonly asked?: string;
+  readonly elsewhere?: readonly string[];
+}): string {
+  const { app, asked } = input;
+  const names = input.declared.filter((d) => samePeerVertical(app, d, input.tenantSlug) && !input.elsewhere?.includes(d));
+  if (asked !== undefined && (names.length === 0 || names.includes(asked))) return asked;
+  return names.includes(app) ? app : (names[0] ?? app);
+}
+
+/**
+ * What writing a binding under `name` does to the caller's rows, judged where the directory writes it: a
+ * caller holds one row per app, so the row it already has for the app `target` runs (for a clear, the app
+ * of the row `name` reaches) goes with the write, whichever name it carries. `held` is the row replaced.
+ */
+export function peerBindingWrite<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+  target: ScopeId | null,
+): { readonly changed: boolean; readonly held: B | undefined; readonly drop: readonly string[] } {
+  const all = [...scopes];
+  const appOf = (id: string | null | undefined) => all.find((s) => s.id === id)?.vertical ?? null;
+  const reached = peerBindingFor(bindings, all, tenant, name);
+  const app = appOf(target ?? reached?.targetScopeId);
+  const replaced = bindings.filter((b) => b === reached || (app !== null && appOf(b.targetScopeId) === app));
+  const held = reached ?? replaced[0];
+  // On a pick the row of the name written is updated in place, never dropped.
+  const drop = replaced.map((b) => b.vertical).filter((v) => target === null || v !== name);
+  const own = bindings.find((b) => b.vertical === name);
+  return { changed: drop.length > 0 || (target !== null && (own?.targetScopeId !== target || own.invalidated)), held, drop };
 }
 
 /**
