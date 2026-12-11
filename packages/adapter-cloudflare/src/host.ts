@@ -1,6 +1,6 @@
 import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
-import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
+import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -402,6 +402,11 @@ import {
   putAttachmentBytes,
   refuseEntitlement,
   requiredEntitlementFor,
+  assertReadsTogether,
+  READ_TOGETHER_LIMITS,
+  type ReadTogetherOptions,
+  type TogetherAnswer,
+  type TogetherRead,
   type OperationEntitlement,
   foldMeterReading,
   parseValidationRecords,
@@ -1768,6 +1773,19 @@ interface ScopeStubRpc {
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** #2993 part 3: the scope's type, `home` on a class with none declared. */
   scopeTypeHere(): Promise<string>;
+  /** Many declared reads over one moment, as one person (`read-together.ts`). An error is an answer, as data. */
+  readTogether(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    reads: TogetherRead[],
+    entitlements: Record<string, string>,
+    options: ReadTogetherOptions | undefined,
+    impersonation: ImpersonationSession | undefined,
+    verifiedEmail: string | null,
+    delegation: ScopeDelegation | undefined,
+    doorInstance: string | undefined,
+  ): Promise<{ answers: TogetherAnswerWire[] } | { failure: WireFailure } | SystemDoorMoved>;
   /** Process v0: why a process run's next step may not run, or null (`processStepRefusal`, in the DO's queue). */
   processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /** Process v1: whether this scope runs under the resume switch (`SUBSTRAT_PROCESS_RESUME`), as it reads it. */
@@ -8791,6 +8809,30 @@ export class CloudflareScopeHost implements ScopeHost {
     return report;
   }
 
+  /**
+   * What an operation the tenant holds no SKU for is refused with. Required AND held (#691) — a second
+   * CP read, but only on the denial path. The held keys go to the server-side line; the caller reads
+   * the operation and the key (#3105).
+   */
+  private async entitlementRefusal(
+    operation: string,
+    requiredKey: string,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    requestId: string | undefined,
+  ): Promise<Error> {
+    const now = new Date().toISOString();
+    const all = await this.cp.listEntitlements(tenantId).catch(() => []);
+    return refuseEntitlement({
+      operation,
+      requiredKey,
+      held: all.map((r) => ({ key: r.entitlement_key, expired: r.expires_at !== null && r.expires_at <= now })),
+      tenantId,
+      scopeId,
+      requestId,
+    });
+  }
+
   /** The stub body, shared by the principal, connection, system and impersonation doors. */
   private buildStub(
     tenantId: TenantId,
@@ -8879,6 +8921,47 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      ...(principal !== undefined && processPass === undefined
+        ? {
+            readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
+              // The same two entitlement gates `invoke` has: this one against the directory, and the
+              // scope's own against what was projected to it.
+              assertReadsTogether(reads, { ...READ_TOGETHER_LIMITS, ...readOptions?.limits });
+              const entitlements: Record<string, string> = {};
+              const refused = new Map<string, unknown>();
+              for (const operation of new Set(reads.map((r) => r.operation))) {
+                const requiredKey = requiredEntitlementFor(operation, operationEntitlement.get(operation), undefined);
+                if (!requiredKey) continue;
+                entitlements[operation] = requiredKey;
+                if (await cp.tenantHoldsEntitlement(tenantId, requiredKey)) continue;
+                refused.set(operation, await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, readOptions?.invocationId));
+              }
+              const session = sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
+              const traceId = callTraceIdOf(readOptions?.traceId);
+              const admitted = reads.filter((r) => !refused.has(r.operation));
+              const send = (instance?: string) =>
+                stub.readTogether(
+                  principal, tenantId, scopeId, admitted, entitlements,
+                  traceId === null ? readOptions : { ...readOptions, traceId },
+                  session, verifiedEmail, delegation, instance,
+                );
+              const sent = door
+                ? await door.through(async (instance) => {
+                    const reply = await send(instance);
+                    return 'systemDoorMoved' in reply ? SYSTEM_DOOR_MOVED : reply;
+                  })
+                : await send();
+              if ('failure' in sent) throw fromWireFailure(sent.failure);
+              if (!('answers' in sent)) throw substratError('unavailable', 'the scope restarted during the read; ask again');
+              const byId = new Map(sent.answers.map((a) => [a.id, a]));
+              return reads.map((r): TogetherAnswer => {
+                const answer = byId.get(r.id);
+                if (!answer) return { id: r.id, error: refused.get(r.operation) };
+                return 'failure' in answer ? { id: r.id, error: fromWireFailure(answer.failure) } : answer;
+              });
+            },
+          }
+        : {}),
       invoke: async <O, I>(
         operation: string,
         input?: I,
@@ -8904,23 +8987,7 @@ export class CloudflareScopeHost implements ScopeHost {
           systemModuleId,
         );
         if (requiredKey && !(await cp.tenantHoldsEntitlement(tenantId, requiredKey))) {
-          // Required AND held (#691) — a second CP read, but only on the denial path. The held
-          // keys go to the server-side line; the caller reads the operation and the key (#3105).
-          const now = new Date().toISOString();
-          const all = await cp.listEntitlements(tenantId).catch(() => []);
-          return Promise.reject(
-            refuseEntitlement({
-              operation,
-              requiredKey,
-              held: all.map((r) => ({
-                key: r.entitlement_key,
-                expired: r.expires_at !== null && r.expires_at <= now,
-              })),
-              tenantId,
-              scopeId,
-              requestId: invokeOptions?.invocationId,
-            }),
-          );
+          throw await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, invokeOptions?.invocationId);
         }
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
         const session =
