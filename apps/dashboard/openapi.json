@@ -29655,6 +29655,9 @@
                     "removed": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "dataKept": {
+                      "type": "string"
                     }
                   },
                   "required": [
