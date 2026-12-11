@@ -63,6 +63,8 @@ export interface AcceptedBuild {
 	slug: string;
 	/** The scope it was pushed for (D-94), named at the hand-over so its release is judged within that scope's bounds. */
 	builtForScope?: string;
+	/** The audited actor whose push it is, named at the hand-over so the release is recorded as theirs. */
+	pushedBy?: string;
 	/**
 	 * A pinned revision, or, for submitted source, the request with its snapshot taken out: the
 	 * snapshot is tens of MB and is kept in chunks of its own (`submitted`).
@@ -157,7 +159,7 @@ export class AcceptedBuilds {
 	 * submitted snapshot is kept before the build is stored, so a stored build always has its source:
 	 * the request's own, or `streamed`, its JSON as it arrives, which is kept to its end first.
 	 */
-	async accept(build: { buildId: string; tenant: string; slug: string; builtForScope?: string; request: SourceBuildRequest }, streamed?: AsyncIterable<string>): Promise<void> {
+	async accept(build: { buildId: string; tenant: string; slug: string; builtForScope?: string; pushedBy?: string; request: SourceBuildRequest }, streamed?: AsyncIterable<string>): Promise<void> {
 		const { snapshot: parsed, ...request } = build.request;
 		const snapshot = streamed ?? parsed;
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;

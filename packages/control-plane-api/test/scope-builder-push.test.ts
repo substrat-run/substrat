@@ -138,7 +138,7 @@ describe('a scope builder’s push (D-94)', () => {
     });
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     expect(accept.mock.calls[0]!.slice(0, 2)).toEqual([tenant, 'acme/board']);
-    expect(accept.mock.calls[0]![3]).toBe(store);
+    expect(accept.mock.calls[0]![3]).toEqual({ actor: staff, builtForScope: store });
     expect(build).not.toHaveBeenCalled();
 
     // The builder's own call, as staff, naming the scope the build was accepted for.

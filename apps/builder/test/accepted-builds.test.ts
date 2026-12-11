@@ -359,9 +359,9 @@ describe('the agent runs accepted builds from its alarm', () => {
 		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId[\s\S]{0,1300}return json\(202, \{ buildId \}\);/);
 	});
 
-	it('keeps the scope a build was accepted for and names it at the hand-over, so its bounds are judged there (D-94)', () => {
-		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.build \}, streamed\);/);
-		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),/);
+	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
+		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
+		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {

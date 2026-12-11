@@ -92,7 +92,7 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
-import { BUILT_FOR_SCOPE_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -757,6 +757,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					'content-type': release.contentType,
 					'x-service-token': this.env.CP_SERVICE_TOKEN ?? '',
 					...(build.builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: build.builtForScope } : {}),
+					...(build.pushedBy ? { [PUSHED_BY_HEADER]: build.pushedBy } : {}),
 				},
 				body: release.body,
 			});
@@ -1253,7 +1254,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				// tree is durable here: no start, a restart after a reset included, needs the caller again.
 				try {
 					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
-					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...build }, streamed);
+					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
+					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));

@@ -5,4 +5,4 @@
 '@substrat-run/builder': patch
 ---
 
-A push by someone who may build for one scope alone is accepted and followed like any other when it asks to be. The build keeps the scope, and its release is judged within that scope's bounds when it is published. `SourceBuildService.accept` and `acceptStream` take an optional `builtForScope`.
+An accepted build keeps whose push it is: its release is recorded in the audit log as the pusher's, not the builder's. A push by someone who may build for one scope alone is now accepted too, and judged within that scope's bounds when it is published. `SourceBuildService.accept` and `acceptStream` take the push (`SourcePush`), and the control plane API takes `serviceActor`.
