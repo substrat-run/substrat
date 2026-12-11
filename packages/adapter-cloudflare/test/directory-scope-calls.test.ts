@@ -65,7 +65,7 @@ describe('a directory write on a scope names its tenant (K-68)', () => {
       }
       // A support session another tenant's door asks for is unknown to it, as it will be to that tenant's object.
       cp.writeImpersonation([session, 'staff:test', 'p', own, scope, 'why', 'read', NOW, NOW, null]);
-      expect([cp.readImpersonation(session, other), cp.readImpersonation(session, own)?.id]).toEqual([undefined, session]);
+      expect([await cp.readImpersonation(session, other), (await cp.readImpersonation(session, own))?.id]).toEqual([undefined, session]);
     });
   });
 

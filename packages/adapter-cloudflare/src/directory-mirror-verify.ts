@@ -516,6 +516,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
   }
 
   async pass(): Promise<MirrorBackfillPass> {
+    const before = this.runRow()?.phase;
     const out: MirrorBackfillPass = {
       pages: 0, rows: 0, filled: 0, failed: 0, claims: false, more: false, nextAt: null, deferred: false, rowsWrittenDirectory: 0, rowsWrittenObjects: 0,
     };
@@ -560,6 +561,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       if (at.done) out.filled += 1;
     }
     const run = this.runRow();
+    if (run?.phase === 'done' && (out.pages > 0 || out.failed > 0 || before !== 'done')) this.logRun(run);
     if (run?.phase === 'done') {
       out.more = true;
       out.nextAt = this.nextRunAt(run);
@@ -568,6 +570,22 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       if (out.more) out.nextAt = this.now() + this.limits.pauseMs;
     }
     return out;
+  }
+
+  /**
+   * One line when a run ends, so its verdict can be read from the logs as well as from the staff report:
+   * counts, and the tables a difference was sampled in. No owner and no key: the report names those.
+   */
+  private logRun(run: RunRow): void {
+    const { tenants, verified: equal, differing, errored } = this.status();
+    const samples = this.sql.exec(
+      `SELECT json_extract(s.value, '$.table') || ' ' || json_extract(s.value, '$.kind') AS at, COUNT(*) AS n
+         FROM ${OWNERS} o, json_each(o.result, '$.sample') s WHERE o.run = ? GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20`,
+      run.run,
+    ).toArray() as { at: string; n: number }[];
+    console.log(JSON.stringify({
+      directoryVerify: 'run', run: run.run, tenants, verified: equal, differing, errored, samples: Object.fromEntries(samples.map((s) => [s.at, Number(s.n)])),
+    }));
   }
 
   status(): VerifyStatus {

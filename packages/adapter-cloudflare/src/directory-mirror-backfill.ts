@@ -411,6 +411,9 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         if (wait.at !== null) return { owner: null, waitUntil: Date.parse(wait.at) };
         this.sql.exec(`UPDATE ${RUN} SET phase = 'done', finished_at = ? WHERE id = 1`, this.iso());
         run.phase = 'done';
+        const filled = this.sql.exec(`SELECT COUNT(*) AS owners, SUM(rows) AS rows, SUM(parked) AS parked FROM ${FILL} WHERE run = ?`, run.run).one();
+        // Counts only, so the fill's end can be read from the logs as well as from the staff report.
+        console.log(JSON.stringify({ directoryBackfill: 'done', run: run.run, owners: Number(filled.owners), rows: Number(filled.rows ?? 0), parked: Number(filled.parked ?? 0) }));
         return { owner: null, waitUntil: null };
       }
     }
