@@ -12884,7 +12884,7 @@ export class SqliteScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
       ) => {
         const incoming = await readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -13013,6 +13013,9 @@ export class SqliteScopeHost implements ScopeHost {
             if (breaks.length > 0) throw substratError('precondition_failed', exportBreakRefusal(breaks));
           }
         }
+
+        // K-79: judged, and nothing moved. The promote itself is judged again.
+        if (options?.judgeOnly) return;
 
         // K-65 (#3539): a release into an earlier major moves no channel. Its gates were judged against
         // the version that major's script runs, so its admin row, the acknowledgement's evidence, lands

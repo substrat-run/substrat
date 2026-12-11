@@ -251,6 +251,7 @@ import {
   parseDirectoryCopyByReference,
   referenceFaults,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
   createCustomHostnameProvisioner,
   reconcileEnvironmentOwnScope,
@@ -6542,6 +6543,17 @@ export default {
           'stored-copy-retention failed',
           err instanceof Error ? err.message : String(err),
         );
+      }
+      // K-79: the safety copies a promote took, each deleted at the end it was born with. Not a window
+      // an operator chooses: it reads only copies that carry an end, so a backup a person took and the
+      // copy a reap left are never its to delete.
+      if (env.SCOPE_BACKUPS) {
+        try {
+          const removed = await pruneEndedScopeBackups(env.SCOPE_BACKUPS);
+          if (removed) console.log('safety-copy-retention', { removed });
+        } catch (err) {
+          console.error('safety-copy-retention failed', err instanceof Error ? err.message : String(err));
+        }
       }
       if (env.REVIEW_SOURCES) {
         try {

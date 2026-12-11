@@ -633,6 +633,7 @@ export {
   // phase has been complete on both adapters and unreachable from any deployment.
   createR2EventSink,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event

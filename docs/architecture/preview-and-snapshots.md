@@ -223,7 +223,10 @@ Append-only `SqlMigration[]`, never edited. That is what makes the snapshot mode
 Consequence: you keep an old version runnable by **snapshotting the data from when that
 version was live**, not by pointing old code at current prod data. Rollback strategy becomes
 **fork-before-you-promote**: snapshot right before binding version N, so a bad N leaves a live
-v(N-1) instance at its correct frontier to fall back to. `migration_digest` is already the
+v(N-1) instance at its correct frontier to fall back to. A promote does this by itself
+([K-79](../decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md)):
+it copies each owned install before the new code is served, into the platform's backup store, or as a fork
+where the data may not go there. `migration_digest` is already the
 tracked quantity — `promoteVersion` refuses a migration change unless acknowledged — so the
 system already knows when a pairing crosses a migration boundary.
 
@@ -812,10 +815,12 @@ refuses them. Linking the two is a follow-up.
    (§4) is a rollback point, not a keepsake, so it is born with an `expiresAt` 30 days out
    (`PRE_PROMOTE_SNAPSHOT_TTL_MS`) and the same sweep reaps it. Without one they never went:
    a fleet with frequent migrating promotes had a full copy of each tenant's data for every
-   promote it ever made. Staff pin one worth keeping with `PUT …/scopes/:s/expires-at`
-   `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
-   it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
-   manual snapshot asked for without an expiry has it cleared once the copy is whole.
+    promote it ever made. (Since K-79 most of those copies are backups in the platform's store, with
+    the same 30 days, and only an install pinned to a jurisdiction still gets the fork.) Staff pin
+    one worth keeping with `PUT …/scopes/:s/expires-at`
+    `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
+    it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
+    manual snapshot asked for without an expiry has it cleared once the copy is whole.
 2. Masking: declarative per-app redaction rules, or a generic PII-column sweep?
    **Partly answered (#1034):** the sweep stays generic and name-based, but it now
    *pseudonymizes* rather than blanks — a PII cell gets a deterministic fake value of
