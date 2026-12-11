@@ -526,20 +526,23 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     waitsMs: BROKER_INTENT_RETURNS_MS,
     of: (wants) => (brokerAskedFor(wants, 'intents') ? ['intents', BROKER_KICK] : null),
   },
-  run: async (env, { tenantId: t, scopeId: s }, wants) => {
+  run: async (env, { tenantId: t, scopeId: s }, wants, returns) => {
     // K-69: only what the kicks asked for. Each intent run spends one of its attempts, whose ceiling
     // is set for the pass's cadence, so a kick that asked for the lake alone must not run them too.
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
     let intentsLeft = true;
     if (asked('intents')) {
+      const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
-        byBroker: brokerAskedFor(wants, 'intents'),
+        byBroker,
+        onlyIfRetired: returns >= BROKER_INTENT_RETURNS_MS.length,
       });
-      if (report.more === true) more.push('intents');
+      // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
+      if (report.more === true) more.push('intents', ...(byBroker ? [BROKER_KICK] : []));
       // A deployment out of reach was not asked, so nothing says its intents are settled.
       intentsLeft = report.unreachable === true || (report.brokerOwned === true && (report.pending > 0 || report.more === true));
     }
@@ -5294,6 +5297,12 @@ async function drainOneScope(
     holdFrom?: string;
     /** A5 (#3471): the drain a delivery broker asked for, which a live tenant's hold does not apply to. */
     byBroker?: boolean;
+    /**
+     * K-74: a return that comes at the pass's own cadence. Where the pass still runs this scope's old
+     * intents, this drain runs none and only says whether any is left: an intent's attempts are counted
+     * for one run per cadence.
+     */
+    onlyIfRetired?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
     /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
@@ -5328,7 +5337,10 @@ async function drainOneScope(
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const now = Date.now();
   // G (#3473): a retired scope leaves every intent to its broker, and counts what the hold would have run.
-  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, now, opts?.brokerHoldMs, delivery.drainRetired === true);
+  const leftToPass = opts?.onlyIfRetired === true && delivery.drainRetired !== true;
+  const brokerHold = brokerHoldFrom(
+    delivery.mode, opts?.byBroker === true && !leftToPass, now, opts?.brokerHoldMs, delivery.drainRetired === true || leftToPass,
+  );
   const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
     ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
     : undefined;

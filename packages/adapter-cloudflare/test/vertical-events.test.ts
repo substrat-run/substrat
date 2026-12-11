@@ -851,6 +851,11 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     await runDurableObjectAlarm(stub);
     expect(await passesFor(s)).toHaveLength(1);
     expect((await storageOf(stub)).alarm).toBe(first.at);
+    // Nor does another kick bring it forward or start it over: its pass runs, and the return stays.
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(2);
+    expect(await later()).toEqual(first);
 
     const returnNow = async () => {
       await runInDurableObject(stub, async (_i, state) => {
@@ -867,7 +872,7 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
 
     await note(`settled:${s}`);
     await returnNow();
-    expect(await askedFor(s)).toEqual(Array.from({ length: 3 }, () => `asked:${s}=waiting`));
+    expect(await askedFor(s)).toEqual(Array.from({ length: 4 }, () => `asked:${s}=waiting`));
     await windowOver(stub);
     await runDurableObjectAlarm(stub);
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });

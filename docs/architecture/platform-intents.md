@@ -576,7 +576,10 @@ window cost one drain and a trailing one.
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
 that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and
-then every fifteen, until the scope has nothing pending or the app is no longer live. The wait is
+then every fifteen, until the scope has nothing pending or the app is no longer live. Another kick
+does not start these over, and while the scheduled pass still runs the app's old intents
+(`DELIVERY_DRAIN_RETIRED` does not name it) the fifteen-minute ones only look whether any is left:
+an intent has 100 attempts, counted for one run every fifteen minutes. The wait is
 stored before the drain runs, so one cut off is come back for too. The kick's answer says so
 (`brokerKept`), and the broker then counts the intent as handed over. One built before that answer
 counts it as failed: five in a row pause the app's other intents, and after eight it gives up, which

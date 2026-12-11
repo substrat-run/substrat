@@ -197,6 +197,27 @@ describe('one mail, two drains at once', () => {
     expect(await w.kept()).toBeUndefined();
   });
 
+  it('K-74: while the pass still runs an app’s old intents, the fifteen-minute returns spend none of their attempts', async () => {
+    const w = await world();
+    Object.assign(w.switches, { DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}` });
+    w.holdSend(async () => { throw new Error('the mail service is down'); });
+    await w.kicked(['intents', 'broker']);
+    const tried = [w.sends.length];
+    for (let i = 0; i < 5; i++) {
+      await w.returns();
+      tried.push(w.sends.length);
+    }
+    // Once for the broker, then after 15 s, 1 min and 4 min.
+    expect(tried).toEqual([1, 2, 3, 4, 4, 4]);
+    await w.pass();
+    expect(w.sends).toHaveLength(5);
+    // It goes on looking, until nothing is left.
+    expect(await w.kept()).toBeDefined();
+    w.journal.pending = false;
+    await w.returns();
+    expect(await w.kept()).toBeUndefined();
+  });
+
   it('K-74: a retired pass hands an overdue intent on, to an object that takes it once', async () => {
     const w = await world();
     const handed: string[][] = [];
