@@ -815,8 +815,8 @@ describe('runPlatformSweep', () => {
   it('drains active scopes and sweeps live connections, summing drain totals', async () => {
     const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
     const conns = [
-      { id: cid(), provider: 'scrive', revokedAt: null },
-      { id: cid(), provider: 'scrive', revokedAt: null },
+      { id: cid(), tenantId: T, provider: 'scrive', revokedAt: null },
+      { id: cid(), tenantId: T, provider: 'scrive', revokedAt: null },
     ];
     const drained: string[] = [];
     const swept: string[] = [];
@@ -828,7 +828,9 @@ describe('runPlatformSweep', () => {
         return { attempted: 2, delivered: 1, retrying: 1, deadLettered: 0 };
       },
     });
-    const sweeper: ConnectorSweeper = async (_h, id) => {
+    const sweeper: ConnectorSweeper = async (_h, id, opts) => {
+      // K-68: the sweeper is told whose connection it is, off the row the pass read.
+      expect(opts.of).toEqual({ tenantId: T });
       swept.push(id);
     };
 

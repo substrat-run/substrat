@@ -288,6 +288,21 @@ export {
 } from './platform-scope-stores.js';
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
+export {
+  contractBindingTargets,
+  oneInstallChoice,
+  refusalText,
+  type ContractBindingAnswer,
+  type ContractBindingChoice,
+  type ContractBindingDecision,
+  type ContractBindingPlan,
+  type ContractBindingRefusal,
+  type ContractBindingTarget,
+  type InstallChoice,
+  type PeopleChoice,
+  type PlannedUse,
+  type UseCandidate,
+} from './contract-binding.js';
 export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
 export {
   assertSandboxContract,

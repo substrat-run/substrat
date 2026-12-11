@@ -27,7 +27,7 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import {
@@ -106,7 +106,8 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike }): Promise<unknown>;
+  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
+  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
 }
 
 /**
@@ -4715,7 +4716,10 @@ async function sweepConnections(
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, { fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }) });
+      result = await sweeper(host, c.id, {
+        fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
+        of: { tenantId: c.tenantId },
+      });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);
