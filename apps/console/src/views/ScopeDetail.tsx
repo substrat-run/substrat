@@ -297,6 +297,7 @@ export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, r
                   </span>
                 ),
             },
+            { label: 'Status', value: <Badge status={statusTone(eff)}>{statusLabel(eff)}</Badge> },
             { label: 'Kind', value: scope.kind, mono: true },
             { label: 'Storage shape', value: `Shape ${scope.storageShape}` },
             // Fixed at provisioning (K-7) — displayed, never editable.
