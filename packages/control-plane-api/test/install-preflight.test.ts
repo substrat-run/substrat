@@ -161,15 +161,15 @@ describe('the install preflight (#3611)', () => {
     const contract = '@acme/rack.tags@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
     const resolve = { input: shape, output: shape };
-    const v = await served('rack', '1.0.0', { calls: [], model: { entities: {}, offers: { [contract]: { operations: { resolve: { operation: 'rack/resolve', ...resolve } } } } } });
-    const [other, own] = [await install(installer, 'rack', v), await install(installer, 'rack', v)];
-    await host.admin.registerVertical(staff, { slug: 'tag', name: 'tag', source: 'cli', ownerTenant: publisher, builtForScope: own });
-    const tag = await install(installer, 'tag', await served('tag', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [contract]: { operations: { resolve } } } } }));
+    const v = await served('crate', '1.0.0', { calls: [], model: { entities: {}, offers: { [contract]: { operations: { resolve: { operation: 'crate/resolve', ...resolve } } } } } });
+    const [other, own] = [await install(installer, 'crate', v), await install(installer, 'crate', v)];
+    await host.admin.registerVertical(staff, { slug: 'sticker', name: 'sticker', source: 'cli', ownerTenant: publisher, builtForScope: own });
+    const tag = await install(installer, 'sticker', await served('sticker', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [contract]: { operations: { resolve } } } } }));
     const bind = (body: Record<string, unknown>) =>
       app.request(`/tenants/${installer}/scopes/${tag}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
     expect((await bind({ host: other })).status).toBe(409);
-    expect(await host.admin.peerBinding(staff, installer, tag, 'rack')).toBeUndefined();
+    expect(await host.admin.peerBinding(staff, installer, tag, 'crate')).toBeUndefined();
     // No choice is asked: only the scope it was built for is a candidate.
     expect(await (await bind({})).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: own, contracts: [contract] }] });
   });
