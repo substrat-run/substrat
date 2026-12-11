@@ -1,12 +1,13 @@
 /**
  * #4374, step B (`src/mail-quota.ts`): the platform's mail is counted over the last 24 hours, and an
- * app's mail stops at its share of the quota so that sign-in mail still goes.
+ * app's mail stops at its share of the quota so that sign-in mail still goes. Step D: staff read that
+ * count, and are told once a day when it reaches 80%.
  */
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { MockEmailTransport, type EmailMessage } from '@substrat-run/adapter-email';
-import { MailQuotaHeld, countedTransport, mailClassOf, type MailClass, type MailQuotaDO } from '../src/mail-quota.js';
+import { MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota, type MailClass, type MailQuotaDO } from '../src/mail-quota.js';
 
 const objects = Reflect.get(env, 'MAIL_QUOTA') as DurableObjectNamespace<MailQuotaDO>;
 /** The namespace with its one name kept apart per test. */
@@ -56,6 +57,32 @@ describe('the part of the daily mail quota kept for sign-in mail (#4374)', () =>
     expect(service.sent).toHaveLength(1);
     expect(said).toHaveBeenCalledOnce();
     said.mockRestore();
+  });
+
+  it("step D: reads the day's use against the quota, and says the alert once in 24 hours", async () => {
+    const MAIL_QUOTA = fresh();
+    const quotaEnv = { MAIL_QUOTA, PLATFORM_MAIL_DAILY_QUOTA: '5' };
+    expect(await readMailQuota({ MAIL_QUOTA, PLATFORM_MAIL_DAILY_QUOTA: '' }, true)).toBeNull();
+    const send = () => countedTransport(quotaEnv, new MockEmailTransport(), async () => 'kept').send(mail);
+    for (let i = 0; i < 3; i++) await send();
+    expect(await readMailQuota(quotaEnv, true)).toEqual({ quota: 5, used: 3, appLine: 4, alertAt: 4, alert: false });
+    await send();
+    const crossed = await readMailQuota(quotaEnv, true);
+    expect(crossed).toMatchObject({ used: 4, alert: true });
+    expect(mailQuotaAlertOf(crossed!)).toContain('4 mails over the last 24 hours, 80% of its daily quota of 5');
+    // Said once: the next pass, and staff's read, see the count and no alert.
+    expect(await readMailQuota(quotaEnv, true)).toMatchObject({ used: 4, alert: false });
+    expect(await readMailQuota(quotaEnv)).toMatchObject({ used: 4, alert: false });
+
+    // And again a day later, while the line is still crossed.
+    const quota = objects.get(objects.idFromName(ulid()));
+    const at = Date.parse('2026-12-11T08:30:00.000Z');
+    const hour = 60 * 60_000;
+    await quota.take(null, at);
+    expect(await quota.seen(1, at)).toEqual({ used: 1, alert: true });
+    await quota.take(null, at + 23 * hour);
+    expect(await quota.seen(1, at + 23 * hour)).toEqual({ used: 2, alert: false });
+    expect(await quota.seen(1, at + 25 * hour)).toEqual({ used: 1, alert: true });
   });
 
   it('knows sign-in mail by the app that sends it', () => {
