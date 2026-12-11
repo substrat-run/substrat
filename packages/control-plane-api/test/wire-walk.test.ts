@@ -32,6 +32,9 @@ import { heldManifest } from './held-manifest.js';
 const WIRE = /^SUBSTRAT_WIRE_/;
 const SECRET_VALUE = 'injected-secret-value-never-echoed';
 
+/** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one: the claim and its table. */
+const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+
 describe('the fleet walk', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -53,8 +56,11 @@ describe('the fleet walk', () => {
   let bothVersions: Set<string>;
   /** Scripts whose entry also admits the MCP line's caller row (#4159). */
   let mcpLine: Set<string>;
+  /** The vertical's own module as a push uploads it: by default one whose scope host keeps no nonces. */
+  let workerSource: string;
 
   beforeEach(async () => {
+    workerSource = 'export default {}';
     dir = mkdtempSync(join(tmpdir(), 'cp-wire-walk-'));
     host = new SqliteScopeHost({ dir });
     scripts = new Map();
@@ -122,7 +128,7 @@ describe('the fleet walk', () => {
       fetchVerticalModules: async (ref) => {
         moduleFetches.push(ref);
         const kind = 'application/javascript+module';
-        const own = { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind };
+        const own = { name: 'worker.js', content: new TextEncoder().encode(workerSource), contentType: kind };
         const v2 = 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";';
         const entry = bothVersions.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
@@ -163,7 +169,7 @@ describe('the fleet walk', () => {
     });
     fd.set('manifest', JSON.stringify(manifest));
     fd.set('tenant', tenant);
-    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    fd.set('worker.js', new Blob([workerSource], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     const pushed = (await res.json()) as { id: string; verticalSlug: string };
@@ -381,6 +387,7 @@ describe('the fleet walk', () => {
   });
 
   it('the staff re-wrap: a dry run names a never-rebuilt serving script; applied, it is re-served with values of its own (#3374 (c), Q10)', async () => {
+    workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
     const deployVertical = createWfpUploader({
       accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
@@ -416,9 +423,20 @@ describe('the fleet walk', () => {
     // Done once: the next dry run says so. The values reach no answer and no admin row.
     expect((await rewrap(false, {})).body.scripts.map((s) => s.action)).toEqual(['already']);
     expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
+
+    // A never-rebuilt script whose bundle keeps no nonces is not re-wrapped: it is pushed again instead.
+    workerSource = 'export default {}';
+    const storeless = await vertical(app(false), await tenantOf('rewrap-storeless'));
+    const its = (await recordsOf(storeless.slug))[storeless.scripts[0]!]!;
+    await host.admin.recordWireAuth!(person, { ...its, record: { ...its.record, upCalls: ['email-relay'] }, recordedAt: new Date().toISOString() });
+    const res = await app(true).request(`/verticals/${encodeURIComponent(storeless.slug)}/rewrap`, {
+      method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify({ apply: true }),
+    });
+    expect(((await res.json()) as { scripts: { action: string }[] }).scripts.map((s) => s.action)).toEqual(['no-nonce-store']);
   });
 
   it('WIRE_CREDENTIAL_WITHDRAW: an app it names is served with values of its own; any other, a version’s own script, or a refused setting keeps the shared ones (K-58 step 7, W6)', async () => {
+    workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
     const deployVertical = createWfpUploader({
       accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
@@ -442,10 +460,17 @@ describe('the fleet walk', () => {
     expect([secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
     expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toBeUndefined();
 
-    for (const [tenant, setting] of [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug: string) => `canary:${slug},x`]] as const) {
+    // An app named, whose scope host keeps no nonces: a call that changes state would reach its own check
+    // with the shared value and be refused against a value of its own, so it keeps the shared ones.
+    workerSource = 'export default {}';
+    const storeless = await served('withdraw-storeless', (slug) => `canary:${slug}`);
+    const others: [string, (slug: string) => string][] = [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug) => `canary:${slug},x`]];
+    for (const [tenant, setting] of others) {
       const other = await served(tenant, setting);
-      expect([secret(other.serving, 'ROUTER_SECRET'), secret(other.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
-      expect((await recordsOf(other.slug))[other.serving]?.record.perDeployment, tenant).toBeUndefined();
+      for (const script of [other, storeless]) {
+        expect([secret(script.serving, 'ROUTER_SECRET'), secret(script.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+        expect((await recordsOf(script.slug))[script.serving]?.record.perDeployment, tenant).toBeUndefined();
+      }
     }
     await new Promise((r) => setTimeout(r, 20));
     const refused = (await host.admin.listOpsFailures(person, {})).filter((f) => f.stage === 'credential-withdraw');
