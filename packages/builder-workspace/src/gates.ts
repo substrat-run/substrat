@@ -143,7 +143,7 @@ export function defaultGates(verticalDir: string): GateSpec[] {
 
 /**
  * The gates for a STANDALONE project (§4.6) — a vertical in its own repo under
- * `.builder/projects/*`, shaped like `examples/external-vertical`, consuming the
+ * `.builder/projects/*`, shaped like a scaffolded project, consuming the
  * kernel and engines as workspace deps rather than living in `demos/`.
  *
  * The monorepo sweeps (`pnpm -r typecheck`, repo-wide boundary-lint, the

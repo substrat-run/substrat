@@ -4,7 +4,7 @@ A **test fixture**, not an example to copy. It exists so a person can prove on T
 environment given connections of its own (D-83, #3530 step 6) reconciles when its own connection is
 stored, and sends its queued and relayed mail through that connection, with no external account.
 
-Like `examples/external-vertical`, it installs from npm and is **not** a workspace member, so no
+It installs from npm and is **not** a workspace member, so no
 workspace gate reads it. Its worker entry is rendered by `substrat entry` before every typecheck and
 push and is never checked in.
 
