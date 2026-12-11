@@ -2757,20 +2757,20 @@ export function cloudflareCostsFor(
 }
 
 /**
- * #3316: the scope-object phase's reader: the object id the script the DIRECTORY names as holding
+ * #3316: the scope-object phase's reader: the object ids the script the DIRECTORY names as holding
  * the scope's data derives for it (`/internal/scope-object-id`), never a script the deployment
  * ladder falls back to, whose namespace would derive another object's id. Undefined without script
  * dispatch: nothing else can reach a vertical's namespace.
  */
 export function scopeObjectsFor(
-  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectId'> | undefined>) | undefined,
+  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
 ): ScopeObjectsSweepOptions | undefined {
   if (!resolveRef) return undefined;
   return {
     read: async (target) => {
       const client = await resolveRef(target.script);
       if (!client) throw new Error(`no deployment resolves for script ${target.script}`);
-      return client.scopeObjectId(target.scopeId);
+      return client.scopeObjectIds(target.scopeId);
     },
   };
 }

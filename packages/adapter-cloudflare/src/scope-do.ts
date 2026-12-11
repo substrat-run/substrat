@@ -446,6 +446,7 @@ import {
   type FacetMoveSide,
   type ScopeClass,
   type ScopeClassRecord,
+  type ScopeWorkState,
 } from './scope-facet-move.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -812,7 +813,7 @@ export interface ScopeDoEnv {
    * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
    * supervisor exported under a class name of its own beside the object form. Bound by no upload.
    */
-  SUBSTRAT_SCOPE_SUPERVISED?: DurableObjectNamespace;
+  SCOPE_SUPERVISED?: DurableObjectNamespace;
 }
 
 /**
@@ -5073,7 +5074,7 @@ function scopeClass(
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
-      if (runtime === 'object' && this.env.SUBSTRAT_SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
+      if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       await this.armLiveExpiry();
       await this.runScopeWake();
       await this.retryHandoff();
@@ -12155,7 +12156,34 @@ function scopeClass(
       }
       if (away !== null) return { refused: 'no-rows' };
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
+      await this.armAlarmBy(Date.now());
       return { class: 'object' };
+    }
+
+    /**
+     * Serve a scope nobody holds yet from the facet (`newScopes: 'supervised'` on the host), asked
+     * before its first provision or load writes anything. This object is sealed as a move seals it and
+     * the record written, so the scope is from then on a moved one in every respect: routed by the
+     * record, rolled back the same way, and refused, never served empty, by a release that runs the
+     * object form alone. An object that holds anything of a scope (a receipt, roles, rows, a carry's
+     * tombstone, a reap's) keeps it: the answer is then who serves it, and nothing is written.
+     */
+    async beginSupervisedHere(): Promise<{ class: ScopeClass }> {
+      this.assertObjectForm('beginSupervisedHere');
+      if (await this.isReaped()) return { class: 'object' };
+      // Sealed already: by a move, by an earlier call of this one, or by a carry to another script.
+      if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { class: await this.scopeClassHere() };
+      // From here to the seal nothing awaits, so no other call writes between the check and the seal.
+      if (this.provisionedFor() !== null || this.holdsRoles() || this.holdsData()) return { class: 'object' };
+      this.sql.exec(
+        'INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)',
+        CARRIED_AWAY_KEY,
+        JSON.stringify({ to: classMoveTarget('supervised'), at: new Date().toISOString() } satisfies CarriedAway),
+      );
+      this.carriedAwayCopy = true;
+      await this.recordSupervised();
+      return { class: 'supervised' };
     }
 
     /**
@@ -12239,6 +12267,50 @@ function scopeClass(
       }
     }
 
+    /** Track B: this scope's unfinished work as key-value storage holds it, for a move to carry. Reads only. */
+    async scopeWorkState(): Promise<ScopeWorkState> {
+      const { storage } = this.ctx;
+      return {
+        deliveryMode: (await storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null,
+        handoff: (await storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
+        wake: (await storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null,
+        dueAlarm: (await storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+      };
+    }
+
+    /**
+     * Track B: hold the source's unfinished work as this scope's own, replacing whatever an earlier
+     * stay left here, and wake for it. On a move's target, after its load and before the source is
+     * sealed; refused under a superseded attempt's token, as its load is. Until the route moves the
+     * wake finds nothing to do that the source is not asked for too: every drain is asked of the
+     * control plane, which reads the route, and the broker drops a message it already holds.
+     */
+    async takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }> {
+      const { storage } = this.ctx;
+      if (fence !== undefined) {
+        try {
+          this.admitTransitionFence(fence);
+        } catch {
+          return { refused: 'superseded' };
+        }
+      }
+      const entries: [string, unknown][] = [
+        [DELIVERY_MODE_KEY, state.deliveryMode],
+        [DELIVERY_HANDOFF_KEY, state.handoff],
+        [SCOPE_WAKE_KEY, state.wake],
+        [PURGE_ALARM_KEY, state.dueAlarm],
+      ];
+      storage.transactionSync(() => {
+        for (const [key, value] of entries) {
+          if (value === null) storage.kv.delete(key);
+          else storage.kv.put(key, value);
+        }
+      });
+      this.noteDeliveryMode(state.deliveryMode);
+      if (entries.some(([, value]) => value !== null)) await this.armAlarmBy(Date.now());
+      return { taken: true };
+    }
+
     /**
      * Admit a scope class move's load or tombstone under its fencing token, inside that write's
      * transaction: refused when a later claim was issued here (the object form) or has written here
@@ -12294,7 +12366,7 @@ function scopeClass(
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */
     private facetMoveTarget(): DurableObjectNamespace | null {
-      const target = this.env.SUBSTRAT_SCOPE_SUPERVISED;
+      const target = this.env.SCOPE_SUPERVISED;
       return this.env.SUBSTRAT_SCOPE_FACET_MOVE === 'on' && target ? target : null;
     }
 
