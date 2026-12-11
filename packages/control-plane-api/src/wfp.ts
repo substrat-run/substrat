@@ -28,6 +28,8 @@ import {
   PASS_RECORDS_ON,
   PROCESS_RESUME_BINDING,
   PROCESS_RESUME_ON,
+  CADENCE_DUE_BINDING,
+  CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -195,6 +197,13 @@ export interface WfpUploaderOptions {
    * environment's setting at each upload and in-place serve.
    */
   purgeDue?: typeof PURGE_DUE_BY_EVENT;
+  /**
+   * K-69 (#3540): `alarm` binds `SUBSTRAT_CADENCE_DUE` on every pushed script, so its scopes' ordinary
+   * schedules run from each scope's alarm too, a cadence after their last run, and its sweeper's pass
+   * only re-arms them. Needs `purgeDue`. Undefined binds nothing: the pass runs them. Plain text, so it
+   * follows the environment's setting at each upload and in-place serve.
+   */
+  cadenceDue?: typeof CADENCE_DUE_BY_ALARM;
   /**
    * D-85: `on` binds `SUBSTRAT_PASS_RECORDS` on every pushed script, so its scopes record each
    * container pass (what it ran on, from when to when, how it ended). Undefined binds nothing: no
@@ -507,6 +516,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
+      ...(opts.cadenceDue === CADENCE_DUE_BY_ALARM ? [{ type: 'plain_text', name: CADENCE_DUE_BINDING, text: CADENCE_DUE_BY_ALARM }] : []),
       ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
       ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
       ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),

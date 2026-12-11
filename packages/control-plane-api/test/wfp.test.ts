@@ -46,6 +46,7 @@ async function metadataOf(
     supervisorRelay?: { service: string };
     lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean };
     purgeDue?: 'event';
+    cadenceDue?: 'alarm';
     passRecords?: 'on';
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
@@ -74,6 +75,7 @@ async function metadataOf(
     ...(extra.supervisorRelay ? { supervisorRelay: extra.supervisorRelay } : {}),
     ...(extra.lakeWriter ? { lakeWriter: extra.lakeWriter } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
+    ...(extra.cadenceDue !== undefined ? { cadenceDue: extra.cadenceDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
@@ -365,9 +367,10 @@ describe('createWfpUploader — version identity (#1242)', () => {
   it.each([
     ['the pass-record switch (D-85)', { passRecords: 'on' as const }, 'SUBSTRAT_PASS_RECORDS'],
     ['the process resume switch (process v1)', { processResume: 'on' as const }, 'SUBSTRAT_PROCESS_RESUME'],
+    ['the cadence switch (K-69)', { cadenceDue: 'alarm' as const }, 'SUBSTRAT_CADENCE_DUE'],
   ])('binds %s only when the platform turns it on', async (_name, extra, binding) => {
     const plain = (await metadataOf({}, extra))['bindings'] as { type: string; name: string }[];
-    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: binding, text: 'on' }]);
+    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: binding, text: Object.values(extra)[0] }]);
   });
 
   it('a bundle that names no version declares no plain_text binding at all', async () => {

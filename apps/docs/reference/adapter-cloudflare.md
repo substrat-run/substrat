@@ -247,7 +247,9 @@ listed them as deferred:
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
   sweeper in between. The hosted control plane's uploader binds
   `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
-  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
+  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
+  `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+  from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
   platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
   unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the

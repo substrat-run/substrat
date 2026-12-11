@@ -82,6 +82,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BrokerStore',
   // #3474: a broker's reporter — a point per step, its state on change; both adapters' brokers.
   'BrokerTelemetry',
+  // K-69 (#3540): the cadence switch's binding and value; the uploader binds it and the scope host reads it.
+  'CADENCE_DUE_BINDING',
+  'CADENCE_DUE_BY_ALARM',
   'CANCELLED_JOB_NOTE',
   'CAPABILITY_BECOME_MINT_OPERATION',
   // #2817: a principal's bind link mint — the pseudo-operation, the bound, and the write.
@@ -609,6 +612,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
+  // K-69 (#3540): when a fixed cadence is next due, and how early the alarm may run it; the Durable Object host times by them.
+  'cadenceDueAt',
+  'cadenceSlackMs',
   'callReservedStoreOperation',
   'callScopeStore',
   // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.

@@ -72,6 +72,9 @@ const supervisorTables = (s: ScopeId) =>
       .filter((n) => !n.startsWith('_cf_')),
   );
 
+/** A move copies the scope over several RPCs, which can outlast `waitFor`'s one second on a loaded runner. */
+const MOVED = { timeout: 15_000 };
+
 describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', () => {
   it('copies, checks, seals the source fenced, then moves the route; a stale write is refused, never taken', async () => {
     const { t, s } = await existingScope();
@@ -337,7 +340,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await routed.requestFacetMoveLocal(s)).toMatchObject({ registered: { scopeId: s, attempts: 0 } });
     // The alarm is armed for now, so it may already have run; run it here if it has not.
     await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }), MOVED);
     expect(await count(facetOnly, t, s)).toBe(2);
     expect(await count(routed, t, s)).toBe(2);
     // Registered again on a moved scope: refused.
@@ -375,7 +378,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       await state.storage.setAlarm(Date.now());
     });
     await runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }), MOVED);
   });
 
   it('finishes a move whose seal committed before its record, on the next wake', async () => {
@@ -406,7 +409,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // The next wake records the move, settles the owed one and closes the live read held here.
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
     await runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }), MOVED);
     expect(await runInDurableObject(stub, (_i, state) => state.storage.get(SCOPE_CLASS_KEY))).toMatchObject({ class: 'supervised' });
     await vi.waitFor(() => expect(closes).toEqual([1012]));
     expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
