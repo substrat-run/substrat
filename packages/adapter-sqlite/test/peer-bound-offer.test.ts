@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
-import { boundMarker, seatScopeTuple, ulid } from '@substrat-run/kernel';
+import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
 import { peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
@@ -182,6 +182,45 @@ describe("the directory's contract binding seats the target (pure adapter, app c
       expect([await lists(mine), await lists(theirs), await lists(home)]).toEqual(['admitted', 'forbidden', 'forbidden']);
     } finally {
       await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a person question from the app serving a call of this install (pure adapter, D-96 #3436)', () => {
+  it('is admitted unbound to the person offer alone, holding its keys for the call; asked plainly, or of another offer, it is refused', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-asks-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const read = peerMod.manifest.permissions[0]!.key;
+    const hostOf = (contract: string) => {
+      const host = new SqliteScopeHost({ dir });
+      host.registerModule({ ...peerMod, manifest: { ...peerMod.manifest, peers: undefined, offers: [{ contract, operations: ['peer/list'], permissions: [read] }] } });
+      return host;
+    };
+    const notes: VerticalCaller = { vertical: 'acme/notes', scope: scopeId.parse(ulid()) };
+    const asks: VerticalCaller = { ...notes, asks: 'person' };
+    const outcome = (host: SqliteScopeHost, caller: VerticalCaller, op: string, input?: unknown) =>
+      host.getVerticalScope(caller, t, s).then((v) => v.invoke(op, input)).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    const offering = hostOf(PERSON_CONTRACT_OFFER);
+    try {
+      await offering.admin.createTenant(staff, { id: t, slug: 'peer-asks', name: 'Peer asks' });
+      await offering.admin.grantEntitlement(staff, t, 'peer');
+      await offering.provisionScope(staff, { tenantId: t, scopeId: s });
+      await offering.admin.activateScope(staff, t, s);
+      expect([await outcome(offering, asks, 'peer/list'), await outcome(offering, asks, 'peer/note', { body: 'x' }), await outcome(offering, notes, 'peer/list')])
+        .toEqual(['admitted', 'forbidden', 'forbidden']);
+      // Nothing was seated for it: the key is the offer's, for the call.
+      expect(await offering.peerCovers(t, s, notes.vertical, [read])).toEqual([{ permission: read, held: false }]);
+    } finally {
+      await offering.close();
+    }
+    const other = hostOf('@acme/board.notes@1');
+    try {
+      expect(await outcome(other, asks, 'peer/list')).toBe('forbidden');
+    } finally {
+      await other.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

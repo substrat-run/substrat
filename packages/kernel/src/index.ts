@@ -1178,6 +1178,7 @@ export {
   applyContractBindings,
   boundMarker,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   collectOffers,
   collectPeers,
   contractBindingTargetsIn,

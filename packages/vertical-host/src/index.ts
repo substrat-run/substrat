@@ -3262,6 +3262,11 @@ export function mountPlatformSurface<Env extends object>(
         onLogLines: (count) => (logLines = count),
       };
       let result: unknown;
+      // D-96 (#3436): a person question is the dependent's own, asked as itself. A call for a person
+      // reaches this install only through a binding, so the two together are never admitted.
+      if (body.caller.asks === 'person' && onBehalf !== undefined) {
+        throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
+      }
       if (heldToQueries && host.servesQuery?.(body.operation) === false) {
         throw substratError('forbidden', peerCommandRefused(body.operation));
       }

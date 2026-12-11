@@ -146,6 +146,15 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(await actorOf('no-hook')).toBeUndefined();
   });
 
+  it('a person question (D-96) carried for a person is refused 403 before the token is read, and runs nothing', async () => {
+    const res = await post(door, call('peer/note', { id: 'asks-for', body: 'x' }, { caller: { vertical: PEER_CALLER, scope: callerScope, asks: 'person' } }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/asked as the app, never for a person/) });
+    expect(delegatedPeer).not.toHaveBeenCalled();
+    expect(peerCalls).toHaveLength(0);
+    expect(await actorOf('asks-for')).toBeUndefined();
+  });
+
   it('an admitted call runs as the person, never the peer, and the line names a principal', async () => {
     answer = { admitted: true, principal: ada, scope: [READ, WRITE], actor: 'todo-client' };
     const res = await post(door, call('peer/note', { id: 'as-ada', body: 'x' }));

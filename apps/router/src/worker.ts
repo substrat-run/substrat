@@ -324,6 +324,12 @@ interface OutboundPolicy {
   stores: { binding: string; driver: string }[] | null;
   depth: number;
   /**
+   * D-96 (#3436): the install whose call this dispatch serves, set only on a peer call made for a
+   * person (`onBehalf`). The egress worker hands it on as the caller's `serving`, so the one install the
+   * dispatched code may then ask who that person is comes from this router, never from the code.
+   */
+  serving?: { vertical: string; scopeId: string };
+  /**
    * #2005: whether that scope is the real install. False for a fork, a snapshot or a
    * preview, whose third-party subrequests the egress worker refuses — those scopes cause
    * no outbound effects. From the resolve, like every field here.
@@ -1265,6 +1271,8 @@ export async function handlePeerCall(
     // same environment of the target (D-83, #3530 step 5), which is not an install: no outbound
     // effects (#2005), and no hostname of its own to write to, as for a preview.
     primary: decision.environment === null,
+    // D-96: only a call made for a person makes the target a dependent serving the caller's install.
+    ...(request.onBehalf === undefined ? {} : { serving: { vertical: caller.vertical, scopeId: caller.scopeId } }),
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const parent = parentRequestIdOf(
@@ -1298,6 +1306,8 @@ export async function handlePeerCall(
           vertical: caller.vertical,
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
+          // D-96: the resolver reached the target only as the install this caller serves.
+          ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         },
         tenantId: decision.tenantId,
         scopeId: decision.scopeId,

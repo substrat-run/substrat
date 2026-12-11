@@ -610,6 +610,7 @@ export const INDEX_VALUE_EXPORTS = [
   'boundMarker',
   // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
   'boundOfferedKeys',
+  'PERSON_CONTRACT_OFFER',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.

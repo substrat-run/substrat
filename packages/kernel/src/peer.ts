@@ -38,11 +38,13 @@
  */
 import {
   PLATFORM_CALLED_CONTRACTS,
+  objectRef,
   substratError,
   type CheckSubject,
   type Node,
   type OfferSpec,
   type PeerSpec,
+  type PermissionKey,
   type PlatformActorId,
   type Scope,
   type TenantId,
@@ -486,7 +488,22 @@ export function boundToPeerDeclarations(
    * install, which is what a marker names. Read per check of a vertical subject only.
    */
   bound?: (subject: VerticalCaller, node: Node) => ReadonlySet<string>,
+  /**
+   * D-96 (#3436): the keys of the person contract this scope's running code offers
+   * ({@link PERSON_CONTRACT_OFFER}). A subject admitted with `asks: 'person'` holds exactly these, for
+   * its one call, from the offer rather than from tuples: nothing was seated for it. Without this, such
+   * a subject holds nothing.
+   */
+  personKeys?: (node: Node) => ReadonlySet<string>,
 ): PermissionChecker {
+  const asksPerson = (subject: CheckSubject): boolean => subject.kind === 'vertical' && subject.asks === 'person';
+  const askedKeys = (node: Node): ReadonlySet<string> => {
+    try {
+      return personKeys?.(node) ?? NO_KEYS;
+    } catch {
+      return NO_KEYS;
+    }
+  };
   /** The keys a vertical subject may hold on `node` under the running code; empty when unknown or unreadable. */
   const declaredKeys = (subject: { id: string; scope: ScopeId }, node: Node): ReadonlySet<string> => {
     let peer: ReadonlySet<string>;
@@ -507,12 +524,23 @@ export function boundToPeerDeclarations(
   };
   const bounded: PermissionChecker = {
     check: (subject, permission, node, entity) => {
+      if (asksPerson(subject)) {
+        if (!askedKeys(node).has(permission)) return Promise.resolve({ allowed: false, checked: permission, node });
+        // The proof says what admitted it: the person question this call was vouched for, on this node.
+        const object = objectRef.parse(node.scopeId ? `scope:${node.scopeId}` : `tenant:${node.tenantId}`);
+        return Promise.resolve({ allowed: true, proof: [{ subject: objectRef.parse(`vertical:${subject.id}`), relation: 'asks-person', object }] });
+      }
       if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ allowed: false, checked: permission, node });
       }
       return inner.check(subject, permission, node, entity);
     },
     covers: async (subject, required, node) => {
+      if (asksPerson(subject)) {
+        const keys = askedKeys(node);
+        const missing = required.filter((p) => !keys.has(p));
+        return missing.length === 0 ? { covered: true, missing: [] } : { covered: false, missing };
+      }
       if (subject.kind !== 'vertical') return inner.covers(subject, required, node);
       const keys = declaredKeys(subject, node);
       const asked = required.filter((p) => keys.has(p));
@@ -525,6 +553,7 @@ export function boundToPeerDeclarations(
   if (inner.holdings) {
     const holdings = inner.holdings.bind(inner);
     bounded.holdings = async (subject, node) => {
+      if (asksPerson(subject)) return { permissions: [...askedKeys(node)] as PermissionKey[], roles: [], granted: [], narrowed: [] };
       const held = await holdings(subject, node);
       if (subject.kind !== 'vertical') return held;
       const keys = declaredKeys(subject, node);
@@ -540,13 +569,15 @@ export function boundToPeerDeclarations(
   if (inner.grantedEntities) {
     const grantedEntities = inner.grantedEntities.bind(inner);
     bounded.grantedEntities = (subject, permission, node, entityType, checkEntity, options) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
+      // A person question names one login; it is granted no entity to enumerate.
+      if (asksPerson(subject) || (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission))) {
         return Promise.resolve({ kind: 'ids', ids: [], nextCursor: null });
       }
       return grantedEntities(subject, permission, node, entityType, checkEntity, options);
     };
   }
-  // Only narrows, so the built-in evaluator's node-wide `all` still holds for it.
+  // Only narrows, so the built-in evaluator's node-wide `all` still holds for it. A person question
+  // is the one widening, and it enumerates nothing (`grantedEntities` above).
   return inheritTupleTrust(inner, bounded);
 }
 
@@ -569,6 +600,10 @@ export function admitPeer(
   operation: string | null,
   offers?: OfferDeclarations,
 ): CheckSubject {
+  // D-96 (#3436): a dependent asking the install whose call it serves who a person is. Admitted to
+  // the person contract's operations this app offers and nothing else, by no declaration and no
+  // marker: the platform vouched for the pairing on this one call. The kill switch still holds.
+  if (caller.asks === 'person') return admitPersonQuestion(db, caller, operation, offers);
   const declared = peers.get(caller.vertical);
   // App-contracts step 5: an install a tenant bound here for a contract this app still offers is
   // admitted too, to that contract's operations. A marker for a contract no longer offered admits
@@ -610,6 +645,29 @@ export function admitPeer(
     );
   }
   return { kind: 'vertical', id: caller.vertical, scope: caller.scope };
+}
+
+/** The platform's person contract as an offer names it (app contracts §3). */
+export const PERSON_CONTRACT_OFFER = '@substrat/identity.person@1';
+
+function admitPersonQuestion(
+  db: SwitchSql,
+  caller: VerticalCaller,
+  operation: string | null,
+  offers: OfferDeclarations | undefined,
+): CheckSubject {
+  const offer = offers?.get(PERSON_CONTRACT_OFFER);
+  if (operation === null || !offer?.operations.has(operation)) {
+    throw substratError(
+      'forbidden',
+      `app '${caller.vertical}' may ask this install only the person contract's questions while it serves ` +
+        `a call from it, and '${operation ?? 'a delivery'}' is not one this app offers (${PERSON_CONTRACT_OFFER})`,
+    );
+  }
+  if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
+    throw substratError('forbidden', `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`);
+  }
+  return { kind: 'vertical', id: caller.vertical, scope: caller.scope, asks: 'person' };
 }
 
 /**
@@ -742,7 +800,8 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
   const vertical = peers.has(caller.vertical)
     ? caller.vertical
     : ([...peers.keys()].find((declared) => samePeerVertical(caller.vertical, declared, slug)) ?? caller.vertical);
-  return { vertical, scope: caller.scope };
+  // D-96: a person question stays one through the renaming; only the router ever sets it.
+  return { vertical, scope: caller.scope, ...(caller.asks === 'person' ? { asks: 'person' as const } : {}) };
 }
 
 /**
@@ -950,6 +1009,12 @@ export function resolveNamedPeerScopeFrom(
   named: string,
   boundScopeId: string | null,
   invalidated = false,
+  /**
+   * D-96 (#3436): the install whose call the caller is serving, as the platform recorded it. Named
+   * exactly, and a live install (never a child) of `vertical` the caller may not otherwise name, it is
+   * reached as `via: 'serving'`: the one install a dependent may ask who a person is besides its own.
+   */
+  serving: string | null = null,
 ): VerticalResolution {
   const all = [...scopes];
   const target = all.find((s) => s.id === named);
@@ -958,7 +1023,13 @@ export function resolveNamedPeerScopeFrom(
     isBoundPeerTarget(target, all, tenant, vertical, true) &&
     (!exact || target.vertical === vertical) &&
     (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
-  return mayName
-    ? { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } }
-    : { outcome: 'not-installed', tenantId: tenant.id, vertical };
+  if (mayName) return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } };
+  // Only after the caller's own binding: a dependent bound to this very install keeps every contract it bound.
+  if (serving !== null && named === serving && target !== undefined && target.parentScopeId == null) {
+    const install = resolvePeerInstanceFrom(all, tenant, vertical, target.id);
+    if (install.outcome === 'resolved' && install.instance.scopeId === target.id) {
+      return { outcome: 'resolved', instance: install.instance, via: 'serving' };
+    }
+  }
+  return { outcome: 'not-installed', tenantId: tenant.id, vertical };
 }

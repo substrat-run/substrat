@@ -657,6 +657,7 @@ import {
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
@@ -3088,6 +3089,8 @@ export class SqliteScopeHost implements ScopeHost {
           const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
           return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
         },
+        // D-96 (#3436): a person question holds the keys of the person contract this code offers.
+        () => this.offerDeclarations().get(PERSON_CONTRACT_OFFER)?.permissions ?? new Set<string>(),
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
