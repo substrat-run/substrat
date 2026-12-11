@@ -146,7 +146,6 @@ import {
   type ConnectionGrant,
   type ConnectionRevoke,
   type ConnectionFilter,
-  type ConnectionNamedBy,
   type ConnectionId,
   type ConnectionSecret,
   type CreateConnectionInput,
@@ -1188,7 +1187,7 @@ import {
   oneDatabaseDirectoryObjects,
   type DirectoryObjects,
 } from '@substrat-run/kernel';
-import { canonicalInstant } from '@substrat-run/kernel';
+import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
