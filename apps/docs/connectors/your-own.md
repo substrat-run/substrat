@@ -117,6 +117,23 @@ admits. While `probeCandidate` runs, leave `account` out of that reference: the 
 out. Nothing is stored before the trial passes. A push refuses `injectAs` on a field that is not secret,
 or on one sent nowhere.
 
+The header's value is JSON: the connector, the field and, for a connector with one connection per
+account, the account. `credentialRefHeader` from `@substrat-run/contracts` writes it and refuses one
+that does not parse:
+
+```ts
+import { credentialRefHeader } from '@substrat-run/contracts';
+
+await ctx.fetch('https://api.docbox.example/v1/documents', {
+  headers: {
+    'x-substrat-credential': credentialRefHeader({ provider: 'acme.docbox', field: 'token' }),
+  },
+});
+```
+
+The platform takes the reference off, adds the credential in place of any header of that name you set
+yourself, and sends the request without following a redirect.
+
 A field without `injectAs` is handed to your code as before. That is the right choice for a value you
 sign with, put in a URL or a body, or trade for a token, and the install review then says that your app
 sees this credential. One connector can have both kinds of field.
@@ -126,8 +143,9 @@ no credential at all: its hooks are typed without `ctx.secret`, and a push refus
 without `injectAs`. If your hooks read a field that is not secret, such as a region, use the ordinary
 form, where `ctx.secret` still carries it.
 
-Adding a value to a request is not switched on in any environment yet, and until it is, a request that
-needs an injected field has no way to authenticate. Declare no `injectAs` for now.
+Adding a value to a request is on in the platform's test environment and not in production yet. Until
+it is, a request that needs an injected field has no way to authenticate there. Declare no `injectAs` in
+an app you run in production for now.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before

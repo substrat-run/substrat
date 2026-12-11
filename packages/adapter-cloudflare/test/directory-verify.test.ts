@@ -68,6 +68,8 @@ describe('directory verify (K-68 step 3d)', () => {
     await sqlIn(object, `INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'Stray', '2026-11-29T00:00:00.000Z')`, stray, world.t, `o-${stray.toLowerCase()}`);
     // Written in the directory, not flushed yet: in flight, not a difference.
     await sqlIn(directory, `UPDATE orgs SET name = 'Pending' WHERE org_id = ?`, queued);
+    // An owner an earlier run compared and this one does not (a tenant restored away since): history, not this run's count.
+    await sqlIn(directory, `INSERT INTO directory_mirror_verify (owner, run, ord, tally, started_at, checked_at, result) VALUES ('tenant:gone', 0, 0, '{"rows":0}', ?, ?, '{"verified":false,"error":"stale"}')`, '2026-11-29T00:00:00.000Z', '2026-11-29T00:00:00.000Z');
     const log = vi.spyOn(console, 'log');
     await directory.settleDirectoryVerify();
     const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"directoryVerify":"run"'));

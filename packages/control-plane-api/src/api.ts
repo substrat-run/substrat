@@ -321,11 +321,13 @@ import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
   boundUseBreaksOf,
+  builtForScopeOf,
   contractInstallsOf,
   installBoundRefusal,
   installPreflightOf,
   namedAppsOf,
   offeringInstallsIn,
+  pluginHostsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -368,6 +370,7 @@ import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
+import type { ClientScope } from './platform-wire.js';
 import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
@@ -804,8 +807,11 @@ export interface ControlPlaneApiOptions {
    * vertical's `prod` channel version and returns a `VerticalClient` over
    * `env.DISPATCH.get(deploymentRef)`. Tried after the static `verticals` map, so a
    * pushed vertical is provisionable with no redeploy. Absent ⇒ only static bindings.
+   *
+   * `on`, here and in the two resolvers below, is the scope the client is resolved for (null when it
+   * is for none): its calls that name no tenant, or no scope, are signed for it.
    */
-  resolveVertical?: (slug: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>;
+  resolveVertical?: (slug: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
   /**
    * Resolves a vertical at a SPECIFIC version — a scope's data DO lives in the
    * deployment of the version it was provisioned/bound to (`scope.verticalVersionId`),
@@ -820,6 +826,7 @@ export interface ControlPlaneApiOptions {
     slug: string,
     versionId: string,
     actor: PlatformActorId,
+    on: ClientScope | null,
   ) => Promise<VerticalClient | undefined>;
   /**
    * Resolves a vertical by a KNOWN dispatch script name (#286) — the direct form the
@@ -829,7 +836,7 @@ export interface ControlPlaneApiOptions {
    * have moved on) is the right door. Absent ⇒ serving scopes fall back to the other
    * resolvers, which is only correct before any scope has adopted the serving script.
    */
-  resolveVerticalRef?: (deploymentRef: string) => Promise<VerticalClient | undefined>;
+  resolveVerticalRef?: (deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
   /**
    * K-70: the lake stream the directory's backfill ships to (`directory-lake-backfill.ts`). Absent
    * ⇒ a real backfill answers 501; a dry run still reads.
@@ -2916,6 +2923,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The installs bound to this one by a contract: what an archive of it is refused for.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
+  // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
+  { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -6358,7 +6367,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   const verticalForScope = async (
     c: ReqCtx,
-    scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
+    scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<VerticalClient | undefined> => (await deploymentForScope(c, scope))?.client;
 
   /**
@@ -6386,7 +6395,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const signIn = await scopeSignIn(c.get('actor'), at.tenantId, at.id);
       if (!signIn) return [];
       // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
-      const deployment = atRef ? await options.resolveVerticalRef?.(atRef) : await verticalForScope(c, at);
+      const deployment = atRef ? await options.resolveVerticalRef?.(atRef, at) : await verticalForScope(c, at);
       if (!deployment) throw unfound('no deployment resolves for the scope');
       let subs: string[];
       try {
@@ -6480,7 +6489,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const deploymentForScope = (
     c: ReqCtx,
-    scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
+    scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<ScopeDeployment | undefined> =>
     scopeDeployment(
       {
@@ -6659,7 +6668,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       acknowledge: opts.acknowledge,
     });
     const source = await verticalForScope(c, scope);
-    const dest = await options.resolveVerticalRef?.(serving.ref);
+    const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
       throw new ControlPlaneError(501, 'adopt-serving needs dispatch resolution for both ends');
     }
@@ -6766,8 +6775,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     // Each end at exactly the script named: no fallback, since a guessed source would be exported,
     // found empty, and moved as if it were the data.
-    const source = await options.resolveVerticalRef?.(on.entry.ref);
-    const dest = await options.resolveVerticalRef?.(current.ref);
+    const source = await options.resolveVerticalRef?.(on.entry.ref, scope);
+    const dest = await options.resolveVerticalRef?.(current.ref, scope);
     if (!source || !dest) throw new ControlPlaneError(501, 'a move between majors needs dispatch resolution for both scripts');
     // #2450: refused here, with its size, before a store is bound or a snapshot taken.
     await assertCopyFits(source, scopeId, copyMaxBytes, retryTransient);
@@ -7190,7 +7199,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const source = await verticalForScope(c, scope);
-    const dest = await options.resolveVerticalRef?.(serving.ref);
+    const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
       throw new ControlPlaneError(501, '`rebind-vertical` needs dispatch resolution for both ends');
     }
@@ -7421,9 +7430,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const discardJobStages = async (...records: [CopyJobRecord, ...CopyJobRecord[]]): Promise<void> => {
     const { spec } = records[0];
-    const dest = await options.resolveVerticalRef?.(spec.destRef).catch(() => undefined);
+    const on = { tenantId: spec.tenantId, id: spec.scopeId };
+    const dest = await options.resolveVerticalRef?.(spec.destRef, on).catch(() => undefined);
     const source = records.some((r) => r.state?.capture)
-      ? await options.resolveVerticalRef?.(spec.sourceRef).catch(() => undefined)
+      ? await options.resolveVerticalRef?.(spec.sourceRef, on).catch(() => undefined)
       : undefined;
     const seen = new Set<string>();
     for (const r of records) {
@@ -7546,7 +7556,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       return await finishingJob(c, job, async () => {
         const lease = await c.var.admin.renewScopeScriptCopy(actor, spec.tenantId, spec.scopeId, spec.moveId, { leaseMs: copyLeaseMs });
-        const [source, dest] = await Promise.all([options.resolveVerticalRef?.(spec.sourceRef), options.resolveVerticalRef?.(spec.destRef)]);
+        const [source, dest] = await Promise.all([options.resolveVerticalRef?.(spec.sourceRef, scope), options.resolveVerticalRef?.(spec.destRef, scope)]);
         if (!lease || !source || !dest || !done || !spec.expected) {
           throw !lease
             ? new ControlPlaneError(409, `the copy of scope ${spec.scopeId} was settled before it could be loaded; nothing was moved`)
@@ -7653,9 +7663,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Resolve each end at exactly the script named above. No fallback to the prod channel:
     // a guessed source would be exported, found empty, and carried as if it were the data.
     const source = scope.servingRef
-      ? await options.resolveVerticalRef?.(scope.servingRef)
-      : await resolveVersion(scope.vertical, scope.verticalVersionId!, actor);
-    const dest = await resolveVersion(scope.vertical, versionId, actor);
+      ? await options.resolveVerticalRef?.(scope.servingRef, scope)
+      : await resolveVersion(scope.vertical, scope.verticalVersionId!, actor, scope);
+    const dest = await resolveVersion(scope.vertical, versionId, actor, scope);
     if (!source || !dest) {
       // Binding anyway would point the scope at an empty store and leave its data behind,
       // so refuse and name the end that did not resolve. 502, like any unreachable
@@ -8768,7 +8778,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     c: ReqCtx,
     tenantId: TenantId,
     scopeId: ScopeId,
-    scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
+    scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
     method: M,
     input: DelegatedReadInput[M],
     run: { viaVertical: (v: VerticalClient) => Promise<T>; colocated: () => Promise<T> },
@@ -9635,6 +9645,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ installs, refusal: installBoundRefusal(installs) });
   });
 
+  // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
+  app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+  });
+
   for (const [action, run] of Object.entries(transitions)) {
     app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, async (c) => {
       const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -9710,7 +9726,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const prod = (await c.var.admin.listChannels(actor, slug).catch(() => [])).find((ch) => ch.channel === 'prod');
       ref = prod ? ((await c.var.admin.getVersion(actor, prod.versionId, slug))?.deploymentRef ?? null) : null;
     }
-    return ref && (await options.resolveVerticalRef?.(ref)) ? ref : null;
+    return ref && (await options.resolveVerticalRef?.(ref, null)) ? ref : null;
   };
 
   const orchestratedSnapshot = async (
@@ -9747,7 +9763,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ref = (await c.var.admin.getVersion(actor, scope.verticalVersionId, scope.vertical))?.deploymentRef ?? null;
       } else if (deployment.via === 'slug' && scope.vertical) {
         ref = await slugRefOf(c, scope.vertical);
-        const byRef = ref ? await options.resolveVerticalRef(ref) : undefined;
+        const byRef = ref ? await options.resolveVerticalRef(ref, scope) : undefined;
         if (byRef) copier = byRef;
         else ref = null;
       }
@@ -10292,7 +10308,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     );
     const kept: string[] = [];
     for (const script of candidates) {
-      if (await (await keptHolder(script)).keptCopy(scope.id)) kept.push(script);
+      if (await (await keptHolder(script, scope)).keptCopy(scope.id)) kept.push(script);
     }
     if (kept.length > 0) {
       throw new ReapBackupRefused(
@@ -10739,7 +10755,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (currentRef) refs.add(currentRef);
     const redactions = [];
     for (const ref of refs) {
-      const script = await options.resolveVerticalRef(ref);
+      const script = await options.resolveVerticalRef(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
       redactions.push(await script.redactSubject(scopeId, subjectId));
     }
@@ -12307,7 +12323,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
     // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
     const binding = usesContracts(review.contracts)
-      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)))
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(c.var.admin, actor, vertical))
       : null;
     return c.json({ ...review, binding });
   });
@@ -12487,9 +12503,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       })
       .strict(),
   ]);
-  const keptHolder = async (script: string): Promise<VerticalClient> => {
+  const keptHolder = async (script: string, on: ClientScope): Promise<VerticalClient> => {
     if (!options.resolveVerticalRef) throw new ControlPlaneError(501, 'kept copies need dispatch resolution by script');
-    const holder = await options.resolveVerticalRef(script);
+    const holder = await options.resolveVerticalRef(script, on);
     if (!holder) throw new ControlPlaneError(404, `no deployment resolves for script '${script}'`);
     return holder;
   };
@@ -12500,7 +12516,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const { script } = keptScriptQuery.parse(c.req.query());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const kept = await (await keptHolder(script)).keptCopy(scopeId);
+    const kept = await (await keptHolder(script, scope)).keptCopy(scopeId);
     return c.json({ scopeId, script, kept, routesTo: await routeOf(c, scope) });
   });
 
@@ -12527,7 +12543,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `move its data outside that jurisdiction; refused (K-32, preview-and-snapshots.md §6)`,
       );
     }
-    const holder = await keptHolder(script);
+    const holder = await keptHolder(script, { tenantId, id: scopeId });
     const kept = await holder.keptCopy(scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
@@ -12544,7 +12560,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const holder = await keptHolder(body.script);
+    const holder = await keptHolder(body.script, scope);
     const kept = await holder.keptCopy(scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
@@ -12618,7 +12634,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Fenced on the binding through the whole resolution (Codex #2008 r8): the kept copy goes only
     // once its data is in the store the scope still routes to. Every refusal below leaves it kept.
     const liveScript = route!;
-    const live = await keptHolder(liveScript);
+    const live = await keptHolder(liveScript, scope);
     const bindingHeld = async (): Promise<boolean> => {
       const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
       return (
@@ -12933,7 +12949,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Static binding first (milestone-one shape), then the dispatch resolver for a
     // pushed vertical — the provisioning mirror of the router's verticalFor.
     const vertical =
-      options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor')));
+      // For no scope: provisioning is the one call made through it, and names its own.
+      options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null));
     if (!vertical) {
       return refuseStatus(c, 501, `no deployment is bound for app '${slug}'`);
     }
@@ -14795,7 +14812,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The first serve: the preview's data moves from its version script onto the environment's, once.
     // D-83 with K-65: or a newer major's, from the script the environment leaves onto its fresh one.
     const source = await verticalForScope(c, scope);
-    const dest = await deps.resolveVerticalRef(ref);
+    const dest = await deps.resolveVerticalRef(ref, scope);
     if (!source || !dest) {
       throw new ControlPlaneError(502, `cannot move the environment '${name}' onto its script '${ref}': ` +
         `${!source ? 'the script holding its data' : 'its script'} could not be reached. Its script is uploaded; serve it again to move the data`);
@@ -14862,7 +14879,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await admin.reassertSystemSwitches(actor, { tenantId, scopeId: child.id });
         continue;
       }
-      dest ??= await options.resolveVerticalRef?.(ref);
+      dest ??= await options.resolveVerticalRef?.(ref, child);
       if (!dest) throw new ControlPlaneError(502, `cannot move the child ${child.id} onto the script '${ref}': its script could not be reached. Serve it again to move it`);
       const leavingOwn = newMajor || earlierMajors.some((e) => e.ref === child.servingRef);
       let snapId: ScopeId | undefined;
@@ -17820,11 +17837,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : null;
     // `let`: a listed app's environment serving a newer major moves onto a fresh script (D-83 with K-65),
     // and what the serve delivers after (settings, login) goes to that one, read again below.
+    /** The scope a fresh fork below is made as, named here for the calls `target` makes for it. */
+    const freshId = scopeIdSchema.parse(ulid());
+    const on = { tenantId, id: existing?.id ?? freshId };
     let target = environmentRef !== null
-      ? await options.resolveVerticalRef?.(environmentRef)
-      : (await options.resolveVerticalVersion?.(slug, opts.versionId, actor)) ??
+      ? await options.resolveVerticalRef?.(environmentRef, on)
+      : (await options.resolveVerticalVersion?.(slug, opts.versionId, actor, on)) ??
       options.verticals?.[slug] ??
-      (await options.resolveVertical?.(slug, actor));
+      (await options.resolveVertical?.(slug, actor, on));
     // #4134: a delivery into the version's own deployment names that version, so the directory records
     // its sign-in only while the preview is bound to it. One served in place goes to the script the
     // scope serves, and names none.
@@ -18199,7 +18219,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(409, `a push to the environment '${opts.tag}' is still copying its data onto a version script: retry once it finishes`);
       }
       const served = await serveEnvironmentInPlace(c, tenantId, slug, opts.tag, existing, opts.versionId, environmentRef, opts.acknowledge);
-      if (served.ref !== environmentRef) target = await options.resolveVerticalRef?.(served.ref);
+      if (served.ref !== environmentRef) target = await options.resolveVerticalRef?.(served.ref, existing);
       await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, null);
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, existing.id, opts.tag, surface);
       // A fresh script has an empty config store, and a served one keeps it: the login and the
@@ -18445,7 +18465,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
     }
 
-    const previewId = scopeIdSchema.parse(ulid());
+    const previewId = freshId;
     let row: ProvisionScopeInput;
     /** `fenced`: the ledger stamp and lease of this fork's restore (#1722), when it has one. */
     let restore: ((fenced: { loadStamp?: string; fence?: CopyRestoreFence }, dump?: ScopeDumpTable[] | StagedDump) => Promise<unknown>) | null;
@@ -19464,7 +19484,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!usesContracts(own)) return undefined;
     const declared = await runningContractsOf(deps, target);
     const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
-    return { carried: offering ? boundContractsWith(own, offering) : [], used: Object.keys(own.uses ?? {}) };
+    return { carried: offering ? boundContractsWith(own, offering, await builtForScopeOf(deps.admin, deps.actor, scope.vertical!)) : [], used: Object.keys(own.uses ?? {}) };
   };
 
   /**
@@ -19480,7 +19500,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
   };
 
-  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  /**
+   * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
+   * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
+   * is held to it: its row to the app of that scope may name that scope only, and is not cleared, since
+   * an unbound call resolves by name to the app's home scope. Its rows to any other app (its people
+   * master, another app it calls) are left to the rules every app's are.
+   */
   const auditedPeerBinding = (
     c: ReqCtx,
     tenantId: TenantId,
@@ -19498,6 +19524,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
+        const app = (await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
+        const builtFor = app ? await builtForScopeOf(c.var.admin, actor, app) : null;
+        if (builtFor !== null && targetScopeId !== builtFor) {
+          // The app the row is for: the one its new target runs. A clear removes the row the name REACHES
+          // (`peerBindingFor`), which may stand under the app's other spelling, so a clear is held when it
+          // names any spelling of that app, as well as when the row of exactly that name points at it.
+          const appOf = async (id: ScopeId | null | undefined) => (id ? (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical : undefined);
+          const hostApp = await appOf(builtFor);
+          const held = targetScopeId !== null
+            ? (await appOf(targetScopeId)) === hostApp
+            : samePeerVertical(hostApp, vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null) ||
+              (await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId)) === hostApp;
+          if (hostApp !== undefined && held) {
+            throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          }
+        }
         try {
           return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts, how);
         } catch (e) {
@@ -19654,7 +19696,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Not among the tenant's primary installs (a fork, a preview): nothing to bind.
     const own = installs.find((i) => i.scope.id === scope.id)?.declared ?? null;
     if (!usesContracts(own)) return { noUses: true };
-    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scope.id)));
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scope.id)), await builtForScopeOf(c.var.admin, actor, scope.vertical!));
     // A row already held to the same install is written again only to record contracts it does not carry yet
     // (a people binding made before the contract binding, say): the target is never moved here.
     const rows = await heldBindingsOf(c.var.admin, actor, node);

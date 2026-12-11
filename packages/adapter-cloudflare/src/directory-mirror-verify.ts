@@ -577,7 +577,17 @@ export class DirectoryVerify implements MirrorBackfillRunner {
    * counts, and the tables a difference was sampled in. No owner and no key: the report names those.
    */
   private logRun(run: RunRow): void {
-    const { tenants, verified: equal, differing, errored } = this.status();
+    // Only the owners this run compared: a row an earlier run left (a tenant restored away since) is the
+    // staff report's history, not this run's verdict.
+    const { tenants } = this.status();
+    const c = this.sql.exec(
+      `SELECT SUM(CASE WHEN json_extract(result, '$.verified') = 1 THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN result IS NOT NULL AND json_extract(result, '$.verified') = 0 AND json_extract(result, '$.error') IS NULL THEN 1 ELSE 0 END) AS differing,
+              SUM(CASE WHEN json_extract(result, '$.error') IS NOT NULL THEN 1 ELSE 0 END) AS errored
+         FROM ${OWNERS} WHERE run = ?`,
+      run.run,
+    ).one() as { ok: number | null; differing: number | null; errored: number | null };
+    const [equal, differing, errored] = [Number(c.ok ?? 0), Number(c.differing ?? 0), Number(c.errored ?? 0)];
     const samples = this.sql.exec(
       `SELECT json_extract(s.value, '$.table') || ' ' || json_extract(s.value, '$.kind') AS at, COUNT(*) AS n
          FROM ${OWNERS} o, json_each(o.result, '$.sample') s WHERE o.run = ? GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20`,
