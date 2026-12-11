@@ -25,7 +25,7 @@ import {
 } from '@substrat-run/connector-mail-in';
 import { runningVersionOf, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount, type MailInTenantDoor } from '@substrat-run/control-plane-api';
+import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount, type MailInTenantDoor, type MintedConnection } from '@substrat-run/control-plane-api';
 
 /**
  * Inbound mail's control-plane half (#2611): the `email()` handler Email Routing calls, and the
@@ -166,10 +166,17 @@ export async function handleInboundEmail(
   host: ScopeHost,
 ): Promise<void> {
   const deps = mailInInboundDeps(env);
+  const addressOf = mintedConnectionsByAccount(host, MAIL_IN_ACTOR, MAIL_IN_PROVIDER);
+  // The address the lookup found, kept: its door names the connection's tenant (K-68), which the outcome does not.
+  const found: { address?: MintedConnection } = {};
   let outcome;
   try {
     // The platform answers which address a recipient names; the connector is handed that one.
-    outcome = await acceptInboundMail(mintedConnectionsByAccount(host, MAIL_IN_ACTOR, MAIL_IN_PROVIDER), deps, {
+    outcome = await acceptInboundMail(async (tag) => {
+      const address = await addressOf(tag);
+      if (address) found.address = address;
+      return address;
+    }, deps, {
       to: message.to,
       envelopeFrom: message.from,
       rawSize: message.rawSize,
@@ -190,7 +197,7 @@ export async function handleInboundEmail(
   if (outcome.duplicate) return;
   const { connectionId, messageId } = outcome;
   ctx.waitUntil(
-    deliverInboundMail(mintedConnectionDoor(host, connectionId), deps, messageId).then(
+    deliverInboundMail(found.address ?? mintedConnectionDoor(host, connectionId), deps, messageId).then(
       (d) => {
         if (d.status === 'dead-lettered') console.error('mail-in: dead-lettered', { connectionId, messageId, error: d.error });
         else console.log(`mail-in: ${d.status}`, { connectionId, messageId });
@@ -236,7 +243,7 @@ export function mailInProbes(): {
         state: [],
         config: {},
       };
-      return servedMailInProbe(request, { state: mintedConnectionDoor(host, open.id).state });
+      return servedMailInProbe(request, { state: mintedConnectionDoor(host, open.id, { tenantId: row.tenantId }).state });
     },
     probeCandidate: async (secret) => servedMailInProbe({ role: 'probe-candidate', provider: MAIL_IN_PROVIDER, secret, config: {} }),
   };

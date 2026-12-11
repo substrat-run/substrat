@@ -3,8 +3,16 @@ export {
   tenantCredentialPin,
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
+  servingCeilingOf,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor } from './api.js';
+export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export {
+  SERVING_CEILING_USD_DEFAULT,
+  SERVING_CEILING_WARN_SHARE,
+  SERVING_CHECK_INTERVAL_MS,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
 export {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -100,12 +108,15 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
+export { scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
   StaffSessionReader,
   StaffActorResolver,
   BuilderIdentity,
+  ScopeBuilderBound,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
@@ -252,6 +263,8 @@ export {
   MAX_EMAIL_SEND_ATTEMPTS,
   EMAIL_RETRY_BASE_MS,
   EMAIL_RETRY_MAX_MS,
+  EMAIL_QUOTA_WAIT_MS,
+  EMAIL_QUOTA_WAIT_ROOM,
   ENVIRONMENT_OWN_MAIL_UNWIRED,
   ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   type EmailSent,
@@ -285,6 +298,21 @@ export {
 } from './platform-scope-stores.js';
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
+export {
+  contractBindingTargets,
+  oneInstallChoice,
+  refusalText,
+  type ContractBindingAnswer,
+  type ContractBindingChoice,
+  type ContractBindingDecision,
+  type ContractBindingPlan,
+  type ContractBindingRefusal,
+  type ContractBindingTarget,
+  type InstallChoice,
+  type PeopleChoice,
+  type PlannedUse,
+  type UseCandidate,
+} from './contract-binding.js';
 export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
 export {
   assertSandboxContract,

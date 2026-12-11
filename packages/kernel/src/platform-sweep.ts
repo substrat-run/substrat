@@ -27,7 +27,7 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import {
@@ -106,7 +106,8 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike }): Promise<unknown>;
+  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
+  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
 }
 
 /**
@@ -1229,6 +1230,12 @@ export interface CostRollupSweepOptions {
   pruneBatch?: number;
   /** The instant the pass judges days against. Default the wall clock. */
   now?: () => string;
+  /**
+   * Called once for each day the pass records, after its rows are written: D-88's serving ceiling
+   * reads the teams with usage on it (#3186). A throw is reported as the day's error and changes
+   * nothing the pass recorded; the next day is still read.
+   */
+  onRecorded?: (day: string) => Promise<void>;
 }
 
 /** What the cost rollup did in one pass (#3316): the request rollup's report, without saturation. */
@@ -4093,6 +4100,11 @@ async function sweepCostRollup(
           out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
+          if (rollup.onRecorded) {
+            await rollup.onRecorded(day).catch((err: unknown) => {
+              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, error: message(err) });
+            });
+          }
         } catch (err) {
           const error = message(err);
           const attemptedAt = now();
@@ -4695,7 +4707,10 @@ async function sweepConnections(
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, { fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }) });
+      result = await sweeper(host, c.id, {
+        fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
+        of: { tenantId: c.tenantId },
+      });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);

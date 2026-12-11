@@ -161,7 +161,7 @@ describe('the verifier the Python entry imports', async () => {
   });
 
   it('admits the shared vector at its iat, and refuses it a window later, or with another signature', async () => {
-    const iat = Number(vector.canonical!.split('\n')[7]);
+    const iat = Number(vector.canonical!.split('\n')[8]);
     vi.useFakeTimers({ now: iat * 1000, toFake: ['Date'] });
     const admitted = await verifier.storeCallVerdict(headers(), vector.body!, env);
     expect(admitted).toMatchObject({ ok: true, envelope: { name: 'tenant/vertical/scope/graph' } });

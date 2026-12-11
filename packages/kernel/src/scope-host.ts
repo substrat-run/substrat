@@ -130,6 +130,7 @@ import type {
   OrgMembership,
   PermissionKey,
   PlatformActorId,
+  StudioBuilderAdmission,
   ChannelName,
   ExportBreak,
   ChannelHistoryEntry,
@@ -266,6 +267,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
@@ -1202,6 +1204,18 @@ export interface ScopeStub {
    * Not counted as a check (#2387).
    */
   heldPermissions?(): Promise<PermissionKey[]>;
+  /**
+   * Many declared reads over one moment of the scope, each answered or refused on its own
+   * (`read-together.ts` holds the rules). Everything runs in one transaction that is rolled back, so
+   * a read that writes is not answered here: it is told to use `invoke`.
+   *
+   * The caller names which operations are reads. The host does not know, and needs not: what a
+   * write would leave behind is rolled back either way.
+   *
+   * Present only on a stub minted for a person, impersonated or delegated ones included. Absent on
+   * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
+   */
+  readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
 }
 
 /**
@@ -2050,6 +2064,15 @@ export interface ConnectionOfTenant {
  * store, so the contract is async everywhere. (`registerModule`/`defineOperation`
  * stay sync — they are code-time bookkeeping, not control-plane state.)
  */
+/** `HostAdmin.claimServingCheck`'s answer: the payer it claimed, and what the check reads first. */
+export interface ServingCheckClaim {
+  payer: TenantId;
+  /** The notice the payer's owners were last sent (`'YYYY-MM:warn'` or `'YYYY-MM:stop'`), or null. */
+  notice: string | null;
+  /** The payer's serving hold (`setServingHold`), or null. */
+  heldUntil: string | null;
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -2992,6 +3015,13 @@ export interface HostAdmin {
    */
   recordMigrationsExtracted?(actor: PlatformActorId, verticalSlug: string, versionId: string, digest: string): Promise<void>;
   /**
+   * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
+   * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
+   * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
+   * Optional: a host without it admits nobody.
+   */
+  admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
    * Record what one upload gave the script it went to (RFC wire-signing §7, Q8): the capability
    * record, written by the uploader from what it built and injected, never declared by the
    * vertical. It replaces that script's earlier record, so it is always the last upload's. Audited.
@@ -3436,12 +3466,18 @@ export interface HostAdmin {
   /** Resolve for one caller at execution time. An explicit stale binding refuses without fallback. */
   resolvePeerInstance(tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerInstanceResolution>;
 
-  /** Read the caller's explicit choice, if any. Tenant-scoped and recorded as an admin read. */
+  /**
+   * Read the caller's explicit choice for the app `vertical` names, if any, whichever of the app's names
+   * its row carries (`peerBindingFor`); the answer's `vertical` is the row's. Tenant-scoped and recorded as an admin read.
+   */
   peerBinding(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerBinding | undefined>;
   /** Every explicit target choice this calling scope currently holds. */
   peerBindings(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId): Promise<PeerBinding[]>;
 
-  /** Bind or clear this caller's target. Both endpoints are checked in the directory at write. */
+  /**
+   * Bind or clear this caller's target. Both endpoints are checked in the directory at write. A caller holds
+   * one row per app: a row it has for the app under its other name goes with the write (`peerBindingWrite`).
+   */
   setPeerBinding(
     actor: PlatformActorId,
     tenantId: TenantId,
@@ -3638,6 +3674,27 @@ export interface HostAdmin {
   setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
   /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
   servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
+   * D-88's serving ceiling check, its throttle: claim the check for the PAYER of `tenantId` at `at`,
+   * unless it last ran after `notBefore`. One statement, so two writers of one team's usage in the
+   * same window run one check between them. Answers the payer, the notice its owners were last sent
+   * (`recordServingNotice`) and its hold, or null when the claim lost (checked too recently).
+   * Optional, as `setServingHold`. Unknown tenant: `not_found`.
+   */
+  claimServingCheck?(actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string): Promise<ServingCheckClaim | null>;
+  /**
+   * D-88's serving ceiling: the payers of `tenantIds`, each once, that a check is due for (none since
+   * `notBefore`), the longest unchecked first and one never checked before any other. A walk that stops
+   * early therefore starts the next one where it stopped, since each claim moves its payer to the back.
+   * Reads only. An id no tenant has is left out. Optional, as `setServingHold`.
+   */
+  servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
+  /**
+   * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
+   * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
+   * goes once a month however many checks see it. Not audited: the hold it accompanies is.
+   */
+  recordServingNotice?(actor: PlatformActorId, payer: TenantId, notice: string): Promise<boolean>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
@@ -4835,8 +4892,10 @@ export interface HostAdmin {
    * that returns a public key, and an audit row per provision would say nothing
    * a reader could act on. Every USE of the private half is already attributable
    * — it happens inside a connector dispatch, against a named connection.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  connectionSealingKey(id: ConnectionId): Promise<ProjectedConnectionKey>;
+  connectionSealingKey(id: ConnectionId, of?: ConnectionOfTenant): Promise<ProjectedConnectionKey>;
 
   /**
    * Every live connection's public sealing key for one (tenant, vertical) — the
@@ -4865,22 +4924,24 @@ export interface HostAdmin {
    *
    * `expiresAt`: a date replaces the connection's expiry, `null` clears it (the credential
    * that had one was replaced by one that has none), and omitted keeps it.
+   *
+   * `opts.tenantId` names the connection's tenant, as `ConnectionOfTenant` does (K-68).
    */
   updateConnectionSecret(
     actor: PlatformActorId,
     id: ConnectionId,
     secret: ConnectionSecret,
     expiresAt?: string | null,
-    opts?: { rotatedBy?: string },
+    opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
   ): Promise<void>;
 
   /**
    * Withdraw a connection. Tombstones like K-21 rather than deleting: a
    * credential that once had access is evidence of why an access was allowed.
    * Terminal — a replacement is a new connection, which is why the uniqueness
-   * constraint ignores revoked rows.
+   * constraint ignores revoked rows. `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  revokeConnection(actor: PlatformActorId, id: ConnectionId): Promise<void>;
+  revokeConnection(actor: PlatformActorId, id: ConnectionId, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * A vertical's MAILED connect link (connections.md §3.5.4) — the row that makes a consent
@@ -4953,8 +5014,10 @@ export interface HostAdmin {
    * exactly as before). Each host hands the call, alongside the line, to its
    * `ConnectorCallRecorder` — one data point per call, fire-and-forget; see
    * `connector-calls.ts`.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68), as on the connector state calls below.
    */
-  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome): Promise<void>;
+  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * Durable, connection-scoped state a connector keeps for itself — the home a
@@ -6654,8 +6717,10 @@ export interface ScopeHost {
    * holds, but it is **not a person**: an operation invoked this way should read
    * the event actor (`{ connection }`), and a module that attributes domain
    * data to `ctx.principal` will be recording a connector.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeStub>;
+  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId, of?: ConnectionOfTenant): Promise<ScopeStub>;
 
   /**
    * The attachment surface for a CONNECTION on a scope (#476) — the connector's
@@ -6689,6 +6754,8 @@ export interface ScopeHost {
      * (the return path, a poll driver) the ordinary permission check applies.
      */
     forEvent?: { eventId: string },
+    /** The connection's tenant (`ConnectionOfTenant`, K-68). */
+    of?: ConnectionOfTenant,
   ): Promise<ScopeAttachments>;
 
   /**

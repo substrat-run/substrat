@@ -13,6 +13,7 @@ import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { recordedIssuerOf } from './studio-sign-in.js';
+import type { ScopeBuilderGrant } from './scope-builder-token.js';
 
 /**
  * The app's answer to whether a login may build in the studio for one scope (D-94).
@@ -33,16 +34,22 @@ import { recordedIssuerOf } from './studio-sign-in.js';
  */
 
 export interface StudioBuilderDeps {
-  admin: Pick<ScopeHost['admin'], 'getTenant' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest'>;
+  admin: Pick<ScopeHost['admin'], 'getTenant' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest' | 'admitStudioBuilder'>;
   actor: PlatformActorId;
   /** Run `operation` in the scope as the platform's studio, with `input`, and return what it answered. */
   ask: (scope: Scope, operation: string, input: StudioBuilderInput) => Promise<unknown>;
+  /**
+   * Mint the credential the studio pushes with for this login and scope (`scope-builder-token.ts`),
+   * valid as long as the answer. Absent: an admitted login gets no credential, so it pushes nothing.
+   */
+  mintPushToken?: (grant: ScopeBuilderGrant) => Promise<string>;
 }
 
 /** Why the app's answer lets nobody in, when the platform decided it without asking. */
 export type StudioBuilderRefusal = 'not_offered';
 
-export type StudioBuilderAnswer = { allowed: true } | { allowed: false; reason?: StudioBuilderRefusal };
+/** `pushToken`: the studio's credential for this login's pushes to this scope, never shown to the person. */
+export type StudioBuilderAnswer = { allowed: true; pushToken?: string } | { allowed: false; reason?: StudioBuilderRefusal };
 
 export async function studioBuilderAnswerFor(
   deps: StudioBuilderDeps,
@@ -70,5 +77,19 @@ export async function studioBuilderAnswerFor(
   if (!answered.success) {
     throw new ControlPlaneError(502, `the app serving scope ${input.scopeId} answered ${STUDIO_BUILDER_CONTRACT} with something else`);
   }
-  return answered.data.allowed ? { allowed: true } : { allowed: false };
+  if (!answered.data.allowed) return { allowed: false };
+  // D-94: every admission is written to the admin log of the tenant holding the scope, before it is
+  // answered. A host that cannot write it admits nobody.
+  if (!admin.admitStudioBuilder) throw new ControlPlaneError(501, 'this host cannot record a studio admission (D-94)');
+  await admin.admitStudioBuilder(actor, {
+    tenantId,
+    scopeId: scope.id,
+    vertical: scope.vertical,
+    versionId,
+    issuer: input.issuer,
+    sub: input.sub,
+  });
+  if (!deps.mintPushToken) return { allowed: true };
+  const pushToken = await deps.mintPushToken({ tenantId, tenantSlug: tenant.slug, scopeId: scope.id, issuer: input.issuer, sub: input.sub });
+  return { allowed: true, pushToken };
 }

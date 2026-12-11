@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -29,12 +29,12 @@ import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, 
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
-import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
@@ -46,7 +46,7 @@ import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
-import { declaredCallState, peerChoicesOf, targetScopeOf } from './peers.js';
+import { declaredCallState, heldTargetsOf, peerChoicesOf, targetScopeOf } from './peers.js';
 import { deriveFailureGroups } from './failure-groups.js';
 import { deriveReleases, deriveReleaseComparison, deriveTeamSeries, deriveTrafficSeries } from './releases.js';
 import { deriveAppOverlays, overlayWindow } from './overlays.js';
@@ -94,7 +94,8 @@ import {
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
-import { DurableObject } from 'cloudflare:workers';
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
@@ -745,6 +746,18 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
  * sweeper is supplied to it — it wires the same `defineScopeSweeperDO` a pushed vertical
  * gets, by hand. Its modules declare no schedules, so a pass is a drain.
  */
+/**
+ * D-88's serving notices (#3186): the control plane binds this entrypoint as a service and calls
+ * `notify` with a team's warning or stop. The dashboard holds the owners' addresses (its roster), so
+ * they are read and mailed here and never enter the control plane or the directory. Reachable only
+ * through a service binding: a named entrypoint has no route.
+ */
+export class BillingNotices extends WorkerEntrypoint<Env> {
+  async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
+    return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+  }
+}
+
 export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
 
 /**
@@ -2154,17 +2167,19 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   const { runningId } = await runningDeclarations(cp, scope, slug);
   const declared = runningId ? await cp.versionCalls(slug, runningId) : null;
   const bindings = await cp.peerBindings(scope);
-  const targets = [...new Set([...(declared ?? []), ...bindings.map((b) => b.vertical)])];
   // The tenant's live scopes, read once: a peer name reaches the tenant's pinned
   // `<tenantSlug>/<slug>` install too, which the directory's exact `vertical=` filter does not.
   // The slug is the directory's own, for the tenant this session is in (#2252). Suspended ones
   // are read as well: the home scope among several installs is judged with them, as every call is
   // (#3625), while only an active scope is ever a target or a choice (`isPeerInstanceOf`).
-  const [tenantRow, scopes] = targets.length > 0 ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
+  const [tenantRow, scopes] = declared?.length || bindings.length ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
   const tenant = { id: node.tenantId, slug: tenantRow?.slug ?? null };
+  // A binding whose install is gone is read too: which app that install ran is what finds its row under the
+  // app's other name, and the call it belongs to is refused, not sent to another install.
+  const gone = await Promise.all(bindings.filter((b) => !scopes.some((s) => s.id === b.targetScopeId)).map((b) => cp.scopeRecord(b.targetScopeId)));
+  const held = heldTargetsOf(declared ?? [], bindings, [...scopes, ...gone.filter((s) => s !== null)], tenant);
   const outgoing = await Promise.all(
-    targets.map(async (vertical) => {
-      const binding = bindings.find((b) => b.vertical === vertical);
+    held.map(async ({ vertical, binding }) => {
       const choices = peerChoicesOf(scopes, tenant, vertical);
       const choice = { vertical, boundScopeId: binding?.targetScopeId ?? null, invalidated: binding?.invalidated ?? false, candidates: choices };
       if (declared !== null && !declared.includes(vertical)) {
@@ -4499,6 +4514,10 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     .filter((s) => (body.config?.[s.key] ?? '') !== '')
     .map((s) => ({ key: s.key, value: body.config![s.key]!, secret: s.secret }));
   validateModelEntries(envSpec, appConfig);
+  // App-contracts §6: an install whose contract uses the binding would refuse is refused here, after its
+  // own input is judged and before anything is made, rather than installed and left unbound.
+  const choice = await installChoiceIn(cp, node.tenantId, body.verticalSlug, body);
+  if (choice.refused) throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
   // The team's human handle, suffixed into the default hostname
   // (`callout-sesamy.global.substrat.run`). From the TEAM record, not the user.
   const team = await host.admin.getTenant(STAFF, node.tenantId);
@@ -4531,8 +4550,42 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     ...(appConfig.length > 0 ? { appConfig } : {}),
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
-    ...(body.peopleMaster ? { peopleMaster: scopeId.parse(body.peopleMaster) } : {}),
+    ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
+    ...(choice.contracts ? { contracts: choice.contracts } : {}),
   });
+}
+
+/**
+ * App-contracts §6: what an install of `verticalSlug` binds to, from the person's two choices, and why its
+ * `contracts` step would refuse it. Judged on the install preflight's plan, from the version the install
+ * would bind and the team's live installs, by the function the control plane's binding route applies, so the
+ * refusal is the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
+ * needed or does not fit, an app's uses split across two installs of one app. The people master and the
+ * contract choice are one choice where they come from one app (`oneInstallChoice`), and what comes back is
+ * what both steps are handed. A control plane without the preflight (404, 501), or one that cannot be read
+ * at all, refuses and changes nothing here: a plan nobody read is no reason to refuse, the install's own
+ * effects then answer for the control plane as before, and its steps judge each binding when it is made.
+ */
+async function installChoiceIn(
+  cp: TenantNarrowedControlPlane,
+  tenantId: TenantId,
+  verticalSlug: string,
+  asked: { peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined },
+): Promise<{ peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined; refused?: { code: string; message: string } | undefined }> {
+  const preflight = await cp.installPreflight(verticalSlug).catch(() => null);
+  if (!preflight?.contracts) return asked;
+  const master = preflight.named.find((n) => n.via.includes('people'))?.app;
+  const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(() => null);
+  // The master's installs could not be read, so the two choices cannot be compared: as an unread plan.
+  if (master !== undefined && !live) return asked;
+  const people = live && {
+    master: master!,
+    installs: live[1]
+      .filter((s) => isPeerInstanceOf(s, { id: tenantId, slug: live[0]?.slug ?? null }, master!))
+      .map((s) => ({ scopeId: s.id, app: s.vertical! })),
+    ...(asked.peopleMaster ? { chosen: asked.peopleMaster } : {}),
+  };
+  return { ...asked, ...oneInstallChoice(preflight.contracts, asked.contracts, people) };
 }
 
 /**
@@ -4554,6 +4607,34 @@ async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: str
   if (!master) return none;
   const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
   return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
+}
+
+/**
+ * App-contracts §5 guard 2: what a new install of `verticalSlug` would bind its contract uses to, for
+ * the install form to ask, read from the control plane's install preflight, whose plan the install
+ * route refuses on and the binding step writes from. Each install is named as the team's Apps list
+ * names it. A control plane without the preflight (404, 501), or an app this team may not read,
+ * offers no choice, and the install then binds as it can.
+ */
+async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof contractChoices>> {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const none = { plugin: false, hosts: [], uses: [], refusal: null };
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  const plan = preflight?.contracts;
+  if (!plan) return none;
+  const names = new Map<string, string>((await cp.listActiveScopes()).map((s) => [s.id, s.name]));
+  const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
+  return {
+    plugin: plan.plugin,
+    hosts: plan.hosts.map(named),
+    uses: plan.plugin
+      ? []
+      : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
+    refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
+  };
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. */
@@ -4589,12 +4670,21 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<
  * Retry re-tries instead of showing a placeholder. Only a `failed` app is retryable;
  * the app must be one of the team's own (list-apps is tenant-scoped).
  */
-async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string): Promise<DashboardAppRow> {
+async function retryAppIn(
+  { c, host, node }: TeamContext,
+  failedScopeId: string,
+  peopleMaster?: string,
+  contracts?: ContractBindingChoice,
+): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, failedScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
+  // failed app there to retry with another choice.
+  const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+  if (choice.refused) throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
   const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, appRow.vertical_slug, cp);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return retryApp(host, {
@@ -4611,6 +4701,8 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
+    ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
+    ...(choice.contracts ? { contracts: choice.contracts } : {}),
   });
 }
 
@@ -4622,7 +4714,12 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
  * to `active` — or surfaces the real blocker and marks the row `failed`, which unlocks
  * Retry. Only a `provisioning` app is resumable; it must be the team's own.
  */
-async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, peopleMaster?: string): Promise<DashboardAppRow> {
+async function resumeAppIn(
+  { c, host, node }: TeamContext,
+  appScopeId: string,
+  peopleMaster?: string,
+  contracts?: ContractBindingChoice,
+): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, appScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
@@ -4630,6 +4727,12 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, p
     throw new HTTPException(409, { message: 'only an app stuck provisioning can be resumed' });
   }
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // The choices as the install takes them. Only a pair that disagrees is refused, for the person to choose
+  // again: anything else the plan would refuse is the step's to record, so that a resume still converges.
+  const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+  if (choice.refused?.code === 'people_elsewhere') {
+    throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
+  }
   const { entitlements, ownerGrants } = await installSpecFor(host, appRow.vertical_slug, cp);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return resumeApp(host, {
@@ -4644,7 +4747,8 @@ async function resumeAppIn({ c, host, node }: TeamContext, appScopeId: string, p
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),
-    ...(peopleMaster ? { peopleMaster: scopeId.parse(peopleMaster) } : {}),
+    ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
+    ...(choice.contracts ? { contracts: choice.contracts } : {}),
   });
 }
 
@@ -6553,8 +6657,10 @@ const routeHandlers = {
     await thenSyncDelegations(ctx, removeAppIn(ctx, id));
     return { removed: true as const };
   },
-  'dashboard/retry-app': async (ctx, { scopeId: failed }) => thenSyncDelegations(ctx, retryAppIn(ctx, failed)),
-  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster }) => thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster)),
+  'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
+    thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
+  'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster, contracts }) =>
+    thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster, contracts)),
   'dashboard/update-installed-app': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, updateInstalledAppIn(ctx, app, body)),
   'dashboard/bind-installed-app': async (ctx, { scopeId: app, ...body }) =>
@@ -6670,6 +6776,7 @@ const routeHandlers = {
   'dashboard/app-log-facets': async (ctx, input) => appLogCountsIn(ctx, input, 'facets') as Promise<z.infer<typeof dashboardRoutes['dashboard/app-log-facets']['output']>>,
   'dashboard/list-catalog': async (ctx) => teamCatalogIn(ctx),
   'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
+  'dashboard/contract-choices': async (ctx, { verticalSlug }) => contractChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
   'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),
@@ -6760,7 +6867,7 @@ app.get('/api/github/callback', async (c) => {
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id);
+    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),

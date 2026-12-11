@@ -132,6 +132,26 @@ export function childScopesContractSuite(
       await state.fixture.cleanup();
     });
 
+    it("is never a peer binding's target, and refusing it leaves the caller's other app bound", async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const install = async (vertical: string) => {
+        const id = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+        return id;
+      };
+      // The workspace's own app of the same bare name, which that name reaches once no install of the exact one is live.
+      const ownName = `cs-${t.toLowerCase()}/${VERTICAL}`;
+      const [caller, own] = [await install('caller'), await install(ownName)];
+      await host.admin.setPeerBinding(staff, t, caller, ownName, own);
+      await host.admin.suspendScope(staff, t, home);
+      await expect(host.admin.setPeerBinding(staff, t, caller, VERTICAL, child)).rejects.toThrow(/not a live primary instance/);
+      expect((await host.admin.peerBindings(staff, t, caller)).map((b) => [b.vertical, b.targetScopeId])).toEqual([[ownName, own]]);
+    });
+
     it("records the link on the child's record, and fixes it at provisioning", async () => {
       const { host, t } = state;
       expect(await host.admin.getScopeRecord(staff, t, state.record)).toMatchObject({ parentScopeId: state.home, scopeType: 'record' });

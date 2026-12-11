@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { scopeId } from './ids.js';
+import { scopeId, tenantId } from './ids.js';
 
 /**
  * Who may build in the studio for one scope (D-94): the platform contract an app OFFERS when the
@@ -56,3 +56,19 @@ export type StudioBuilderOutput = z.infer<typeof studioBuilderOutput>;
 export const studioBuilderContract = {
   operations: { [STUDIO_BUILDER_MEMBER]: { input: studioBuilderInput, output: studioBuilderOutput } },
 } as const;
+
+/**
+ * One admission (D-94): the platform let a login build in the studio for a scope, because the app
+ * holding it answered `allowed`. Written to the admin log of the tenant holding the scope
+ * (`admitStudioBuilder`), naming the login, the app and the version that answered. The login's
+ * address is not written: the issuer and subject name the login, and the address is the issuer's.
+ */
+export const studioBuilderAdmission = z.object({
+  tenantId,
+  scopeId,
+  vertical: z.string().min(1),
+  versionId: z.string().min(1),
+  issuer: z.string().min(1),
+  sub: z.string().min(1),
+});
+export type StudioBuilderAdmission = z.infer<typeof studioBuilderAdmission>;

@@ -33,6 +33,7 @@ import {
   type OutboundMail,
   type ScopeHost,
   type SealedSecret,
+  type ConnectionOfTenant,
 } from '@substrat-run/kernel';
 import {
   ConnectorCallFailed,
@@ -306,9 +307,9 @@ export interface ConnectorScriptSpec {
 const STATE_KEY_MAX = 200;
 
 /** A probe's state: the rows under the spec's prefix, as they stand, read only. */
-async function probeStateOf(host: ScopeHost, spec: ConnectorScriptSpec, id: Opened['open']['id']): Promise<{ key: string; value: unknown }[]> {
+async function probeStateOf(host: ScopeHost, spec: ConnectorScriptSpec, open: Opened['open']): Promise<{ key: string; value: unknown }[]> {
   if (!spec.probeState) return [];
-  const rows = await host.admin.listConnectorState(id, spec.probeState);
+  const rows = await host.admin.listConnectorState(open.id, spec.probeState, { tenantId: tenantIdSchema.parse(open.tenantId) });
   return rows.filter((r) => r.value !== null && r.key.length <= STATE_KEY_MAX).map(({ key, value }) => ({ key, value }));
 }
 
@@ -488,8 +489,8 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
     probe: async (host, connection) => {
       const opened = await openFor(host, connection, spec.provider);
       if (!opened.ok) throw new Error(opened.refused);
-      return inProcess(spec, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id)), async (uses) => {
-        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+      return inProcess(spec, probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open)), async (uses) => {
+        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
       });
     },
     // Async, so a configuration that cannot be read (a missing provider base) rejects rather than throws.
@@ -588,8 +589,8 @@ function scriptProbes(
       try {
         opened ??= await openFor(host, connection, spec.provider);
         if (!opened.ok) return failure(opened.refused);
-        const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id))));
-        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+        const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open))));
+        for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
         return probe;
       } catch (e) {
         return failure(`the probe could not run: ${message(e)}`);
@@ -676,13 +677,13 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
         return failure(opened.refused);
       }
       try {
-        const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id));
+        const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open));
         return await compare(
           'probe',
           () => localCall(spec, request),
           () => callScript(env, spec, connection.tenantId, request),
           async (uses) => {
-            for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use);
+            for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
           },
         );
       } catch (e) {
@@ -742,7 +743,7 @@ export function placedConnectionSweep(env: ConnectorScriptEnv, spec: ConnectorSc
       if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
       const response = parsed.data;
       const id = connectionIdSchema.parse(request.connection.id);
-      for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+      for (const use of response.uses) await host.admin.recordConnectionUse(id, use, { tenantId: tenantIdSchema.parse(request.connection.tenantId) });
       if (response.ok && !connectorConnectionSweepResult.safeParse(response.result).success) {
         throw new Error(`the ${spec.provider} connector script answered a sweep-connection result that does not read as the wire's`);
       }
@@ -798,7 +799,8 @@ export function placedDispatch(
   spec: ConnectorScriptSpec,
   deps: {
     bindings?: PlatformBindings;
-    scope?: ConnectorScopeDoor;
+    /** The scope door, handed the tenant the connection was opened at (K-68). */
+    scope?: (...args: [...Parameters<ConnectorScopeDoor>, of: ConnectionOfTenant]) => ReturnType<ConnectorScopeDoor>;
     delivery?: true;
     opened?: true;
     quietWithout?: readonly string[];
@@ -859,9 +861,9 @@ export function placedDispatch(
     const io: InProcessCall = {
       // The drain's `fetch` records each call it makes; a refused one never reaches it, so the guard records it.
       fetch: spec.guard
-        ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use) })
+        ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use, of) })
         : conn.fetch,
-      ...(deps.scope ? { scope: deps.scope } : {}),
+      ...(deps.scope ? { scope: (id, scope) => deps.scope!(id, scope, of) } : {}),
       ...(doors ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
       rethrow: true,
     };
@@ -988,7 +990,7 @@ export function placedBind(
       // The opened egress is bounded and guarded, and records nothing: the connector records each use.
       { fetch: conn.unrecordedFetch, recordUse: conn.recordUse, rethrow: true },
     );
-    for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+    for (const use of response.uses) await host.admin.recordConnectionUse(id, use, { tenantId: tenantIdSchema.parse(row.tenantId) });
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);
     const result = connectorBindResult.safeParse(response.result);
@@ -1063,7 +1065,7 @@ export function placedSend(
         rethrow: true,
       },
     );
-    for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
+    for (const use of response.uses) await host.admin.recordConnectionUse(id, use, { tenantId: tenantIdSchema.parse(row.tenantId) });
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes for a send, which it writes through the state it is handed`);
     const result = connectorSendResult.safeParse(response.result);

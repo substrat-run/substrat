@@ -54,6 +54,11 @@ export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
 export const studioBuilderResponse = z.object({
   allowed: z.boolean(),
   reason: z.literal('not_offered').optional(),
+  /**
+   * D-94: with an allowed answer, the credential the studio pushes with for this login and scope,
+   * as long as the answer holds. The studio's own: never shown to the person.
+   */
+  pushToken: z.string().min(1).optional(),
 });
 
 export type StudioBuilderResponse = z.infer<typeof studioBuilderResponse>;

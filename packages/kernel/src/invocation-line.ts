@@ -194,6 +194,11 @@ export interface InvocationLogLine extends AuthRecording {
    */
   storeCallsDropped?: number;
   /**
+   * #4361: what each read of a batched read came to, in the order asked. Omitted on every other
+   * request. The batch itself is a `200` whatever its reads answered, so a refused read shows here.
+   */
+  reads?: readonly ReadLine[];
+  /**
    * #2192: the outbound `fetch` calls the request made, recorded by the platform's entry
    * (`vertical-host`'s outbound recorder). Omitted when there were none. Each entry is a
    * host, a redacted path, a method, a status, a duration and an outcome — never a header,
@@ -324,6 +329,8 @@ export interface InvocationLineFields extends AuthRecording {
   storeCalls?: readonly StoreCallLine[];
   /** #2245: written only when calls past the cap were dropped. */
   storeCallsDropped?: number;
+  /** #4361: written only for a batched read. */
+  reads?: readonly ReadLine[];
   /** #2192: outbound calls the request made. Omitted when there were none. */
   outboundCalls?: readonly OutboundCallLine[];
   /** #2192: written only when calls past the cap were dropped. */
@@ -375,6 +382,7 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
     ...(f.outputFields ? { outputFields: f.outputFields, ...(f.fieldCoverageId ? { fieldCoverageId: f.fieldCoverageId } : {}) } : {}),
     ...(f.storeCalls && f.storeCalls.length > 0 ? { storeCalls: f.storeCalls } : {}),
     ...(f.storeCallsDropped ? { storeCallsDropped: f.storeCallsDropped } : {}),
+    ...(f.reads?.length ? { reads: f.reads } : {}),
     ...(f.outboundCalls && f.outboundCalls.length > 0 ? { outboundCalls: f.outboundCalls } : {}),
     ...(f.outboundCallsDropped ? { outboundCallsDropped: f.outboundCallsDropped } : {}),
     ...(f.authChecks?.length ? { authChecks: f.authChecks } : {}),
@@ -385,6 +393,14 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
     ...(f.traceId ? { traceId: f.traceId } : {}),
     ...(f.async ?? {}),
   };
+}
+
+/** One read of a batch on an invocation line (#4361). Never its input or its answer. */
+export interface ReadLine {
+  /** The operation, or `null` when the caller named none the app serves: its text is not repeated. */
+  readonly operation: string | null;
+  /** `ok`, `same`, `later` or `alone` as the caller was answered, or its problem's `code` (its status, where it has none). */
+  readonly outcome: string;
 }
 
 /** One store call on an invocation line (#2245). Names and a duration; never the input. */

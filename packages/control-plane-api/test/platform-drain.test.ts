@@ -2530,8 +2530,9 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('records a well-formed line under the intent id, and a replay writes nothing twice', async () => {
-    const handler = modelUsageHandler({ host });
+  it("records a well-formed line under the intent id, and a replay writes nothing twice nor checks the team's ceiling again", async () => {
+    const checked: string[] = [];
+    const handler = modelUsageHandler({ host, afterUsage: async (tenant) => { checked.push(tenant); } });
     const req = intent('model-usage', { payload: line() });
     const first = await handler(ctx, req);
     expect(first.status).toBe('done');
@@ -2544,6 +2545,7 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
     const listed = await host.admin.listModelUsage(staff, { tenantId: t });
     expect(listed).toHaveLength(1);
     expect(listed[0]!.requestId).toBe(req.id);
+    expect(checked).toEqual([t]);
   });
 
   // #3473: the readiness read attributes a model-usage receipt by this field alone. With no path in
