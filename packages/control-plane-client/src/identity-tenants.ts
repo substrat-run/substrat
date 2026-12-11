@@ -44,3 +44,16 @@ export const studioSignInResponse = z.object({
 });
 
 export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
+
+/**
+ * The app's answer to whether a login may build in the studio for one scope (D-94,
+ * `@substrat/studio.builder@1`), as the control plane answers it
+ * (`POST /internal/builder/studio-builder`). `not_offered`: the app the scope runs does not offer the
+ * contract, so the platform asked nobody. Anything but `allowed: true` lets nobody in.
+ */
+export const studioBuilderResponse = z.object({
+  allowed: z.boolean(),
+  reason: z.literal('not_offered').optional(),
+});
+
+export type StudioBuilderResponse = z.infer<typeof studioBuilderResponse>;
