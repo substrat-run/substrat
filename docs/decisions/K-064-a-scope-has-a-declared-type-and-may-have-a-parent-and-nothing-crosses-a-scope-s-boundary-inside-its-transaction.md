@@ -22,6 +22,8 @@ tracking: ["#2992", "#2993", "#2994", "#2995", "#2996"]
 > **Owner decision 2026-12-08: an app calling its own child scope as itself ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** A child type admits the app only when it declares `accepts: ['app']`, and it is off unless declared. Built for operations (#4255): `getChildScope` with an app actor opens the child as `system:<moduleId>` where the type accepts `app`, on both hosts. Not built: the child's store as the app, since a store proof is minted only by a person's operation, and the router hop into a child.
 >
 > **Owner decision 2026-12-10: the child's store as the app, and the router hop into a child ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** The app reaches a child's store as itself only where the child's type accepts `app`, as for operations; built on 2026-12-10, with a proof the module's system door mints in the child. A call into a child over the router is not built and is no longer part of the target: a child follows its parent onto its script (`CHILD_SCOPES_FOLLOW`), so a deployed app's host code reaches its children in its own deployment.
+>
+> A child's **store** call does leave through the router, because a store is its own script. The router admits it only with its `CHILD_STORE_CALLS` setting on, which is off by default: for an active child of the dispatched scope, of the same app and on the same script, judged by the parent link in the directory, and never for a call carrying a person's token. The router keeps an admission for three minutes, so it can still admit a child suspended within that time; the app's own child door refuses that call before it leaves. With the setting off, a deployed app's call to a child's store is refused.
 
 **One rule holds the rest together: nothing crosses a Durable Object's boundary inside a
 transaction, and everything that crosses one passes the door.** A call into another scope, or into a
@@ -105,9 +107,10 @@ costs latency, not correctness.
 
 ## Not built
 
-All of it: scope types, the parent link and its intent, the proof the router requires for a store
-call, the calling app and the actor as signed claims (with the amendments to K-58 and K-52), and either
-form of a tenant-wide data layer. Scope-grain stores, the driver rename and K-49's door as it stands today are unchanged by it.
+When this record was ratified, none of it was built. What has been built since, and what is still
+missing, is kept in [the target document](../target-architecture.md), row by row. Either form of a
+tenant-wide data layer is not built. Scope-grain stores, the driver rename and K-49's door are
+unchanged by this record.
 
 ## Revisit
 
