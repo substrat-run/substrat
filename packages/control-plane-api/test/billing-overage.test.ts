@@ -27,9 +27,9 @@ describe("charging a closed month's overage (D-88)", () => {
   const UNDER = tenantId.parse(ulid());
   /** Over, provisioned by CARD (D-80). */
   const MANAGED = tenantId.parse(ulid());
-  // The plane's clock: mid-January 2027, so December 2026, the first month with an allowance, has ended.
-  const NOW = new Date('2027-01-15T12:00:00.000Z');
-  const MONTH = '2026-12';
+  // The plane's clock: mid-February 2027, so January 2027, the first month charged, has ended.
+  const NOW = new Date('2027-02-15T12:00:00.000Z');
+  const MONTH = '2027-01';
   const DAYS = 31;
 
   let dir: string;
@@ -112,9 +112,9 @@ describe("charging a closed month's overage (D-88)", () => {
     expect((await run(MONTH, plane(false))).status).toBe(501);
     const asTeam = await app.request(`/billing/overage/${MONTH}`, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: CARD }) } });
     expect(asTeam.status).toBe(403);
-    expect((await run('2027-01')).status).toBe(400);
-    // Ended, and still whole in the window, but before D-88 gave anyone an allowance.
-    const early = await run('2026-11');
+    expect((await run('2027-02')).status).toBe(400);
+    // Ended, and still whole in the window, but before the first month charged.
+    const early = await run('2026-12');
     expect(early.status).toBe(400);
     expect(await early.json()).toMatchObject({ detail: expect.stringContaining('never charged') });
     expect(asked).toEqual([]);
@@ -133,11 +133,11 @@ describe("charging a closed month's overage (D-88)", () => {
     // D-80: the invoice names what the team's own month and MANAGED's each used, $6.6599 apiece: 1331
     // cents between them, the cent left over to the first, less the $5.00 allowance.
     expect(asked).toEqual([{
-      holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, December 2026',
+      holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, January 2027',
       lines: [
-        { key: 'own', description: "This team's own usage, December 2026", amountMinor: 666 },
-        { key: `managed:${MANAGED}`, description: 'Managed tenant tenant-m (tenant-m), December 2026', amountMinor: 665 },
-        { key: 'allowance', description: 'Free allowance, December 2026', amountMinor: -500 },
+        { key: 'own', description: "This team's own usage, January 2027", amountMinor: 666 },
+        { key: `managed:${MANAGED}`, description: 'Managed tenant tenant-m (tenant-m), January 2027', amountMinor: 665 },
+        { key: 'allowance', description: 'Free allowance, January 2027', amountMinor: -500 },
       ],
     }]);
     // Run again: the connector answers `already`, and nothing new is charged.
@@ -232,7 +232,7 @@ describe("charging a closed month's overage (D-88)", () => {
     boundTo = second;
     try {
       const before = asked.length;
-      // December went through the first connection: it is charged, on the invoice made there.
+      // January went through the first connection: it is charged, on the invoice made there.
       expect(await cardOutcome()).toMatchObject({ outcome: 'already', invoiceId: charged.get(`${first}:${CARD}:${MONTH}`)!.invoiceId });
       expect(asked.length).toBe(before);
       // Started there and never finished: refused until staff move back or void the draft.

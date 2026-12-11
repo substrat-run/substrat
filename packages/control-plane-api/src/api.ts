@@ -4879,7 +4879,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const now = options.billingOverage.now?.() ?? new Date();
     const managedMax = options.billingOverage.managedMax ?? OVERAGE_MANAGED_MAX;
     if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
-    if (month.data < OVERAGE_FIRST_MONTH) return refuse(c, 'validation_failed', `usage before ${OVERAGE_FIRST_MONTH}, the first month with an allowance, is never charged`);
+    if (month.data < OVERAGE_FIRST_MONTH) return refuse(c, 'validation_failed', `${OVERAGE_FIRST_MONTH} is the first month charged; usage before it is never charged`);
     const window = allowanceWindow(month.data, now);
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const admin = c.var.admin;
