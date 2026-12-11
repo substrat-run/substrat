@@ -195,21 +195,66 @@ export function boundContractsWith(declared: EmittedAppContracts, target: Offeri
   return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
 }
 
+/** One of a caller's peer bindings, with the app its install runs and whether a row naming it can be written now. */
+export type HeldBinding = PeerBinding & { readonly app: string | null; readonly active: boolean };
+
 /**
- * The caller's peer bindings to installs of `app`, a registered name. An app registered as
+ * A caller's peer bindings, each with the registered app of the install it names. An app registered as
  * `<tenant>/<name>` is bound under that name by the contract binding and under the bare one by a person
- * who picked it for a declared call (#2252), and both rows are one binding. The install a row names
- * says which app it binds: the directory writes no row for an install the row's name does not reach.
+ * who picked it for a declared call (#2252), so `app`, never the row's own name, says which app it binds.
  */
-export async function bindingsOfApp(
+export async function heldBindingsOf(
   admin: Pick<HostAdmin, 'peerBindings' | 'getScopeRecord'>,
   actor: PlatformActorId,
   caller: { readonly tenantId: TenantId; readonly scopeId: ScopeId },
-  app: string,
-): Promise<PeerBinding[]> {
+): Promise<HeldBinding[]> {
   const rows = await admin.peerBindings(actor, caller.tenantId, caller.scopeId);
-  const apps = await Promise.all(rows.map(async (b) => (await admin.getScopeRecord(actor, caller.tenantId, b.targetScopeId))?.vertical));
-  return rows.filter((_, i) => apps[i] === app);
+  return Promise.all(rows.map(async (b) => {
+    const target = await admin.getScopeRecord(actor, caller.tenantId, b.targetScopeId);
+    return { ...b, app: target?.vertical ?? null, active: target?.status === 'active' };
+  }));
+}
+
+/** A person's pick on the peers panel, or (`target` null) the clearing of one. */
+export interface BindingPick {
+  /** The name the row is written under. */
+  readonly vertical: string;
+  readonly target: { readonly scopeId: ScopeId; readonly app: string | null } | null;
+  /** Of a caller that uses contracts: the ones the pick carries (`boundContractsWith`), and every one it uses. */
+  readonly contracts?: { readonly carried: readonly string[]; readonly used: readonly string[] };
+}
+
+/** One other row a pick writes: where it points next (null: cleared), and the contracts it keeps when they change. */
+export interface MovedBinding {
+  readonly row: HeldBinding;
+  readonly to: ScopeId | null;
+  readonly contracts?: readonly string[];
+}
+
+/**
+ * What a pick does to the caller's other rows, so a use is bound to one install, the last one picked:
+ * - a row for the same app under its other spelling is the same binding, and is moved or cleared with it;
+ * - a row to another app's install gives up the contracts the pick carries, and any the caller no longer
+ *   uses. So a plugin, whose host offers every contract it uses, has one host. The row stays as the
+ *   caller's pick for calls; one whose install cannot take a write now (suspended) is cleared.
+ */
+export function bindingsMovedBy(
+  rows: readonly HeldBinding[],
+  pick: BindingPick,
+): MovedBinding[] {
+  const own = rows.find((b) => b.vertical === pick.vertical);
+  // A clear that finds no row of its name is about the app registered under it.
+  const leaves = own?.app ?? (pick.target ? null : pick.vertical);
+  return rows.filter((b) => b !== own).flatMap((row): MovedBinding[] => {
+    // The row of the name written carries the contracts; one that follows it carries none.
+    if (pick.target && row.app === pick.target.app) return [{ row, to: pick.target.scopeId, ...(pick.contracts ? { contracts: [] } : {}) }];
+    if (leaves !== null && row.app === leaves) return [{ row, to: null }];
+    if (!pick.contracts?.carried.length || row.invalidated) return [];
+    const { carried, used } = pick.contracts;
+    const left = (row.contracts ?? []).filter((c) => used.includes(c) && !carried.includes(c));
+    if (left.length === (row.contracts ?? []).length) return [];
+    return [row.active ? { row, to: row.targetScopeId, contracts: left } : { row, to: null }];
+  });
 }
 
 /** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */

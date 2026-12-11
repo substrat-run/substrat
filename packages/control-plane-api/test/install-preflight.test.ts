@@ -333,6 +333,40 @@ describe('the install preflight (#3611)', () => {
     expect([await rows(), await admitted(first)]).toEqual([[['rack', first]], [[person]]]);
   });
 
+  it("moves a plugin to another app's install as its one host, and binds it to no second one", async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const offering = async (slug: string) =>
+      install(installer, slug, await served(slug, '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: `${slug}/resolve`, ...resolve } } } } } }));
+    const [cabinet, bookcase] = [await offering('cabinet'), await offering('bookcase')];
+    const tag = await install(installer, 'tag', await served('tag', '1.0.0', { calls: ['cabinet', 'bookcase'], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } }));
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/tenants/${installer}/scopes/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const hosts = async () => {
+      const bound = [];
+      for (const s of [cabinet, bookcase]) if ((await host.admin.contractBindingsTo(staff, installer, s)).length > 0) bound.push(s);
+      return bound;
+    };
+
+    expect((await send(`${tag}/contract-bindings`, 'POST', { host: cabinet })).status).toBe(200);
+    // The install's binding never replaces a host, another app's install included.
+    const second = await send(`${tag}/contract-bindings`, 'POST', { host: bookcase });
+    expect([second.status, JSON.stringify(await second.json())]).toEqual([409, expect.stringContaining(`binding_held: this app is already bound to ${cabinet}`)]);
+    expect(await hosts()).toEqual([cabinet]);
+
+    // The panel does: the old host admits it no longer and is free to go, with the pick for calls kept.
+    expect((await send(`${tag}/peer-bindings`, 'PUT', { vertical: 'bookcase', targetScopeId: bookcase })).status).toBe(200);
+    expect(await hosts()).toEqual([bookcase]);
+    expect(await host.admin.peerBinding(staff, installer, tag, 'cabinet')).toMatchObject({ targetScopeId: cabinet, invalidated: false });
+    // A suspended host takes no write, so its row is cleared and it is the host no longer.
+    await host.admin.suspendScope(staff, installer, bookcase);
+    expect((await send(`${tag}/peer-bindings`, 'PUT', { vertical: 'cabinet', targetScopeId: cabinet })).status).toBe(200);
+    expect(await hosts()).toEqual([cabinet]);
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    expect([(await archive(cabinet)).status, (await archive(bookcase)).status]).toEqual([409, 200]);
+  });
+
   it("names another workspace's bound uses to a confined pusher only as a count", () => {
     const own = { tenantId: publisher, scopeId: 'S1', targetScopeId: 'T1', contract: '@x/c@1', misfits: ['op.out: gone'] };
     expect(boundUseBreakRefusal('shelf', [own], 2)).toBe(

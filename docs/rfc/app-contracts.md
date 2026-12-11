@@ -204,6 +204,11 @@ app is the registered name of the install that offers it.
   bare name, so its row can stand under either. Both name one binding: the guards and the push check
   read the install a row names, a binding is written onto the row the app already has, and moving or
   clearing it under one name takes the other along.
+- A use is bound to one install, the last one a person picked. Picking another app's install that offers
+  a contract the app uses takes that contract off the row that held it, so a plugin moved to another
+  host on the panel has that one host, and the old one no longer admits it. The old row stays as the
+  app's pick for calls. The install's binding moves nothing: it is refused while another install holds
+  the contract.
 - A row the install already holds is never replaced by a binding: a different choice is refused, and
   the binding is moved on the app's peers panel, as a peer binding is today.
 - Picking an install on that panel binds the contracts the app's running version uses and that
@@ -212,7 +217,8 @@ app is the registered name of the install that offers it.
 - Both ends are active when the row is written; the plan counts only active installs. A row whose
   target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
-  version uses a contract the first one offers holds a row naming it that is not invalidated. The same
+  version uses a contract the first one offers holds a row naming it that carries the contract and is not
+  invalidated. The same
   holds for an app's own request to archive one of its installs, and for moving an install onto
   another app, since the row names the app its target runs.
 - The dashboard's install makes the binding as its last step, after the people step, with the

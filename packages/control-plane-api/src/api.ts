@@ -322,7 +322,7 @@ import {
   runningContractsOf,
   usesContracts,
 } from './install-preflight.js';
-import { bindingsOfApp, contractBindingPlan, contractBindingTargets, boundContractsWith, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
+import { bindingsMovedBy, contractBindingPlan, contractBindingTargets, boundContractsWith, heldBindingsOf, sameContracts, type BindingPick, type ContractBindingAnswer } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -18867,15 +18867,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
-  /** The contracts a person's pick of `targetScopeId` carries (`boundContractsWith`); undefined when `scope`'s app uses none. */
-  const pickedContracts = async (c: ReqCtx, tenantId: TenantId, scope: Scope, targetScopeId: ScopeId): Promise<string[] | undefined> => {
+  /** The contracts a person's pick of `target` carries (`boundContractsWith`), beside all `scope`'s app uses; undefined when it uses none. */
+  const pickedContracts = async (c: ReqCtx, scope: Scope, target: Scope | undefined): Promise<BindingPick['contracts']> => {
     const deps = { admin: c.var.admin, actor: c.get('actor') };
     const own = await runningContractsOf(deps, scope);
     if (!usesContracts(own)) return undefined;
-    const target = await c.var.admin.getScopeRecord(deps.actor, tenantId, targetScopeId);
     const declared = target ? await runningContractsOf(deps, target) : null;
     const [offering] = target && declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
-    return offering ? boundContractsWith(own, offering) : [];
+    return { carried: offering ? boundContractsWith(own, offering) : [], used: Object.keys(own.uses ?? {}) };
   };
 
   /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
@@ -18939,35 +18938,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // that install offers with a fitting shape, and no other. So a binding cleared and made again admits
     // as before, and picking the same install again is how a person admits a use a later version added
     // (guard 2: a person confirms a match, an update does not). An app that uses none passes none.
-    const contracts = body.targetScopeId === null ? undefined : await pickedContracts(c, tenantId, scope, body.targetScopeId);
-    // An app bound under two spellings is one binding (`bindingsOfApp`), so every other row for the app
-    // this write leaves or names follows it: else the install it left would still admit this one. The
-    // row of the name written carries the contracts, and a row that follows carries none.
-    const appOf = async (id: ScopeId | null) => (id && (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical) || null;
-    const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, body.vertical);
-    const [leaves, names] = [await appOf(held?.targetScopeId ?? null), await appOf(body.targetScopeId)];
-    const others = [];
-    // A clear that finds no row of its name is about the app registered under it.
-    for (const app of new Set([leaves ?? (body.targetScopeId === null ? body.vertical : null), names])) {
-      if (app === null) continue;
-      const to = app === names ? body.targetScopeId : null;
-      const rows = await bindingsOfApp(c.var.admin, actor, { tenantId, scopeId }, app);
-      others.push(...rows.filter((b) => b.vertical !== body.vertical).map((row) => ({ row, to })));
-    }
-    let done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId, contracts);
-    for (const { row, to } of others) {
+    const target = body.targetScopeId === null ? null : await c.var.admin.getScopeRecord(actor, tenantId, body.targetScopeId);
+    const contracts = target === null ? undefined : await pickedContracts(c, scope, target);
+    // A use is bound to one install, so the rows this pick takes a use from are written with it: else
+    // the install it left would still admit this one (`bindingsMovedBy`).
+    const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
+    const others = bindingsMovedBy(rows, {
+      vertical: body.vertical,
+      target: body.targetScopeId && { scopeId: body.targetScopeId, app: target?.vertical ?? null },
+      ...(contracts ? { contracts } : {}),
+    });
+    let done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId, contracts?.carried);
+    for (const { row, to, contracts: left } of others) {
       if ('error' in done) break;
       const { changed, previous } = done.result;
-      const followed = await auditedPeerBinding(c, tenantId, scopeId, row.vertical, to, contracts && []);
-      done = 'error' in followed ? followed : { ...done, result: { changed: changed || followed.result.changed, previous } };
+      const moved = await auditedPeerBinding(c, tenantId, scopeId, row.vertical, to, left);
+      done = 'error' in moved ? moved : { ...done, result: { changed: changed || moved.result.changed, previous } };
     }
     // The markers move with it: the installs it leaves and the one it names are reconciled, also when a
     // later row failed, since the rows before it stand.
-    const before = [...(held ? [held] : []), ...others.map((o) => o.row)];
-    if (('error' in done || done.result.changed) && (contracts?.length || before.some((b) => b.contracts?.length))) {
-      const targets = new Set([...before.map((b) => b.targetScopeId), ...(body.targetScopeId ? [body.targetScopeId] : [])]);
-      for (const target of targets) {
-        await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: target });
+    const before = [...rows.filter((b) => b.vertical === body.vertical), ...others.map((o) => o.row)];
+    if (('error' in done || done.result.changed) && (contracts?.carried.length || before.some((b) => b.contracts?.length))) {
+      for (const id of new Set([...before.map((b) => b.targetScopeId), ...(body.targetScopeId ? [body.targetScopeId] : [])])) {
+        await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: id });
       }
     }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
@@ -19033,14 +19026,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
     // held to the same install is written again only to record contracts it does not carry yet (a
     // people binding made before the contract binding, say): the target is never moved here. The row may
-    // be under the app's other spelling (`bindingsOfApp`): it is the one written then, never a second.
+    // be under the app's other spelling (`heldBindingsOf`): it is the one written then, never a second.
+    // A contract held by another app's live install is refused too: a use has one install, a plugin one host.
+    const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
     const toWrite = [];
     for (const target of decision.bind) {
-      const own = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
-      const rows = [...(own ? [own] : []), ...(await bindingsOfApp(c.var.admin, actor, { tenantId, scopeId }, target.app)).filter((b) => b.vertical !== target.app)];
-      const held = rows.find((b) => b.targetScopeId !== target.targetScopeId) ?? rows.find((b) => b.contracts?.length) ?? rows[0];
+      const ofApp = rows.filter((b) => b.vertical === target.app || b.app === target.app);
+      const held = ofApp.find((b) => b.targetScopeId !== target.targetScopeId) ?? ofApp.find((b) => b.contracts?.length) ?? ofApp[0];
       if (held && held.targetScopeId !== target.targetScopeId) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
+      }
+      const elsewhere = rows.find((b) => !ofApp.includes(b) && !b.invalidated && b.contracts?.some((x) => target.contracts.includes(x)));
+      if (elsewhere) {
+        return refuse(c, 'conflict', `binding_held: this app is already bound to ${elsewhere.targetScopeId} (${elsewhere.app}) for a contract ${target.app} would be bound for; change it on the app's peers panel`);
       }
       // Also the same install whose row stopped working when that install was archived.
       if (!held || held.invalidated || !sameContracts(held.contracts, target.contracts)) toWrite.push({ ...target, row: held?.vertical ?? target.app });
