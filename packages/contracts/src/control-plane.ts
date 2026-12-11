@@ -2877,7 +2877,11 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * built before; until then a bundle naming the path is counted as making the call.
  */
 export const WIRE_UP_CALLS = {
-  /** A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt. */
+  /**
+   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
+   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
+   * and a script uploaded with the door asks over it, so such a module is not counted.
+   */
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],
