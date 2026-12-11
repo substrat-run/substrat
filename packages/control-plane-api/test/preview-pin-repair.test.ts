@@ -19,7 +19,7 @@ import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
-  type VerticalClient,
+  VerticalClient,
 } from '../src/index.js';
 
 /**
@@ -561,6 +561,48 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
       expect((await resolveAs(asStaff, discard)).status).toBe(409);
       expect(await host.admin.auditLog(staff, { action: 'resolveKeptCopy', scopeId: scopeId.parse(sid) })).toEqual([]);
       // Leave no pinned preview for the passes the next tests count.
+      await host.admin.setScopeServingRef(staff, t, scopeId.parse(sid), null);
+    });
+
+    // A ledger can name a version script retired since: the dispatch namespace then answers "Worker not
+    // found", which the client reports as an app that is down. Nothing will answer for it, so it is a 404.
+    it('the kept-copy routes answer a script the dispatch namespace no longer has with a 404 problem, not a 502', async () => {
+      const GONE = `${slug}-retired-script`;
+      const gone = new VerticalClient({
+        fetch: (async () => {
+          throw new Error('Worker not found.');
+        }) as typeof fetch,
+        platformSecret: 'unused',
+      });
+      const goneApp = createControlPlaneApi({
+        ...baseOptions(),
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        resolveVerticalRef: async (ref: string) => (ref === GONE ? gone : deployment(ref)),
+      });
+      const sid = (await legacyPreview('kept-gone', v1, 'row')).scopeId;
+      const discard = { script: GONE, action: 'discard', acknowledge: { discard: true } };
+      for (const res of [
+        await goneApp.request(`/tenants/${t}/scopes/${sid}/kept-copy?script=${GONE}`, { headers: asStaff }),
+        await goneApp.request(`/tenants/${t}/scopes/${sid}/kept-copy/export?script=${GONE}`, { headers: asStaff }),
+        await goneApp.request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { method: 'POST', headers: asStaff, body: JSON.stringify(discard) }),
+      ]) {
+        expect(res.status).toBe(404);
+        expect(res.headers.get('content-type')).toContain('application/problem+json');
+        expect(await res.json()).toMatchObject({ detail: expect.stringContaining(`'${GONE}'`) });
+      }
+      // A script that is there but down is still the 502 a caller retries.
+      const down = new VerticalClient({
+        fetch: (async () => {
+          throw new Error('Network connection lost.');
+        }) as typeof fetch,
+        platformSecret: 'unused',
+      });
+      const downApp = createControlPlaneApi({
+        ...baseOptions(),
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        resolveVerticalRef: async (ref: string) => (ref === GONE ? down : deployment(ref)),
+      });
+      expect((await downApp.request(`/tenants/${t}/scopes/${sid}/kept-copy?script=${GONE}`, { headers: asStaff })).status).toBe(502);
       await host.admin.setScopeServingRef(staff, t, scopeId.parse(sid), null);
     });
 

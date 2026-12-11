@@ -302,6 +302,7 @@ import {
   type RegistryTenantQuery,
   peerBindingName,
   samePeerVertical,
+  type KeptCopy,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -3095,6 +3096,13 @@ async function answeredMessage(res: Response): Promise<string> {
   if (error && detail && error !== detail) return `${error}: ${detail}`;
   return detail ?? error ?? str('title') ?? `HTTP ${res.status}`;
 }
+
+/**
+ * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach`
+ * carries them in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not
+ * a down one: nothing will answer for it later.
+ */
+const SCRIPT_GONE = /\bWorker not found\b/;
 
 /**
  * The audited HTTP surface over `HostAdmin` (control-plane.md §4.5).
@@ -12510,13 +12518,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return holder;
   };
 
+  /**
+   * The kept-copy marker in the named script, read through its holder. A script the dispatch namespace
+   * no longer has (a version script retired since the ledger named it) answers the runtime's own
+   * "Worker not found", which `reach` reports as the 502 of an app that is down. Nothing will ever
+   * answer for that script, so it is the 404 `keptHolder` gives a script nothing resolves.
+   */
+  const keptCopyIn = async (
+    script: string,
+    on: ClientScope,
+    scopeId: ScopeId,
+  ): Promise<{ holder: VerticalClient; kept: KeptCopy | null }> => {
+    const holder = await keptHolder(script, on);
+    try {
+      return { holder, kept: await holder.keptCopy(scopeId) };
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 502 && SCRIPT_GONE.test(e.message)) {
+        throw new ControlPlaneError(404, `no deployment resolves for script '${script}': the dispatch namespace has no such script`);
+      }
+      throw e;
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/kept-copy', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const { script } = keptScriptQuery.parse(c.req.query());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const kept = await (await keptHolder(script, scope)).keptCopy(scopeId);
+    const { kept } = await keptCopyIn(script, scope, scopeId);
     return c.json({ scopeId, script, kept, routesTo: await routeOf(c, scope) });
   });
 
@@ -12543,8 +12573,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `move its data outside that jurisdiction; refused (K-32, preview-and-snapshots.md §6)`,
       );
     }
-    const holder = await keptHolder(script, { tenantId, id: scopeId });
-    const kept = await holder.keptCopy(scopeId);
+    const { holder, kept } = await keptCopyIn(script, { tenantId, id: scopeId }, scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
     const tables = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
@@ -12560,8 +12589,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const holder = await keptHolder(body.script, scope);
-    const kept = await holder.keptCopy(scopeId);
+    const { holder, kept } = await keptCopyIn(body.script, scope, scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
     // `release` is for a kept copy the scope routes to (a rollback bound it after a carry kept
