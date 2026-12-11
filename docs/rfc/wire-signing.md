@@ -989,6 +989,9 @@ or on a kernel from before it, asks on the shared credential as it did.
    run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane
    holds the setting, a signer without its `sign` flag, or a bundle without the signer, is refused.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
+   Between the platform's own workers the proof is the binding: a named entrypoint that only a worker
+   bound to it reaches, so no credential travels. Each caller finds out whether the other side answers
+   there and otherwise calls as before, so the two can be deployed in either order.
 
 ## 11. Not in scope
 

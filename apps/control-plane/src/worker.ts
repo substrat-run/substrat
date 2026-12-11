@@ -93,6 +93,7 @@ import {
   errorCodeOf,
   type ErrorCode,
 } from '@substrat-run/contracts';
+import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
@@ -2067,6 +2068,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Both, plus PLATFORM_SECRET, or an Auth Server install is never registered there.
    */
   SOCIAL_RELAY?: Fetcher;
+  /**
+   * K-58 step 7: the relay's `PlatformCalls` entrypoint, the door its `/internal/*` is called through
+   * with no credential. Unbound, or bound to a relay deployed before it, the calls go as they did.
+   */
+  SOCIAL_RELAY_CALLS?: Fetcher & { ready(): Promise<true> };
   SOCIAL_RELAY_ORIGIN?: string;
   /**
    * The router's `ConnectorCalls` entrypoint (vertical-connectors.md §6.3): how a vertical-defined
@@ -3573,11 +3579,16 @@ function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
 /** How this control plane reaches the social relay (#1544), or undefined when it is not wired. */
 function socialRelayFor(env: Env): SocialRelayOptions | undefined {
   const binding = env.SOCIAL_RELAY;
-  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !env.PLATFORM_SECRET) return undefined;
+  const calls = env.SOCIAL_RELAY_CALLS;
+  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !(calls || env.PLATFORM_SECRET)) return undefined;
   return {
     origin: env.SOCIAL_RELAY_ORIGIN,
     fetch: (input, init) => binding.fetch(input, init),
-    platformSecret: env.PLATFORM_SECRET,
+    // Asked, not tried: a registration is answered its secret once, so a write is never sent twice.
+    ...(calls
+      ? { door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null) }
+      : {}),
+    ...(env.PLATFORM_SECRET ? { platformSecret: env.PLATFORM_SECRET } : {}),
   };
 }
 
@@ -5191,6 +5202,18 @@ export class ScopePrompts extends WorkerEntrypoint<Env> {
       },
       request,
     );
+  }
+}
+
+/**
+ * K-58 step 7: the router's door for its drain kick. The binding is the proof of who calls, so no
+ * credential travels, and the ask is the route's own (`/internal/drain-scope`), the two fields only the
+ * router sends included. No script can be given it: an upload binds only what the uploader names.
+ */
+export class RouterKicks extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    if (request.method !== 'POST' || new URL(request.url).pathname !== SCOPE_PROMPT_PATH) return refuse('not_found', 'this door answers a drain ask and nothing else');
+    return drainScopeAnswer(this.env, await request.json().catch(() => ({})));
   }
 }
 
