@@ -93,6 +93,30 @@ const ownOf = (store: ScopeStore): OwnedBeside => ({
   ...(store.storage ? { storage: true as const } : {}),
 });
 
+/**
+ * `own` as an op carries it, with the flat `lifecycle` and `switches` the previous revision sent and read
+ * beside it: during a rolling deploy either peer may be the older one, and each reads the shape it knows.
+ */
+export interface OwnedOnWire {
+  own?: OwnedBeside;
+  lifecycle?: boolean;
+  switches?: boolean;
+}
+
+/** `own`, sent in both shapes (`OwnedOnWire`). */
+export const ownedOnWire = (own: OwnedBeside): OwnedOnWire => ({
+  own,
+  ...(own.lifecycle ? { lifecycle: true } : {}),
+  ...(own.switches ? { switches: true } : {}),
+});
+
+/** What an op says its store moves itself, in whichever shape its sender wrote. */
+const ownedOf = (op: OwnedOnWire): OwnedBeside => ({
+  ...(op.lifecycle ? { lifecycle: true as const } : {}),
+  ...(op.switches ? { switches: true as const } : {}),
+  ...op.own,
+});
+
 const touchedScope = (store: Pick<ScopeStore, 'touched'>, scopeId: string): void => store.touched?.(SCOPES, [scopeId]);
 
 // -- reads ------------------------------------------------------------------
@@ -648,8 +672,8 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
 export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
-  | { kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string; own?: OwnedBeside }
-  | { kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string; own?: OwnedBeside }
+  | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
+  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string } & OwnedOnWire)
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
@@ -670,7 +694,7 @@ export type ScopeOp =
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
   // `own`, here and on a transition: so are the other rows beside the scope's that it names (`ScopeStore`).
-  | { kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean; own?: OwnedBeside };
+  | ({ kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean } & OwnedOnWire);
 
 /** What a scope unit answers across the hop: its value, or the refusal it threw before writing (#113's wire form). */
 export type ScopeOpResult = { scope: { value: unknown } | { refused: WireFailure } };
@@ -696,9 +720,9 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       setMigrationStateIn(store, op.scopeId, op.schemaVersion, op.failure, op.at);
       return null;
     case 'transition':
-      return transitionScopeIn({ ...store, ...op.own }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
+      return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
     case 'archiveFamily':
-      return archiveScopeFamilyIn({ ...store, ...op.own }, tenantId, op.scopeId, op.from, op.action, op.at);
+      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at);
     case 'expiresAt':
       return setScopeExpiresAtIn(store, op.scopeId, op.expiresAt, op.audit);
     case 'signIn':
@@ -721,7 +745,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       clearScopeReceiptIn(store, op.scopeId);
       return null;
     case 'delete':
-      return deleteScopeIn({ ...store, ...op.own }, op.scopeId, op.onlyWhile ?? undefined, op.hostnames ?? false);
+      return deleteScopeIn({ ...store, ...ownedOf(op) }, op.scopeId, op.onlyWhile ?? undefined, op.hostnames ?? false);
     default:
       throw new Error(`unknown scope op ${(op as { kind: string }).kind}`);
   }

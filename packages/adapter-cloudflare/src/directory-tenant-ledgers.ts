@@ -125,6 +125,11 @@ export function insertOpsFailureRow(store: TouchStore, row: OpsFailureRow, id: s
   store.touched?.(OPS_FAILURES, [id]);
 }
 
+/** The failure retention alone, for a write that lands a failure's platform half without its row. */
+export function expireOpsFailuresIn(store: TouchStore, only: OnlyHere = everyRow): number {
+  return expireIn(store, OPS_FAILURES, only(OPS_FAILURES));
+}
+
 /** A failure's row, its table's retention, and the tenant's Recurring finding (#1748), over its own occurrences only. */
 export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: OnlyHere = everyRow): void {
   insertOpsFailureRow(store, row, row.id, row.tenant_id, row.message);

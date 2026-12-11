@@ -433,6 +433,7 @@ import {
   listModelUsageIn,
   listOpsFailuresIn,
   upstreamReferencesIn,
+  expireOpsFailuresIn,
   listSweepRunsIn,
   markupRowsOf,
   modelUsageMeterIn,
@@ -483,6 +484,7 @@ import {
   setScopeSignInIn,
   signInOfRow,
   transitionScopeIn,
+  ownedOnWire,
   type FamilyArchiveOutcome,
   type ReapClaim,
   type ScopeAdminEntry,
@@ -5027,7 +5029,7 @@ export class ControlPlaneDO extends DurableObject {
     const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
       this.armingReconciles(outcome, [to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId])], { wrote: (o) => o.ok });
     if (this.scopesCutOver(tenantId)) {
-      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, own: this.besideScope(tenantId) })));
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, ...ownedOnWire(this.besideScope(tenantId)) })));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
@@ -5057,7 +5059,7 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, own: this.besideScope(tenantId) })).then(armArchived);
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(this.besideScope(tenantId)) })).then(armArchived);
     }
     return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
@@ -7466,7 +7468,7 @@ export class ControlPlaneDO extends DurableObject {
   deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): boolean | Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'deleteScopeDirectory', tenantId);
     if (cut !== null) {
-      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), own: this.besideScope(cut) }));
+      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), ...ownedOnWire(this.besideScope(cut)) }));
     }
     return this.ctx.storage.transactionSync(() => deleteScopeIn(this.scopeStore(), scopeId, onlyWhile));
   }
@@ -7936,6 +7938,12 @@ export class ControlPlaneDO extends DurableObject {
   private async recordStorageElsewhere(byTenant: ReadonlyMap<string, ScopeStorageReadingInput[]>): Promise<number> {
     let recorded = 0;
     for (const [tenantId, readings] of byTenant) {
+      // Asked again for each: a tenant cut back while an earlier one was awaited is written here, where the
+      // row's own `read_at` guard judges its readings against the newest it holds.
+      if (!this.storageCutOver(tenantId)) {
+        recorded += this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), readings));
+        continue;
+      }
       try {
         recorded += await this.storageFirst(tenantId, { kind: 'readings', readings });
       } catch (err) {
@@ -7958,7 +7966,7 @@ export class ControlPlaneDO extends DurableObject {
   pruneScopeStorage(limit: number): number | Promise<number> {
     const now = Date.now();
     let pruned = pruneScopeStorageRows(doRedactionSql(this.sql), now, limit, this.hereOnly);
-    const due = this.expiredElsewhere(STORAGE_DAYS.map((table) => ({ table, where: 'day < ?', params: [storageRetentionHorizon(now)] })));
+    const due = this.expiredElsewhere('storage', STORAGE_DAYS.map((table) => ({ table, where: 'day < ?', params: [storageRetentionHorizon(now)] })));
     if (due.length === 0) return pruned;
     return this.pruneElsewhere(due, (tenantId) => this.storageFirst(tenantId, { kind: 'prune', limit }), (gone) => {
       pruned += gone;
@@ -8637,7 +8645,12 @@ export class ControlPlaneDO extends DurableObject {
     if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write);
     if (write.kind === 'copyMoveConfirmed') return confirmCopyMoveIn(this.copyStore(), write.tenantId, write.scopeId, write.confirm, write.at);
     if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write);
-    if (write.kind === 'opsFailureRecorded') return this.recordOpsFailureIssue(write.row);
+    if (write.kind === 'opsFailureRecorded') {
+      this.recordOpsFailureIssue(write.row);
+      // The retention a failure's write runs, over the rows that are this directory's alone.
+      expireOpsFailuresIn(this.ledgerStore(), this.hereOnly);
+      return;
+    }
     if (write.kind === 'scopeObjectRecorded') return attributeScopeObjectCost(doRedactionSql(this.sql), write.input);
     if (write.kind === 'tenantStatusSet') {
       this.writeTenantStatus(write.tenantId, write.status, write.deletingAt);
@@ -9663,6 +9676,7 @@ export class ControlPlaneDO extends DurableObject {
       const at = new Date().toISOString();
       const failure = { ...outcome.failure, actor: input.actor };
       return {
+        operation: outcome.operation,
         audit: { id: ulid(), actor: input.actor, action: outcome.action, ...outcome.target, before: null, after: outcome.after, at },
         failure: {
           id: ulid(),
@@ -9692,7 +9706,9 @@ export class ControlPlaneDO extends DurableObject {
         await this.directoryCutover!.scopeWrite(tenantId, {
           kind: 'ledger', op: { kind: 'opsFailure', row: settled.failure, audit: settled.audit },
         }, [{ kind: 'opsFailureRecorded', row: settled.failure }]);
-        return true;
+        // Settled once this directory holds the outcome. A fallback still owed is not yet: the next pass
+        // catches it up first, and then judges the intent settled rather than settling it again.
+        return this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(settled.operation)).toArray().length > 0;
       });
     }
     return this.ctx.storage.transactionSync(() => {
@@ -9772,8 +9788,15 @@ export class ControlPlaneDO extends DurableObject {
    */
   redactSubjectText(target: SubjectTextTarget): void | Promise<void> {
     if (this.ledgersCutOver(target.tenantId)) {
-      return this.ledgerFirst<null>(target.tenantId, { kind: 'redact', target }).then(() =>
-        redactSubjectDirectoryText(doRedactionSql(this.sql), target, { part: 'platform' }));
+      return this.ledgerFirst<null>(target.tenantId, { kind: 'redact', target }).then(async () => {
+        // Every write the object owes this directory first, an older failure's staff text among them, so the
+        // platform pass below meets it; one not applied leaves the erasure to be asked again.
+        if (!(await this.directoryCutover!.drain(target.tenantId).catch(() => false))) {
+          await this.directoryCutover!.armDrain().catch(() => undefined);
+          throw substratError('unavailable', `the directory's copy of ${target.tenantId}'s failures is behind; the erasure is retried`);
+        }
+        redactSubjectDirectoryText(doRedactionSql(this.sql), target, { part: 'platform' });
+      });
     }
     redactSubjectDirectoryText(doRedactionSql(this.sql), target);
   }
@@ -9811,7 +9834,7 @@ export class ControlPlaneDO extends DurableObject {
     }
     // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
     // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.
-    const due = this.expiredElsewhere(EXPIRING_LEDGERS.map(({ table, days }) => ({ table, where: 'at < ?', params: [daysBefore(days)] })));
+    const due = this.expiredElsewhere('telemetry', EXPIRING_LEDGERS.map(({ table, days }) => ({ table, where: 'at < ?', params: [daysBefore(days)] })));
     if (due.length === 0) return pruned;
     return this.pruneElsewhere(due, (tenantId) => this.ledgerFirst<Record<string, number>>(tenantId, { kind: 'expire', limit }), (gone) => {
       pruned.opsFailures += gone[OPS_FAILURES] ?? 0;
@@ -9819,15 +9842,31 @@ export class ControlPlaneDO extends DurableObject {
     }).then(() => pruned);
   }
 
-  /** The cut-over tenants whose copied rows `sets` name some of, at most `PRUNE_TENANTS` a pass. */
-  private expiredElsewhere(sets: readonly { table: string; where: string; params: string[] }[]): string[] {
+  /** Where each retention's last page of cut-over tenants ended (`expiredElsewhere`). In memory: a reset starts it over. */
+  private readonly pruneAfter = new Map<string, string>();
+
+  /**
+   * The cut-over tenants whose copied rows `sets` name some of, at most `PRUNE_TENANTS` a pass, in tenant
+   * order from where the pass's last page ended and wrapping at the end: tenants whose objects keep
+   * refusing cannot hold the page, and they still get their turn again.
+   */
+  private expiredElsewhere(pass: string, sets: readonly { table: string; where: string; params: string[] }[]): string[] {
     if (!this.directoryCutover) return [];
-    return (this.sql.exec(
-      `SELECT DISTINCT tenant_id FROM (${sets
-        .map(({ table, where }) => `SELECT tenant_id FROM ${table} WHERE tenant_id IN (${cutOverTenantsSql(table)}) AND (${where})`)
-        .join(' UNION ALL ')}) LIMIT ${PRUNE_TENANTS}`,
+    const union = sets
+      .map(({ table, where }) => `SELECT tenant_id FROM ${table} WHERE tenant_id IN (${cutOverTenantsSql(table)}) AND (${where})`)
+      .join(' UNION ALL ');
+    const page = (after: string, limit: number): string[] => (this.sql.exec(
+      `SELECT DISTINCT tenant_id FROM (${union}) WHERE tenant_id > ? ORDER BY tenant_id LIMIT ${limit}`,
       ...sets.flatMap((s) => s.params),
+      after,
     ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+    const after = this.pruneAfter.get(pass) ?? '';
+    const tenants = page(after, PRUNE_TENANTS);
+    if (tenants.length < PRUNE_TENANTS && after !== '') {
+      tenants.push(...page('', PRUNE_TENANTS - tenants.length).filter((t) => t <= after));
+    }
+    this.pruneAfter.set(pass, tenants.at(-1) ?? '');
+    return tenants;
   }
 
   /** Ask each tenant's object to prune; one that does not answer is left for the next pass, which finds it again. */
@@ -9846,7 +9885,7 @@ export class ControlPlaneDO extends DurableObject {
     assertRowLimit('limit', limit);
     const report = this.audited(audit, (sql, write) => pruneFindings(sql, Date.now(), limit, write, this.hereOnly));
     const before = daysBefore(FINDING_RETENTION_DAYS);
-    const due = this.expiredElsewhere([
+    const due = this.expiredElsewhere('findings', [
       // What `pruneFindings` acts on: a quiet finding to resolve, or a closed one past both of its horizons.
       { table: FINDINGS, where: "last_seen < ? AND (status IN ('open', 'acked') OR resolved_at IS NULL OR resolved_at < ?)", params: [before, before] },
       { table: FINDING_RULES, where: 'expires_at < ?', params: [before] },

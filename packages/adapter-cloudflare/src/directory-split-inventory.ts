@@ -105,6 +105,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('settleUnrecordedOutcome', TENANT, 'tenant'),
 
   row('recordScopeStorage', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L (K-70).'),
+  row('recordStorageElsewhere', ROLLUPS, 'tenant', 'none', 'recordScopeStorage’s readings for a tenant cut back while the batch waited: written here, under the same guard.'),
   row('recordRequestDay', ROLLUPS, 'lake'),
   row('pruneRequestDays', ROLLUPS, 'lake'),
   row('recordCostDay', ROLLUPS, 'lake', 'none', 'The cost rollup writes L directly.'),
@@ -113,8 +114,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
   row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69).'),
   row('pruneMeterDays', ROLLUPS, 'tenant'),
-  row('recordOpsFailure', ROLLUPS, 'both', 'none',
-    'L, with a recent window in D and platform-level rows in G. The second site keeps as the platform’s one a cut-over tenant’s object did not take.', 2),
+  row('recordOpsFailure', ROLLUPS, 'both', 'projection',
+    'L, with a recent window in D and platform-level rows in G. A cut-over tenant’s row is written in its object first, and the staff row and the grouped issue follow here as its carried write. The second site keeps as the platform’s one a cut-over tenant’s object did not take.', 2),
   row('insertMarkupRowAndAudit', ROLLUPS, 'both', 'none', 'The rfc counts it in G; a per-tenant markup row is D’s (§3.1), with its admin row.'),
   row('recordSweepRun', ROLLUPS, 'tenant', 'none', 'The cadence guard’s last row in D; history to L.'),
 

@@ -2542,6 +2542,24 @@ describe('directory cut-over, what happened to a tenant (K-68 step 3e)', () => {
     expect(await idsIn(directory, '_substrat_ops_failures', "operation = 'lost'")).toMatchObject([{ tenant_id: null, message: 'it did not arrive' }]);
   });
 
+  it('an erasure for a cut-over tenant does not answer done while the directory’s copy is behind, and is done when asked again', async () => {
+    const { directory, world } = await verified();
+    await flip(directory, world.t, 'on');
+    await directory.recordOpsFailure(failure(null, { message: 'p-9 was refused' }));
+    const target = { tenantId: world.t, scopeId: SCOPE, subjectId: 'p-9', intentIds: [] } as never;
+    const platformText = () => idsIn(directory, '_substrat_ops_failures', "tenant_id IS NULL AND instr(message, 'p-9') > 0");
+    await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { drain: unknown } }).directoryCutover;
+      const drain = cutover.drain;
+      cutover.drain = async () => false;
+      await expect(instance.redactSubjectText(target)).rejects.toThrow(/is behind/);
+      cutover.drain = drain;
+    });
+    expect(await platformText()).toHaveLength(1);
+    await directory.redactSubjectText(target);
+    expect(await platformText()).toEqual([]);
+  });
+
   it('an audited change left with no outcome is settled once for a cut-over tenant, its failure in the object and its outcome row here', async () => {
     const { directory, world } = await verified();
     const t = world.t;
