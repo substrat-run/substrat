@@ -6,7 +6,7 @@
  * `purge-due.test.ts` holds that nothing here changes.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
@@ -155,6 +155,25 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect((await pass(s)).fired).toBe(0);
     await fire(s);
     expect(await ticks(s)).toBe(2);
+  });
+
+  it('a run refused while the scope was held is made up after the next pass, not a whole cadence on', async () => {
+    const s = await running();
+    const lifecycle = (to: 'suspended' | 'active', scope: number) =>
+      (scopeDo(s) as unknown as { setLifecycle(next: unknown, t: typeof tenant): Promise<unknown> }).setLifecycle(
+        { scope: to, tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope, tenant: 0 } },
+        tenant,
+      );
+    await lastRan(s, HOUR);
+    await lifecycle('suspended', 1);
+    await fire(s);
+    expect(await ticks(s)).toBe(1);
+    expect(await alarmAt(s)).toBeNull();
+
+    await lifecycle('active', 2);
+    expect((await pass(s)).fired).toBe(0);
+    // The alarm itself, armed for now: nothing here fires it.
+    await vi.waitFor(async () => expect(await ticks(s)).toBe(2), { timeout: 10_000 });
   });
 
   it('a copy arms nothing, and the sweeper runs the work where the bundle gives the scope no host', async () => {

@@ -848,6 +848,11 @@ export interface PurgeAlarmState {
   readonly scopeId: ScopeId;
   readonly notBefore?: number;
   /**
+   * K-69: `notBefore` is a whole cadence after a run that was refused or failed. A pass that finds an
+   * ordinary schedule due got through the gates that refused it, so it ends the wait.
+   */
+  readonly untilPass?: true;
+  /**
    * A pass said this scope's sweeper takes `runScopeDue` (`ScheduleTick.alarmRunsDue`), so the alarm
    * covers the `due: 'event'` schedules as well as the purges, and asks that call. Absent, it covers
    * the purges alone, through `runScopePurges`, which every sweeper carrying #3580 answers.
@@ -5449,8 +5454,9 @@ function scopeClass(
      * `fromPass` is a pass leaving the work to the alarm (`deferrable`), remembered as `passDefers`:
      * from then on the alarm may run it itself rather than ask the sweeper.
      *
-     * `cadenceAt` is when the schedule a pass just left to the alarm is due by its cadence. A commit
-     * moves no cadence, so only the pass and the alarm's own re-arm look at them.
+     * `cadenceAt` is when the schedule a pass just left to the alarm is due by its cadence, and ends a
+     * wait a refused or failed run left (`untilPass`). A commit moves no cadence, so only the pass and
+     * the alarm's own re-arm look at them.
      */
     private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number): Promise<boolean> {
       if (!this.dueAlarmApplies() || this.isCopyRead()) return false;
@@ -5459,18 +5465,20 @@ function scopeClass(
       const samePair = held?.tenantId === tenantId && held.scopeId === scopeId;
       const defers = fromPass || (samePair && held?.passDefers === true);
       const at = earliestOf(this.dueAtNow(Date.now(), schedules), cadenceAt ?? null);
+      const lifted = cadenceAt !== undefined && held?.untilPass === true;
+      const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers)) {
+      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
-          ...(held?.notBefore !== undefined && samePair ? { notBefore: held.notBefore } : {}),
+          ...(notBefore !== undefined && samePair ? { notBefore, ...(held?.untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
-      await this.armAlarmBy(Math.max(at, held?.notBefore ?? 0));
+      await this.armAlarmBy(Math.max(at, notBefore ?? 0));
       return true;
     }
 
@@ -5540,10 +5548,10 @@ function scopeClass(
         }
         await this.ensureMigrations();
         const schedules = state.schedules === true;
-        const keep = (notBefore?: number): PurgeAlarmState => ({
+        const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
-          ...(notBefore !== undefined ? { notBefore } : {}),
+          ...(notBefore !== undefined ? { notBefore, ...(untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
         });
@@ -5603,7 +5611,7 @@ function scopeClass(
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
           // every write. The pass arms it again once the scope's schedules run.
-          await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence));
+          await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence, true));
           return;
         }
         let floor: number;
@@ -5619,7 +5627,7 @@ function scopeClass(
           // every minute would wake the scope far oftener than its schedules do, so it waits a cadence.
           if (answer.ran === 0 && answer.failed === 0 && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
         }
-        await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor));
+        await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));
       } catch (err) {
         console.error('substrat: due alarm failed; the sweeper pass re-arms it', err);
