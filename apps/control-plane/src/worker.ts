@@ -1615,7 +1615,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
-   * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
+   * retried), and the unbind of a hostname whose scope was archived, from the scheduled pass to the
+   * tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
    */
   HOSTNAME_OWNER?: string;
   /**
