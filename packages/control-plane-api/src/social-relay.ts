@@ -64,8 +64,13 @@ export interface SocialRelayOptions {
   origin: string;
   /** A service binding's fetch in production; any fetch in a test. */
   fetch: FetchFn;
-  /** Gates the relay's `/internal/*` surface. */
-  platformSecret: string;
+  /**
+   * The relay's own door for the platform, or null while the relay or this control plane has none
+   * (one of the two was deployed first). A call to `/internal/*` takes it and carries no credential.
+   */
+  door?: () => Promise<FetchFn | null>;
+  /** The platform credential, sent to `/internal/*` only where there is no door. */
+  platformSecret?: string;
 }
 
 /** Is this vertical one the reconciler registers at the relay? Exact slugs only. */
@@ -355,12 +360,15 @@ async function relayRefused(method: string, url: string, res: Response): Promise
   return new Error(`social relay refused ${method} ${new URL(url).pathname} (${res.status}): ${detail}`);
 }
 
-function relayFetch(relay: SocialRelayOptions, method: string, url: string, body?: unknown): Promise<Response> {
-  return relay.fetch(url, {
+async function relayFetch(relay: SocialRelayOptions, method: string, url: string, body?: unknown): Promise<Response> {
+  const internal = url.includes('/internal/');
+  const door = internal ? ((await relay.door?.()) ?? null) : null;
+  if (internal && !door && !relay.platformSecret) throw new Error('the social relay cannot be called: it has no door for the platform yet, and no credential is set');
+  return (door ?? relay.fetch)(url, {
     method,
     headers: {
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(url.includes('/internal/') ? { [PLATFORM_SECRET_HEADER]: relay.platformSecret } : {}),
+      ...(internal && !door ? { [PLATFORM_SECRET_HEADER]: relay.platformSecret! } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });

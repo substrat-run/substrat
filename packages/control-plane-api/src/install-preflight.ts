@@ -252,11 +252,11 @@ export async function contractInstallsOf(
   return out;
 }
 
-/** The installs among `installs` that offer a contract, as the binding plan reads them. Never a child scope (K-64): no call reaches it, so no binding may. */
+/** The installs among `installs` that offer a contract, as the binding plan reads them. A child scope (K-64) is marked as one: the plan gives it to a plugin alone. */
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
-    .filter((i) => i.scope.parentScopeId == null && Object.keys(i.declared.offers ?? {}).length > 0)
-    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, offers: i.declared.offers! }));
+    .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
+    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, child: i.scope.parentScopeId != null, offers: i.declared.offers! }));
 }
 
 /**
@@ -264,6 +264,7 @@ export function offeringInstallsIn(installs: readonly ContractInstall[]): Offeri
  * `target`. That is an install whose running version uses a contract `target`'s running version
  * offers, and one of whose peer bindings names `target`, carries that contract and is not invalidated,
  * whichever spelling of `target`'s app its row is under (#2252). Retiring `target` while one exists would leave that install bound to nothing.
+ * An install bound to a child scope of `target` counts too: archiving a parent archives its children.
  */
 export async function installsBoundTo(
   deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
@@ -275,28 +276,29 @@ export async function installsBoundTo(
   const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
   if (offered.length === 0) return [];
   const installs = await contractInstallsOf(deps, target.tenantId, LIVE_INSTALL_STATUSES);
+  const retiring = new Set([target.id, ...installs.filter((i) => i.scope.parentScopeId === target.id).map((i) => i.scope.id)]);
   const bound: string[] = [];
   for (const { scope, declared } of installs) {
     const used = Object.keys(declared.uses ?? {}).filter((c) => offered.includes(c));
-    if (scope.id === target.id || used.length === 0) continue;
-    const held = await contractsBoundTo(deps, scope, target);
+    if (retiring.has(scope.id) || used.length === 0) continue;
+    const held = await contractsBoundTo(deps, scope, retiring);
     if (used.some((c) => held.includes(c))) bound.push(scope.id);
   }
   return bound.sort();
 }
 
 /**
- * The contracts `caller`'s live bindings to `target` carry, the list `target`'s markers converge on. Read
+ * The contracts `caller`'s live bindings to `targets` carry, the list each target's markers converge on. Read
  * by the install a row names, never by the row's own name: an app registered as `<tenant>/<name>` is bound
  * under that name or the bare one. A row with no contracts is a pick for calls, and binds none.
  */
 async function contractsBoundTo(
   deps: { readonly admin: Pick<HostAdmin, 'peerBindings'>; readonly actor: PlatformActorId },
   caller: Scope,
-  target: Scope,
+  targets: ReadonlySet<string>,
 ): Promise<string[]> {
   const rows = await deps.admin.peerBindings(deps.actor, caller.tenantId, caller.id);
-  return rows.filter((b) => !b.invalidated && b.targetScopeId === target.id).flatMap((b) => b.contracts ?? []);
+  return rows.filter((b) => !b.invalidated && targets.has(b.targetScopeId)).flatMap((b) => b.contracts ?? []);
 }
 
 /** A plugin's install and the install it is bound to, its host. */
@@ -397,7 +399,7 @@ export async function boundUseBreaksOf(
       for (const { scope, declared } of installs) {
         const used = Object.keys(declared.uses ?? {}).filter((c) => running[c] && useMisfits(declared.uses![c]!, running[c]).length === 0);
         if (scope.id === target.id || used.length === 0) continue;
-        const held = await contractsBoundTo(deps, scope, target);
+        const held = await contractsBoundTo(deps, scope, new Set([target.id]));
         for (const contract of used.filter((x) => held.includes(x)).sort()) {
           const offer = offers?.[contract];
           const misfits = offer

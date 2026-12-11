@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -2181,12 +2181,13 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   const held = heldTargetsOf(declared ?? [], bindings, [...scopes, ...gone.filter((s) => s !== null)], tenant);
   const outgoing = await Promise.all(
     held.map(async ({ vertical, binding }) => {
-      const choices = peerChoicesOf(scopes, tenant, vertical);
+      const contractBound = (binding?.contracts?.length ?? 0) > 0;
+      const choices = peerChoicesOf(scopes, tenant, vertical, contractBound);
       const choice = { vertical, boundScopeId: binding?.targetScopeId ?? null, invalidated: binding?.invalidated ?? false, candidates: choices };
       if (declared !== null && !declared.includes(vertical)) {
         return { call: { state: 'not-declared' as const, vertical }, choice };
       }
-      const target = targetScopeOf(scopes, tenant, vertical, binding?.targetScopeId ?? null, binding?.invalidated ?? false);
+      const target = targetScopeOf(scopes, tenant, vertical, binding?.targetScopeId ?? null, binding?.invalidated ?? false, contractBound);
       if (target === null || 'ambiguous' in target) {
         return { call: declaredCallState({ vertical, caller: slug, tenantSlug: tenant.slug, target, entries: [] }), choice };
       }
@@ -4648,7 +4649,7 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
   return {
     plugin: plan.plugin,
-    hosts: plan.hosts.map(named),
+    hosts: offeredHostsOf(plan).map(named),
     uses: plan.plugin
       ? []
       : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
@@ -6099,13 +6100,15 @@ async function deploymentFailuresIn(ctx: TeamContext, slug: string) {
  * fails and the panel hides instead.
  */
 async function deploymentReleasesIn(ctx: TeamContext, slug: string) {
+  const { c, node } = ctx;
   const cp = teamPlane(ctx);
   const deployment = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   const [prodHistory, scopes, failures, metrics] = await Promise.all([
     cp.channelHistory(slug, 'prod'),
     cp.listScopes(slug),
     cp.listOpsFailures({ vertical: slug, limit: 400 }),
-    cp.observabilityMetrics(24, slug).catch(() => null),
+    // An open page asks twice a minute (#4454): traffic is at most a minute old, the rest is as it is now.
+    telemetry(c, node.tenantId, 'metrics', { hours: 24, vertical: slug }, () => cp.observabilityMetrics(24, slug)).catch(() => null),
   ]);
   return deriveReleases({ deployment, prodHistory, scopes, failures, metrics });
 }
@@ -6121,11 +6124,12 @@ async function deploymentReleasesIn(ctx: TeamContext, slug: string) {
 async function deploymentTrafficIn(ctx: TeamContext, slug: string, hours = 24) {
   // The window is also the marker grid, so it is a whole number of hours (1–72): the route's
   // input says so, and a value outside it is a 400 rather than a clamp.
+  const { c, node } = ctx;
   const cp = teamPlane(ctx);
   const deployment = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   const [prodHistory, buckets] = await Promise.all([
     cp.channelHistory(slug, 'prod'),
-    cp.observabilityMetricsSeries(hours, slug).catch(() => null),
+    telemetry(c, node.tenantId, 'deployment-traffic', { hours, vertical: slug }, () => cp.observabilityMetricsSeries(hours, slug)).catch(() => null),
   ]);
   // The markers need the ledger's version rows (push + go-live instants), not its
   // health joins — so the adoption/failure reads are skipped deliberately here.

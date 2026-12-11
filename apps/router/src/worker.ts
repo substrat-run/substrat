@@ -87,6 +87,7 @@ import {
   substratError,
   toProblem,
 } from '@substrat-run/contracts';
+import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
@@ -237,6 +238,12 @@ export interface Env {
    * and the periodic sweep is the backstop.
    */
   CONTROL_PLANE_KICK?: Fetcher;
+  /**
+   * K-58 step 7: the control plane's `RouterKicks` entrypoint. The binding names the caller, so the
+   * kick carries no credential over it. Unbound, or bound to a control plane deployed before the
+   * entrypoint, the kick goes over `CONTROL_PLANE_KICK` as it did.
+   */
+  ROUTER_KICKS?: Fetcher;
   /**
    * The global platform secret, presented to the kick above as `x-substrat-platform`.
    * The same value every vertical + the control plane hold. Absent ⇒ no kick (the sweep
@@ -699,8 +706,8 @@ function record(
  * returned): the header is a HINT, not a dependency. The intent is already durably
  * enqueued, and the periodic sweep drains it regardless — so a failed, slow, or
  * unconfigured kick costs latency, never correctness, and never delays the response the
- * user already has. The secret travels in contracts' `PLATFORM_SECRET_HEADER`, the header
- * every platform-call check reads.
+ * user already has. It goes over the binding that names this router where there is one
+ * (`ROUTER_KICKS`), and otherwise with contracts' `PLATFORM_SECRET_HEADER`.
  */
 async function kickDrain(
   env: Env,
@@ -719,6 +726,25 @@ async function kickDrain(
    */
   namedScopeId?: string,
 ): Promise<void> {
+  const kick = (headers: Record<string, string>) =>
+    new Request(`https://control-plane${SCOPE_PROMPT_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({
+        tenantId: target.tenantId,
+        scopeId: target.scopeId,
+        ...flags,
+        ...(namedScopeId && namedScopeId !== target.scopeId ? { namedScopeId } : {}),
+      }),
+    });
+  if (env.ROUTER_KICKS) {
+    try {
+      await env.ROUTER_KICKS.fetch(kick({}));
+      return;
+    } catch {
+      // A control plane from before the entrypoint. A drain asked for twice runs once, so it is asked for the old way.
+    }
+  }
   const cp = env.CONTROL_PLANE_KICK;
   if (!cp) return; // Not wired (dev / self-host) — the sweep is the backstop.
   const secret = env.PLATFORM_SECRET;
@@ -734,18 +760,7 @@ async function kickDrain(
     return;
   }
   try {
-    await cp.fetch(
-      new Request('https://control-plane/internal/drain-scope', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: secret },
-        body: JSON.stringify({
-          tenantId: target.tenantId,
-          scopeId: target.scopeId,
-          ...flags,
-          ...(namedScopeId && namedScopeId !== target.scopeId ? { namedScopeId } : {}),
-        }),
-      }),
-    );
+    await cp.fetch(kick({ [PLATFORM_SECRET_HEADER]: secret }));
   } catch {
     // A kick is pure latency optimization; the sweep still drains this scope.
   }

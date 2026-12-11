@@ -48,7 +48,7 @@ describe('BillingNotices (D-88)', () => {
     expect(out).toEqual({ sent: 1, owners: 1 });
     expect(transport.sent).toHaveLength(1);
     expect(transport.sent[0]).toMatchObject({ to: [{ email: 'owner@acme.test' }], subject: "Acme's apps are paused: the month reached $50.00" });
-    expect(transport.sent[0]!.text).toContain('They resume on January 1, or as soon as a card is added in Billing.');
+    expect(transport.sent[0]!.text).toContain('They resume on January 1, or within about five minutes of a card being added in Billing.');
   });
 
   it('refuses a notice it cannot parse before reading anything', async () => {
