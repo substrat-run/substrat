@@ -135,8 +135,10 @@ control-plane worker ── EventSink ──▶ Cloudflare Pipelines stream
 Tracing each hop:
 
 **The drain is a sweep phase.** It runs after the reaps, before the access-log drain, over every
-active scope, up to 200 events per scope per pass. A scope with more reports itself `incomplete`
-rather than looping, and the next pass continues. The control plane reads undrained rows over
+active scope, up to 200 events per scope per pass. The pass never loops over one scope. Where a
+scope has more, the pass reports it `incomplete` and leaves the rest to that scope's own drain
+object, which ships a batch at a time until one comes back short. A pass that finds the object
+still at work ships nothing for the scope. The control plane reads undrained rows over
 the app's `/internal` surface, ships them, and stamps them drained.
 
 **Read, ship, stamp is at-least-once, on purpose.** Stamping before shipping would lose events

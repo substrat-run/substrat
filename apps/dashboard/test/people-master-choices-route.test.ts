@@ -59,6 +59,8 @@ describe("the install form's choice of master (K-63)", () => {
   let host: SqliteScopeHost;
   let env: Record<string, unknown>;
   let background: Promise<unknown>[];
+  /** While set, the control plane cannot list the team's live scopes. */
+  let scopesUnreadable = false;
   const tenant = tenantId.parse(ulid());
   const owner = principalId.parse(ulid());
   const dashScope = scopeId.parse(ulid());
@@ -87,6 +89,7 @@ describe("the install form's choice of master (K-63)", () => {
     host = new SqliteScopeHost({ dir });
     shared.host = host;
     background = [];
+    scopesUnreadable = false;
     for (const m of MODULES) host.registerModule(m);
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
     await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'first', name: 'first' });
@@ -106,6 +109,7 @@ describe("the install form's choice of master (K-63)", () => {
           const u = new URL(String(url));
           // The one round trip to the app's own script, which no node suite runs.
           if (/\/verticals\/[^/]+\/instances$/.test(u.pathname)) return Response.json({}, { status: 201 });
+          if (scopesUnreadable && u.pathname.endsWith('/scopes') && u.searchParams.get('status') === 'active') return new Response('', { status: 503 });
           return plane.request(u.pathname.replace(/^\/api/, '') + u.search, init);
         },
       },
@@ -207,5 +211,12 @@ describe("the install form's choice of master (K-63)", () => {
     const [status, resumed] = await post(`apps/${stuck}/resume`, { contracts: { host: a } });
     expect([status, JSON.parse(resumed)]).toMatchObject([200, { status: 'active' }]);
     expect(await made('badge')).toEqual({ rows: [['shelf', a]], steps: ['done', 'done'] });
+
+    // With the team's installs unreadable the two choices cannot be compared: the person's answer is handed
+    // on as it was given, never refused as one that is missing.
+    await served('stamp', plugin);
+    scopesUnreadable = true;
+    expect((await post('apps', { verticalSlug: 'stamp', name: 'Stamp', peopleMaster: b }))[0]).toBe(201);
+    expect((await made('stamp'))?.rows).toEqual([['shelf', b]]);
   });
 });

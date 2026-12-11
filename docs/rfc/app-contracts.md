@@ -197,7 +197,8 @@ The row is keyed by (tenant, caller install, app) and names one target install.
 - **One app, one row, whichever of its names the row carries.** A workspace's own app is registered as
   `<workspace>/<name>`, while an app calling it declares the bare name. The row is written under the name
   the caller's running version declares in `calls`, so its calls find it, and under the registered name
-  where it declares none. Every read finds the row under either name, and writing it under one takes the
+  where it declares none, or where the declared name already means another app: one it holds a row for, or
+  one registered as exactly that name. Every read finds the row under either name, and writing it under one takes the
   row under the other along (kernel `peerBindingName`, `peerBindingFor`, `peerBindingWrite`).
 - A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
 - An app holds one row per app whose install it binds a use to. Uses that would need two different
@@ -227,7 +228,8 @@ The row is keyed by (tenant, caller install, app) and names one target install.
   install completes, as the people step's does.
 - **The people master and the contract choice are one choice where they come from one app**, since both are
   the one row: at install and at resume the dashboard answers either from the other, and refuses two
-  installs of that app before anything is made (`oneInstallChoice`).
+  installs of that app before anything is made (`oneInstallChoice`). A plugin's people come from its host,
+  whichever of the master's names that app has.
 - The offering install converges on the directory's rows. A binding records its contracts on its row,
   and every reconcile and provision of an install carries the live bindings to it: its deployment
   writes or revives a marker for each, tombstones every other, and seats the offered keys. A seated key

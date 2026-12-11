@@ -342,7 +342,8 @@ export type InstallChoice = { readonly contracts: ContractBindingChoice; readonl
  *
  * - The install the people come from answers the contract choice left open: it is the plugin's host where it
  *   can be, and of an app's uses the one install of its app that counts.
- * - The install the contracts bind to is where the people come from, where no other was chosen.
+ * - The install the contracts bind to is where the people come from, where no other was chosen. A plugin runs
+ *   against its host alone, so its people come from the host whichever of the master's names that app has.
  * - Two different installs of that one app are refused, since the second write would meet the first's row.
  */
 export function oneInstallChoice(
@@ -375,7 +376,7 @@ export function oneInstallChoice(
   if (chosen !== undefined) return answer;
   // As the people step resolves the master's name: the app registered as exactly that, where one is live.
   const app = people.installs.some((i) => i.app === people.master) ? people.master : people.installs[0]?.app;
-  const shared = decision.bind.find((t) => t.app === app && people.installs.some((i) => i.scopeId === t.targetScopeId));
+  const shared = decision.bind.find((t) => (plan.plugin || t.app === app) && people.installs.some((i) => i.scopeId === t.targetScopeId));
   return shared ? { ...answer, peopleMaster: shared.targetScopeId } : answer;
 }
 
