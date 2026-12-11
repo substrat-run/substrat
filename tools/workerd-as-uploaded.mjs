@@ -120,8 +120,7 @@ export async function asUploaded(dir, derived) {
  * @param {{ driverMain: string, className: string, script: string, callerPublicKeys: string[], platformPublicKeys: string[] }} options
  */
 export async function storeScriptAsUploaded(dir, options) {
-  // K-67: the upload with the envelope minimum is other bytes, so it is written beside the plain one.
-  const cacheDir = join(dir, '.workerd-uploaded', options.envelopeMin === 2 ? 'store-envelope-min' : 'store');
+  const cacheDir = join(dir, '.workerd-uploaded', 'store');
   mkdirSync(cacheDir, { recursive: true });
   const driverMain = resolve(dir, options.driverMain);
   const uploaded = withStoreEntry(
@@ -136,7 +135,6 @@ export async function storeScriptAsUploaded(dir, options) {
       script: options.script,
       callerPublicKeys: options.callerPublicKeys,
       platformPublicKeys: options.platformPublicKeys,
-      ...(options.envelopeMin === 2 ? { envelopeMin: 2 } : {}),
     },
   );
   for (const module of uploaded.modules) writeFileSync(join(cacheDir, module.name), module.content);

@@ -7,7 +7,10 @@
  * - `DELIVERY_BROKER_LIVE`: the tenants or exact tenant/app pairs for which the broker handles intents. Live
  *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
  *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
- *   what it still owed (`declined`).
+ *   what it still owed (`declined`). `all` follows the running version: a production install is live only
+ *   while its version is recorded as handing everything to the broker (the verdict `leaves`, the one
+ *   `DELIVERY_DRAIN_RETIRED` asks for), and joins by itself when such a version is promoted. Any other
+ *   install keeps the mode it has without `all`. A tenant or pair named here is live as named, unjudged.
  * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. A serving
  *   production install qualifies only if the platform recorded its version's broker at upload.
  *   Existing live selectors still take precedence.
@@ -128,11 +131,19 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
   },
-  allowAdditionalTenant = true,
+  /** False: the same switches without what only a proven version gets (the additional tenants and live's `all`). */
+  provisional = true,
 ): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
-  /** Whether live depends solely on the new tenant opt-in and needs a serving capability check. */
-  liveFromAdditionalTenant(tenantId: string, app?: string | null): boolean;
+  /**
+   * What the running version has to be recorded as for this tenant and app to be live, or null when live
+   * is named here or not selected. `broker`: it carries the platform's broker (the additional tenants).
+   * `leaves`: it hands a sweeper's report to the broker too (live's `all`). Without that record the
+   * switches read with `provisional` false decide. `install`: the scope is a live production install,
+   * the only kind `all` judges; under it a named environment or an issuer is asked for nothing, though
+   * its tenant be an additional one too, since neither has a version the registry can place.
+   */
+  liveProofFor(tenantId: string, app: string | null | undefined, install: boolean): 'broker' | 'leaves' | null;
   /** A tenant/app pair named explicitly in the live switch. Broad entries (a tenant, `all`) do not count. */
   hasLiveApp(tenantId: string, app: string | null): boolean;
   /**
@@ -166,8 +177,10 @@ export function deliveryBrokerSwitchesOf(
   };
   const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
   const none = { tenants: OFF, apps: new Set<string>() };
-  const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
-  const additionalLive = allowAdditionalTenant ? read(() => {
+  const named = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
+  const everyTenant = named.tenants.all;
+  const live = everyTenant && !provisional ? { ...named, tenants: OFF } : named;
+  const additionalLive = provisional ? read(() => {
     const parsed = parseTenantSwitch('DELIVERY_BROKER_LIVE_TENANTS', env.DELIVERY_BROKER_LIVE_TENANTS);
     if (parsed.all) throw new Error('DELIVERY_BROKER_LIVE_TENANTS: expected explicit tenant IDs');
     return parsed;
@@ -186,7 +199,11 @@ export function deliveryBrokerSwitchesOf(
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
-    liveFromAdditionalTenant: (tenantId, app) => holds(additionalLive, tenantId) && !listed(live, tenantId, app),
+    liveProofFor: (tenantId, app, install) => {
+      if (everyTenant && !install) return null;
+      if (everyTenant ? !!app && named.apps.has(`${tenantId}:${app}`) : listed(named, tenantId, app)) return null;
+      return holds(additionalLive, tenantId) ? 'broker' : everyTenant ? 'leaves' : null;
+    },
     hasLiveApp: (tenantId, app) => app !== null && live.apps.has(`${tenantId}:${app}`),
     lakeFor: (tenantId, app, environment) =>
       environment === undefined || environment === PRODUCTION_ENVIRONMENT

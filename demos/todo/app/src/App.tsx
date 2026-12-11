@@ -13,16 +13,19 @@
  * filtering anywhere in this file. The picker itself lives at the issuer — this app
  * has no list of who exists, exactly as a deployed one would not.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAutoRefresh } from '@substrat-run/ui';
-import { api, ApiError, walk, type Invite, type Item, type List, type Paged, type Share } from './api.js';
+import { act, api, ApiError, reads, useLive, walk, type Item, type List, type Paged } from './api.js';
 import { AccountMenu, ItemsTable, ListsTable, useSession } from './elements.js';
 import { ItemNotesPanel, NotesPage, useItemNotes, useNotesPlugin } from './notes-plugin.js';
 import { Plugins } from './plugins.js';
 import { Settings } from './settings.js';
 
 /** The wall, as opposed to a blip: the server said no, not "try again". */
-const denied = (error: unknown) => error instanceof ApiError && error.status === 403;
+const denied = (error: unknown) => (error as { status?: number } | null)?.status === 403;
+
+/** An item on its way to the server has no id of its own yet. */
+const isDraft = (item: Item) => item.id.startsWith('draft ');
 
 /** The current value of a `wa-input` (or any control) an input event came from. */
 const valueOf = (e: { target: EventTarget | null }) => (e.target as HTMLInputElement).value;
@@ -344,95 +347,34 @@ function SharedTag({ list }: { list: List }) {
   );
 }
 
-function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
-  // A PAGE, not an array. `todo/list-items` declares `paged`, so what comes back is
-  // the first twenty items plus a link to the next twenty — and an app that kept a
-  // bare array would render those twenty as though they were the list.
-  const [page, setPage] = useState<Paged<Item> | null>(null);
-  const [shares, setShares] = useState<Share[] | null>(null);
-  const [invites, setInvites] = useState<Invite[]>([]);
+export function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
+  // What this screen shows, named. The library asks for all three in one request, again after
+  // each write here and every minute, and when the tab is looked at again (#4361).
+  const list = reads.listItems({ listId });
+  const items = useLive(list);
+  const shares = useLive(reads.listShares({ listId }));
+  const invites = useLive(reads.listInvites({ listId }));
+  /** Why the last thing done here was refused. */
   const [error, setError] = useState<unknown>(null);
   const [text, setText] = useState('');
   const [email, setEmail] = useState('');
   // The Notes plugin's notes on these items, for someone it lets in (`src/notes-plugin.tsx`).
   const itemNotes = useItemNotes(listId, notesOn);
 
-  // How far down the walk this screen has gone, so a revalidation refetches the
-  // same depth instead of snapping back to the first page under someone's cursor.
-  const depth = useRef(1);
-
-  // Revalidate-and-deny: a read of this list that comes back 403 is a share revoked
-  // while this screen was open. What the server just refused leaves with the
-  // refusal, so the wall replaces the list instead of sitting above data you may no
-  // longer see. Nothing leaked — every action would have failed — but you were
-  // looking at it, and for a permission-centric app that is the whole failure.
-  // Every read of the list goes through here: the refetch and the walk alike. A
-  // refused *mutation* does not — `delete` needs `list:manage`, which a reader never
-  // had, so that 403 is the honest answer and not a revoke.
-  const refused = useCallback((e: unknown) => {
-    setError(e);
-    if (denied(e)) {
-      setPage(null);
-      setShares(null);
-    }
-  }, []);
-
-  const load = useCallback(async () => {
-    try {
-      let fresh = await api.listItems({ listId });
-      for (let n = 1; n < depth.current && fresh.next; n++) {
-        const rest = await api.follow<Item>(fresh.next);
-        fresh = { entries: [...fresh.entries, ...rest.entries], next: rest.next, total: rest.total };
-      }
-      setPage(fresh);
-      setError(null);
-    } catch (e) {
-      refused(e);
-      return;
-    }
-    // Owner-only. A 403 here is the honest answer for someone the list was
-    // shared with, so it is not surfaced as an error.
-    try {
-      setShares((await api.listShares({ listId })).entries);
-      setInvites((await api.listInvites({ listId })).entries);
-    } catch {
-      setShares(null);
-    }
-  }, [listId, refused]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  // The re-ask. This screen has no nav item to re-click (the sidebar case lives in
-  // demos/shop/app); focus, visibility and the slow poll are what catch a revoke.
-  useAutoRefresh(load);
-
-  const guard = async (fn: () => Promise<unknown>) => {
+  // `shown` is what the items look like while the write is on its way. A refused write takes it
+  // back by itself, so all that is left here is to say why.
+  const guard = async (write: () => Promise<unknown>, shown?: (items: Item[]) => Item[]) => {
     setError(null);
     try {
-      await fn();
-      load();
+      await act(write, shown ? { show: [[list, shown]] } : {});
     } catch (e) {
       setError(e);
     }
   };
 
-  /**
-   * Follow the walk. `next` is a URL the server handed over, filters and page size
-   * already on it, so there is no cursor to reassemble here — which is the whole
-   * point of RFC 8288 over a bare cursor field.
-   */
-  const more = async () => {
-    if (!page?.next) return;
-    setError(null);
-    try {
-      const rest = await api.follow<Item>(page.next);
-      setPage({ entries: [...page.entries, ...rest.entries], next: rest.next, total: rest.total });
-      depth.current += 1;
-    } catch (e) {
-      refused(e);
-    }
-  };
-
+  // A share revoked while this screen is open: `items` is refused and holds nothing, so the wall
+  // replaces the list instead of sitting above data you may no longer see. Only the owner may
+  // read the shares and the invitations, so a refusal there is an answer and not an error.
   return (
     <>
       <a className="back" href="#/">
@@ -443,45 +385,60 @@ function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
         {/* `paged: { total: true }` is the reason this number exists — it costs a second
             query per request, so it is asked for rather than assumed, and a screen that
             never renders it should stop asking. */}
-        {page !== null && page.total !== null && (
+        {items.status === 'ready' && items.total !== undefined && (
           <wa-tag size="s" variant="neutral">
-            {page.entries.length} of {page.total}
+            {items.data.length} of {items.total}
           </wa-tag>
         )}
       </h2>
       <p className="sub">Tick things off, add your own. Both are things a share lets you do.</p>
-      <Problem error={error} />
+      <Problem error={error ?? items.error} />
 
-      {page === null ? (
-        !error && <p className="empty">Loading…</p>
-      ) : page.entries.length === 0 ? (
+      {items.status !== 'ready' ? (
+        items.status === 'loading' && <p className="empty">Loading…</p>
+      ) : items.data.length === 0 ? (
         <div className="card">
           <p className="empty">Nothing on this list yet.</p>
         </div>
       ) : (
-        page.entries.map((i) => (
+        items.data.map((i) => (
           <div className="card" key={i.id}>
             <div className="row">
               <wa-checkbox
                 checked={i.done === 1 || undefined}
-                onInput={() => guard(() => api.setItemDone({ itemId: i.id, done: i.done !== 1 }))}
+                disabled={isDraft(i) || undefined}
+                onInput={() =>
+                  guard(
+                    () => api.setItemDone({ itemId: i.id, done: i.done !== 1 }),
+                    (all) => all.map((one) => (one.id === i.id ? { ...one, done: i.done === 1 ? 0 : 1 } : one)),
+                  )
+                }
               >
                 <span className={i.done === 1 ? 'done' : undefined}>{i.text}</span>
               </wa-checkbox>
               <span className="spacer" />
-              <ItemNotesPanel itemId={i.id} notes={itemNotes} />
-              <wa-button size="s" appearance="plain" variant="danger" onClick={() => guard(() => api.deleteItem({ itemId: i.id }))}>
-                delete
-              </wa-button>
+              {!isDraft(i) && (
+                <>
+                  <ItemNotesPanel itemId={i.id} notes={itemNotes} />
+                  <wa-button
+                    size="s"
+                    appearance="plain"
+                    variant="danger"
+                    onClick={() => guard(() => api.deleteItem({ itemId: i.id }), (all) => all.filter((one) => one.id !== i.id))}
+                  >
+                    delete
+                  </wa-button>
+                </>
+              )}
             </div>
           </div>
         ))
       )}
 
-      {/* Absent `next` is how the walk ends, so this button disappears rather than
-          going grey — there is no page to be disabled about. */}
-      {page?.next && (
-        <wa-button size="s" appearance="outlined" onClick={() => void more()}>
+      {/* The button disappears on the last page rather than going grey — there is no
+          page to be disabled about. */}
+      {items.status === 'ready' && items.hasMore && (
+        <wa-button size="s" appearance="outlined" onClick={() => items.more()}>
           Load more
         </wa-button>
       )}
@@ -491,10 +448,12 @@ function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
-          void guard(() => api.addItem({ listId, text: text.trim() })).then(() => {
-            setText('');
-            form.reset();
-          });
+          // At the end of the list, where the server puts it: with more pages to come that is not on screen.
+          const last = items.status === 'ready' && !items.hasMore;
+          const draft: Item = { id: `draft ${crypto.randomUUID()}`, list_id: listId, text: text.trim(), done: 0, added_by: '', created_at: '' };
+          void guard(() => api.addItem({ listId, text: draft.text }), last ? (all) => [...all, draft] : undefined);
+          setText('');
+          form.reset();
         }}
       >
         <wa-input name="text" placeholder="Add an item…" label="New item" class="wa-visually-hidden-label" onInput={(e) => setText(valueOf(e))} />
@@ -503,15 +462,15 @@ function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
         </wa-button>
       </form>
 
-      {shares !== null && (
+      {shares.status === 'ready' && (
         <section className="share">
           <h3>Shared with</h3>
-          {shares.length === 0 && invites.length === 0 ? (
+          {shares.data.length === 0 && !invites.data?.length ? (
             <div className="card">
               <p className="empty">Nobody yet — this list is private.</p>
             </div>
           ) : (
-            invites.map((i) => (
+            invites.data?.map((i) => (
               <div className="card" key={i.id}>
                 <div className="row">
                   <span>{i.email}</span>
@@ -524,8 +483,8 @@ function ListView({ listId, notesOn }: { listId: string; notesOn: boolean }) {
               </div>
             ))
           )}
-          {shares.length > 0 && (
-            shares.map((s) => (
+          {shares.data.length > 0 && (
+            shares.data.map((s) => (
               <div className="card" key={s.id}>
                 <div className="row">
                   <span>{s.email}</span>

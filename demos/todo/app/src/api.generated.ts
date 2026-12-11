@@ -37,6 +37,23 @@ export interface Paged<T> {
   total: number | null;
 }
 
+/**
+ * A read that is named and not made: which one, with what input. `reads` builds them and
+ * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.
+ */
+export interface ReadOf<T> {
+  readonly operation: string;
+  /** The method of this client that makes the same read by itself. */
+  readonly method: string;
+  readonly input?: Record<string, unknown>;
+  /** Answers a page of rows, and can be asked for more of them. */
+  readonly paged?: true;
+  /** Always made by its own method, because the answer carries headers this client has to see. */
+  readonly alone?: true;
+  /** Only a type: what the read answers. Never set. */
+  readonly answers?: T;
+}
+
 export interface ClientOptions {
   /** Prefixed to every declared path. Matches `mountOperations`' own default. */
   baseUrl?: string;
@@ -332,7 +349,46 @@ export interface TodoClient {
    * already carries the filters, so there is nothing left for a caller to restate.
    */
   follow<T>(next: string): Promise<Paged<T>>;
+
+  /**
+   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
+   * reads the answer; an app calls `live` instead of this.
+   */
+  askReads(body: unknown): Promise<Response>;
 }
+
+/** What a read answers: the rows of a page, and anything else as its method answers it. */
+type AnswerOf<M extends keyof TodoClient> = TodoClient[M] extends (...args: never[]) => Promise<infer A>
+  ? A extends { entries: infer Rows; next: string | null } ? Rows : A
+  : never;
+
+const read = <M extends keyof TodoClient>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>
+  (...[input]: TodoClient[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>
+    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });
+
+/** Every read, named with its input for `live`. Making one sends nothing. */
+export const reads = {
+  /** One list you own or have been shared */
+  getList: read("todo/get-list", "getList"),
+  /** Who is invited to this list and has not joined */
+  listInvites: read("todo/list-invites", "listInvites", { paged: true }),
+  /** The items on a list */
+  listItems: read("todo/list-items", "listItems", { paged: true }),
+  /** The workspace’s members, and which of them may use its plugins */
+  listMembers: read("todo/list-members", "listMembers", { paged: true }),
+  /** Who this list is shared with */
+  listShares: read("todo/list-shares", "listShares", { paged: true }),
+  /** List the lists you own or have been shared */
+  myLists: read("todo/my-lists", "myLists", { paged: true }),
+  /** Find items across the lists you can see */
+  searchItems: read("todo/search-items", "searchItems"),
+  /** Find items on a list by text */
+  searchListItems: read("todo/search-list-items", "searchListItems"),
+  /** Find your lists by name */
+  searchLists: read("todo/search-lists", "searchLists"),
+  /** The lists in your trash */
+  trashedLists: read("todo/trashed-lists", "trashedLists", { paged: true }),
+};
 
 /**
  * The plumbing below is deliberately untyped against the interface above, and cast
@@ -486,6 +542,7 @@ export function createClient(options: ClientOptions = {}): TodoClient {
       page("/lists/trash", "GET", undefined, input),
     unarchiveList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}/unarchive`, "POST", omit(input, ["listId"]), undefined),
+    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin
       // this page was served from. So the path is kept and the origin is taken from

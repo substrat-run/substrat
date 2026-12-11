@@ -83,6 +83,7 @@ describe('scope store envelope (#2287)', () => {
     const issued = await issueScopeStoreEnvelope({
       privateKey: vector.privateKeyPkcs8,
       aud: 'caller',
+      actor: 'app',
       script: vector.script,
       name: NAME,
       op: 'read',
@@ -102,34 +103,35 @@ describe('scope store envelope (#2287)', () => {
 
   it('a field changed under the original signature is refused, whichever field it is', async () => {
     const digestOf = await scopeStoreBodyDigest(bodyFor('write'));
-    // Lines: v, aud, kid, script, name, op, digest, iat, nonce.
+    // Lines: v, aud, kid, script, name, op, actor, digest, iat, nonce.
     for (const [index, value] of [
       [3, OTHER_SCRIPT],
       [4, 'tenant/vertical/scope/other'],
       [5, 'write'],
-      [6, digestOf],
-      [7, String(NOW + 1)],
-      [8, 'BAAAAAAAAAAAAAAAAAAAAA'],
+      [6, vector.version2.vectors.find((v) => v.actor.startsWith('person:'))!.actor],
+      [7, digestOf],
+      [8, String(NOW + 1)],
+      [9, 'BAAAAAAAAAAAAAAAAAAAAA'],
     ] as const) {
       expect(await verify({ envelope: tampered(index, value) }), `line ${index}`).toEqual({ ok: false, refusal: 'signature' });
     }
     // The audience flipped to one that admits the operation is still the wrong signature
     // (a key for that audience is listed, the signature is the caller's).
-    const asPlatform = tampered(1, 'platform');
-    expect(await verify({ envelope: asPlatform })).toEqual({ ok: false, refusal: 'audience' });
+    const platformLines = vector.canonical.split('\n').with(1, 'platform').with(6, 'platform');
+    expect(await verify({ envelope: encode(platformLines.join('\n')) })).toEqual({ ok: false, refusal: 'audience' });
   });
 
   it('refuses a body edited after signing, and a body naming another object or operation', async () => {
     expect(await verify({ body: vector.body.replace('{}', '{"x":1}') })).toEqual({ ok: false, refusal: 'digest' });
     for (const body of [bodyFor('read', 'tenant/vertical/scope/other'), bodyFor('write')]) {
       const issued = await issueScopeStoreEnvelope({
-        privateKey: vector.privateKeyPkcs8, aud: 'caller', script: vector.script, name: NAME, op: 'read', body, iat: NOW,
+        privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: vector.script, name: NAME, op: 'read', body, iat: NOW,
       });
       expect(await verify({ envelope: issued.header, signature: issued.signature, body })).toEqual({ ok: false, refusal: 'body' });
     }
     const notJson = 'not json';
     const issued = await issueScopeStoreEnvelope({
-      privateKey: vector.privateKeyPkcs8, aud: 'caller', script: vector.script, name: NAME, op: 'read', body: notJson, iat: NOW,
+      privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: vector.script, name: NAME, op: 'read', body: notJson, iat: NOW,
     });
     expect(await verify({ envelope: issued.header, signature: issued.signature, body: notJson })).toEqual({ ok: false, refusal: 'body' });
   });
@@ -140,7 +142,7 @@ describe('scope store envelope (#2287)', () => {
     // Any string the signer chose is carried and compared, not parsed.
     const opaque = 'tenant-grain:anything/at all';
     const issued = await issueScopeStoreEnvelope({
-      privateKey: vector.privateKeyPkcs8, aud: 'caller', script: opaque, name: NAME, op: 'read', body: vector.body, iat: NOW,
+      privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: opaque, name: NAME, op: 'read', body: vector.body, iat: NOW,
     });
     expect(await verify({ envelope: issued.header, signature: issued.signature, script: opaque })).toMatchObject({ ok: true });
   });
@@ -168,7 +170,7 @@ describe('scope store envelope (#2287)', () => {
     const both = { caller: [other.publicKey, vector.publicKey], platform: [] };
     expect(await verify({ keys: both })).toMatchObject({ ok: true });
     const fresh = await issueScopeStoreEnvelope({
-      privateKey: other.privateKey, aud: 'caller', script: vector.script, name: NAME, op: 'read', body: vector.body, iat: NOW,
+      privateKey: other.privateKey, aud: 'caller', actor: 'app', script: vector.script, name: NAME, op: 'read', body: vector.body, iat: NOW,
     });
     expect(fresh.envelope.kid).toBe(other.kid);
     expect(await verify({ envelope: fresh.header, signature: fresh.signature, keys: both })).toMatchObject({ ok: true });
@@ -188,25 +190,25 @@ describe('scope store envelope (#2287)', () => {
   });
 
   it('refuses an unknown version, and a line the encoder cannot emit', async () => {
-    expect(await verify({ envelope: tampered(0, '2') })).toEqual({ ok: false, refusal: 'malformed' });
+    for (const v of ['1', '3']) expect(await verify({ envelope: tampered(0, v) }), v).toEqual({ ok: false, refusal: 'malformed' });
     for (const [index, value] of [
       [1, 'vertical'],
       [2, 'short'],
-      [6, 'A'.repeat(64)],
-      [7, '-5'],
-      [7, '017'],
-      [7, '9999999999999999'],
-      [7, '+17'],
-      [7, '-0'],
-      [7, '1e3'],
-      [7, ' 17'],
+      [7, 'A'.repeat(64)],
+      [8, '-5'],
+      [8, '017'],
+      [8, '9999999999999999'],
+      [8, '+17'],
+      [8, '-0'],
+      [8, '1e3'],
+      [8, ' 17'],
       // 22 base64url characters carry 4 unused bits, 11 carry 2: an alias spelling of the same
       // 16 nonce bytes or 8 kid bytes is not what the encoder emits.
-      [8, 'AAAAAAAAAAAAAAAAAAAAAB'],
-      [8, 'AAAAAAAAAAAAAAAAAAAAAP'],
+      [9, 'AAAAAAAAAAAAAAAAAAAAAB'],
+      [9, 'AAAAAAAAAAAAAAAAAAAAAP'],
       [2, vector.kid.slice(0, -1) + ALPHABET[ALPHABET.indexOf(vector.kid.at(-1)!) ^ 1]],
-      [8, 'n'],
-      [8, 'A'.repeat(23)],
+      [9, 'n'],
+      [9, 'A'.repeat(23)],
       [3, ''],
     ] as const) {
       expect(await verify({ envelope: tampered(index, value) }), `line ${index} = ${value}`).toEqual({ ok: false, refusal: 'malformed' });
@@ -217,35 +219,33 @@ describe('scope store envelope (#2287)', () => {
     expect(bad({ name: 'a\nb' })).toThrow(/newline/);
     expect(bad({ iat: -1 })).toThrow(/iat/);
     expect(bad({ nonce: 'n' })).toThrow(/malformed/);
-    expect(bad({ v: 3 as 1 })).toThrow(/version/);
-    expect(bad({ v: 2 } as never)).toThrow(/names no actor/);
-    expect(bad({ actor: 'app' } as never)).toThrow(/carries no actor/);
+    for (const v of [1, 3]) expect(bad({ v } as never)).toThrow(/version/);
+    expect(bad({ actor: undefined } as never)).toThrow(/names no actor/);
   });
 
   it('admits only the (v, aud, op) pairs in its closed table', async () => {
     for (const op of RESERVED_STORE_OPERATIONS) {
-      expect(scopeStoreEnvelopeAdmits(1, 'platform', op)).toBe(true);
-      expect(scopeStoreEnvelopeAdmits(1, 'caller', op)).toBe(false);
+      expect(scopeStoreEnvelopeAdmits(2, 'platform', op)).toBe(true);
+      expect(scopeStoreEnvelopeAdmits(2, 'caller', op)).toBe(false);
     }
     // The fence (D-71) is the platform's, and not a driver's to answer, so it is not on that list.
     expect(RESERVED_STORE_OPERATIONS as readonly string[]).not.toContain(STORE_FENCE_OPERATION);
-    expect(scopeStoreEnvelopeAdmits(1, 'platform', STORE_FENCE_OPERATION)).toBe(true);
-    expect(scopeStoreEnvelopeAdmits(1, 'caller', STORE_FENCE_OPERATION)).toBe(false);
-    expect(scopeStoreEnvelopeAdmits(1, 'caller', 'read')).toBe(true);
-    expect(scopeStoreEnvelopeAdmits(1, 'platform', 'read')).toBe(false);
-    expect(scopeStoreEnvelopeAdmits(1, 'platform', 'substrat.unknown')).toBe(false);
-    expect(scopeStoreEnvelopeAdmits(1, 'caller', 'substrat.unknown')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, 'platform', STORE_FENCE_OPERATION)).toBe(true);
+    expect(scopeStoreEnvelopeAdmits(2, 'caller', STORE_FENCE_OPERATION)).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, 'caller', 'read')).toBe(true);
+    expect(scopeStoreEnvelopeAdmits(2, 'platform', 'read')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, 'platform', 'substrat.unknown')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, 'caller', 'substrat.unknown')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(3, 'caller', 'read')).toBe(false);
-    // Version 2 carries version 1's table unchanged (K-67).
-    expect([scopeStoreEnvelopeAdmits(2, 'caller', 'read'), scopeStoreEnvelopeAdmits(2, 'caller', 'substrat.wipe'), scopeStoreEnvelopeAdmits(2, 'platform', 'read'), scopeStoreEnvelopeAdmits(2, 'platform', 'substrat.fence')]).toEqual([true, false, false, true]);
-    expect(scopeStoreEnvelopeAdmits(1, 'toString', 'read')).toBe(false);
-    expect(scopeStoreEnvelopeAdmits(1, '__proto__', 'read')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(1, 'caller', 'read')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, 'toString', 'read')).toBe(false);
+    expect(scopeStoreEnvelopeAdmits(2, '__proto__', 'read')).toBe(false);
 
     // Signed validly by the key listed for that audience, a pair the table refuses is refused.
     const signedAs = async (aud: 'caller' | 'platform', op: string) => {
       const body = bodyFor(op);
       const envelope = { ...parseScopeStoreEnvelope(vector.canonical)!, aud, op, digest: await scopeStoreBodyDigest(body) };
-      const canonical = [envelope.v, aud, envelope.kid, envelope.script, NAME, op, envelope.digest, NOW, envelope.nonce].join('\n');
+      const canonical = [envelope.v, aud, envelope.kid, envelope.script, NAME, op, aud === 'caller' ? 'app' : 'platform', envelope.digest, NOW, envelope.nonce].join('\n');
       const key = await crypto.subtle.importKey(
         'pkcs8', base64UrlToBytes(vector.privateKeyPkcs8)! as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['sign'],
       );
@@ -259,14 +259,14 @@ describe('scope store envelope (#2287)', () => {
     expect(await signedAs('caller', 'read')).toMatchObject({ ok: true });
     // And the signer will not mint one.
     await expect(
-      issueScopeStoreEnvelope({ privateKey: vector.privateKeyPkcs8, aud: 'caller', script: 's', name: NAME, op: 'substrat.wipe', body: '{}' }),
+      issueScopeStoreEnvelope({ privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: 's', name: NAME, op: 'substrat.wipe', body: '{}' }),
     ).rejects.toThrow(/does not send/);
   });
 
   it('a signing key that is set but unusable is a ScopeStoreKeyError that does not carry the key', async () => {
     const raw = vector.publicKey;
     for (const key of ['not base64!', raw, bytesToBase64Url(new Uint8Array(48))]) {
-      const error = await issueScopeStoreEnvelope({ privateKey: key, aud: 'caller', script: 's', name: NAME, op: 'read', body: '{}' }).catch((e: unknown) => e);
+      const error = await issueScopeStoreEnvelope({ privateKey: key, aud: 'caller', actor: 'app', script: 's', name: NAME, op: 'read', body: '{}' }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ScopeStoreKeyError);
       expect(String((error as Error).message)).not.toContain(key);
     }
@@ -304,7 +304,7 @@ describe('scope store envelope (#2287)', () => {
       expect(await verify({ keys })).toEqual({ ok: false, refusal: 'keys' });
     }
     const asPlatform = await issueScopeStoreEnvelope({
-      privateKey: vector.privateKeyPkcs8, aud: 'platform', script: vector.script, name: NAME, op: 'substrat.wipe', body: bodyFor('substrat.wipe'), iat: NOW,
+      privateKey: vector.privateKeyPkcs8, aud: 'platform', actor: 'platform', script: vector.script, name: NAME, op: 'substrat.wipe', body: bodyFor('substrat.wipe'), iat: NOW,
     });
     const shared = { caller: [vector.publicKey], platform: [vector.publicKey] };
     expect(await verify({ envelope: asPlatform.header, signature: asPlatform.signature, body: bodyFor('substrat.wipe'), keys: shared })).toEqual({ ok: false, refusal: 'keys' });
@@ -353,15 +353,15 @@ describe('scope store envelope (#2287)', () => {
 
   it('the iat grammar admits exactly the safe integers the encoder emits', () => {
     const lines = vector.canonical.split('\n');
-    lines[7] = '999999999999999';
+    lines[8] = '999999999999999';
     expect(parseScopeStoreEnvelope(lines.join('\n'))?.iat).toBe(999_999_999_999_999);
-    lines[7] = '9999999999999999';
+    lines[8] = '9999999999999999';
     expect(parseScopeStoreEnvelope(lines.join('\n'))).toBeUndefined();
   });
   it('a signer key names the public key and kid it signs under, and an unusable one never echoes itself', async () => {
     expect(await scopeStoreSignerPublicKey(vector.privateKeyPkcs8)).toEqual({ publicKey: vector.publicKey, kid: vector.kid });
     // The derivation is the signer's own: an envelope issued with the key carries the same kid.
-    const issued = await issueScopeStoreEnvelope({ privateKey: vector.privateKeyPkcs8, aud: 'caller', script: vector.script, name: NAME, op: 'read', body: bodyFor('read') });
+    const issued = await issueScopeStoreEnvelope({ privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: vector.script, name: NAME, op: 'read', body: bodyFor('read') });
     expect(issued.envelope.kid).toBe(vector.kid);
     const truncated = vector.privateKeyPkcs8.slice(0, -4);
     const der = base64UrlToBytes(vector.privateKeyPkcs8)!;
@@ -384,7 +384,7 @@ describe('scope store envelope (#2287)', () => {
       expect(error!.message).not.toContain(bad);
     }
     // The signer refuses the same values: one function judges both.
-    await expect(issueScopeStoreEnvelope({ privateKey: withTrailing(1), aud: 'caller', script: vector.script, name: NAME, op: 'read', body: bodyFor('read') })).rejects.toBeInstanceOf(ScopeStoreKeyError);
+    await expect(issueScopeStoreEnvelope({ privateKey: withTrailing(1), aud: 'caller', actor: 'app', script: vector.script, name: NAME, op: 'read', body: bodyFor('read') })).rejects.toBeInstanceOf(ScopeStoreKeyError);
   });
 
   it('names each public-key problem as a code, and the list parser refuses exactly those', () => {
@@ -415,7 +415,7 @@ describe('the limit on a store call body (#2811)', () => {
   });
 });
 
-describe('scope store envelope, version 2: the actor (K-67)', () => {
+describe('scope store envelope: the actor (K-67)', () => {
   const v2 = vector.version2;
   const keys = { caller: [vector.publicKey], platform: [v2.platform.publicKey] };
   const verify2 = (call: { header: string; signature: string; body: string }) =>
@@ -425,7 +425,7 @@ describe('scope store envelope, version 2: the actor (K-67)', () => {
     const issued = await issueScopeStoreEnvelope({
       privateKey: v.aud === 'caller' ? vector.privateKeyPkcs8 : v2.platform.privateKeyPkcs8,
       aud: v.aud, script: vector.script, name: NAME, op: v.op, body: v.body, iat: v2.now, nonce: 'AAAAAAAAAAAAAAAAAAAAAA',
-      v: 2, actor: v.actor as ScopeStoreActor,
+      actor: v.actor as ScopeStoreActor,
     });
     expect([issued.canonical, issued.header, issued.signature]).toEqual([v.canonical, v.header, v.signature]);
     expect(canonicalScopeStoreEnvelope(parseScopeStoreEnvelope(v.canonical)!)).toBe(v.canonical);
@@ -436,14 +436,10 @@ describe('scope store envelope, version 2: the actor (K-67)', () => {
     expect(await verify2(v)).toEqual({ ok: false, refusal: v.reason });
   });
 
-  it('a signer sends version 1 unless told otherwise, and refuses an actor its version or audience does not carry', async () => {
+  it('a signer refuses an actor its audience does not carry, and no actor at all', async () => {
     const base = { privateKey: vector.privateKeyPkcs8, aud: 'caller' as const, script: vector.script, name: NAME, op: 'read', body: bodyFor('read') };
-    const plain = await issueScopeStoreEnvelope(base);
-    expect(plain.envelope.v).toBe(1);
-    expect('actor' in plain.envelope).toBe(false);
-    await expect(issueScopeStoreEnvelope({ ...base, actor: 'app' })).rejects.toThrow(/carries no actor/);
-    await expect(issueScopeStoreEnvelope({ ...base, v: 2 })).rejects.toThrow(/names no actor/);
-    await expect(issueScopeStoreEnvelope({ ...base, v: 2, actor: 'platform' })).rejects.toThrow(/does not carry the actor/);
+    await expect(issueScopeStoreEnvelope({ ...base, actor: 'platform' })).rejects.toThrow(/does not carry the actor/);
+    await expect(issueScopeStoreEnvelope(base as never)).rejects.toThrow(/names no actor/);
   });
 
   it('closes the actor row per audience', () => {
