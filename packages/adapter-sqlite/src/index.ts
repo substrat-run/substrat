@@ -2244,6 +2244,8 @@ interface VerticalRow {
   tenant_provisioner: number;
   /** Email-sender capability (0/1, #303) — staff grant; never touched by a re-push. */
   email_sender: number;
+  /** D-94: the scope a scope builder's push registered this app for; never changed. */
+  built_for_scope: string | null;
   /** The owner's Workers trace rates (0–1, #3358) — serving and preview scripts; NULL reads as 0. Never touched by a re-push. */
   trace_sampling: number | null;
   preview_trace_sampling: number | null;
@@ -3298,6 +3300,9 @@ export class SqliteScopeHost implements ScopeHost {
         -- plane's /internal/email/send relay and have transactional mail sent for them. A staff
         -- grant (set_vertical_email_sender), never set on insert or re-push.
         email_sender INTEGER NOT NULL DEFAULT 0,
+        -- D-94: the scope a person the app holding it let build pushed this app for (a plugin),
+        -- written at its registration by that push and never changed. NULL for every other app.
+        built_for_scope TEXT,
         -- The owner's Workers trace rates (#3358), 0–1, for the serving script and for each
         -- version's archive (preview) script, NULL read as 0. Read at upload; set_vertical_trace_sampling only.
         trace_sampling REAL,
@@ -10770,6 +10775,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
         ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
+        ...(r.built_for_scope ? { builtForScope: r.built_for_scope } : {}),
         createdAt: r.created_at,
       });
     const readVertical = (slugValue: string): Vertical | undefined => {
@@ -12495,6 +12501,12 @@ export class SqliteScopeHost implements ScopeHost {
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = readVertical(parsed.slug);
         if (existing) {
+          // D-94: a scope builder's push writes only to an app recorded as built for its scope. Judged
+          // here, on the row this write is for: the app may have been registered by its tenant while
+          // the push's bundle was uploading.
+          if (parsed.builtForScope && existing.builtForScope !== parsed.builtForScope) {
+            throw substratError('conflict', `app '${parsed.slug}' was not built for scope ${parsed.builtForScope}`);
+          }
           // Idempotent on an identical registration. A conflicting one throws:
           // changing a vertical's source silently rebinds what every scope on it
           // is understood to be running. A changed owner is the sharper form of that —
@@ -12536,9 +12548,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const changed = this.directory
             .prepare(
-              'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
-            .run(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, createdAt)
+            .run(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, parsed.builtForScope ?? null, createdAt)
             .changes > 0;
           if (changed) openVerticalOwnerRow(redactionSqlOf(this.directory), parsed.slug, parsed.ownerTenant, createdAt);
           return changed;
@@ -17136,6 +17148,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #412: the tenant-provisioner capability — a staff grant on the registry row.
     this.ensureColumn(this.directory, 'verticals', 'tenant_provisioner', 'tenant_provisioner INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn(this.directory, 'verticals', 'email_sender', 'email_sender INTEGER NOT NULL DEFAULT 0');
+    // D-94: the scope a scope builder's push registered the app for.
+    this.ensureColumn(this.directory, 'verticals', 'built_for_scope', 'built_for_scope TEXT');
     // #3358: the owner's Workers trace rates.
     this.ensureColumn(this.directory, 'verticals', 'trace_sampling', 'trace_sampling REAL');
     this.ensureColumn(this.directory, 'verticals', 'preview_trace_sampling', 'preview_trace_sampling REAL');

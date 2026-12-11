@@ -2,6 +2,7 @@ import {
   EMAIL_DEAD_LETTERED,
   EMAIL_REFUSED,
   EMAIL_SENT,
+  MAX_PENDING_PLATFORM_REQUESTS,
   PLATFORM_REQUEST_ENTITY_TYPE,
   sendEmailRequest,
   type EmailOutcomeType,
@@ -34,6 +35,16 @@ import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error
  * pass before then defers it without trying, which counts no attempt. Within one pass, a
  * sender that answered `429` is not tried again: the rest of its mail defers to the next pass.
  *
+ * **A spent daily quota is waited out (#4374).** The platform's sender has one quota a day for the
+ * whole account, so an app's mail can be refused because of another app's. Ten attempts end within
+ * about three hours and the quota is back within a day, so such a mail waits without counting
+ * attempts, one call per pass, for `EMAIL_QUOTA_WAIT_MS`. Two kinds do not wait and keep the ten attempts:
+ *
+ * - mail past the scope's first `EMAIL_QUOTA_WAIT_ROOM`. A waiting mail holds one of the places the
+ *   scope has for pending intents of every kind, and the app's other requests need those;
+ * - mail marked `clearOnSettle`, which carries a link or a code. The request does not say how long that
+ *   works, and one sent a day late may no longer.
+ *
  * **At least once.** Two drains can hold the same pending row, so the control plane runs this handler
  * under a claim (`oncePerIntent`), which also remembers a send whose settle was lost. What is left is a
  * drain that dies between the provider's answer and that note: the next one sends again. Mail has no
@@ -47,6 +58,14 @@ export const MAX_EMAIL_SEND_ATTEMPTS = 10;
 export const EMAIL_RETRY_BASE_MS = 30_000;
 /** The longest wait between attempts the backoff alone will choose. */
 export const EMAIL_RETRY_MAX_MS = 30 * 60_000;
+
+/** How long a mail waits for the platform's daily quota, from its request: two quota days, so one more refused day is survived. */
+export const EMAIL_QUOTA_WAIT_MS = 48 * 60 * 60_000;
+/**
+ * How many of one scope's mails wait for it. A quarter of the cap, which is half of what makes a scope
+ * crowded (`PLATFORM_REQUEST_HOLD_CEILING`), so waiting mail alone neither refuses nor hurries anything.
+ */
+export const EMAIL_QUOTA_WAIT_ROOM = MAX_PENDING_PLATFORM_REQUESTS / 4;
 
 /** What a sender returns. `messageId` when the provider gives one. */
 export interface EmailSent {
@@ -104,9 +123,17 @@ interface RetryState {
   retryAt: string;
 }
 
+/** What the first refusal leaves on a mail that waits for the daily quota. */
+interface QuotaWait {
+  waitsFor: 'daily-quota';
+}
+
 /** One handler per drain pass: the throttles it learns last only as long as the pass. */
 export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
   const throttledUntil = new Map<string, number>();
+  // Learned for this pass alone, as a throttle is: the next pass asks the quota again.
+  let quotaSpent = false;
+  let waitingForQuota = 0;
   const now = () => deps.now?.() ?? new Date();
   const maxAttempts = deps.maxAttempts ?? MAX_EMAIL_SEND_ATTEMPTS;
 
@@ -144,6 +171,10 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
     if (waitUntil !== null && waitUntil > now().getTime()) return { status: 'deferred' };
     const key = mail.from === undefined ? 'platform' : `tenant:${mail.from.toLowerCase()}`;
     if ((throttledUntil.get(key) ?? 0) > now().getTime()) return { status: 'deferred' };
+    const quotaWaited = now().getTime() - Date.parse(request.requestedAt) >= EMAIL_QUOTA_WAIT_MS;
+    const waitsForQuota = () =>
+      mail.from === undefined && mail.clearOnSettle !== true && !quotaWaited && waitingForQuota < EMAIL_QUOTA_WAIT_ROOM && ++waitingForQuota > 0;
+    if (quotaSpent && waitsForQuota()) return { status: 'deferred' };
 
     if (!(await deps.mayEmail(ctx.vertical))) {
       return over(request, EMAIL_REFUSED, about, sender, attempts, {
@@ -183,6 +214,22 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
       const error = e instanceof Error ? e.message : String(e);
       if (status !== undefined && isTerminalDispatchFailure({ status })) {
         return over(request, EMAIL_REFUSED, about, sender, attempts, { error, failure, status });
+      }
+      if (mail.from === undefined && isDailyQuotaSpent(e)) {
+        quotaSpent = true;
+        if (waitsForQuota()) {
+          // Said once on the row, which is the one attempt this counts; then it only waits.
+          if ((request.result as Partial<QuotaWait> | null | undefined)?.waitsFor === 'daily-quota') return { status: 'deferred' };
+          const wait: QuotaWait = { waitsFor: 'daily-quota' };
+          return { status: 'pending', result: wait, error: `waiting for the platform's daily mail quota — last error: ${error}`, failure };
+        }
+        if (quotaWaited) {
+          return over(request, EMAIL_DEAD_LETTERED, about, sender, attempts, {
+            error: `not sent: the platform's daily mail quota was still spent ${EMAIL_QUOTA_WAIT_MS / 3_600_000} hours after it was asked for — last error: ${error}`,
+            failure,
+            status,
+          });
+        }
       }
       if (attempts >= maxAttempts) {
         return over(request, EMAIL_DEAD_LETTERED, about, sender, attempts, {
@@ -264,6 +311,15 @@ function retryAtOf(request: PlatformRequest): number | null {
   if (typeof at !== 'string') return null;
   const ms = Date.parse(at);
   return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Whether the platform's mail service refused a send because the account's quota for the day is spent.
+ * It says so by code and text, with no HTTP status, so nothing else here tells it from a network error.
+ */
+function isDailyQuotaSpent(e: unknown): boolean {
+  const { code, message } = (innermost(e) ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'E_DAILY_LIMIT_EXCEEDED' || (typeof message === 'string' && /daily sending quota exceeded/i.test(message));
 }
 
 /** The error a wrapper kept as `cause`, followed to the bottom: the provider's own, if any. */

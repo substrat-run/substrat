@@ -3,7 +3,7 @@ id: K-78
 date: 2026-12-10
 layer: kernel
 title: "A live page asks again when told, and it is told only when its own answer changed"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#4361"]
@@ -11,8 +11,10 @@ tracking: ["#4361"]
 
 # K-78 — A live page asks again when told, and it is told only when its own answer changed
 
-> **Proposed 2026-12-10** by [rfc/live-client.md](../rfc/live-client.md), on the evidence of
-> [spikes/live-rerun](../../spikes/live-rerun/README.md). Nothing of it is built.
+> **Proposed 2026-12-10, ratified 2026-12-11.** Argued in [rfc/live-client.md](../rfc/live-client.md), on the
+> evidence of [spikes/live-rerun](../../spikes/live-rerun/README.md).
+>
+> **Ratified 2026-12-11 by the owner.**
 
 **All data reaches a page over HTTP.** A socket carries only which of the page's reads to ask for again. No
 answer, no row, no name of a record and no write travels on it. A page without a socket polls, and is correct.
