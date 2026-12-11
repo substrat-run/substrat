@@ -166,8 +166,8 @@ const domainEventShape = z
     // things that are not operations — and absent on rows that predate the field.
     operation: z.string().min(1).optional(),
     // K-75: this event's place in its entity's own stream, the count of the entity's events up to and
-    // including this one. Stamped kernel-side on the same pattern. A consumer that sees it jump has
-    // missed an event about the entity. Absent on an event written before the field existed; an entity
+    // including this one. Stamped kernel-side on the same pattern. It counts every event about the
+    // entity, so a jump is a missed event only to a consumer that is sent all of them. Absent on an event written before the field existed; an entity
     // that has such events is numbered from past them, so its numbers start above one.
     entitySeq: z.number().int().positive().optional(),
     payload: z.unknown(),
@@ -330,7 +330,7 @@ export const historyEntry = timelineEntry.extend({
   invocationId: z.string().nullable(),
   /**
    * This entry's place in its entity's own stream (K-75): the count of the entity's events up to and
-   * including it, so a reader that keeps a copy can tell a missing event from none. Null on a row
+   * including it, whatever their types. Null on a row
    * written before the column. Optional for version skew alone, as `delegation` is.
    */
   entitySeq: z.number().int().positive().nullable().optional(),

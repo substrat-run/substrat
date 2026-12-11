@@ -2,8 +2,9 @@ import type { EntityRef } from '@substrat-run/contracts';
 
 /**
  * An event's place in its entity's own stream (K-75 Q2): the count of that entity's events up to and
- * including this one, stamped on the outbox row at emit. A consumer holding a copy of the entity reads
- * a jump in it as a loss, which an event id cannot say. On the envelope, never in the payload, so an
+ * including this one, stamped on the outbox row at emit. A consumer sent every event about the entity
+ * reads a jump in it as a loss, which an event id cannot say. One sent only some types sees jumps that
+ * are not: what an entity contract delivers has to settle that. On the envelope, never in the payload, so an
  * erasure keeps it.
  *
  * Read off the entity's newest row rather than counted, because the prune (#1334) removes old rows and
