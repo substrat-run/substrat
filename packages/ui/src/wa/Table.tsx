@@ -232,11 +232,12 @@ export function Table<T>({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `sort` is only where the table starts
   }, [resetKey, paged]);
 
+  // Changed columns are read again too: the one the table is sorted by can arrive after its rows.
   const first = useRef(true);
   useEffect(() => {
     if (first.current) first.current = false;
     else void table.current!.reload();
-  }, [rows]);
+  }, [rows, shape]);
 
   useEffect(() => {
     for (const paint of painted.current) paint();
