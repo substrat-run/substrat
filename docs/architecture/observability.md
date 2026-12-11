@@ -870,8 +870,9 @@ the lines and for the lake, and reads neither; one whose window starts before it
 hosts stamp `trace_id` on every event a call emits, its consumers' included, beside
 `invocation_id`. The trace comes from what the call carried (`InvokeOptions.traceId`, which the
 hosted coordinator fills from the request before the call crosses into the scope's object), or
-else from the request now running. A seed, an internal call or an alarm-driven drain records
-none. The drain lifts it onto the drained event (`traceId`), and the events stream's schema
+else from the request now running. A job's or a process's step runs later, outside that request, so
+it calls the scope under the trace of the call that started the run, and so does what undoes a step
+(D-92). A seed, an internal call or an alarm-driven drain records none. The drain lifts it onto the drained event (`traceId`), and the events stream's schema
 (`scripts/lake/outbox-stream-schema.generated.json`) carries the column. A stream's schema cannot
 be updated, and a stream refuses a row whose keys differ from its own, so the column reaches the
 lake only once an environment's events stream is recreated from that file. The control plane then
