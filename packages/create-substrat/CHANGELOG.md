@@ -1,5 +1,11 @@
 # create-substrat
 
+## 0.20.38
+
+### Patch Changes
+
+- 9cf4f3c: The playbook and AGENTS.md of a new project say to call the API through the client `substrat client` generates, instead of wrappers written by hand.
+
 ## 0.20.37
 
 ### Patch Changes

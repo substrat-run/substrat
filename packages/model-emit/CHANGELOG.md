@@ -1,5 +1,19 @@
 # @substrat-run/model-emit
 
+## 0.26.0
+
+### Minor Changes
+
+- a2f0da0: `renderClientFrom` and `clientConfigs` render a browser client from a `substrat.client` declaration and the loaded modules it names, for `substrat client`. The emitted file's header names that command.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+
 ## 0.25.0
 
 ### Minor Changes
