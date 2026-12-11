@@ -331,7 +331,7 @@ mountPlatformSurface(app, {
 
 Mounting it is what satisfies the contract — the routes cannot drift out of sync or ship
 without the error envelope, because there is only one copy. `create-substrat` scaffolds this
-call for you; the demos (`demos/meridian`, `demos/manyfold`) are worked reference
+call for you; the demos (`demos/manyfold`, `demos/ticket0`) are worked reference
 implementations.
 
 The last two hooks are the **owner seat** rule. At provision the platform mints a principal for

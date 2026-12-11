@@ -710,8 +710,7 @@ the second half covers every party, the primary included, since the primary is i
 
 - **An app that issues contracts must have connected the provider.** Sealing needs a
   live connection for the request's `method`, so a request made without one is refused at
-  the operation instead of freezing an instance nothing will deliver. `demos/meridian`
-  now connects Scrive on every instance for this reason.
+  the operation instead of freezing an instance nothing will deliver.
 - **§6 is untouched and still open.** `_substrat_platform_requests` remains invisible to
   the #37 erasure mechanism. D-1 continues to avoid it rather than fix it: the intent
   embeds the whole event, and the whole event now carries ciphertext.

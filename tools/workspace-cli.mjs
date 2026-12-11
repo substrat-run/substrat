@@ -14,7 +14,7 @@
  * a push from main.
  *
  * ticket0's deploy already pushed with `node packages/cli/dist/cli.js` for this reason; the
- * auth-server and meridian deploys were generated with the registry spelling and kept it.
+ * auth-server deploy was generated with the registry spelling and kept it.
  * This gate is what keeps a regenerated workflow (`substrat init --ci github`, or the
  * dashboard's one-click setup, which writes the registry spelling because a project outside
  * this monorepo has no CLI source) from bringing it back.

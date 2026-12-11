@@ -40,7 +40,7 @@ import type { EntityCheckSuiteOptions } from './entity-check-plan.js';
 
 /** Common to all three: who is claiming, and the prose a reviewer reads. */
 interface ConformanceBase {
-  /** The name the suite registers under — `'meridian'`, `'engine-booking'`. */
+  /** The name the suite registers under — `'ticket0'`, `'engine-booking'`. */
   readonly subject: string;
   /**
    * Why this claim is the right one, in the author's own words.

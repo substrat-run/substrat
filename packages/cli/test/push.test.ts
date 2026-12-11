@@ -348,8 +348,8 @@ describe('permissionDigest — the promotion "permissions changed" signal (D-39)
  */
 describe('readVerticalMeta — slug identity', () => {
   it('derives the slug from the package name, flagged as NOT explicit', () => {
-    const meta = readVerticalMeta(scratch({ name: '@substrat-run/demo-meridian', version: '1.2.3' }));
-    expect(meta.slug).toBe('meridian');
+    const meta = readVerticalMeta(scratch({ name: '@substrat-run/demo-tock', version: '1.2.3' }));
+    expect(meta.slug).toBe('tock');
     expect(meta.slugExplicit).toBe(false);
     expect(meta.versionSeed).toBe('1.2.3');
   });

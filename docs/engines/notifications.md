@@ -6,7 +6,7 @@ description: Turning an occasion an app names into email — preferences, templa
 
 # `engine-notifications` — an occasion, turned into email
 
-Status: **built** — composed by the Handlebar demo and configured for public npm publication; first npm release pending
+Status: **built** — configured for public npm publication; first npm release pending
 
 > Placement and reasons: [K-47](../decisions/K-047-notifications-are-an-engine-composed-by-call-the-kernel-s-part.md).
 > Implementation of [#118](https://github.com/substrat-run/substrat/issues/118). The package's
@@ -74,8 +74,7 @@ drain. That covers:
 
 - an install provisioned before the schedule existed, until its provision runs again;
 - a self-hosted server that runs no sweeper;
-- a server whose platform intents nobody drains, as in Handlebar's dev server, where every pass
-  then finds no room.
+- a server whose platform intents nobody drains, where every pass then finds no room.
 
 On the hosted platform the scope sweeper counts what a scheduled pass enqueued
 (`schedules.platformRequests`) and kicks the platform's per-scope drain once after the pass.

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { guardNames, inScope, lifecyclesOf, unguardedWrites } from './lifecycle-writes.mjs';
 
 const LC = [{ entity: 'order', table: 'shop_orders', field: 'status' }];
-const at = (text, path = 'demos/shop/src/module.ts') => unguardedWrites([{ path, text }], LC).map((h) => h.line);
+const at = (text, path = 'demos/todo/src/module.ts') => unguardedWrites([{ path, text }], LC).map((h) => h.line);
 
 test('a write after assertTransition in its function passes', () => {
   const text = `
@@ -131,10 +131,10 @@ test('a comment naming the statement is not a write', () => {
 });
 
 test('tests, seeds, migrations and code outside src/ are out of scope', () => {
-  for (const path of ['demos/shop/test/x.test.ts', 'demos/shop/src/seed.ts', 'demos/shop/src/migrations.generated.ts', 'demos/shop/src/x.test.ts', 'demos/shop/server.ts']) {
+  for (const path of ['demos/todo/test/x.test.ts', 'demos/todo/src/seed.ts', 'demos/todo/src/migrations.generated.ts', 'demos/todo/src/x.test.ts', 'demos/todo/server.ts']) {
     assert.equal(inScope(path), false, path);
   }
-  assert.equal(inScope('demos/shop/src/module.ts'), true);
+  assert.equal(inScope('demos/todo/src/module.ts'), true);
 });
 
 test('the lifecycles are read off model.json: entity table and declared field', () => {
@@ -289,7 +289,7 @@ test('the scan is linear: a 30-deep run of open parens and a very long SET list 
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { unguardedWrites } from ${JSON.stringify(new URL('./lifecycle-writes.mjs', import.meta.url).href)};
     const LC = [{ entity: 'order', table: 'shop_orders', field: 'status' }];
-    const at = (text) => unguardedWrites([{ path: 'demos/shop/src/module.ts', text }], LC).map((h) => h.line);
+    const at = (text) => unguardedWrites([{ path: 'demos/todo/src/module.ts', text }], LC).map((h) => h.line);
     const wrap = (set) => "function a(ctx) { ctx.sql.exec('UPDATE shop_orders SET " + set + "'); }";
     const deep = wrap('total = ' + '('.repeat(30) + '1, status = ?');
     const nested = wrap('total = ' + '('.repeat(30) + '1' + ')'.repeat(30) + ', status = ?');

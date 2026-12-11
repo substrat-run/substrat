@@ -2291,8 +2291,8 @@ function parseJsonc(text: string): unknown {
 
 /**
  * The top-level `main` a vertical's authored `wrangler.jsonc` names, which is what `substrat push`
- * deploys when it declares no `runtimeNeeds` (#3524: meridian keeps its authored config and points
- * it at a generated entry). Parsed, not matched, so a `main` in a comment is never the one read.
+ * deploys when it declares no `runtimeNeeds` (#3524: a vertical may keep its authored config and
+ * point it at a generated entry). Parsed, not matched, so a `main` in a comment is never the one read.
  */
 function wranglerMain(dir: string): unknown {
   let text: string;

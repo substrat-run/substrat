@@ -45,14 +45,14 @@ unentitled module's operations do not resolve (D-20).
 
 But a modules-only scope cannot do anything. `workorderModule.operations` exposes `get`,
 `list`, `assign`, `start`, `report-time`, `report-material`, `complete`, `close` — and **no
-`workorder/create`**. `createWorkOrder` is an in-scope function only; `demos/handlebar` reaches it
-through `bike-shop/create-repair`, which labels the order first.
+`workorder/create`**. `createWorkOrder` is an in-scope function only; the `npm create substrat`
+template reaches it through `shop/create-repair`, which labels the order first.
 
 This is not a gap. It is the three-layer rule in load-bearing form: the module owns the
 state machine, the app owns vocabulary and pricing, and the module leaves a hole
-exactly where the app belongs. `demos/handlebar` draws the seam precisely —
+exactly where the app belongs. The template draws the seam precisely —
 `assign`/`start` go straight to the module; `create-repair` and `complete-repair` (which
-needs billable lines priced) must route through `bike-shop/*`.
+needs billable lines priced) must route through `shop/*`.
 
 **Configuration is dynamic; composition is code.** That sentence is the whole design.
 

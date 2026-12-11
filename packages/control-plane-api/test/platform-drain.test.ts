@@ -891,7 +891,7 @@ describe('drainScopePlatformRequests — a held scope\'s intents wait (#1713)', 
 describe('connectorDispatchHandler — executes a routed connector delivery (#574 phase 3)', () => {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
-  const ctx = { tenantId: t, scopeId: s, vertical: 'meridian', scope: INSTALL, lifecycle: LIVE };
+  const ctx = { tenantId: t, scopeId: s, vertical: 'tock', scope: INSTALL, lifecycle: LIVE };
 
   /** A kernel-stamped event as the routing host embeds it — JSON-shaped, parsed at drain. */
   const routedEvent = (over: Record<string, unknown> = {}) => ({

@@ -73,9 +73,9 @@ test('refuses the setting in any environment but production, even a ready value'
 
 test('preflight reports a deduplicated app selection and refuses incomplete selections', () => {
   const ready = `${STREAM}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`;
-  const selected = withSetting(ready, undefined, ' acme/todo, meridian, acme/todo ');
+  const selected = withSetting(ready, undefined, ' acme/todo, ticket0, acme/todo ');
   assert.deepEqual(selected.findings, []);
-  assert.match(selected.report[0]!, /bound for acme\/todo, meridian at next upload/);
+  assert.match(selected.report[0]!, /bound for acme\/todo, ticket0 at next upload/);
   for (const invalid of ['acme/todo,*', 'acme/todo,', 'all,acme/todo', 2]) {
     assert.match(withSetting(ready, undefined, invalid).findings[0]!, /BROKER_DELIVERY_LAKE_APPS is refused/);
   }

@@ -1,4 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" color="#1C2430"><path d="M5 9 V24 A11 3.6 0 0 0 27 24 V9" fill="none" stroke="currentColor" stroke-width="1.6"/>
-    <path d="M5 14.5 A11 3.6 0 0 0 27 14.5 M5 19.2 A11 3.6 0 0 0 27 19.2" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
-    <ellipse cx="16" cy="9" rx="6.6" ry="2" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
-    <ellipse cx="16" cy="9" rx="11" ry="3.6" fill="none" stroke="#2F5D50" stroke-width="1.9"/></svg>

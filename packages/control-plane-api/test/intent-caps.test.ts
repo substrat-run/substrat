@@ -6,7 +6,7 @@ describe('VERTICAL_INTENT_CAPS_BROKER (B18)', () => {
     ['unset', undefined, { state: 'none' }],
     ['blank', '  ', { state: 'none' }],
     ['every app', ' all ', { state: 'selected', apps: 'all' }],
-    ['exact app IDs', 'acme/todo, meridian', { state: 'selected', apps: new Set(['acme/todo', 'meridian']) }],
+    ['exact app IDs', 'acme/todo, ticket0', { state: 'selected', apps: new Set(['acme/todo', 'ticket0']) }],
   ])('%s', (_name, setting, expected) => {
     expect(intentCapsBrokerApps(setting)).toEqual(expected);
   });

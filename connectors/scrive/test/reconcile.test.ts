@@ -93,7 +93,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'nordljus', name: 'Nordljus' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
       key: 'hr',
@@ -106,7 +106,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Nordljus Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -229,7 +229,7 @@ describe('scrive connector — return path (record signatures back)', () => {
   it('lands the sealed signed PDF as an attachment once the document closes (#476)', async () => {
     await grantRecordSignature();
     await grantAttach();
-    await host.provisionBlobStore(staff, { tenantId: t, vertical: 'meridian', binding: 'ATTACHMENTS' });
+    await host.provisionBlobStore(staff, { tenantId: t, vertical: 'ticket0', binding: 'ATTACHMENTS' });
     const { instanceId, docId } = await issue();
 
     scrive.sign(docId, 1, '2026-07-21T09:00:00.000Z');
@@ -261,7 +261,7 @@ describe('scrive connector — return path (record signatures back)', () => {
   it('lands a sealed PDF over the buffered upload bound by a sized stream, and one at the bound as a buffer (#2538)', async () => {
     await grantRecordSignature();
     await grantAttach();
-    await host.provisionBlobStore(staff, { tenantId: t, vertical: 'meridian', binding: 'ATTACHMENTS' });
+    await host.provisionBlobStore(staff, { tenantId: t, vertical: 'ticket0', binding: 'ATTACHMENTS' });
     const { instanceId, docId } = await issue();
     scrive.sign(docId, 1, '2026-07-21T09:00:00.000Z');
     scrive.sign(docId, 2, '2026-07-21T10:30:00.000Z');
@@ -298,7 +298,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     async function closedWith(declared: number | null, actual: number) {
       await grantRecordSignature();
       await grantAttach();
-      await host.provisionBlobStore(staff, { tenantId: t, vertical: 'meridian', binding: 'ATTACHMENTS' });
+      await host.provisionBlobStore(staff, { tenantId: t, vertical: 'ticket0', binding: 'ATTACHMENTS' });
       const { instanceId, docId } = await issue();
       scrive.sign(docId, 1, '2026-07-21T09:00:00.000Z');
       scrive.sign(docId, 2, '2026-07-21T10:30:00.000Z');
@@ -424,7 +424,7 @@ describe('scrive connector — return path (record signatures back)', () => {
     it('shows a held file on the activity view', async () => {
       const { instanceId } = await closedWith(MAX + 1, 8);
       await reconcile(instanceId);
-      const view = await activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
+      const view = await activityOn(host, { id: connId, tenantId: t, vertical: 'ticket0' }, { fetch: scrive.fetch, baseUrl: BASE });
       const rows = JSON.stringify(view.entries);
       expect(rows).toContain('not stored');
     });
@@ -613,7 +613,7 @@ describe('scrive connector — return path (record signatures back)', () => {
       });
     };
     const activity = () =>
-      activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, {
+      activityOn(host, { id: connId, tenantId: t, vertical: 'ticket0' }, {
         fetch: scrive.fetch,
         baseUrl: BASE,
       });

@@ -36,9 +36,6 @@ const VERTICAL_META: Record<string, VerticalMeta> = {
   dashboard: { label: 'Dashboard', accent: LAYER.kernel },
   workorder: { label: 'Work Orders', accent: LAYER.engine },
   callout: { label: 'Callout', accent: LAYER.engine },
-  // Meridian's core (leave, time, expenses) is vertical code on the kernel with no
-  // engine behind it — the kernel accent marks that "the kernel carries the domain".
-  meridian: { label: 'Meridian', accent: LAYER.kernel },
   invoicing: { label: 'Invoicing', accent: LAYER.kernel },
 };
 
@@ -194,18 +191,18 @@ export const MOCK_ACCOUNT_INTEGRATIONS: AccountIntegrationsView = {
       ],
       connectTargets: [
         { scopeId: 'mock-scope-1', name: 'Acme HR', vertical: 'callout', connected: true },
-        { scopeId: 'mock-scope-2', name: 'Acme Legal', vertical: 'meridian', connected: false },
+        { scopeId: 'mock-scope-2', name: 'Acme Legal', vertical: 'ticket0', connected: false },
       ],
     },
     {
       ...FORTNOX,
       connections: FORTNOX_FLEET.map((c) => ({
         ...c,
-        vertical: 'meridian',
+        vertical: 'ticket0',
         apps: [{ scopeId: 'mock-scope-2', name: 'Acme Legal' }],
         sweepRuns: [],
       })),
-      connectTargets: [{ scopeId: 'mock-scope-2', name: 'Acme Legal', vertical: 'meridian', connected: true }],
+      connectTargets: [{ scopeId: 'mock-scope-2', name: 'Acme Legal', vertical: 'ticket0', connected: true }],
     },
   ],
 };
@@ -425,13 +422,13 @@ export const APP_TABS: Array<{ value: string; label: string; count?: number }> =
 // A multi-scope app in the preview, so the Data-tab scope switcher renders (both scopes show the
 // same mock tables — the preview has no live database).
 export const MOCK_APP_SCOPES: AppScope[] = [
-  { scopeId: '01JZ0MERIDIANAPPSCOPE0001', name: 'Meridian', status: 'active', isDefault: true },
-  { scopeId: '01JZ0MERIDIANSITE00000002', name: 'Second site', status: 'active', isDefault: false },
+  { scopeId: '01JZ0PEOPLEAPPSCOPE000001', name: 'People', status: 'active', isDefault: true },
+  { scopeId: '01JZ0PEOPLESITE0000000002', name: 'Second site', status: 'active', isDefault: false },
 ];
 
 export const MOCK_SCOPE_TABLES: Array<{ name: string; rowCount: number; system: boolean }> = [
-  { name: 'meridian_account', rowCount: 3, system: false },
-  { name: 'meridian_session', rowCount: 7, system: false },
+  { name: 'people_account', rowCount: 3, system: false },
+  { name: 'people_session', rowCount: 7, system: false },
   { name: '_substrat_outbox', rowCount: 42, system: true },
   { name: '_substrat_tuples', rowCount: 18, system: true },
   { name: '_substrat_migrations', rowCount: 4, system: true },
@@ -441,12 +438,12 @@ export const MOCK_SCOPE_TABLE_PAGES: Record<
   string,
   { columns: string[]; rows: unknown[][] }
 > = {
-  meridian_account: {
+  people_account: {
     columns: ['id', 'email', 'display_name', 'created_at'],
     rows: [
-      ['01JZ…A1', 'ada@meridian.test', 'Ada Lovelace', '2026-07-01T09:12:00Z'],
-      ['01JZ…B2', 'grace@meridian.test', 'Grace Hopper', '2026-07-02T14:03:00Z'],
-      ['01JZ…C3', 'alan@meridian.test', 'Alan Turing', '2026-07-03T08:41:00Z'],
+      ['01JZ…A1', 'ada@acme.test', 'Ada Lovelace', '2026-07-01T09:12:00Z'],
+      ['01JZ…B2', 'grace@acme.test', 'Grace Hopper', '2026-07-02T14:03:00Z'],
+      ['01JZ…C3', 'alan@acme.test', 'Alan Turing', '2026-07-03T08:41:00Z'],
     ],
   },
 };

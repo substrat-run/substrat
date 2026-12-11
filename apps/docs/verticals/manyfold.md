@@ -13,7 +13,7 @@ client sites from one account; each site is a scope, and the same login is a dif
 principal — with a different role — in each. Café Nordlys, Padel Nordic and a law firm
 share one codebase and one tenant, and nothing published on one is visible from another.
 
-Like [Meridian](/verticals/meridian), it is a **shape-breaker: its core domain composes no
+It is a **shape-breaker: its core domain composes no
 published module at all.** There is no CMS module to lean on — the editorial state machine,
 append-only revisions, the freeze-on-publish hash, and reference resolution are all
 **app code on the kernel**. That is deliberate (decision 27): the published module extraction
@@ -65,8 +65,8 @@ under exactly the discipline a published module would enforce:
 - **immutable-after-publish**: the published revision is frozen with a content hash;
 - **every mutation emits a fat event** on the spine.
 
-That the same four properties keep reappearing — here, in Handlebar's work orders, in
-Meridian's ledgers — is the extraction signal itself. The line Manyfold draws for a future
+That the same four properties keep reappearing — here, in the workorder module's work orders,
+in the absence module's ledgers — is the extraction signal itself. The line Manyfold draws for a future
 `content` / editorial module is visible in `module.ts`: the lifecycle helpers
 (`transition`, the `ALLOWED` graph, `contentHash`, the delivery projection) are the piece
 that would move; the content-type *modelling* and the vocabulary would stay in the
@@ -129,7 +129,7 @@ reference "heals" the moment its target is published, without touching the refer
 Authority is a **role ladder**, held per site (K-22: the same login is a different
 principal, with a different role, in each scope). There are **no entity-narrowed grants** —
 this app's access is node-level, not per-entity, which is itself a contrast with
-Meridian and Todo:
+Todo:
 
 | Role | Holds | Can |
 |---|---|---|

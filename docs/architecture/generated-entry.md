@@ -19,19 +19,13 @@ runs it with `--check`. An app opts in with `substrat.entry` in its `package.jso
 `wrangler.jsonc`'s `main`). `demos/todo` is the first, with `src/worker.generated.ts`, and serves
 one route of its own through it (a list as a Markdown file, below). The two deployed demos follow
 (#3524). `demos/manyfold` has its sites selected in-app, and declares its sign-in options and its
-routes beside the entry (`src/door.ts`, `src/entry-routes.ts`). `demos/meridian` signs in through
-the door, and its generic invoke, its documented per-operation routes and its docs page are
-declared routes (`src/door.ts`, `src/routes.ts`). `demos/ticket0`, the production support desk,
+routes beside the entry (`src/door.ts`, `src/entry-routes.ts`). `demos/ticket0`, the production support desk,
 declares its service accounts (`services`), its sign-in options (`src/door.ts`) and its routes
 (`harness/entry-routes.ts`: the widget, the sign-up pages, mail in and out, the live feeds and its
 own invite flow), and serves the routes its hand-written entry served, in the same order. The
-three demos that ran a node server with no worker entry at all follow (#3378). `demos/handlebar`
-declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/tock` declares
+demos that ran a node server with no worker entry at all follow (#3378). `demos/tock` declares
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
-store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
-service account (`services`) for a visitor who has not signed in, a `/api/me` of its own
-(`src/door.ts`), and open sign-up (`signUp`): a stranger who signs in becomes a shopper with a
-customer record of their own. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
+store instead of on disk. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
 the signed-in person (below). The scaffold template runs on one too (below), and so does
 `examples/external-vertical`, the app built from published packages alone (below). No app in
@@ -112,7 +106,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
 
 - `out`: the file written. It must end in `.generated.ts` and be the entry `substrat push` deploys:
   the declared `runtimeNeeds.entry`, or, for an app that keeps an authored `wrangler.jsonc` and
-  declares no `runtimeNeeds` (meridian), that file's `main`. The gates that judge a deployed entry
+  declares no `runtimeNeeds`, that file's `main`. The gates that judge a deployed entry
   (R10, `lint:invocation-log`, `lint:schedule-sweeper`), `lint:entry` and `substrat entry` resolve
   it the same way, with `deployedEntryOf` from `@substrat-run/boundary-lint`.
 - `model` and `operations`: where the declared operations are, as `substrat.client` names them.
@@ -233,7 +227,8 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   provision module declares `bootstrap` with a table holder on that entity's type, each as the
   reconcile treats it, for a record the route has just linked to a person, and only for a
   signed-in caller. The reconcile tops a holder up but gives a shape to nobody who does not hold
-  it yet, so meridian's routes give a new employee theirs when `hr/create-employee` links a login.
+  it yet, so a route gives a person theirs when it links their login to a record, as meridian's did when
+  `hr/create-employee` linked one.
 - **A scope store, K-64's way.** A route that calls a store uses `door.storeCall(c, { mint, mintInput,
   binding, operation, input })`, the common case of check, mint, call, record (#3378). `mint` is
   the app's own operation that calls `ctx.storeProof(binding, operation)` and returns the
@@ -378,14 +373,12 @@ routed as the upload routes them, so a file an app serves as an asset answers lo
 The scope's attachments land in a local bucket, bound under the name the host reads the dev
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
-Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`,
-`demos/ticket0`, `demos/handlebar`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
+Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`,
+`demos/ticket0`, `demos/tock` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
-seats one scope, so a local run holds what one scope holds: Manyfold's café alone, Meridian's
-Swedish office without Spain or the second company, ticket0's own desk without Kestrel, its inbox
-filled by the widget rather than seeded, since the seed acts as service accounts a world does not
-hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
-the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
+seats one scope, so a local run holds what one scope holds: Manyfold's café alone, ticket0's own
+desk without Kestrel, its inbox filled by the widget rather than seeded, since the seed acts as
+service accounts a world does not hold; Tock's publisher without Petra's. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
 suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port, the
 Notes pair's among them.
 
@@ -489,7 +482,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 
 - A local run is one scope per app, behind no router assertion and no platform entry, sending
   nothing but mail and peer calls between the apps it serves (above). Its settings are only the sign-in, and a connector it declares has no connection,
-  so Meridian's contract is not issued locally.
+  so a contract that needs one is not issued locally.
 - An outside app emits it with `substrat entry` (`--check` in its own CI), rendered by the
   model-emit it pins, and `substrat push` and `substrat serve` refuse a declared entry that is
   missing or stale before they build anything (#3525). The platform's build re-emits it too, by the

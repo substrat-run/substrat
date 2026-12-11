@@ -47,7 +47,7 @@ The analogy is close to one-to-one, which is the reason to lean into it:
 | Vercel | Substrat |
 |---|---|
 | Team / account | **Tenant** |
-| Project | **App instance** — "Acme HR" is a Meridian instance |
+| Project | **App instance** — "Acme Support" is a ticket0 instance |
 | Deployment / version | a registered **app version** bound to a scope |
 | Environment (prod/preview) | **Scope** — a tenant holds several |
 | Team members | **principals + role assignments** |
@@ -67,7 +67,7 @@ Concretely:
 
 - **A customer is a tenant.** Sign-up bootstraps that tenant, one **dashboard scope** (the
   customer's home), and the signer as its **owner** (a tenant-admin role).
-- **A customer's apps are scopes** in that same tenant — a Meridian scope, a ticket0 scope — each
+- **A customer's apps are scopes** in that same tenant — a ticket0 scope, a Manyfold scope — each
   running an app. Vercel's Team→Projects is Substrat's Tenant→Scopes.
 - **The dashboard scope holds the account's own data**: the app list (a projection of the tenant's
   scopes), the member roster (a projection of role assignments), connected providers, bound
@@ -113,7 +113,7 @@ What remains of the old dependency list is deliberate, and is of three kinds (pa
 | kind | where | why it may stay |
 |---|---|---|
 | **Permission keys** — `PROTOCOL_PERM` | `src/catalog.ts` | Frozen maps of key strings, read to seed a fresh app's owner-grants. The guarantee is narrower than "the compiler keeps them in step", so state it exactly: each key the grant list names is read off the module's own map, so a key the module removes or re-spells is a **build error** here, where a literal would compile and seed a grant matching no permission the module checks. It does **not** notice a key the module *adds* — `ownerGrants` enumerates an owner's grants by hand and a wider published module surface leaves this file unchanged, which is right (what an owner holds is a product decision) but is not drift detection. |
-| **Harness mounts** — `meridianModule`, `protocolModule`, `absenceModule` | `test/scenario.test.ts` | A single-process scenario has nowhere else to put the app's own module; `provisionEmbedded` stands in for the separate deployment. `demo-meridian` and `engine-absence` are **devDependencies**, which never reach the worker bundle. |
+| **Harness mounts** — `protocolModule`, `absenceModule` | `test/scenario.test.ts` | A single-process scenario has nowhere else to put the modules an app composes; `provisionEmbedded` stands in for the separate deployment. `engine-absence` is a **devDependency**, which never reaches the worker bundle. |
 | **`engine-invites`** | `src/module.ts`, `src/provision.ts` | Not residue — the Dashboard *composes* it as an app composes a published module (layer 3), which is the architecture working. |
 
 `test/no-embedded-verticals.test.ts` is what holds this rather than the prose: it reads **every**
@@ -252,7 +252,7 @@ ambient not supplied, and the action is audited — and the audit row names the 
 `SERVICE_ACTOR`. Neither is a qualification any more: since #977
 the tenant is carried by the credential and enforced by the plane, and the row names who clicked.
 
-This also settles the recursion cleanly: the Dashboard app is *deployed once* (like Meridian),
+This also settles the recursion cleanly: the Dashboard app is *deployed once* (like ticket0),
 and each customer runs a *scope* of it. The bootstrap (creating the customer's tenant + first
 dashboard scope on sign-up) is the one action that cannot be tenant-narrowed — there is no tenant
 yet — so it stays a controlled platform action, triggered by sign-up behind quotas and
@@ -266,8 +266,8 @@ own, so login/sign-up/password/reset all live at the issuer → the platform cre
 a tenant, a dashboard scope running the Dashboard app, links the login to a new owner
 principal, and assigns the tenant-admin role. The customer lands in an empty Dashboard.
 
-**Create an app.** Pick from the **catalog** (the registered, admitted apps — Meridian,
-ticket0, …; entitlements decide which the tenant may instantiate) → name it → the Dashboard's
+**Create an app.** Pick from the **catalog** (the registered, admitted apps — ticket0,
+Manyfold, …; entitlements decide which the tenant may instantiate) → name it → the Dashboard's
 `provision-app` operation checks the permission, then provisions a **new scope in the customer's
 tenant** running that app (control-plane `provisionInstance`, tenant pinned), activates it,
 and binds a default hostname. The app appears in **My apps** with its URL.

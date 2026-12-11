@@ -32,9 +32,9 @@ host.defineOperation('acme/felanmalan-to-order', async (ctx, input) => {
 
 The ticket update and the order creation commit together or not at all.
 
-`demos/handlebar` draws the seam the same way: `assign`/`start` go straight to the module, while
-creating a repair and completing it (which needs billable lines priced) route through
-`bike-shop/create-repair` and `bike-shop/complete-repair`.
+The `npm create substrat` template draws the seam the same way: `assign`/`start` go straight to
+the module, while creating a repair and completing it (which needs billable lines priced) route
+through `shop/create-repair` and `shop/complete-repair`.
 
 ## Configuration
 

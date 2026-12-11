@@ -36,7 +36,7 @@ describe('the Bolagsverket connector script', () => {
   });
 
   it('serves the connection-level roles only, on the probe path only', async () => {
-    const connection = { id: '01J00000000000000000000001', tenantId: '01J00000000000000000000000', vertical: 'meridian', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL };
+    const connection = { id: '01J00000000000000000000001', tenantId: '01J00000000000000000000000', vertical: 'ticket0', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL };
     const bind = { role: 'bind', provider: 'bolagsverket', connection, scopeId: '01J00000000000000000000002', options: {} };
     expect(await serve(bind)).toEqual({ status: 400, body: { error: expect.stringMatching(/bind is not served/) } });
     // A dispatch is scoped, and the script is handed no door into a scope to land it through.

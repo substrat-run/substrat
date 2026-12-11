@@ -8,13 +8,9 @@ able to produce, unaltered, years later.
 The module owns only the invariants. Template **content** — which protocols exist, what
 sections and items they contain, which are mandatory when — is 100% app-owned. An
 instance binds to any `EntityRef` — a work order, a bike's condition report, or an
-employee's **onboarding checklist**, all three shipping in the demo apps — and the
-module never knows the app's vocabulary. (The HR app even signs onboarding as the
-*employee*, not a supervisor: same module, the app's grant decides who signs.)
-
-Both content kinds ship in [Meridian](/verticals/meridian#engines-composed): onboarding as a
-`checklist`, and the **anställningsavtal** as a `document` signed by an employer principal
-and a new hire who has no account yet. It is the worked example for everything below.
+employee's **onboarding checklist** — and the module never knows the app's vocabulary.
+(An HR app can sign onboarding as the *employee*, not a supervisor: same module, the app's
+grant decides who signs.)
 
 ## At a glance
 

@@ -305,11 +305,11 @@ export const WEIGHTS = {
   'packages/adapter-cloudflare#test:rest-2': 363,
   'demos/ticket0': 223, 'apps/control-plane': 126, 'packages/control-plane-api': 69, 'demos/auth-server': 102,
   'packages/adapter-sqlite': 87, 'apps/dashboard': 63, 'packages/kernel': 60, 'packages/cli': 73,
-  'demos/meridian': 46, 'demos/manyfold': 58, 'packages/attachment-extractors': 57, 'apps/dashboard/web': 25,
+  'demos/manyfold': 58, 'packages/attachment-extractors': 57, 'apps/dashboard/web': 25,
   'packages/vertical-host': 35, 'engines/notifications': 17, 'demos/todo': 12, 'packages/builder-workspace': 22,
   'connectors/microsoft365': 17, 'engines/booking': 6, 'packages/vertical-auth': 6, 'packages/contracts': 13,
-  'demos/tock': 17, 'engines/invites': 5, 'connectors/scrive': 11, 'demos/shop': 12,
-  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'demos/handlebar': 6, 'engines/workorder': 11,
+  'demos/tock': 17, 'engines/invites': 5, 'connectors/scrive': 11,
+  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'engines/workorder': 11,
   'engines/invoicing': 8, 'engines/assistant': 8, 'engines/absence': 8, 'apps/router': 6, 'engines/metering': 5,
   'packages/oidc-rp': 6, 'connectors/fortnox': 4, 'connectors/planima': 6, 'packages/model-emit': 3,
   'apps/vertical-egress': 6,
@@ -383,7 +383,7 @@ export function assertPartition(selection, shards) {
 export const BUILD_READS = [
   {
     reader: '@substrat-run/cli',
-    packages: ['@substrat-run/demo-meridian', '@substrat-run/demo-ticket0'],
+    packages: ['@substrat-run/demo-tock', '@substrat-run/demo-ticket0'],
     suite: 'packages/cli/test/push-attachment-store.test.ts',
   },
   // The store hops bundle the router's store-call source, which imports the adapter's built

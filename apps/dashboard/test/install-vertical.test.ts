@@ -10,13 +10,13 @@ import { installAppInput } from '../src/routes.js';
 
 /** The install form names the vertical in the registry's grammar, which provisioning holds too. */
 describe('installAppInput.verticalSlug', () => {
-  it.each(['', '   ', 'Meridian', 'a/b/c', 'meridian/'])('refuses %j', (verticalSlug) => {
+  it.each(['', '   ', 'Todo', 'a/b/c', 'todo/'])('refuses %j', (verticalSlug) => {
     const r = installAppInput.safeParse({ verticalSlug, name: 'My app' });
     expect(r.success).toBe(false);
     expect(r.error?.issues.map((i) => i.path.join('.'))).toContain('verticalSlug');
   });
 
-  it.each(['meridian', 'ticket0', 'acme/manyfold'])('accepts %j', (verticalSlug) => {
+  it.each(['todo', 'ticket0', 'acme/manyfold'])('accepts %j', (verticalSlug) => {
     expect(installAppInput.parse({ verticalSlug, name: 'My app' }).verticalSlug).toBe(verticalSlug);
   });
 });

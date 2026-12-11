@@ -54,7 +54,7 @@ describe('scrive webhook ingress (#574 phase 2)', () => {
     instanceId,
     scopeId: s,
     tenantId: t,
-    vertical: 'meridian',
+    vertical: 'ticket0',
     contentHash: 'h'.repeat(64),
     parties: [{ requestId: 'r1', label: 'Alice', kind: 'external', ref: 'party:alice' }],
     webhookToken: TOKEN,
@@ -82,12 +82,12 @@ describe('scrive webhook ingress (#574 phase 2)', () => {
     await warmControlPlane(env.CONTROL_PLANE);
     const host = hostFor();
     await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.createConnection(staff, {
       id: conn,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'scrive testbed',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -163,7 +163,7 @@ describe('scrive webhook ingress (#574 phase 2)', () => {
    */
   describe('the console activity read', () => {
     const activity = (id: string, opts: { live: boolean; source: 'ledger' | 'provider' }) =>
-      connectionInspectorsFor(env as never)['scrive']!.activity!(hostFor(), { id, tenantId: t, vertical: 'meridian', provider: 'scrive' } as never, opts);
+      connectionInspectorsFor(env as never)['scrive']!.activity!(hostFor(), { id, tenantId: t, vertical: 'ticket0', provider: 'scrive' } as never, opts);
     const list = (...ids: string[]) => () => Response.json({ total_matching: ids.length, documents: ids.map((id) => ({ id, title: `Doc ${id}`, status: 'pending' })) });
 
     it('lists Scrive’s own archive over the contract, marking what this connection sent', async () => {

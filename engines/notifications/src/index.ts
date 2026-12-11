@@ -3,8 +3,8 @@
  *
  * The in-scope functions are the surface: `notify`, which turns one occasion into mail to the
  * people it concerns, and the preference functions behind the operations below. A vertical
- * decides WHEN to notify — usually in its own consumer of a domain event, e.g. Handlebar's
- * consumer of `workorder.assigned` — and calls `notify(ctx, …)` there, inside its own
+ * decides WHEN to notify — usually in its own consumer of a domain event, such as a consumer
+ * of `workorder.assigned` — and calls `notify(ctx, …)` there, inside its own
  * transaction, with the template it owns. The engine owns everything after that call: the
  * mute and required check, the address, the escaped render, the send intent, and a delivery
  * row that follows the send to its outcome.

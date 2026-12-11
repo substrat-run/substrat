@@ -31,7 +31,7 @@ describe('scrive connection expiry', () => {
     await host.admin.createConnection(staff, {
       id: connectionId.parse(ulid()),
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Scrive',
       ...(expiresAt ? { expiresAt } : {}),

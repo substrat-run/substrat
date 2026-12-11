@@ -41,11 +41,12 @@ test('a vertical with no schedules and no sweeper passes', () => {
 });
 
 test('a vertical composing an engine that declares schedules is still caught (no text mentions the schedule)', () => {
-  // The worked example from #1646: meridian's own source never says "schedules" — the
-  // schedule is declared on engine-absence's manifest and only reaches meridian by being
-  // in its MODULES array. This asserts the PREDICATE catches it once the schedule is
-  // handed to it, however it was collected — the loading half is proven by the
-  // integration test below, which walks the real MODULES array meridian composes.
+  // The worked example from #1646: a vertical composing engine-absence never says
+  // "schedules" in its own source — the schedule is declared on the engine's manifest and
+  // only reaches the vertical by being in its MODULES array. This asserts the PREDICATE
+  // catches it once the schedule is handed to it, however it was collected — the loading
+  // half is proven by the integration test below, which walks each deployable vertical's
+  // real MODULES array.
   const composed: ScheduleRef[] = [{ moduleId: '@substrat-run/engine-absence', operation: 'absence/expire-stale' }];
   const why = offense(composed, { exportedNames: [], boundClassNames: [], platformCanSupply: false });
   assert.ok(why);

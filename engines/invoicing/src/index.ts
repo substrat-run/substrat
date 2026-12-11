@@ -16,9 +16,6 @@
  * The thin-operation rule in CLAUDE.md is about engines composed by call — where a
  * vertical wraps the engine inside its own transaction. Here the operations ARE the
  * surface, and their logic living in them is correct rather than an omission.
- *
- * `demos/handlebar`'s scenario asserts this shape: "star topology observed: the
- * invoicing engine consumed the event", then reads the basis via `invoicing/list`.
  */
 import { z } from 'zod';
 import {

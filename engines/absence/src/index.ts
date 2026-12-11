@@ -5,7 +5,7 @@
  * `requestAbsence`, `decideAbsence`, `cancelAbsence`, `expireStaleRequests`,
  * `balanceAsOf`, `availability`, `entriesInWindow` and the reads beside them. A
  * vertical imports those into its own operations and runs them inside its own
- * transaction — Meridian composes exactly this way, which is why `operations.ts`
+ * transaction, which is why `operations.ts`
  * declares no `http`: an engine owns no URL shape, and the bindings below are its
  * default surface rather than the path any vertical serves.
  *

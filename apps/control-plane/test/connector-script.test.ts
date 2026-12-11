@@ -52,7 +52,7 @@ beforeAll(async () => {
   await warmControlPlane(env.CONTROL_PLANE);
   const h = host();
   await h.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
-  await h.admin.createConnection(staff, { id: conn, tenantId: t, vertical: 'meridian', provider: 'bolagsverket', label: 'Bolagsverket', secret: STORED });
+  await h.admin.createConnection(staff, { id: conn, tenantId: t, vertical: 'ticket0', provider: 'bolagsverket', label: 'Bolagsverket', secret: STORED });
   inProcess = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     if (request.url.endsWith('/oauth2/token')) {
@@ -276,7 +276,7 @@ describe('a bind over the contract (placedBind)', () => {
       },
     };
     const bind = placedBind(spec);
-    const row = { id: conn, tenantId: t, vertical: 'meridian' };
+    const row = { id: conn, tenantId: t, vertical: 'ticket0' };
     expect(await bind(recording, row, ulid(), { folder: 'General/' })).toEqual({ folder: 'General', id: 'item-1' });
     // The deployment's configuration rides in the call (#3377), beside the options as declared.
     expect(seen[0]).toMatchObject({ role: 'bind', connection: { id: conn, secret: STORED }, options: { folder: 'General/' }, config: { environment: 'test' } });

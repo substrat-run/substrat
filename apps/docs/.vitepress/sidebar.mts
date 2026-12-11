@@ -315,15 +315,11 @@ export function guideSidebar() {
       text: 'Apps',
       items: [
         { text: 'What is an app?', link: '/verticals/' },
-        { text: 'Handlebar (bike workshop)', link: '/verticals/handlebar' },
-        { text: 'Kallkälla (coffee shop)', link: '/verticals/shop' },
-        { text: 'Meridian (HR)', link: '/verticals/meridian' },
         { text: 'Manyfold (headless CMS)', link: '/verticals/manyfold' },
         { text: 'Todo (shared lists)', link: '/verticals/todo' },
         { text: 'ticket0 (support desk)', link: '/verticals/ticket0' },
         { text: 'Tock (measured file loads)', link: '/verticals/tock' },
         { text: 'Notes (a plugin of Todo)', link: '/verticals/notes' },
-        { text: 'Start (the homepage dialog)', link: '/verticals/start' },
       ],
     },
     {

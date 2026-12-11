@@ -13,11 +13,11 @@ import type { AuthSubject } from '../src/provider.js';
  */
 
 const ISSUER = 'https://issuer.test';
-const APP = 'https://meridian-acme.global.substrat.test';
+const APP = 'https://ticket0-acme.global.substrat.test';
 
 const cfg: OidcRpConfig = {
   issuer: ISSUER,
-  clientId: 'meridian-acme',
+  clientId: 'ticket0-acme',
   clientSecret: 'client-secret-1',
   sessionSecret: 'session-secret-000000000000000000000001',
 };

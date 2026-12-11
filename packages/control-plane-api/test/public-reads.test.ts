@@ -39,7 +39,7 @@ describe('cf observability publicReads (D-86)', () => {
       vi.fn(async (_url: unknown, init: { body?: string }) => {
         asked.push(init.body ?? '');
         return new Response(
-          JSON.stringify({ data: [{ app: 'meridian', host: 'example.org', reads: '12', bytes: '4096.4', capped: '1', overBudget: '3' }] }),
+          JSON.stringify({ data: [{ app: 'ticket0', host: 'example.org', reads: '12', bytes: '4096.4', capped: '1', overBudget: '3' }] }),
           { status: 200 },
         );
       }),
@@ -55,7 +55,7 @@ describe('cf observability publicReads (D-86)', () => {
     // Ranked as the combined view ranks, before the limit: a budget-only pair (no reads) is never cut
     // in favour of one with fewer refusals, and equal pairs keep one order.
     expect(sql).toMatch(/ORDER BY reads DESC, overBudget DESC, app ASC, host ASC\s+LIMIT 200/);
-    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }]);
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'ticket0', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }]);
   });
 });
 
@@ -71,7 +71,7 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
       vi.fn(async (url: string, init: { body?: string }) => {
         if (!String(url).includes('/telemetry/query')) {
           if (meter) return Response.json({ data: meter(init.body ?? '') });
-          return Response.json({ data: [{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }] });
+          return Response.json({ data: [{ app: 'ticket0', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }] });
         }
         const body = JSON.parse(init.body ?? '{}');
         telemetry.push(body);
@@ -98,7 +98,7 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     );
     return telemetry;
   };
-  const apps = [{ app: 'meridian', service: 'meridian' }];
+  const apps = [{ app: 'ticket0', service: 'ticket0' }];
 
   it("sums the tenant's public-read, capped and budget lines into the meter's rows, and counts no other tenant or verdict", async () => {
     const at = new Date(Date.now() - 30 * 60_000).toISOString();
@@ -113,7 +113,7 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     ]);
     const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
     const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
-    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 5 }]);
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'ticket0', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 5 }]);
     const asked = telemetry[0]!.parameters;
     expect(asked.filters).toContainEqual({ key: 'substrat', operation: 'eq', type: 'string', value: 'egress' });
     expect(asked.calculations).toEqual([
@@ -148,11 +148,11 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     const telemetry = stub([{ time: at, tenant: 'T1', host: 'low.example', verdict: 'public-read', count: 5000, bytes: 1000 }], (sql) => {
       sqls.push(sql);
       if (sql.includes('ORDER BY reads DESC')) {
-        return Array.from({ length: 200 }, (_, i) => ({ app: 'meridian', host: `h${i}.example`, reads: 1000 - i, bytes: 0, capped: 0, overBudget: 0 }));
+        return Array.from({ length: 200 }, (_, i) => ({ app: 'ticket0', host: `h${i}.example`, reads: 1000 - i, bytes: 0, capped: 0, overBudget: 0 }));
       }
       return sql.includes(`blob1 = 'low.example'`)
         ? [
-            { app: 'meridian', host: 'low.example', reads: 4, bytes: 400, capped: 1, overBudget: 2 },
+            { app: 'ticket0', host: 'low.example', reads: 4, bytes: 400, capped: 1, overBudget: 2 },
             { app: 'other', host: 'low.example', reads: 9, bytes: 9, capped: 0, overBudget: 0 },
           ]
         : [];
@@ -160,7 +160,7 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
     const rows = await reader.publicReads!({ tenantId: 'T1', hours: 6, apps });
     expect(rows).toHaveLength(200);
-    expect(rows[0]).toEqual({ app: 'meridian', host: 'low.example', reads: 5004, bytes: 1400, capped: 1, overBudget: 2 });
+    expect(rows[0]).toEqual({ app: 'ticket0', host: 'low.example', reads: 5004, bytes: 1400, capped: 1, overBudget: 2 });
     expect(rows.some((r) => r.app === 'other')).toBe(false);
     // One window for all of it: every meter read names the same instants, none asks `now()`, and the
     // container's lines are read up to the same end.
@@ -196,7 +196,7 @@ describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   const asked: Array<{ tenantId: string; hours: number; apps?: ReadonlyArray<{ app: string; service: string }> }> = [];
-  const row: PublicReadRow = { app: 'meridian', host: 'example.org', reads: 2, bytes: 10, capped: 0, overBudget: 0 };
+  const row: PublicReadRow = { app: 'ticket0', host: 'example.org', reads: 2, bytes: 10, capped: 0, overBudget: 0 };
   const reader = {
     serviceMetrics: async () => [],
     recentLogs: async () => ({ events: [], incomplete: false }),

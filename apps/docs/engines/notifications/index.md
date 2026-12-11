@@ -16,7 +16,7 @@ one delivery per occasion, topic and person.
 | **Consumes** | `email.sent`, `email.refused`, `email.dead-lettered`, which settle its deliveries |
 | **Schedules** | `notifications/send-digests`, due when a held message is a day old (else every 15 minutes), sending each person whose digest is due |
 | **Permissions** | 3 (`notifications:self`, `notifications:read`, and `notifications:send-digests`, which only the digest schedule holds) |
-| **Status** | product seed, used by the Handlebar demo |
+| **Status** | product seed |
 
 ## What it will not do
 

@@ -861,11 +861,17 @@ refuses them. Linking the two is a follow-up.
    re-identify — so none of §6's gates relax. Free text and national identifiers keep
    `[masked]` (a hash cannot invent a sentence, and a generated personnummer may belong
    to a real person). The claim that a pseudonymized dump is still a *working scope* is
-   held by `demos/meridian/test/masked-round-trip.test.ts`: a real seed is exported,
-   pseudonymized, imported into a fresh scope and read back through the app's own
-   operations, so a fake that breaks `importScope`, throws at a published module seam, or leaves a
-   derived search index pointing at the real name is a red build rather than a discovery
-   on someone's laptop. **Widened (#1369):** a person-ish role label — `party_label`,
+   held by ticket0's `demos/ticket0/test/masked-round-trip.test.ts` (it moved there when the
+   Meridian demo was removed): a real seed is exported, pseudonymized, imported into a fresh
+   scope and read back through the app's own operations, so a fake that breaks `importScope`,
+   throws at a published module seam, or leaves a derived search index pointing at the real
+   text is a red build rather than a discovery on someone's laptop. **Not yet true in full:**
+   on ticket0 the dump as `maskDump` writes it does not load, because the name heuristic reads
+   several id columns as PII (`_substrat_table_owners.table_name`, a tuple's `subject`,
+   `contact_id`, `message_id`) and their fakes collide on a UNIQUE key or break a foreign key.
+   The suite pins that as an `it.fails`, restores exactly those id cells so the rest of the
+   round trip stays held, and `packages/control-plane-api/test/mask.test.ts` pins each gap
+   (with `national_id`, `subject_*` and `from_address`) at the unit level. **Widened (#1369):** a person-ish role label — `party_label`,
    `signatory_label`, and the `parties[].label` a fat payload spells them as — now reads
    as PII, which is what a masked pull was missing on the module tables and the spine;
    §6 states the coverage and the salt's per-export default. Still open underneath:

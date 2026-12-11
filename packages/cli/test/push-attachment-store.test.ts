@@ -108,7 +108,7 @@ process.stdout.write('ATTACHES ' + (await deriveDeclaredSurface(dir)).declaresAt
   // A real vertical is bundled to be read, which takes longer than a fixture under a full run.
   const BUNDLE_TIMEOUT = 30_000;
 
-  it.each(['demos/meridian'])('%s', (dir) => {
+  it.each(['demos/tock'])('%s', (dir) => {
     expect(attaches(dir)).toBe('true');
   }, BUNDLE_TIMEOUT);
 

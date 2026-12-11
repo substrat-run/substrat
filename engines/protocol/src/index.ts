@@ -234,8 +234,8 @@ import {
 
 // ============================================================================
 // The protocol engine (docs/engines/protocol.md, extracted at milestone
-// B per decision 27: the second vertical's shape — Handlebar's per-bike
-// condition report with a customer counter-signature at pickup — forced the
+// B per decision 27: the second vertical's shape — the former Handlebar demo's
+// per-bike condition report with a customer counter-signature at pickup — forced the
 // invariants out of Callout's vertical code). The engine owns ONLY the
 // invariants; template CONTENT (which protocols exist, what they contain)
 // is 100% vertical-owned:
@@ -903,7 +903,7 @@ async function verifyFrozen(
 //    operation (`guards: [{ before, predicate, config }]`) and the kernel runs
 //    it inside that operation's transaction, before the handler. Right when the
 //    gate is UNCONDITIONAL ("a repair cannot be closed until the customer
-//    counter-signed the tillståndsrapport" — demos/handlebar). Adding or
+//    counter-signed the tillståndsrapport" — the former Handlebar demo). Adding or
 //    DROPPING the gate is then a manifest diff: human-checkpoint material.
 //
 // Both poles are the same read against the same engine-owned tables. Star

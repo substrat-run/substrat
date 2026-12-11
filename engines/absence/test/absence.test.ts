@@ -22,7 +22,7 @@ import {
  * The absence engine, tested directly.
  *
  * Subjects are OPAQUE: the harness hands the engine refs it can never
- * dereference — an 'employee' (Meridian's noun) and a 'resource' (a scheduling
+ * dereference — an 'employee' (an HR vertical's noun) and a 'resource' (a scheduling
  * vertical's plannable unit) — and the ledger must never conflate them.
  */
 

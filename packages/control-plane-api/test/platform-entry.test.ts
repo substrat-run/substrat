@@ -726,7 +726,7 @@ describe('the platform supplies the scope sweeper (#1902)', () => {
     });
 
     it('supplies once to a vertical that dropped its own, keeping the class its migrations named', () => {
-      // meridian's shape: `SweeperDO` stays in an append-only migration history after the export goes.
+      // A vertical that dropped its own sweeper: `SweeperDO` stays in an append-only migration history after the export goes.
       const out = withPlatformEntry(vertical({ supplySweeper: true, doClasses: ['ScopeDO', 'SweeperDO'] }));
       expect(out.doClasses).toEqual(['ScopeDO', 'SweeperDO']);
       expect(out.bindings.filter((b) => b.name === PLATFORM_SWEEPER_BINDING)).toHaveLength(1);

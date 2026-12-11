@@ -69,7 +69,7 @@ calendar is the app's last mile.
 
 ## Where it came from
 
-The ledger shape was written **app-first** inside the Meridian HR demo, to that
+The ledger shape was written **app-first** inside the Meridian HR demo (since removed), to that
 spec's own extraction plan: freeze the invariants as plain module code, and extract the
 module only when a *second consumer with a different shape* arrives. It did — field-crew
 resource planning, where the subject is a plannable `resource` rather than an employee —

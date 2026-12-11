@@ -4,8 +4,7 @@ Notifications engine for [Substrat](https://github.com/substrat-run/substrat). I
 occasion a vertical names into email to the people it concerns, with per-person
 preferences, escaped templates and tracked deliveries.
 
-Configured for **public npm publication**; the first npm release is pending. The Handlebar
-demo already uses it in-repo.
+Configured for **public npm publication**; the first npm release is pending.
 
 ## How a vertical uses it
 
@@ -134,12 +133,12 @@ host.registerModule(notificationsModule);
   **Something must run the schedule.** On the hosted platform the scope sweeper does, once a
   scope's provision has granted the schedule's key: an install provisioned before this engine
   declared the schedule gets it from the reconcile that follows a promote. A self-hosted server
-  must run `runDueSchedules` or `startPlatformSweeper`, as Handlebar's dev server does.
+  must run `runDueSchedules` or `startPlatformSweeper`.
 
   **Something must drain the sends.** Room only comes back as the platform drains the scope's
   pending sends. On the hosted platform the control plane's sweep does this every 15 minutes. A
   scheduled pass gets no immediate drain kick, unlike an operation a request ran. A server that
-  drains nothing, as Handlebar's dev server does not, fills its backlog: from then on every
+  drains nothing fills its backlog: from then on every
   pass defers everyone and logs that it did.
 
   Wherever the schedule does not run or the sends do not drain, messages are held and nothing

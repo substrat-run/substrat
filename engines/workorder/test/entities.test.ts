@@ -32,8 +32,8 @@ describe('the registry agrees with the migration journal', () => {
   });
 
   it("names no parent — the parent is the vertical's noun", () => {
-    // Callout leaves it at the manifest's `facility`; Handlebar hangs work
-    // orders off a bike. entityRelations is an allowlist, so both coexist.
+    // A vertical may leave it at the manifest's `facility`; the scaffold template
+    // hangs work orders off a bike. entityRelations is an allowlist, so both coexist.
     expect('parents' in workorderEntities.workorder).toBe(false);
     expect(workorderModule.manifest.entityRelations).toContainEqual({
       entityType: 'workorder',

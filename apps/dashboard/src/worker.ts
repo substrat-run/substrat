@@ -4535,7 +4535,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   const choice = await installChoiceIn(cp, node.tenantId, body.verticalSlug, body);
   if (choice.refused) throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
   // The team's human handle, suffixed into the default hostname
-  // (`callout-sesamy.global.substrat.run`). From the TEAM record, not the user.
+  // (`todo-acme.global.substrat.run`). From the TEAM record, not the user.
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   const teamHandle = team?.name ? slugify(team.name) : undefined;
   // The Identity choice (vertical-auth-detach.md §2.4), resolved to a concrete issuer

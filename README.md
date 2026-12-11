@@ -84,26 +84,19 @@ their surfaces evolve additively only; the rules a module must follow are in
 
 ## Demos
 
-Seven reference verticals, each the same kernel under a different shape of app, plus a
+Four reference verticals, each the same kernel under a different shape of app, plus a
 standalone OIDC issuer. They run locally on SQLite and deploy unchanged to Cloudflare;
 several are installable from the hosted marketplace.
 
 - **[Todo](demos/todo/)** — the smallest vertical that is still a real one: shared lists,
   per-list sharing by email, revoke. The reference for user-initiated sharing
   (`ctx.grant` / `ctx.revoke`) and for a screen that tells a 403 from an empty list.
-- **[Meridian](demos/meridian/)** — HR: leave, project time, expenses, onboarding, and an
-  employment contract issued as a signed document through the protocol engine and the
-  Scrive connector. The shape-breaker that fits no ready-made engine.
 - **[Manyfold](demos/manyfold/)** — a multi-scope headless CMS where a site is a scope:
   an editorial lifecycle that cannot skip states, content types authored as data that
   compile to reviewable migrations.
 - **[ticket0](demos/ticket0/)** — an AI-assisted support desk: an embeddable chat widget,
   an inbox that receives real email, an assistant that answers from your docs, tokens
   metered per tenant.
-- **[Kallkälla Kaffe](demos/shop/)** — e-commerce: catalog, cart, stock, discounts,
-  orders; a customer storefront and a staff back-office over one API.
-- **[Handlebar](demos/handlebar/)** — a bike workshop: work orders, self-inspection
-  protocols and an invoice basis, composed from three engines; what `npm create substrat` scaffolds is a smaller cousin.
 - **[Tock](demos/tock/)** — measured file loads: a schema the user edits at runtime and data
   that is allowed to disagree with it, so declared-but-absent and observed-but-undeclared are
   both findings. Corrections supersede without destroying. Runs locally, not deployed.

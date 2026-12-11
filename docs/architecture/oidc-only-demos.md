@@ -8,8 +8,8 @@ description: Remove the credential store from the apps.
 
 **Status:** **built** — every demo app is OIDC-only
 **Scope:** `demos/meridian`, `demos/manyfold`, `demos/callout`; later `demos/todo`,
-`demos/ticket0`, `demos/shop`, `demos/handlebar`, `demos/rally` (callout and rally have since
-been removed from the repo)
+`demos/ticket0`, `demos/shop`, `demos/handlebar`, `demos/rally` (callout, rally, meridian, shop
+and handlebar have since been removed from the repo)
 **Author:** design pass, 2026-08-04 · shop, handlebar and rally added 2026-09-01
 
 ## Motivation

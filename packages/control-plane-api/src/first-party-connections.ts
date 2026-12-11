@@ -46,7 +46,7 @@ import { egressOfConnection, openKeyedConnection, recordingFetch, type Credentia
  * no `ScopeHost`, no `HostAdmin`, no tenant to choose. The platform holds the host, so the platform
  * builds what the connector is handed, here, from the verbs a host has: this connection's state,
  * a `fetch` bounded and recorded against it, and doors into scopes that act as it. The control plane
- * and a node self-host (`demos/meridian`) build the same capability with the same code.
+ * and a node self-host build the same capability with the same code.
  *
  * Every door is bound to ONE connection id before the connector sees it. The scope and attachment
  * doors are the host's `getConnectorScope` / `getConnectorAttachments` for that id, which refuse a

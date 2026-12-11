@@ -258,7 +258,7 @@ permission: { key: 'facility:manage', entity: 'facility', idFrom: 'facilityId' }
 permission: { key: 'workorder:read', entityFrom: 'entityType', idFrom: 'entityId' },
 
 // A whole EntityRef the caller supplies — the engine case (#896). The engine narrows
-// to a noun in no registry it can see (absence checks against Meridian's employee),
+// to a noun in no registry it can see (absence checks against the app's employee),
 // so it names the FIELD carrying the ref. A dotted path reaches one level in.
 permission: { key: 'absence:read', refFrom: 'subject.ref' },
 ```

@@ -30,10 +30,10 @@ export const verticals: Layer = {
   role: 'Everything a user touches — the businesses themselves.',
   owner: 'own vocabulary · screens · pricing · roles',
   chips: [
-    ['Handlebar', 'bike workshop'],
-    ['Kallkälla', 'coffee shop'],
-    ['Meridian', 'HR'],
+    ['Todo', 'shared lists'],
+    ['ticket0', 'support desk'],
     ['Manyfold', 'headless CMS'],
+    ['Tock', 'measured file loads'],
   ],
 };
 

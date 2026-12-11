@@ -4,19 +4,19 @@ import { z } from 'zod';
 /**
  * engine-workorder's entity (#697/#707).
  *
- * A composing vertical needs the entity-type constant — Handlebar declares
+ * A composing vertical needs the entity-type constant — the scaffold template declares
  * `{ entityType: 'workorder', parentType: 'bike' }`, where a vertical may also
  * leave it at the engine's `facility` — and the row schema, so an operation returning a work
  * order can declare an `output` without transcribing this engine's shape.
  *
  * ## `parents` is where the plural came from
  *
- * This engine declares `workorder → facility`. Handlebar declares
- * `workorder → bike`. Those do **not** conflict: `entityRelations` is an
+ * This engine declares `workorder → facility`. The scaffold template
+ * (`packages/create-substrat/template`) declares `workorder → bike`. Those do **not** conflict: `entityRelations` is an
  * allowlist, the kernel accumulates permitted parents into a set per entity
- * type, and `ctx.link` checks membership. In Handlebar's scope a work order may
+ * type, and `ctx.link` checks membership. In a scaffolded scope a work order may
  * hang off either, and the `facility` option is simply never exercised because
- * Handlebar has no facilities.
+ * the template has no facilities.
  *
  * `facility` is declared here and owned by nobody in particular: it is the
  * vertical's noun, and this engine names it as the conventional parent without
@@ -35,7 +35,7 @@ export const workorderEntities = defineEntities({
     fields: z.object({
       id: z.string(),
       number: z.number(),
-      /** The parent ref, entity-agnostic: a `facility` by default, a bike in Handlebar. */
+      /** The parent ref, entity-agnostic: a `facility` by default, a bike in the scaffold template. */
       facility_type: z.string(),
       facility_id: z.string(),
       customer_type: z.string(),

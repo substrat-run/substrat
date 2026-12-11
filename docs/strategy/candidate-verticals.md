@@ -232,7 +232,7 @@ far too small for core banking, yet handling money. **Boundary discipline:** we 
 member register, governance and obligation ledger; the money rail is a connector (§7.5).
 *Published modules: membership (new), invoicing, deliberative (new).*
 
-**16. Field service and work orders.** Proven (`demos/handlebar`, and the Callout demo before it) but crowded (§7.5). What we
+**16. Field service and work orders.** Proven (the Handlebar demo, and the Callout demo before it, both since removed; the `npm create substrat` template is a bike workshop) but crowded (§7.5). What we
 solve is not FSM generally — it is domain depth at niche scale: OVK, F-gas,
 borrprotokoll→SGU, EDI grossist. The reference app, not the flagship market.
 *Published modules: workorder, invoicing, protocol.*
@@ -249,7 +249,7 @@ The seam matters more than the category. Most of the money is here, so is most o
 | Category | Build | Integrate / avoid |
 |---|---|---|
 | **HR** | Personalakt (Art. 9 registry), rekrytering (application→decision), scheduling, tid/frånvaro, kompetens (registry-with-validity) | **Payroll** — regulatory tables + money movement (Hogia, Fortnox). Performance reviews: no invariants, no compliance, weak fit |
-| **ERP** | Operational half: order → plock → leverans → service (`demos/shop`, `demos/handlebar`) | **Financial half** — huvudbok, reskontra, moms, konsolidering. §7.5 already drew this line |
+| **ERP** | Operational half: order → plock → leverans → service (the shop and Handlebar demos, since removed) | **Financial half** — huvudbok, reskontra, moms, konsolidering. §7.5 already drew this line |
 | **Document control / QMS** | ISO ledningssystem, SOP versioning, policy attestation, medtech: version → approve → distribute → attest → retain | **Publishing CMS.** The fit is "controlled documents", never "content" |
 | **CRM** | Regulated relationship management: KYC, jäv, samtycke, medlemsdialog | **Generic CRM** — few invariants, high seat counts, Salesforce owns it |
 | **Insurance ops** | Claims (application→assessment→decision), MGA workflow, warranty administration | **Underwriting maths, actuarial, capital** |

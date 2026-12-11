@@ -306,7 +306,7 @@ export const INVALID_TRANSITION = 'invalid_transition';
  *
  * Throws the platform's own `conflict` with `reason: 'invalid_transition'` —
  * the reason four engines already narrow to, and the one two demos were
- * silently not using. `demos/shop` threw a bare `new Error(...)`, so a caller
+ * silently not using. One threw a bare `new Error(...)`, so a caller
  * branching on the refusal got a 500 where every engine gives a 409.
  *
  * The message names what WAS legal, because the failure a user hits is almost

@@ -18,7 +18,7 @@ instead of being re-invented. The Vercel analogy maps almost one-to-one:
 | Vercel | Substrat |
 |---|---|
 | Team / account | **Tenant** |
-| Project | **App instance** — "Acme HR" is a Meridian instance |
+| Project | **App instance** — "Acme Support" is a ticket0 instance |
 | Deployment / version | a registered **app version** bound to a scope |
 | Environment | **Scope** — a tenant holds several |
 | Team members | **principals + role assignments** |

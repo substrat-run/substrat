@@ -52,7 +52,7 @@ import { onDelivery, ownableDoorOn, reconcileOwnableOn } from './on-host.js';
  * handler picks the delivery.
  */
 describe("Scrive's routed delivery through a named environment's own account (#3530 step 6)", () => {
-  const SLUG = 'meridian';
+  const SLUG = 'ticket0';
   const ENV = 'sandbox';
   const KIND = 'connector:scrive';
   const BASE = 'https://api-testbed.scrive.test';
@@ -205,7 +205,7 @@ describe("Scrive's routed delivery through a named environment's own account (#3
     env = scopeId.parse(ulid());
     await host.admin.createTenant(actor, { id: t, slug: `nordljus-${t.slice(-6).toLowerCase()}`, name: 'Nordljus' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(actor, t, key);
-    await host.admin.registerVertical(actor, { slug: SLUG, name: 'Meridian', source: 'builtin' });
+    await host.admin.registerVertical(actor, { slug: SLUG, name: 'Ticket0', source: 'builtin' });
     // An install provisioned the way one is today, and a named environment over a pinned preview
     // forked from it, the way `preview create --tag sandbox --ttl none` and `environment add` make one.
     await host.provisionScope(actor, { tenantId: t, scopeId: install, jurisdiction: 'eu', vertical: SLUG });

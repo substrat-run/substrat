@@ -25,7 +25,7 @@ public repo without them.
 "the SDL adopter — a whole vertical modelled as SDL and re-emitted, 55 tables, arriving
 mid-life" carries every fact that makes the evidence worth citing. Link the issue number
 if the thread has more. For fixtures and test slugs, use a demo name that already exists
-(`todo`, `meridian`, `ticket0`) or an obvious placeholder (`acme`, `tenant-a`).
+(`todo`, `manyfold`, `ticket0`) or an obvious placeholder (`acme`, `tenant-a`).
 
 `docs/briefs/model-package-adoption.md` is the reference for how an adopter-derived
 document reads once the name is out of it.
@@ -103,7 +103,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0, private |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
-| `demos/*` | Ten directories: the nine demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
+| `demos/*` | Six directories: the five demo verticals — `todo`, `ticket0`, `manyfold`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
 | `apps/router` | The environment-wide router — hostname → (tenant, scope, surface), then dispatch | private |
 | `apps/control-plane` | The control plane, and the worker that serves the console | private |
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
@@ -320,13 +320,12 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   ahead of npm is a pass here and a legitimate red there.
 - `pnpm todo-demo dev` — run the Todo demo (issuer :8879 + API + web).
   Demo dev ports live in a private `887x`/`527x` block to stay clear of the Vite (5173) and
-  Wrangler (8787) defaults; `PORT=… WEB_PORT=… ISSUER_PORT=…` overrides all three. That block
-  is full — `8872`–`8878` are taken (`8871` was the removed Callout demo's) and `8879` is the issuer — so `tock`
-  sits just above it at `8880`/`5280`, and `notes` after it at `8881`, with the copy of Todo it is
+  Wrangler (8787) defaults; `PORT=… WEB_PORT=… ISSUER_PORT=…` overrides all three. In that block
+  `8874` and `8876`–`8878` are taken (`8871`–`8873` and `8875` belonged to removed demos) and `8879` is
+  the issuer; `tock` sits just above it at `8880`/`5280`, and `notes` after it at `8881`, with the copy of Todo it is
   a plugin of on `8882` (`substrat serve --peer ../todo` serves both, each on its generated entry). Notes has
   no web app: its dev command runs Todo's own on `5278` against that copy,
-  so it cannot run beside `pnpm todo-demo dev`. `start` is at `8883`, with no web app of its own: its
-  pages are static assets its worker serves on the same port, so it has no Vite proxy either. The Vite
+  so it cannot run beside `pnpm todo-demo dev`. The Vite
   proxy must set **`changeOrigin: false`, written out**: the API derives its OIDC
   `redirect_uri` from the forwarded Host header, and rewriting it sends the login callback
   to the wrong port. Writing nothing is not the same as writing `false` — Vite's string
@@ -356,15 +355,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   the vertical only maps the authenticated `sub` → a scope principal (owner-claim + invites
   in the per-tenant `IdentityDO`). `demos/auth-server` is the full Better Auth issuer for
   exercising real accounts, and is now the ONLY workspace member that runs Better Auth at
-  all. No vertical carries `ALLOW_DEV_HEADER` or an `x-principal` seam any more. Shop keeps
-  an **anonymous** browse principal, which is not a credential store: a storefront must
-  answer "what may someone who has not signed in see". Shop is the one OIDC-only demo
-  that also keeps an **anonymous** principal: a storefront must answer "what may someone who
-  has not signed in see", and a browse-only principal is not a credential store.
-- `pnpm --filter @substrat-run/demo-shop dev` — the shop demo runs **three** processes:
-  API :8873, storefront :5273, back-office :5274 (`ADMIN_PORT=…`). Customer-facing and
-  staff-facing surfaces are separate Vite apps against one API — the split is chrome and
-  audience, never a second source of truth. Four processes now, with the dev issuer first.
+  all. No vertical carries `ALLOW_DEV_HEADER` or an `x-principal` seam any more.
 - One vitest scenario per demo vertical: `pnpm --filter @substrat-run/demo-todo test`
 - `pnpm --filter @substrat-run/docs cf:deploy` — build + ship the docs site to
   [substrat.net](https://substrat.net) (Cloudflare Pages). Every **platform** workspace that
@@ -372,7 +363,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   dashboard, builder, vertical-egress, docs — chosen over `deploy` so `pnpm cf:deploy` never
   collides with pnpm's built-in `deploy` command. A **vertical** does not: it reaches
   production through `substrat push`, which is the whole point of the dispatch namespace.
-  Meridian, manyfold and ticket0 are pushed.
+  ticket0 is pushed, by `.github/workflows/substrat-deploy.yml`.
 
 ## Writing tests: lean and fast
 
@@ -851,8 +842,8 @@ refuses "no sweeper" — only wiring that would still leave schedules unrun: an 
 `@substrat-run/vertical-host` too old to register the host the supplied sweeper runs. It
 shares `sweeperOffence` with `substrat push`'s own check. Loads the same `MODULES` `lint:permissions` does, rather than grepping declared
 text, because a composed ENGINE can contribute a schedule the vertical's own source never
-names — meridian's only schedule is `engine-absence`'s `absence/expire-stale`, reached
-only by being in its `MODULES` array, and a text rule would call it clean. Needs the build,
+names — reached only by the engine being in its `MODULES` array — and a text rule would call
+such a vertical clean. Needs the build,
 same reason `lint:permissions` does; the scaffold template is materialized through
 `tools/template-sync.mjs` first, since it is not a workspace member. This gate does not
 prove a schedule actually fires in production — only that the wiring a hosted deploy

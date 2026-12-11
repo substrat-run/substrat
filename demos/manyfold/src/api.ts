@@ -159,7 +159,7 @@ export const API: ApiCatalog = {
   },
 };
 
-// Catalog/registration parity — checked at import time (see meridian/src/api.ts).
+// Catalog/registration parity — checked at import time.
 {
   const registered = Object.keys(manyfoldModule.operations?.handlers ?? {});
   const documented = new Set(Object.keys(API));

@@ -25,7 +25,7 @@ tenant, three sites/scopes — `cafe`, `padel`, `law`.
 
 ## 2. Constraints
 
-- React SPA in the shape of `demos/callout/app` and `demos/shop/app`; build on the shared
+- React SPA in the shape of `demos/todo/app`; build on the shared
   `@substrat-run/ui` primitives (don't hand-roll buttons/inputs/tables the kit already has).
 - `VITE_DEV_MOCK` drives it without OIDC — the mock seed is how the design is navigable.
 - Theme-aware (light/dark) and responsive; wide content (tables, the relationship map) scrolls

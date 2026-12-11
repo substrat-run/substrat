@@ -447,3 +447,63 @@ describe('maskRecords', () => {
     expect(link!.externalId).toMatch(/^pseudo-[0-9a-f]{16}$/);
   });
 });
+
+/**
+ * KNOWN GAPS in the column heuristic, pinned so they cannot go quiet. Each `it.fails`
+ * passes while the gap is there and turns red the day it closes: move the case into the
+ * suite above then. The scope-level consequences are held by the round-trip suite in a
+ * real vertical (`demos/ticket0/test/masked-round-trip.test.ts`), which compensates for
+ * the misread id columns so the rest of the round trip stays checked.
+ */
+describe('known heuristic gaps', () => {
+  // A national identifier stays `[masked]` by the header's promise, but the pattern names
+  // only `ssn` and `personnummer`: a column called `national_id` (a vertical's crypto-shred
+  // target, once Meridian's) passes through verbatim. A leak.
+  it.fails('redacts a national id stored as `national_id`', () => {
+    expect(kindOf('national_id')).toBe('redact');
+  });
+
+  // An engine that keys its rows on an `EntityRef` stores it as `subject_type` /
+  // `subject_id` (absence, also with a `data_subject_id`; metering), and the free-text
+  // pattern matches `subject` — meant for an email's subject line. Ids are not PII:
+  // masked, the copy's ledger points at nothing.
+  it.fails('leaves an EntityRef stored as `subject_type` / `subject_id` verbatim', () => {
+    for (const col of ['subject_type', 'subject_id', 'data_subject_id']) expect(kindOf(col)).toBeUndefined();
+  });
+
+  // A foreign key named for what it points at reads as the thing: `contact_id` as a
+  // contact's name, `message_id` as a message's text. Faked, it breaks the foreign key
+  // and the dump does not load.
+  it.fails('leaves a foreign key named for a person or a message verbatim', () => {
+    for (const col of ['contact_id', 'author_contact_id', 'message_id']) expect(kindOf(col)).toBeUndefined();
+  });
+
+  // A from-address IS an email, but `address` matches the street pattern first, so a
+  // desk's sender renders as "Ekbacken 143".
+  it.fails('renders a `from_address` as an email', () => {
+    expect(kindOf('from_address')).toBe('email');
+  });
+
+  // The spine's own identity columns hold no personal data, and the sweep is
+  // table-agnostic by design — so `table_name` reads as a person's name and a tuple's
+  // `subject` (a principal or module ref) as an email subject. Both sit on a UNIQUE key,
+  // and their fakes collide: the dump of a real scope does not load.
+  it.fails("leaves the spine's identity columns verbatim", async () => {
+    const spine = [
+      {
+        name: '_substrat_table_owners',
+        ddl: 'CREATE TABLE _substrat_table_owners (table_name TEXT PRIMARY KEY, module_id TEXT)',
+        columns: ['table_name', 'module_id'],
+        rows: [['ticket0_contacts', 'm1']],
+      },
+      {
+        name: '_substrat_tuples',
+        ddl: 'CREATE TABLE _substrat_tuples (subject TEXT, relation TEXT, object TEXT)',
+        columns: ['subject', 'relation', 'object'],
+        rows: [['principal:01J0000000000000000000000P', 'role:agent', 'scope:s1']],
+      },
+    ] as ScopeDumpTable[];
+    const out = await maskDump(spine, await createPseudonymizer('salt-a'));
+    expect(out.map((t) => t.rows)).toEqual(spine.map((t) => t.rows));
+  });
+});

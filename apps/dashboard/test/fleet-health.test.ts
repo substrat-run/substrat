@@ -33,12 +33,12 @@ describe('deriveFleetHealth (#1238)', () => {
     // A firm running one vertical for thirty clients reads this panel to find out
     // WHOSE app is broken; a bare scope id makes them open every row to find out.
     const [row] = deriveFleetHealth({
-      apps: [app(A, { name: 'Northside Clinic', vertical: 'meridian' })],
+      apps: [app(A, { name: 'Northside Clinic', vertical: 'ticket0' })],
       failures: [failure(A)],
       sweeps: [],
     });
     expect(row!.name).toBe('Northside Clinic');
-    expect(row!.vertical).toBe('meridian');
+    expect(row!.vertical).toBe('ticket0');
   });
 
   it('calls an unswept app SILENT, never ok', () => {

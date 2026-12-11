@@ -22,8 +22,8 @@ import type { RefreshStore } from './session-refresh.js';
  * parse `substrat:auth`, resolve the declared settings, pick a provider", and they had
  * already drifted: manyfold's copy skipped `resolveScopedEnvSpec` entirely and read
  * `env.OIDC_ISSUER`, so a per-instance issuer saved in the dashboard never reached it
- * (the silent-defaults bug, #374/#398); meridian's fail-closed check on an unset issuer
- * existed only in meridian. A rule that lives in four places is four chances to be
+ * (the silent-defaults bug, #374/#398); one demo's fail-closed check on an unset issuer
+ * existed only in that demo. A rule that lives in four places is four chances to be
  * wrong about it once. It lives here now.
  */
 
