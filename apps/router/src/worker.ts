@@ -1243,7 +1243,11 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical, request.scopeId);
+  // D-96 (#3436): only a call made as the app is a person question. A call for a person goes back to
+  // the install it serves as any named call does, so the resolver is not told what it serves.
+  const { serving: _serving, ...unserving } = caller;
+  const resolveAs = request.onBehalf === undefined ? caller : unserving;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,

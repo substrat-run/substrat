@@ -74,7 +74,8 @@ nothing is seated for it. Any other operation is refused with `forbidden`. If yo
 that very install, none of this applies: the call is judged by your binding, with every contract it
 bound, as any other call to it is. The platform decides which install made the call, from the call
 it routed; nothing your app sends can choose another install. A call made as your app alone, with no
-person, makes no install available this way.
+person, makes no install available this way. Only a call your app makes as itself is such a question:
+a call back to that install for the person is judged as any other call made for a person.
 
 **A synchronous call reads.** An operation another app calls directly is a *query*: one you serve
 by `GET`, or one that says so because it has no route, or is a search served by `POST`:
