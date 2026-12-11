@@ -31,7 +31,10 @@
  *                      (`@substrat-run/kernel/testing`, `contract-tests`,
  *                      `engine-test-kit`) are refused too: they build what module
  *                      code must not hold — operations no binder made (#1835).
- *   R3 no network      module code never calls fetch() or imports an HTTP client
+ *   R3 no network      module code never calls fetch() or imports an HTTP client. The
+ *                      one file that may reach out is the app's connector file, the
+ *                      module `substrat.connectors` names: it calls the `fetch` its
+ *                      context hands it, and never the global one
  *   R4 spine is sacred module operations never write _substrat_* tables (reads are
  *                      fine — timelines are projections). A generated, versioned SQL
  *                      migration may carry an explicit per-statement R4 marker to
@@ -1643,6 +1646,159 @@ function checkHandBuiltCsv(rel: string, source: string, out: Violation[]): void 
   }
 }
 
+/** Splits at any of `separators` standing outside every bracket; `=>` is neither a `=` nor a `>`. */
+function splitTop(text: string, separators: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '=' && text[i + 1] === '>') i++;
+    else if ('([{<'.includes(c)) depth++;
+    else if (')]}>'.includes(c)) depth--;
+    else if (depth === 0 && separators.includes(c)) parts.push(text.slice(from, i)), (from = i + 1);
+  }
+  parts.push(text.slice(from));
+  return parts;
+}
+
+/** Does this parameter or destructuring pattern bind the name `fetch`? `{ fetch: f }` binds `f`. */
+function bindsFetch(pattern: string): boolean {
+  const name = splitTop(pattern, ':=')[0]!
+    .trim()
+    .replace(/^(?:(?:public|private|protected|readonly)\s+)+|^\.{3}/, '')
+    .replace(/\?$/, '');
+  if (name.startsWith('{')) {
+    return splitTop(name.slice(1, -1), ',').some((item) => {
+      const [key, target] = splitTop(splitTop(item, '=')[0]!, ':');
+      return bindsFetch(target ?? key!);
+    });
+  }
+  if (name.startsWith('[')) return splitTop(name.slice(1, -1), ',').some(bindsFetch);
+  return name === 'fetch';
+}
+
+/** An arrow's body from just after its `=>`: the block, or the expression up to its end. */
+function arrowBody(masked: string, after: number): [number, number] {
+  let at = after;
+  while (/\s/.test(masked[at] ?? '')) at++;
+  return [at, masked[at] === '{' ? matchDelim(masked, at, '{', '}') : statementEnd(masked, at)];
+}
+
+/** The body of the function whose parameter list closes at `close`; null when those were a call's arguments. */
+function bodyAfterParameters(masked: string, close: number): [number, number] | null {
+  let angle = 0;
+  let before = ''; // the last character of the return type read so far, '' before any `:`
+  for (let i = close + 1; i < masked.length; i++) {
+    const c = masked[i]!;
+    if (/\s/.test(c)) continue;
+    if (c === '=' && masked[i + 1] === '>') {
+      if (angle === 0) return arrowBody(masked, i + 2);
+      i++;
+    } else if (c === '{') {
+      // `): { ok: boolean } {` — a brace where a type is still expected is a type literal.
+      if (angle === 0 && !':|&'.includes(before || 'x')) return [i, matchDelim(masked, i, '{', '}')];
+      i = matchDelim(masked, i, '{', '}');
+    } else if (before === '' && c !== ':') return null;
+    else if (c === '<') angle++;
+    else if (c === '>') angle--;
+    else if (c === '(' || c === '[') i = matchDelim(masked, i, c, c === '(' ? ')' : ']');
+    else if (angle === 0 && ';,)]}='.includes(c)) return null;
+    if (i < close) return null; // unbalanced
+    before = c;
+  }
+  return null;
+}
+
+/** The runtime's global object, under any name it has. */
+const GLOBAL_OBJECT = /^\(?\s*(?:globalThis|self|window)(?![\w$])/;
+
+/**
+ * R3 in a connector file: where it uses the GLOBAL `fetch`, as offsets.
+ *
+ * A connector is handed its `fetch` (`ctx.fetch`, or the `{ fetch }` a probe of a candidate
+ * receives) and that one holds a secret to the hosts its field names. So `x.fetch` is admitted
+ * for any `x` but the global object, and a bare `fetch` only where a parameter or a local
+ * declaration binds that name. Everything else is the global one, and it is refused as a VALUE
+ * too: `signIn(fetch, secret)` hands the helper the global, and the helper's own call looks fine.
+ */
+function globalFetchUses(masked: string): number[] {
+  const uses: number[] = [];
+  const bound: Array<[number, number]> = []; // where the bare name is a handed one
+  const patterns: Array<[number, number]> = []; // where it is being bound
+
+  for (const m of masked.matchAll(/\(|(?<![\w$.])fetch\s*=>/g)) {
+    if (m[0] !== '(') {
+      patterns.push([m.index, m.index + 5]);
+      bound.push(arrowBody(masked, m.index + m[0].length));
+      continue;
+    }
+    if (/(?<![\w$.])(?:if|for|while|switch|catch)\s*$/.test(masked.slice(Math.max(0, m.index - 12), m.index))) continue;
+    const close = matchDelim(masked, m.index, '(', ')');
+    if (close < 0 || !splitTop(masked.slice(m.index + 1, close), ',').some(bindsFetch)) continue;
+    const body = bodyAfterParameters(masked, close);
+    if (body) patterns.push([m.index, close]), bound.push(body);
+  }
+
+  for (const m of masked.matchAll(/(?<![\w$.])(?:const|let|var)\s+(?=\{|fetch(?![\w$]))/g)) {
+    const from = m.index + m[0].length;
+    const to = masked[from] === '{' ? matchDelim(masked, from, '{', '}') + 1 : from + 5;
+    const init = masked.slice(to).match(/^\s*(?::[^=;]*)?=\s*/);
+    if (to <= from || !init) continue;
+    const pattern = masked.slice(from, to);
+    if (GLOBAL_OBJECT.test(masked.slice(to + init[0].length)) && pattern.startsWith('{')) {
+      if (/(?<![\w$])fetch(?![\w$])/.test(pattern)) uses.push(from);
+    } else if (bindsFetch(pattern)) {
+      patterns.push([from, to]);
+      bound.push(enclosingBlock(masked, from));
+    }
+  }
+
+  const signature = (open: number) => /^\s*:/.test(masked.slice(matchDelim(masked, open, '(', ')') + 1));
+  const within = (ranges: Array<[number, number]>, at: number) => ranges.some(([from, to]) => from <= at && at < to);
+  // The kernel's `globalFetch` is the global one, bound to its receiver.
+  for (const m of masked.matchAll(/(?<![\w$])(?:fetch|globalFetch)(?![\w$])/g)) {
+    const before = masked.slice(0, m.index).trimEnd();
+    const after = masked.slice(m.index + m[0].length);
+    if (m[0] === 'globalFetch') {
+      uses.push(m.index);
+    } else if (/(?<![\w$.])typeof(?:\s+[\w$]+\s*\.)?$/.test(before)) {
+      continue; // its type
+    } else if (before.endsWith('.') && !before.endsWith('...')) {
+      const receiver = before.match(/([\w$]+)\s*[?!]?\.$/)?.[1];
+      if (!receiver || GLOBAL_OBJECT.test(receiver)) uses.push(m.index);
+    } else if (/^\s*\??\s*:/.test(after) && !before.endsWith('?')) {
+      continue; // a property's key, or a name with its type
+    } else if (/[{;,]$/.test(before) && /^\s*\(/.test(after) && signature(masked.indexOf('(', m.index))) {
+      continue; // `fetch(url: string): Promise<Response>;` in a type
+    } else if (within(patterns, m.index) && !before.endsWith('=')) {
+      continue;
+    } else if (!within(bound, m.index)) {
+      uses.push(m.index);
+    }
+  }
+  return [...new Set(uses)].sort((a, b) => a - b);
+}
+
+/**
+ * The app's connector file (`apps/docs/connectors/your-own.md`): the module its package.json names
+ * in `substrat.connectors`, as `substrat push` reads it. Absolute; null when it names none. The
+ * package is the one holding `dir`, which is its `src` or the package directory itself.
+ */
+function connectorFileOf(dir: string): string | null {
+  for (const at of [dir, dirname(dir)]) {
+    const manifest = join(at, 'package.json');
+    if (!existsSync(manifest)) continue;
+    try {
+      const entry = (JSON.parse(readFileSync(manifest, 'utf8')) as { substrat?: { connectors?: unknown } }).substrat?.connectors;
+      return typeof entry === 'string' && entry !== '' ? join(at, entry) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * R2's test seams (#2155 review): the packages that hand a test what module code must never hold —
  * `@substrat-run/kernel/testing` mints a `BoundOperations` over any maps, and the two kits wrap it
@@ -1655,6 +1811,7 @@ function checkModuleFile(
   rel: string,
   pkg: PackageSpec,
   tableOwners: Map<string, string>,
+  connector: boolean,
   out: Violation[],
 ): void {
   const source = readFileSync(file, 'utf8');
@@ -1698,7 +1855,16 @@ function checkModuleFile(
     }
   }
 
-  if (/\bfetch\s*\(/.test(source)) {
+  if (connector) {
+    for (const at of globalFetchUses(maskSource(source))) {
+      out.push({
+        file: rel,
+        line: source.slice(0, at).split('\n').length,
+        rule: 'R3',
+        message: 'network — a connector uses the global fetch; call the one its context hands it (ctx.fetch)',
+      });
+    }
+  } else if (/\bfetch\s*\(/.test(source)) {
     out.push({ file: rel, rule: 'R3', message: 'network — module code calls fetch()' });
   }
 
@@ -2196,12 +2362,13 @@ export function lint(root: string, config?: BoundaryLintConfig): Violation[] {
     if (!pkg.lint) continue;
     const skip = new Set(pkg.skip ?? ['node_modules', 'dist']);
     const harness = new Set(pkg.harness);
+    const connectorFile = pkg.engine ? null : connectorFileOf(pkg.dir);
     for (const file of walk(pkg.dir, skip)) {
       const inPkg = relative(pkg.dir, file).split(sep).join('/');
       const fromRoot = relative(root, file).split(sep).join('/');
       checkLocalBroker(file, fromRoot, inPkg, violations);
       if (harness.has(inPkg)) continue;
-      checkModuleFile(file, fromRoot, pkg, tableOwners, violations);
+      checkModuleFile(file, fromRoot, pkg, tableOwners, file === connectorFile, violations);
     }
     // R10 reads the deployed entry, which is harness — so it runs beside the walk, not in it.
     checkInvocationLog(root, pkg, violations);

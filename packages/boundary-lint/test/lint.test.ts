@@ -285,6 +285,78 @@ describe('R2 / R3', () => {
   });
 });
 
+describe("R3 in an app's connector file", () => {
+  const withConnectors = (files: Record<string, string>, connectors = 'src/connectors.ts') =>
+    lint(
+      project({
+        'package.json': JSON.stringify({ name: 'my-vertical', substrat: { connectors } }),
+        'src/module.ts': 'export const x = 1;',
+        ...files,
+      }),
+    );
+  const connector = (source: string) => withConnectors({ 'src/connectors.ts': source });
+
+  it('admits the fetch the context hands it, in every shape the guide shows', () => {
+    const source = `
+      import { defineConnectors } from '@substrat-run/vertical-host/connectors';
+      import type { FetchLike } from '@substrat-run/kernel';
+      // A connector never calls fetch() itself.
+      async function signIn(fetch: FetchLike, secret: Record<string, string>): Promise<{ ok: boolean }> {
+        const answer = await fetch('https://api.docbox.example/login', { method: 'POST', body: secret.user });
+        return { ok: answer.ok };
+      }
+      const list = (fetch: typeof globalThis.fetch, since?: string) => fetch(\`https://api.docbox.example/docs?since=\${since}\`);
+      const ping = (ctx: { fetch(url: string): Promise<Response> }) => ctx.fetch('https://api.docbox.example/ping');
+      class Client {
+        constructor(private readonly fetch: FetchLike) {}
+        me() { return this.fetch('https://api.docbox.example/me'); }
+      }
+      export const connectors = defineConnectors({
+        'acme.docbox': {
+          async probeCandidate(secret, { fetch }) { return signIn(fetch, secret); },
+          async probe(ctx) { return signIn(ctx.fetch, ctx.secret); },
+          async sweep(ctx) {
+            const { fetch, secret } = ctx;
+            await ctx.fetch('https://api.docbox.example/docs');
+            await fetch('https://api.docbox.example/more');
+            return list(fetch, new Client(ctx.fetch).me.name);
+          },
+        },
+      });
+    `;
+    expect(connector(source)).toEqual([]);
+    // The same file, spelled as `package.json` may spell it.
+    expect(withConnectors({ 'src/docbox.ts': source }, './src/docbox.ts')).toEqual([]);
+  });
+
+  it.each([
+    ['called', `export const probe = async (ctx) => fetch('https://x.example');`],
+    ['called off the global object', `export const probe = async (ctx) => globalThis.fetch('https://x.example');`],
+    ['called through a cast', `export const probe = async (ctx) => (globalThis as any).fetch('https://x.example');`],
+    ['handed to a helper', `export const probe = async (ctx) => signIn(fetch, ctx.secret);`],
+    ['a default for a handed one', `export async function signIn(secret, f = fetch) { return f(secret); }`],
+    ['destructured off the global object', `export const probe = async () => { const { fetch: f } = globalThis; return f('x'); };`],
+    ['called where the parameter was renamed', `export const probe = async (s, { fetch: f }: { fetch: FetchLike }) => fetch('x');`],
+    ['called beside a function that is handed one', `const a = (fetch) => fetch('x');\nexport const b = () => fetch('x');`],
+    ['under the name the kernel gives it', `import { globalFetch as f } from '@substrat-run/kernel';\nexport const probe = () => f('x');`],
+  ])('refuses the global fetch %s', (_how, source) => {
+    expect(rules(connector(source))).toEqual(['R3']);
+  });
+
+  it('keeps every other rule, the HTTP client ban included', () => {
+    expect(rules(connector(`import axios from 'axios';\nimport { readFileSync } from 'node:fs';`)).sort()).toEqual(['R2', 'R3']);
+  });
+
+  it('admits nothing in module code, ctx.fetch included', () => {
+    const call = `export const op = async (ctx) => ctx.fetch('https://x.example');`;
+    expect(withConnectors({ 'src/connectors.ts': call, 'src/module.ts': call }).map((v) => [v.rule, v.file])).toEqual([
+      ['R3', 'src/module.ts'],
+    ]);
+    // No connector file declared: the filename alone buys nothing.
+    expect(rules(lint(project({ 'package.json': VERTICAL_PKG, 'src/connectors.ts': call })))).toContain('R3');
+  });
+});
+
 describe('harness exemption', () => {
   it('server.ts may touch node and the adapter; module code may not', () => {
     const harnessSrc = `
