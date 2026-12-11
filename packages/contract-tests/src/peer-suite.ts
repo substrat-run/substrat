@@ -878,7 +878,8 @@ export function verticalResolutionContractSuite(
           ends[`desk${key}`] = await environment(desk, name, ends.deskProd);
           ends[`crm${key}`] = await environment(crm, name, ends.crmProd);
         }
-      });
+        // Six scopes, one after another: 0.8 s each on a CI runner and up to 2.6 s on a slow one, past the default 10 s.
+      }, 45_000);
 
       it('production calls production, and each named environment calls its own pair', async () => {
         await expect(resolve(ends.deskProd)).resolves.toEqual(resolved(ends.crmProd));

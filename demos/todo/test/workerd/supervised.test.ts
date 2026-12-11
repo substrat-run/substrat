@@ -16,7 +16,9 @@
  *     no live targets, so a reader told what it missed is the scope-facets suite's to show, on a
  *     module that does;
  *   - fresh scopes only: the generated class refuses an object that already holds a scope, and the
- *     object form Todo deploys today refuses a scope the supervisor served.
+ *     object form Todo deploys today refuses a scope the supervisor served;
+ *   - the entry of an app that runs both classes (`scopes: "new-supervised"`) keeps the scopes it has
+ *     as objects and starts a new one in a facet.
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -44,12 +46,15 @@ import {
   servedBySupervisor,
   SUPERVISOR_MARKER_TABLE,
 } from '@substrat-run/adapter-cloudflare';
-import { MODULES, permissions } from '../../src/provision.js';
+import { MODULES, permissions, ROLES } from '../../src/provision.js';
 
 interface SupervisedEnv {
   SCOPE: DurableObjectNamespace;
   /** A plain object (the suite's only addition to the worker), whose storage the fence test fills. */
   SCRATCH: DurableObjectNamespace;
+  /** The two scope classes of the entry that runs both, at `https://both.test`. */
+  BOTH_SCOPE: DurableObjectNamespace;
+  BOTH_SUPERVISED: DurableObjectNamespace;
   PLATFORM_SECRET: string;
 }
 const e = env as unknown as SupervisedEnv;
@@ -61,23 +66,30 @@ interface Probe {
   tables: string[];
 }
 
-const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
-for (const m of MODULES) host.registerModule(m);
+function hostOver(options: Pick<ConstructorParameters<typeof CloudflareScopeHost>[0], 'scope' | 'supervisedScope'>): CloudflareScopeHost {
+  const h = new CloudflareScopeHost({ ...options, permissions });
+  for (const m of MODULES) h.registerModule(m);
+  return h;
+}
+const host = hostOver({ scope: e.SCOPE });
 
 const object = (s: ScopeId) => e.SCOPE.get(e.SCOPE.idFromName(s));
 
 /** A fresh scope, provisioned the way the platform does: through the generated app's `/internal/provision`. */
 async function freshScope(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
-  const t = tenantId.parse(ulid());
-  const s = scopeId.parse(ulid());
-  const owner = principalId.parse(ulid());
-  const res = await SELF.fetch('https://todo.test/internal/provision', {
+  const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+  await provisionAt('todo.test', at);
+  return at;
+}
+
+/** Provision a scope, or reconcile one, through an entry's own platform surface. */
+async function provisionAt(app: string, { t, s, owner }: { t: TenantId; s: ScopeId; owner: PrincipalId }): Promise<void> {
+  const res = await SELF.fetch(`https://${app}/internal/provision`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
     body: JSON.stringify({ tenantId: t, scopeId: s, owner }),
   });
   expect(res.status).toBe(201);
-  return { t, s, owner };
 }
 
 /** The supervisor's own side of the object: its alarm and its tables. */
@@ -144,12 +156,12 @@ async function watch(
 }
 
 /** A joined owner with one list: what every later call writes under. */
-async function withList(t: TenantId, s: ScopeId, owner: PrincipalId) {
+async function withList(t: TenantId, s: ScopeId, owner: PrincipalId, on: CloudflareScopeHost = host) {
   // Joining records the person's address, so it is the issuer's word for it (K-61).
-  const scope = await host.getScope(owner, t, s, { verifiedEmail: 'ada@example.com' });
+  const scope = await on.getScope(owner, t, s, { verifiedEmail: 'ada@example.com' });
   await scope.invoke('todo/join', { displayName: 'Ada' });
   // What the door gives a person on arrival: the shapes on their own record, `list:contribute` among them.
-  await host.grantSelfShapesLocal(s, owner);
+  await on.grantSelfShapesLocal(s, owner);
   const list = await scope.invoke<{ id: string }>('todo/create-list', { name: 'Groceries' });
   return { scope, list };
 }
@@ -238,6 +250,45 @@ describe("Todo's generated entry, its scopes served by the supervisor (#3466)", 
     await runInDurableObject(object(s), (_instance, state) => {
       expect(() => new ObjectForm(state, {})).toThrow(ScopeSupervisedFenced);
     });
+  });
+
+  it('where the entry runs both classes, keeps the scopes the app has as objects and starts a new one in a facet', async () => {
+    const at = () => ({ t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) });
+    const both = hostOver({ scope: e.BOTH_SCOPE, supervisedScope: e.BOTH_SUPERVISED });
+    const tablesIn = (ns: DurableObjectNamespace, s: ScopeId) =>
+      runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) =>
+        (state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE name LIKE 'todo_%'`).toArray() as unknown[]).length,
+      );
+
+    // A scope from before the app declared it, as Todo's deployed entry holds one.
+    const old = at();
+    const before = hostOver({ scope: e.BOTH_SCOPE });
+    await before.provisionScopeLocal({ tenantId: old.t, scopeId: old.s, owner: old.owner, roles: ROLES, ownerRoleKey: 'admin' });
+    await withList(old.t, old.s, old.owner, before);
+
+    const fresh = at();
+    for (const scope of [old, fresh]) await provisionAt('both.test', scope);
+    await withList(fresh.t, fresh.s, fresh.owner, both);
+    expect([await both.scopeClassLocal(old.s), await both.scopeClassLocal(fresh.s)]).toEqual(['object', 'supervised']);
+    expect(await tablesIn(e.BOTH_SCOPE, old.s)).toBeGreaterThan(0);
+    // The new scope's rows are the facet's: neither object of it holds one of Todo's tables.
+    expect([await tablesIn(e.BOTH_SCOPE, fresh.s), await tablesIn(e.BOTH_SUPERVISED, fresh.s)]).toEqual([0, 0]);
+
+    // The entry itself reaches each scope where it is.
+    for (const { s } of [old, fresh]) {
+      const res = await SELF.fetch('https://both.test/internal/query', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+        body: JSON.stringify({ scopeId: s, sql: 'SELECT name FROM todo_lists' }),
+      });
+      expect([res.status, ((await res.json()) as ScopeQueryResult).rows]).toEqual([200, [['Groceries']]]);
+      // Both of its objects are named, so the platform bills the scope for both.
+      const ids = await SELF.fetch(`https://both.test/internal/scope-object-id?scopeId=${s}`, { headers: { 'x-substrat-platform': e.PLATFORM_SECRET } });
+      expect(await ids.json()).toEqual({
+        objectId: e.BOTH_SCOPE.idFromName(s).toString(),
+        supervisedObjectId: e.BOTH_SUPERVISED.idFromName(s).toString(),
+      });
+    }
   });
 });
 

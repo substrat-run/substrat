@@ -256,6 +256,7 @@ import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayR
 import type { MeterDayFilter, MeterDayTakeFilter, MeterDayTakeInput, MeterDayTakeResult } from './meter-days.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
+import type { EnvironmentSettingWrite } from './app-environments.js';
 import type { OnSubjectErased } from './module-erasure.js';
 import type {
   SystemSwitchReassert,
@@ -3637,14 +3638,38 @@ export interface HostAdmin {
    * #3530, kernel `setEnvironmentSettingIn`): a choice a person makes per environment. `prod` and a name
    * that is no environment are `not_found`. Whether the app declares `key`, as neither a secret nor a model
    * choice, is the caller's to judge first. Audited (never the value) when it changed; `changed: false`
-   * writes nothing. Delivering it to the environment's scope is the caller's too.
+   * writes nothing. Delivering it to the environment's scope is the caller's too. A value set replaces a
+   * secret of the same key, and `null` takes away either kind (`hadSecret` says it was one).
    */
   setEnvironmentSetting(
     actor: PlatformActorId,
     input: { tenantId: TenantId; vertical: string; name: string },
     key: string,
     value: string | null,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: ScopeId | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * Give a named environment its own value for the SECRET setting `key` (D-83, #3530, kernel
+   * `setEnvironmentSecretIn`): sealed by the host's `SecretBox` before it reaches the directory, and never
+   * read back but by `openEnvironmentSecrets`. A host with no seal key refuses (`unavailable`) and stores
+   * nothing. Otherwise judged, audited (as `setEnvironmentSetting`, with `secret: true`) and delivered as
+   * `setEnvironmentSetting` is. Replaces a plain value of the same key. Always `changed`.
+   */
+  setEnvironmentSecret(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string,
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * The plaintext of the secrets `keys` names that the environment holds, to deliver into its own scope
+   * and for nothing else: no route may answer it. One that does not open under this host's key fails the
+   * read, naming the key (`unavailable`).
+   */
+  openEnvironmentSecrets(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    keys: readonly string[],
+  ): Promise<Record<string, string>>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
@@ -4095,8 +4120,8 @@ export interface HostAdmin {
    *
    * The producer is resolved HERE, from the directory, in this scope's tenant, by the sweep's
    * own rule (`importCursorSourceOf`). The caller names a vertical, never a scope. The consumer
-   * must itself be its vertical's one primary instance, since a fork or a preview is no end of
-   * an edge. Audited as an admin write, with an intent row before the move and its outcome after,
+   * must itself be its vertical's home scope in the tenant, since a fork, a preview or a second
+   * install is no end of an edge. Audited as an admin write, with an intent row before the move and its outcome after,
    * both carrying the act's `replayId`.
    *
    * Takes effect on the next pass: a sweep or a kick reads from the new watermark. A pass already
@@ -4918,8 +4943,10 @@ export interface HostAdmin {
    * that returns a public key, and an audit row per provision would say nothing
    * a reader could act on. Every USE of the private half is already attributable
    * — it happens inside a connector dispatch, against a named connection.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  connectionSealingKey(id: ConnectionId): Promise<ProjectedConnectionKey>;
+  connectionSealingKey(id: ConnectionId, of?: ConnectionOfTenant): Promise<ProjectedConnectionKey>;
 
   /**
    * Every live connection's public sealing key for one (tenant, vertical) — the
@@ -4948,22 +4975,24 @@ export interface HostAdmin {
    *
    * `expiresAt`: a date replaces the connection's expiry, `null` clears it (the credential
    * that had one was replaced by one that has none), and omitted keeps it.
+   *
+   * `opts.tenantId` names the connection's tenant, as `ConnectionOfTenant` does (K-68).
    */
   updateConnectionSecret(
     actor: PlatformActorId,
     id: ConnectionId,
     secret: ConnectionSecret,
     expiresAt?: string | null,
-    opts?: { rotatedBy?: string },
+    opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
   ): Promise<void>;
 
   /**
    * Withdraw a connection. Tombstones like K-21 rather than deleting: a
    * credential that once had access is evidence of why an access was allowed.
    * Terminal — a replacement is a new connection, which is why the uniqueness
-   * constraint ignores revoked rows.
+   * constraint ignores revoked rows. `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  revokeConnection(actor: PlatformActorId, id: ConnectionId): Promise<void>;
+  revokeConnection(actor: PlatformActorId, id: ConnectionId, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * A vertical's MAILED connect link (connections.md §3.5.4) — the row that makes a consent
@@ -6739,8 +6768,10 @@ export interface ScopeHost {
    * holds, but it is **not a person**: an operation invoked this way should read
    * the event actor (`{ connection }`), and a module that attributes domain
    * data to `ctx.principal` will be recording a connector.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeStub>;
+  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId, of?: ConnectionOfTenant): Promise<ScopeStub>;
 
   /**
    * The attachment surface for a CONNECTION on a scope (#476) — the connector's
@@ -6774,6 +6805,8 @@ export interface ScopeHost {
      * (the return path, a poll driver) the ordinary permission check applies.
      */
     forEvent?: { eventId: string },
+    /** The connection's tenant (`ConnectionOfTenant`, K-68). */
+    of?: ConnectionOfTenant,
   ): Promise<ScopeAttachments>;
 
   /**

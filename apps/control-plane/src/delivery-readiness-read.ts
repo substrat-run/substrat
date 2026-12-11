@@ -391,15 +391,15 @@ async function platformBrokerOf(
   actor: PlatformActorId,
   app: string,
   versionId: string,
-): Promise<{ platformBroker: boolean | null } | { error: string }> {
+): Promise<{ platformBroker: boolean | null; handsOffReports: boolean } | { error: string }> {
   try {
     const json = await admin.versionManifest(actor, app, versionId);
-    if (json === null) return { platformBroker: null };
+    if (json === null) return { platformBroker: null, handsOffReports: false };
     const raw: unknown = JSON.parse(json);
-    const field = raw !== null && typeof raw === 'object' ? Reflect.get(raw, 'platformBroker') : undefined;
-    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field);
+    const field = (name: string) => (raw !== null && typeof raw === 'object' ? Reflect.get(raw, name) : undefined);
+    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field('platformBroker'));
     if (!parsed.success) return { error: `version ${versionId}: platformBroker is not a boolean` };
-    return { platformBroker: parsed.data ?? null };
+    return { platformBroker: parsed.data ?? null, handsOffReports: field('platformBrokerSweepHandOff') === true };
   } catch (e) {
     return { error: `version ${versionId}: ${reason(e)}` };
   }
@@ -459,7 +459,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   } catch (e) {
     servingError = `serving pointer: ${reason(e)}`;
   }
-  const brokerOf = new Map<string, { platformBroker: boolean | null } | { error: string }>();
+  const brokerOf = new Map<string, Awaited<ReturnType<typeof platformBrokerOf>>>();
   const switches = deliveryBrokerSwitchesOf(deps.switches);
   const priorSwitches = deliveryBrokerSwitchesOf(deps.switches, false);
 
@@ -476,6 +476,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       }
     }
     let platformBroker: boolean | null | 'unread' = 'unread';
+    let handsOffReports = false;
     if (servingError) errors.push(servingError);
     else {
       const versionId = runningVersionOf(scope, serving);
@@ -488,7 +489,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
           brokerOf.set(versionId, read);
         }
         if ('error' in read) errors.push(read.error);
-        else platformBroker = read.platformBroker;
+        else ({ platformBroker, handsOffReports } = read);
       }
     }
 
@@ -517,8 +518,11 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
         ? { issuer: { tenantId: q.tenantId, app: q.app, ...(mail ? { mail } : {}) } }
         : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
       const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
-      const tenantEligible = !issuer && isPrimaryScope(scope) && platformBroker === true && knownServing;
-      const selected = tenantEligible ? switches : priorSwitches;
+      // The rule `effectiveDeliveryOfScope` applies: live's `all` judges a production install alone, and asks more of it.
+      const install = !issuer && isPrimaryScope(scope);
+      const needs = switches.liveProofFor(q.tenantId, q.app, install);
+      const eligible = install && platformBroker === true && knownServing && (needs !== 'leaves' || handsOffReports);
+      const selected = eligible || needs === null ? switches : priorSwitches;
       const paths = configuredPathsOf(selected, entry, deps.shipsLakeFromDrainObject);
       configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
       mode = issuer || paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';

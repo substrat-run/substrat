@@ -767,6 +767,19 @@ the list above does not yet describe; the vertical with no outbox of its own (th
 server), which needs an intent table to write to; and the policy for versions never rebuilt, which
 the entry narrows but does not end.
 
+*Owner decision, 2026-12-11 ([#3374](https://github.com/substrat-run/substrat/issues/3374)), for the
+drain prompts:* they go over the second of those two transports, a service binding, and not over a
+queue. Every pushed script is given `SUBSTRAT_SCOPE_PROMPTS`, a binding to the control plane's
+`ScopePrompts`, with the app in its `props`, which only an upload sets. The scope's wake, the sweeper
+and the delivery broker ask over it with the request they made before, and with no credential. The
+binding proves the app and not the install: the tenant and the scope are the script's claim, and an ask
+is refused unless the directory has that scope on record as the app's, in that tenant. The most a
+hostile app can do is hurry the drain of its own installs, which is the bound the list above accepts.
+Why not a queue: the broker and the wake read the answer (who owns each phase, the delivery mode,
+whether the ask was kept), and a queue gives none. It is on where `SCOPE_PROMPTS_SERVICE` names the
+control plane, unset by default, and a script gets it at its next upload. A script without the binding,
+or on a kernel from before it, asks on the shared credential as it did.
+
 ## 10. The follow-on pull requests
 
 1. **The verifier** with `dual` acceptance, the counters and the agreement check, behind the

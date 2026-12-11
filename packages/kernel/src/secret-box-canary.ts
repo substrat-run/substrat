@@ -63,7 +63,8 @@ export const SECRET_BOX_CANARY_ID = 'canary';
 /**
  * The oldest secret the directory holds sealed under the host's box, across every table that holds
  * one: a connection's credential (sealed again on each rotation, hence `updated_at`), a connection's
- * sealing key, and a subject's key (a shredded subject's row holds none). One row or none.
+ * sealing key, a subject's key (a shredded subject's row holds none), and a named environment's secret
+ * settings (sealed again when set again). One row or none.
  * A scan of each table: it runs only while a directory has no canary, at most once per host instance.
  */
 export const OLDEST_WRAPPED_SECRET_SQL = `
@@ -73,6 +74,8 @@ export const OLDEST_WRAPPED_SECRET_SQL = `
     SELECT wrapped_key_id, wrapped_private, created_at FROM _substrat_connection_keys
     UNION ALL
     SELECT key_id, wrapped_dek, created_at FROM _substrat_subject_keys WHERE wrapped_dek IS NOT NULL AND key_id IS NOT NULL
+    UNION ALL
+    SELECT key_id, ciphertext, updated_at FROM environment_secrets
   ) ORDER BY sealed_at LIMIT 1`;
 
 /** The storage half each adapter fills with its directory. Sync or async, as `SubjectKeyRecords`. */
