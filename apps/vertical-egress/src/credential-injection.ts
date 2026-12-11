@@ -25,6 +25,7 @@ import {
   injectedHeader,
   parseCredentialRef,
   type CredentialRef,
+  type CredentialResolutionCaller,
   type CredentialResolver,
   type ErrorCode,
 } from '@substrat-run/contracts';
@@ -41,6 +42,16 @@ export interface InjectionCaller {
   slug: string | null;
   tenant: string;
   scope?: string;
+  /** The connection a connection-level connector call is made for; read only when no scope is named. */
+  connection?: string;
+}
+
+/** The caller the resolver is asked with: the dispatch's scope, else the one connection it was made for. */
+function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
+  if (!caller?.slug || !caller.tenant) return null;
+  const app = { vertical: caller.slug, tenantId: caller.tenant };
+  if (caller.scope) return { ...app, scopeId: caller.scope };
+  return caller.connection ? { ...app, connectionId: caller.connection } : null;
 }
 
 /** The reference header's raw value when injection is on and the request carries one; otherwise `null`. */
@@ -82,7 +93,8 @@ export async function inject(
       detail: 'credential injection is not available in this environment: the egress worker has no CREDENTIALS binding to a credential resolver (#3476)',
     };
   }
-  if (!caller?.slug || !caller.tenant || !caller.scope) {
+  const asking = resolutionCallerOf(caller);
+  if (asking === null) {
     return {
       ok: false,
       code: 'forbidden',
@@ -91,7 +103,7 @@ export async function inject(
   }
   let answer: unknown;
   try {
-    answer = await env.CREDENTIALS.resolve({ vertical: caller.slug, tenantId: caller.tenant, scopeId: caller.scope }, ref);
+    answer = await env.CREDENTIALS.resolve(asking, ref);
   } catch {
     // Not passed on: a resolver's own failure may carry what it was opening.
     answer = undefined;

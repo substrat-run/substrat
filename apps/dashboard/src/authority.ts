@@ -1973,7 +1973,7 @@ export class TenantNarrowedControlPlane {
    * only for a PRIVATE vertical — the worker endpoint enforces that split (a listed
    * vertical's prod is staff again). Over the service token the shared plane treats this
    * as a staff promotion, so the caller's ownership of the slug must be checked FIRST
-   * (`assertOwned`). `acknowledge` carries the digest-change confirmations the registry
+   * (`assertOwnedFromCp`). `acknowledge` carries the digest-change confirmations the registry
    * demands when the permission/migration surface differs from what the channel serves.
    */
   promote(
@@ -1991,7 +1991,7 @@ export class TenantNarrowedControlPlane {
   /**
    * Delete a vertical + its versions and channels from the shared registry. Over the
    * service token this is a staff-level act, so the caller's ownership of the slug must
-   * be checked FIRST (`assertOwned`), same as `promote`. The plane refuses while any
+   * be checked FIRST (`assertOwnedFromCp`), same as `promote`. The plane refuses while any
    * scope still runs it — that refusal (naming the count) surfaces verbatim.
    */
   deleteVertical(verticalSlug: string): Promise<void> {

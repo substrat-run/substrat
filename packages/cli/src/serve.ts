@@ -565,6 +565,25 @@ async function freePort(): Promise<number> {
 }
 
 /**
+ * One inner port per served project, each free and none of them a port this run answers on: the
+ * public ones, the issuer's, or another inner one. A public port is bound only once its worker is
+ * ready, and the issuer may start after this, so until then a free-port draw can return either; the
+ * worker then holds it, and the entry fails with EADDRINUSE. Such a draw is made again.
+ */
+export async function chooseInnerPorts(publicPorts: readonly (number | undefined)[], issuer: string, draw: () => Promise<number> = freePort): Promise<number[]> {
+  const taken = new Set(publicPorts);
+  if (URL.canParse(issuer)) taken.add(Number(new URL(issuer).port));
+  const chosen: number[] = [];
+  while (chosen.length < publicPorts.length) {
+    const port = await draw();
+    if (taken.has(port)) continue;
+    taken.add(port);
+    chosen.push(port);
+  }
+  return chosen;
+}
+
+/**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
  * response carrying the kick header answered by a drain.
@@ -698,7 +717,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         return { dir, publicPort: p.port, local: join(data, 'serve', 'peers', slug), outboxDir: join(data, 'outbox', slug) };
       }),
     ];
-    for (const p of projects) {
+    const innerPorts = await chooseInnerPorts(projects.map((p) => p.publicPort), issuer);
+    for (const [i, p] of projects.entries()) {
       const { slug, calls } = servedIdentity(p.dir);
       // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
       const broker = servesBrokerLocally(p.dir);
@@ -708,7 +728,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (entryNote) process.stdout.write(`${slug}: ${entryNote}\n`);
       if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
       mkdirSync(p.local, { recursive: true });
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker });
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret })),

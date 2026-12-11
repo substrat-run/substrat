@@ -553,7 +553,7 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
         { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
       );
-      for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value);
+      for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);
     },
     /** A credential not stored yet: no connection exists, so nothing is recorded. */

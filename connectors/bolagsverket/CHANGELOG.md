@@ -1,5 +1,11 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.2.1
+
+### Patch Changes
+
+- 9383863: The README says where the script pilot runs: the test environment's control plane sends the probes to it.
+
 ## 0.2.0
 
 ### Minor Changes
