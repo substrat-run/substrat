@@ -3,14 +3,16 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AppDeployments, AppRow } from '../src/lib/api';
 import { goLive } from '../src/lib/live';
+import { MOCK_DEPLOYMENTS, MOCK_PREVIEWS } from '../src/lib/mock';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
 import { withWalked } from '../src/lib/release-ledger';
 import { Deployments } from '../src/views/AppDetail';
+import { OwnerPanels } from '../src/views/Verticals';
 import { buttons } from './wa';
 
 /** #4454: the Deployments tab follows what is pushed and promoted elsewhere, without a reload. */
 
-const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), updateInstalledApp: vi.fn() }));
+const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), updateInstalledApp: vi.fn(), listPreviews: vi.fn(), deletePreview: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => {
   const pending = new Proxy(client as Record<string, unknown>, {
     get: (t, key) => (key === 'then' ? undefined : key in t ? t[key as string] : () => new Promise(() => {})),
@@ -68,6 +70,27 @@ it('an update made here is followed at once by what it changed', async () => {
   await act(async () => buttons(container).find((b) => b.textContent === 'Update this app')!.click());
   await wait(10);
   expect(container.textContent).toContain('Running the latest version — nothing to update to.');
+});
+
+it('a preview deleted on the second try takes the first try’s error with it', async () => {
+  const [gone, kept] = MOCK_PREVIEWS;
+  client.listPreviews.mockResolvedValue([gone, kept]);
+  client.deletePreview.mockRejectedValueOnce(new Error('the delete was not answered')).mockImplementation(async () => {
+    client.listPreviews.mockResolvedValue([kept]);
+    return {};
+  });
+  await act(async () => root.render(<OwnerPanels teamId="T1" d={MOCK_DEPLOYMENTS[0]!} busy={false} onPromote={() => {}} />));
+  await wait(10);
+  const remove = async () => {
+    await act(async () => buttons(container).find((b) => b.textContent?.trim() === 'Delete')!.click());
+    await wait(10);
+  };
+  await remove();
+  expect(container.textContent).toContain('the delete was not answered');
+  await remove();
+  expect(container.textContent).not.toContain(gone!.hostname);
+  expect(container.textContent).toContain(kept!.hostname);
+  expect(container.textContent).not.toContain('the delete was not answered');
 });
 
 it('the newest page is renewed over the older ones, and stands alone where the two no longer meet', () => {

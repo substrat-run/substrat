@@ -284,6 +284,7 @@ function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; bus
 
   const remove = async (t: string) => {
     setWorking(true);
+    setErr(null);
     try {
       await act(() => teamApi(teamId).deletePreview({ slug: d.slug, tag: t }));
     } catch (e) {
