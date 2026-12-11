@@ -2145,9 +2145,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   WIRE_ENVELOPE_MIN?: string;
   /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
-   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, a week
-   * of clean cutover counts) and an upload only after an applied walk gave it, each to a script whose
-   * bundle can serve it. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
+   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, counts
+   * that can be judged) and an upload only after an applied walk gave it, each to a script whose bundle
+   * can serve it and whose own cutover counts are clean. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
    * and reads as `dual`. Setting it back to `dual` and walking is the revert.
    */
   WIRE_DOWN_CHANNEL?: string;

@@ -567,8 +567,8 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -14067,9 +14067,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     );
     if (traceSampling !== undefined) bundle = { ...bundle, traceSampling };
     // Follow-on 7: an upload gives signed-only only after a person's walk admitted the flip, and only
-    // to a bundle that can serve it. It reads nothing while WIRE_DOWN_CHANNEL does not ask for it.
-    const downChannel = await wireDownChannelFor({ admin, actor, settings: options.wireUpload }, { judgeCounts: false });
-    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle }, downChannel.verdict);
+    // to a bundle that can serve it. A script its record says is not signed-only stays dual: only a walk
+    // reads its counts. It reads nothing while WIRE_DOWN_CHANNEL does not ask for it.
+    const downChannel = await wireDownChannelFor({ admin, actor, settings: options.wireUpload });
+    const [before] =
+      downChannel.verdict.give === 'signed-only' && admin.listWireAuth
+        ? await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 })
+        : [];
+    const held = before && before.record.state !== 'signed-only' ? [WIRE_SIGNED_ONLY_SCRIPT_HOLDS.notWalked] : [];
+    let wire = await wireUploadFor(options.wireUpload, { vertical: slug, deploymentRef: ref, bundle }, downChannel.verdict, held);
     if (wire.refusal !== null) {
       console.error(JSON.stringify({ substrat: 'wire-upload', vertical: slug, deploymentRef: ref, withheld: wire.record.withheld, reason: wire.refusal }));
       recordFailure({ actor, operation: 'deploy.wire-upload', stage: wire.record.withheld, vertical: slug, message: `no key lists given to ${ref}: ${wire.refusal}` });
@@ -20813,9 +20819,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
       throw new ControlPlaneError(409, `the wire walk is refused: ${refused.withheld}: ${refused.reason}; fix the control plane's setting, then walk`);
     }
-    // Follow-on 7: the flip's gate, judged once as the pass begins (the counts read only while the
-    // setting asks for signed-only and no applied pass admitted it yet). What it gave goes in the row.
-    const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...wireCountsOf(options) }, { judgeCounts: true });
+    // Follow-on 7: the flip, judged on counts read once as the pass begins, and only while the setting
+    // asks for signed-only: the environment's half here, whose answer goes in the row, and each script's
+    // own lines as the pass reaches it.
+    const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
+    const counts =
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await readWireCounts(wireCountsOf(options), new Date(), hours) : undefined;
+    const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
+    const windowOf = wireScriptWindow(c.var.admin, actor, new Date(), hours);
     const downChannel = {
       asked: flip.asked,
       admitted: flip.admitted,
@@ -20834,6 +20845,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           actor,
           settings: options.wireUpload,
           downChannel: flip.verdict,
+          ...(counts
+            ? { scriptHolds: async (script) => [...wireScriptCutoverHolds(counts, script, hours), ...(await windowOf(script))] }
+            : {}),
           api,
           ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
           fail: ({ vertical, version, stage, message }) =>
@@ -20956,14 +20970,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await readWireCounts(wireCountsOf(options).counts, new Date(), hours);
+    const counts = await readWireCounts(wireCountsOf(options), new Date(), hours);
     return c.json(
       await wireReadinessReport(
         {
           admin: c.var.admin,
           actor,
           settings: options.wireUpload,
-          downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }, { judgeCounts: true }),
+          downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }),
           counts,
           // #3373: the page's scripts, compared with the router's dispatches to them.
           traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
@@ -20981,10 +20995,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 /** The most a wire walk's request body may be: a cursor and up to `WIRE_WALK_RELEASE_MAX` script names. */
 const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;
 
-/** The observability reader's `wire` counts (RFC wire-signing §8, follow-on 7), as the flip's gate takes them, when it has them. */
-function wireCountsOf(options: { readonly observability?: ObservabilityReader }): { counts?: WireCountsReader } {
-  const read = options.observability?.wireCounts?.bind(options.observability);
-  return read ? { counts: read } : {};
+/** The observability reader's `wire` counts (RFC wire-signing §8, follow-on 7), when it has them. */
+function wireCountsOf(options: { readonly observability?: ObservabilityReader }): WireCountsReader | undefined {
+  return options.observability?.wireCounts?.bind(options.observability);
 }
 
 /**
