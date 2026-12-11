@@ -105,7 +105,9 @@ transition is validated (an illegal one fails closed) and audited:
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
   hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
   reaps each of its scopes. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
-  hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it. Without a window, an archived scope stays, and stays metered, until someone reaps it.
+  hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it. Without a
+  window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A
+  deleted tenant has a window of its own (`TENANT_RETENTION_DAYS`), which takes its scopes with it.
   The reap wipes the scope's database, and the directory row stays as a tombstone, with the
   audit trail and the burned slug. The event history already shipped to the history tier is
   not touched. Reaped is terminal.
@@ -154,8 +156,10 @@ const id = ctx.requestPlatform({
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
   `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can lift
   the cap, app by app, for scopes the delivery broker serves live in production. Such a scope is
-  refused at no count, because the broker paces delivery itself. A scope in shadow or in a named
-  environment keeps the 32.
+  refused at no count, because the broker paces delivery itself. Two things must hold: the app's
+  script was uploaded with the platform's broker, and it was uploaded after the platform named the
+  app. The app that issues a tenant's sign-ins keeps the 32 while the broker carries its mail, and so
+  does a scope in shadow or in a named environment.
 
 Authorization is the app's; isolation is the platform's. That split is why the intent is
 enqueued *after* the app's own `ctx.check`.
@@ -192,7 +196,8 @@ reconciling connectors, delivering events one app imports from another, draining
 domain events to Tier 2 through the injected `EventSink` — absent a sink, nothing drains — and
 pruning outbox rows drained more than 90 days ago ([what the prune keeps](/concepts/events#drain)).
 Retention and the daily usage readings follow. The staff access log and the directory's own logs
-ship last. The full list with what each phase skips is on the [`platform-sweep.ts` row](/reference/kernel).
+ship last. The hosted control plane reconciles connectors after all of these instead, so that one
+connection's failure cannot stop the rest of the pass. The full list with what each phase skips is on the [`platform-sweep.ts` row](/reference/kernel).
 When a deployment configures the recorder, some phases leave a durable record that the console and
 `/sweep-runs` read: each live connection swept, each schedule run, each freshness verdict, each
 app-to-app event edge. The hosted control plane adds one row per pass with the intent drain's
@@ -200,13 +205,17 @@ totals. The rest report through the pass's own summary.
 
 The pass is *the scheduler's unit of work*; it holds no timer of its own. A deployment with a directory
 drives it: a node server calls `startPlatformSweeper` at boot, the hosted control plane runs
-it from a 15-minute cron, one pass at a time and each cron slot once, and
-`definePlatformSweeperDO` is the alarm-driven trigger for a Cloudflare deployment that holds its own directory. An app deployed into the dispatch
+it from a 15-minute cron, and `definePlatformSweeperDO` is the alarm-driven trigger for a Cloudflare deployment that holds its own directory. An app deployed into the dispatch
 namespace (which does not honour `wrangler` crons) does not run the platform sweep at all. It
 runs a **scope sweeper** (`defineScopeSweeperDO`, bound as `SWEEPER`; the uploader supplies
 one when the app declares schedules and exports none). That sweeper is a singleton
 alarm that walks its own roster of scopes and runs `drainDue` and the due schedules for
 each.
+
+On the hosted control plane a pass first claims its cron slot. A slot that already ran, or one that
+arrives while another pass holds the claim, does nothing, and the next slot picks up what is pending.
+The claim is a guard, not a guarantee: it ends by itself after 13 minutes, and a pass that cannot ask
+for it runs anyway.
 
 Some of this work can run from the object that owns it instead of waiting for a pass. On the hosted
 platform a scope's own alarm runs its [purges](/concepts/archive-and-trash) and the schedules

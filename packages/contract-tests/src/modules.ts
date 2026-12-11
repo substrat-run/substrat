@@ -41,6 +41,7 @@ import { readTogetherMod } from './read-together-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
 import { jobStartMod } from './job-start-module.js';
+import { platformContractMod } from './platform-contract-module.js';
 import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
@@ -3237,6 +3238,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85: the module that declares jobs and starts them with `ctx.jobs.start`. Inert for every other
   // suite — nothing else invokes a `js/*` operation or starts its jobs.
   jobStartMod,
+  // D-94: the module offering a contract the platform calls. Inert for every other suite — nothing
+  // else invokes a `pc/*` operation or grants its entitlement.
+  platformContractMod,
   // Track C process v0: two process jobs and the document they hold. Inert for every other suite —
   // nothing else invokes a `proc/*` operation, starts its jobs or grants its entitlement.
   processMod,

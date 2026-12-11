@@ -23,6 +23,7 @@ import {
   INERT_SCOPE_REASON,
   deadlineFetch,
   type ConnectionContext,
+  type ConnectionOfTenant,
   type ConnectionUseOutcome,
   type ConnectorContext,
   type ConnectorOptions,
@@ -67,14 +68,20 @@ export type FirstPartyConnectionState = ConnectionContext['state'] & {
   putFenced(fence: { key: string; expected: unknown }, writes: readonly { key: string; value: unknown }[]): Promise<boolean>;
 };
 
-/** A connection's own state rows, and nobody else's: the connector names keys, never the connection. */
-export function connectionStateOf(admin: HostAdmin, id: ConnectionId): FirstPartyConnectionState {
+/**
+ * A connection's own state rows, and nobody else's: the connector names keys, never the connection.
+ *
+ * `of` names the connection's tenant (K-68), for a caller that opened the connection by that tenant
+ * and so knows it: the directory then reaches the tenant's object without looking the id up, and
+ * refuses the call if the connection is another tenant's. A door that starts from a bare id names none.
+ */
+export function connectionStateOf(admin: HostAdmin, id: ConnectionId, of?: ConnectionOfTenant): FirstPartyConnectionState {
   return {
-    get: (key) => admin.getConnectorState(id, key),
-    put: (key, value) => admin.putConnectorState(id, key, value),
-    list: (prefix) => admin.listConnectorState(id, prefix),
-    swap: (key, expected, value) => admin.swapConnectorState(id, key, expected, value),
-    putFenced: (fence, writes) => admin.putConnectorStateFenced(id, fence, writes),
+    get: (key) => admin.getConnectorState(id, key, of),
+    put: (key, value) => admin.putConnectorState(id, key, value, of),
+    list: (prefix) => admin.listConnectorState(id, prefix, of),
+    swap: (key, expected, value) => admin.swapConnectorState(id, key, expected, value, of),
+    putFenced: (fence, writes) => admin.putConnectorStateFenced(id, fence, writes, of),
   };
 }
 
@@ -114,6 +121,11 @@ export interface FirstPartyConnectionIo {
    * recorder, so a refused call is recorded as a failed use. Absent, the egress is handed on as it was.
    */
   guard?: CredentialGuard;
+  /**
+   * The connection's tenant, for a door whose caller has its row (a sweep, a relay): the door's state calls
+   * name it (K-68). Absent on a provider's callback, whose URL names the connection alone.
+   */
+  of?: ConnectionOfTenant;
 }
 
 /**
@@ -131,6 +143,8 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     ...(at.connectionId !== undefined ? { expected: connectionIdSchema.parse(at.connectionId) } : {}),
   });
   const id = open.id;
+  // Opened by `tenant`'s key just above, so the connection is that tenant's (K-68).
+  const of = { tenantId: tenant };
   const deadline = deadlineFetch(io.fetch, io.timeoutMs ?? 30_000);
   const bounded = io.guard ? io.guard(deadline, { provider: at.provider, connectionId: id, secret: open.secret }) : deadline;
   return {
@@ -144,10 +158,10 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     },
     secret: open.secret,
     // Bounded by the call's timeout, and each call recorded as a use of this connection (health, #1691).
-    fetch: recordingFetch(host.admin, at.provider, id, bounded),
+    fetch: recordingFetch(host.admin, at.provider, id, bounded, of),
     unrecordedFetch: bounded,
-    recordUse: (use) => host.admin.recordConnectionUse(id, use),
-    state: connectionStateOf(host.admin, id),
+    recordUse: (use) => host.admin.recordConnectionUse(id, use, of),
+    state: connectionStateOf(host.admin, id, of),
     scope: (scopeId) => host.getConnectorScope(id, scopeIdSchema.parse(scopeId)),
     attachments: (scopeId) => host.getConnectorAttachments(id, scopeIdSchema.parse(scopeId)),
   };
@@ -178,7 +192,7 @@ export function firstPartyConnectionDoor(
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,
-    state: connectionStateOf(host.admin, connectionId),
+    state: connectionStateOf(host.admin, connectionId, io.of),
     open: (at) => openFirstPartyConnection(host, { ...at, provider, connectionId }, io),
   };
 }
@@ -261,7 +275,8 @@ export async function deliveryConnectionOf(ctx: ConnectorContext, provider: stri
     },
     secret: conn.secret,
     fetch: conn.fetch,
-    state: connectionStateOf(ctx.admin, conn.id),
+    // `ctx.connection` opened it at the delivering scope's tenant.
+    state: connectionStateOf(ctx.admin, conn.id, { tenantId: ctx.tenantId }),
     scopeId: ctx.scopeId,
     unseal: (sealed) => conn.unseal(sealed),
     openAttachmentStream: (attachmentId) => conn.openAttachmentStream(attachmentId),
@@ -313,10 +328,11 @@ export function registerFirstPartyConnector(
 export function connectionBindingDoor(
   host: Pick<ScopeHost, 'admin' | 'connectionGrantsInScope'>,
   id: string,
+  of?: ConnectionOfTenant,
 ): { state: ConnectionContext['state']; holds(target: { tenantId: string; scopeId: string; permission: string }): Promise<boolean> } {
   const connectionId = connectionIdSchema.parse(id);
   return {
-    state: connectionStateOf(host.admin, connectionId),
+    state: connectionStateOf(host.admin, connectionId, of),
     holds: async ({ tenantId, scopeId, permission }) =>
       (await host.connectionGrantsInScope(tenantIdSchema.parse(tenantId), scopeIdSchema.parse(scopeId))).some(
         (g) => g.connectionId === connectionId && g.permission === permission,

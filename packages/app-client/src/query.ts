@@ -96,26 +96,33 @@ export function queryStore(connection: Connection, options: QueryStoreOptions = 
     /** The latest answer, kept while one more page is fetched. */
     let held: Held | undefined;
 
-    const query = () => ({
-      queryKey: [key, pages],
-      queryFn: async ({ signal }: { signal: AbortSignal }): Promise<Held> => {
-        const asked = pages;
-        const before = client.getQueryData<Held>([key, asked]);
-        for (;;) {
-          const askedAt = ++moment;
-          let answer: Held;
-          try {
-            const got = await live.read({ pages: asked, have: before?.token });
-            answer = got.same ? { ...before!, askedAt } : { ...got, askedAt, pages: asked };
-          } catch (err) {
-            if (!isRefusal(err)) throw err;
-            answer = { refused: err, askedAt, pages: asked };
+    const query = () => {
+      // Fixed here: parts of the page that show as many pages share this query, and run whichever made it last.
+      const asked = pages;
+      return {
+        queryKey: [key, asked],
+        queryFn: async ({ signal }: { signal: AbortSignal }): Promise<Held> => {
+          const before = client.getQueryData<Held>([key, asked]);
+          for (;;) {
+            const askedAt = ++moment;
+            let answer: Held;
+            try {
+              const got = await live.read({ pages: asked, have: before?.token });
+              answer = got.same ? { ...before!, askedAt } : { ...got, askedAt, pages: asked };
+            } catch (err) {
+              if (!isRefusal(err)) throw err;
+              answer = { refused: err, askedAt, pages: asked };
+            }
+            // Something was written after this was asked for: the answer may be from before it.
+            if (!signal.aborted && (known.get(key)?.staleAt ?? 0) >= askedAt) continue;
+            // Each number of pages is held apart. Those on the screen are asked for again; the rest would keep
+            // rows the app has just refused, and show them when the page is opened again.
+            if (answer.refused && !signal.aborted) client.removeQueries({ queryKey: [key], type: 'inactive' });
+            return answer;
           }
-          // Something was written after this was asked for: the answer may be from before it.
-          if (signal.aborted || (known.get(key)?.staleAt ?? 0) < askedAt) return answer;
-        }
-      },
-    });
+        },
+      };
+    };
     const observer = new QueryObserver<Held, ReadError>(client, query());
 
     const draw = (): LiveState<T> => {

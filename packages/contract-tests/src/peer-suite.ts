@@ -760,6 +760,38 @@ export function verticalResolutionContractSuite(
         expect((await host.admin.resolvePeerInstance(p, caller, `${pSlug}/${bare('desk')}`)).outcome).toBe('not-installed');
       });
 
+      it('a binding is one row per app, read and written under either of the app\'s names', async () => {
+        const [name, pinnedName] = [bare('rack'), `${pSlug}/${bare('rack')}`];
+        const [first, second] = [await install(pinnedName), await install(pinnedName)];
+        const called = async (by: string) => {
+          const r = await host.admin.resolvePeerInstance(p, caller, by);
+          return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+        };
+        const rows = async () => (await host.admin.peerBindings(staff, p, caller)).filter((b) => b.vertical.endsWith(name)).map((b) => [b.vertical, b.targetScopeId]);
+        expect(await called(name)).toBe(first); // unbound: the home scope
+        // Written under either name, a call by either name reaches the bound install.
+        for (const [under, at] of [[pinnedName, second], [name, first], [pinnedName, second]] as const) {
+          await expect(host.admin.setPeerBinding(staff, p, caller, under, at)).resolves.toMatchObject({ changed: true });
+          expect(await rows()).toEqual([[under, at]]);
+          expect([await called(name), await called(pinnedName)]).toEqual([at, at]);
+          expect(await host.admin.peerBinding(staff, p, caller, under === name ? pinnedName : name)).toMatchObject({ vertical: under, targetScopeId: at });
+        }
+        // The same pick under the other name moves the row's name alone, and then nothing.
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: true, previous: second });
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: false, previous: second });
+        // An install that goes away leaves the choice standing, under either name.
+        await host.admin.archiveScope(staff, p, second);
+        expect([await called(name), await called(pinnedName)]).toEqual(['bound-unavailable', 'bound-unavailable']);
+        await expect(host.admin.setPeerBinding(staff, p, caller, pinnedName, null)).resolves.toEqual({ changed: true, previous: second });
+        expect([await rows(), await called(name)]).toEqual([[], first]);
+        // Another app installed under exactly the bare name is what that name means: the pinned app's row is not its.
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, first);
+        const exact = await install(name);
+        expect([await called(name), await called(pinnedName)]).toEqual([exact, first]);
+        await host.admin.setPeerBinding(staff, p, caller, name, exact);
+        expect(await rows()).toEqual([[pinnedName, first], [name, exact]].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
+      });
+
       it('an exact install wins over the pinned one, rather than making the tenant ambiguous', async () => {
         const exact = await install(bare('board'));
         const pinned = await install(`${pSlug}/${bare('board')}`);

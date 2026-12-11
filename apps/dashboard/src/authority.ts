@@ -85,7 +85,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf, type InstallPreflight } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type ContractBindingAnswer, type ContractBindingChoice, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -2592,6 +2592,19 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
       method: 'POST',
       ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * Bind an install's contract uses (app-contracts §6): the control plane plans them from the scope's
+   * running version and the tenant's live installs, and writes one peer binding per offering app (a
+   * plugin's one, to its host), audited. `choice` names a plugin's host or an install per use, where
+   * several fit. A plan refusal, a missing or invalid choice and a held binding to another install
+   * are refused (409), writing nothing. Tenant-pinned like the bindings it writes.
+   */
+  bindContracts(scopeId: ScopeId, choice: ContractBindingChoice = {}): Promise<ContractBindingAnswer> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings`, {
+      method: 'POST', body: JSON.stringify(choice),
     });
   }
 

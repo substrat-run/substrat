@@ -298,6 +298,7 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  studioBuilderAdmission,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -660,6 +661,8 @@ import {
   resolveVerticalInstanceFrom,
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
+  peerBindingFor,
+  peerBindingWrite,
   samePeerVertical,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -1215,7 +1218,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -1537,8 +1540,12 @@ interface RegisteredModule {
   offers: OfferSpec[];
   /** Keys its system principal holds only for its purge schedules (#119) — `purgeOnlyKeysOf`. */
   purgeOnlyKeys: ReadonlySet<string> | undefined;
-  /** #3752: keys its declared jobs' passes hold as its system principal — `jobSystemKeysOf`. */
-  jobKeys: readonly string[];
+  /**
+   * Keys its system principal holds on every scope that runs it, besides its schedules': #3752, its
+   * declared jobs' passes (`jobSystemKeysOf`); D-94, its offers of a contract the platform itself
+   * calls (`platformCalledOfferKeysOf`).
+   */
+  systemKeys: readonly string[];
 }
 
 /** A manifest guard, bound to the module whose manifest declared it (K-17). */
@@ -1549,6 +1556,12 @@ interface DeclaredGuard {
 }
 
 export interface SqliteScopeHostOptions {
+  /**
+   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the
+   * app's home scope stands for several live installs. Give it with the sweep's setting, so a move is
+   * never recorded on an edge no pass runs. Default off.
+   */
+  eventEdgeHomeScope?: boolean;
   /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
@@ -2941,6 +2954,7 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
   private readonly clock: Clock;
+  private readonly eventEdgeHomeScope: boolean;
   /** K-63: `SqliteScopeHostOptions.personProfiles`, the read behind `ctx.personProfile`. */
   private readonly personProfiles: PersonProfileReader | undefined;
   /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
@@ -2994,6 +3008,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.streamIdleMs = options.streamIdleTimeoutMs;
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
+    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
@@ -4059,12 +4074,14 @@ export class SqliteScopeHost implements ScopeHost {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
+                { tenantId: rt.tenantId },
               );
               return res;
             } catch (err) {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { error: err }),
+                { tenantId: rt.tenantId },
               );
               throw err;
             }
@@ -4212,7 +4229,7 @@ export class SqliteScopeHost implements ScopeHost {
       peers: manifest.peers ?? [],
       offers: manifest.offers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
-      jobKeys: jobSystemKeysOf(registration.jobs),
+      systemKeys: [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])],
     });
     for (const [operation, schedule] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, schedule);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
@@ -4488,8 +4505,8 @@ export class SqliteScopeHost implements ScopeHost {
       for (const mod of this.modulesOf(input.scopeId)) {
         const perms = new Set<string>();
         for (const s of mod.schedules) for (const p of s.permissions) perms.add(p);
-        // #3752: and the keys its declared jobs' passes hold, seated the same way.
-        for (const p of mod.jobKeys) perms.add(p);
+        // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+        for (const p of mod.systemKeys) perms.add(p);
         for (const perm of perms) {
           // A module switched off (#1666) gets nothing seated — see `seatScopeTuple`.
           const seat = seatScopeTuple(`system:${mod.id}`, `granted:${perm}`, `scope:${input.scopeId}`, null);
@@ -6787,6 +6804,14 @@ export class SqliteScopeHost implements ScopeHost {
     return rt;
   }
 
+  /** A caller's `peer_bindings` rows, as the kernel's name rule reads them (`peerBindingFor`). */
+  private heldPeerBindings(tenantId: TenantId, callerScopeId: ScopeId): { vertical: string; targetScopeId: ScopeId; invalidated: boolean }[] {
+    const rows = this.directory.prepare(
+      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+    return rows.map((r) => ({ vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+  }
+
   /**
    * The tenant a peer name is read in (#2252): the directory's own slug for that tenant, the one
    * prefix a push pinned to it registers under. Never parsed out of the name being matched.
@@ -6984,6 +7009,29 @@ export class SqliteScopeHost implements ScopeHost {
   /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
   private senders: SenderDeliveryIndex = new Map();
   private readonly senderManifests: ModuleManifest[] = [];
+
+  /**
+   * D-94: answer one operation of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`), as the
+   * system principal of the module that offers it, through the system door (`openSystemScope`): the
+   * module registered, the scope this tenant's and live. Authority is the module's own grants, the
+   * keys its offer seated (`platformCalledOfferKeysOf`); the operation still checks them. A contract
+   * or operation no registered module offers is refused as a conflict, and nothing runs. The pure
+   * host's twin of the Durable-Object host's method of the same name.
+   */
+  async answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown> {
+    const offerer = platformCalledOffererOf(this.modules.values(), contract, operation);
+    if (offerer === null) {
+      throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
+    }
+    return (await this.openSystemScope(offerer as ModuleId, tenantId, scopeId, false)).invoke(operation, input, options);
+  }
 
   /**
    * The peer door (#1706) — mirror of the connection, system and capability doors. The caller is
@@ -12190,24 +12238,20 @@ export class SqliteScopeHost implements ScopeHost {
         const tenant = this.peerTenant(tenantId);
         const perEnvironment = environmentPeerResolutionIn(switchSqlOf(this.directory), tenant, callerScopeId, vertical);
         if (perEnvironment) return perEnvironment;
-        const binding = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
-        return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+        const candidates = this.peerCandidates(tenant, vertical);
+        const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
+        return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
-        const row = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
+        const tenant = this.peerTenant(tenantId);
+        const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
         this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? { tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id as ScopeId, invalidated: row.invalidated === 1 } : undefined;
+        return row && { tenantId, callerScopeId, ...row };
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
-        const rows = this.directory.prepare(
-          'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+        const rows = this.heldPeerBindings(tenantId, callerScopeId);
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => ({ tenantId, callerScopeId, ...r }));
       },
       // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
       homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
@@ -12316,33 +12360,30 @@ export class SqliteScopeHost implements ScopeHost {
           }
           if (targetScopeId !== null) {
             const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?',
+              'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?',
             ).get(targetScopeId) as {
               tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null;
+              kind: string | null; forked_from: string | null; parent_scope_id: string | null;
             } | undefined;
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+            // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
-          const key = [tenantId, callerScopeId, vertical] as const;
-          const before = this.directory.prepare(
-            'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-          ).get(...key) as { target_scope_id: string; invalidated: number } | undefined;
-          const previous = before?.target_scope_id as ScopeId | undefined;
-          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1) return { changed: false, previous: previous ?? null };
-          if (targetScopeId === null) {
-            this.directory.prepare(
-              'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-            ).run(...key);
-          } else {
+          const tenant = this.peerTenant(tenantId);
+          const write = peerBindingWrite(
+            this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId,
+          );
+          const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
+          for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
+          if (write.changed && targetScopeId !== null) {
             this.directory.prepare(
               `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
                VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
                DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-            ).run(...key, targetScopeId);
+            ).run(tenantId, callerScopeId, vertical, targetScopeId);
           }
-          return { changed: true, previous: previous ?? null };
+          return { changed: write.changed, previous: write.held?.targetScopeId ?? null };
         })(),
       resolveHostname: async (raw: string) => {
         // The router's per-request read. No actor, not logged — same carve-out as
@@ -13478,6 +13519,22 @@ export class SqliteScopeHost implements ScopeHost {
           return true;
         }, () => this.recordAdmin(actor, 'recordMigrationsExtracted', { tenantId: null, vertical: verticalSlug }, null, { vertical: verticalSlug, versionId, digest }));
       },
+      admitStudioBuilder: async (actor, input) => {
+        const admission = studioBuilderAdmission.parse(input);
+        const scope = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(admission.scopeId) as
+          | { tenant_id: string }
+          | undefined;
+        if (!scope || scope.tenant_id !== admission.tenantId) {
+          throw substratError('not_found', `unknown scope ${admission.scopeId} in tenant ${admission.tenantId}`);
+        }
+        this.recordAdmin(
+          actor,
+          'admitStudioBuilder',
+          { tenantId: admission.tenantId, scopeId: admission.scopeId, vertical: admission.vertical },
+          null,
+          { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
+        );
+      },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
         const written = this.directoryWriteAndAudit(() => writeDeploymentWireAuth(switchSqlOf(this.directory), row), () => this.recordAdmin(
@@ -13688,6 +13745,7 @@ export class SqliteScopeHost implements ScopeHost {
           (t, v) => this.admin.resolveVerticalInstance(t, v),
           { tenantId, scopeId, vertical: rec.vertical },
           move.from,
+          { homeScope: this.eventEdgeHomeScope },
         );
         // #2114: the replay's id is also its audit `operationId`, so the scheduled settle pairs
         // and closes the lever's rows exactly as it does the kill switches'.

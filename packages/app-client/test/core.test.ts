@@ -72,6 +72,14 @@ describe('a read by its own route', () => {
     expect(app.requests).toEqual([['list'], 'list L', 'list L']);
   });
 
+  it('is not taken when the connection went in the middle of an answer', async () => {
+    const app = fakeApp();
+    const cut = new Response(new ReadableStream({ start: (c) => c.error(new TypeError('terminated')) }));
+    connection = connect({ askReads: async (body) => (await app.askReads(body), cut) });
+    await expect(connection.live(list()).read()).rejects.toThrow('terminated');
+    expect(app.requests).toEqual([['list']]);
+  });
+
   it('carries one request the app could not read, and the next one is a batch again', async () => {
     const app = fakeApp();
     app.status = 400;
