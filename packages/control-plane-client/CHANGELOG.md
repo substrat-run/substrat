@@ -1,5 +1,19 @@
 # @substrat-run/control-plane-client
 
+## 0.16.0
+
+### Minor Changes
+
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+
 ## 0.15.0
 
 ### Minor Changes

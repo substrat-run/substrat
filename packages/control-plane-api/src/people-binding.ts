@@ -48,7 +48,7 @@ export type PeopleBindingAdmin = Pick<
  */
 export type PeopleBindingPlan =
   | { readonly done: PeopleMasterBinding }
-  | { readonly bind: { readonly master: string; readonly targetScopeId: ScopeId } }
+  | { readonly bind: { readonly master: string; /** The chosen install's registered app. */ readonly app: string; readonly targetScopeId: ScopeId } }
   | { readonly refused: string };
 
 /** The tenant's active scopes, every page: a master's install may be spelled `<tenantSlug>/<slug>`. */
@@ -90,8 +90,9 @@ export async function planPeopleBinding(
   const scopes = (await activeScopesOf(admin, actor, scope.tenantId)).filter((s) => s.id !== scope.id);
   if (chosen !== undefined) {
     // Every live install of the master is a candidate the tenant may choose, under either spelling.
-    return scopes.some((s) => s.id === chosen && isPeerInstanceOf(s, tenant, master))
-      ? { bind: { master, targetScopeId: chosen } }
+    const picked = scopes.find((s) => s.id === chosen && isPeerInstanceOf(s, tenant, master));
+    return picked
+      ? { bind: { master, app: picked.vertical!, targetScopeId: chosen } }
       : { refused: `the chosen install is not a live install of '${master}', which this app takes its people from, in this tenant` };
   }
   // The resolver prefers an exact spelling; the candidates a tenant chooses between are the same set.
@@ -102,6 +103,6 @@ export async function planPeopleBinding(
   // kept for good, so it is the tenant's choice, never the platform's.
   if (candidates.length > 1) return { done: { outcome: 'ambiguous', master, candidates: candidates.map((s) => s.id) } };
   const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
-  if (resolution.outcome === 'resolved') return { bind: { master, targetScopeId: resolution.instance.scopeId } };
+  if (resolution.outcome === 'resolved') return { bind: { master, app: candidates[0]!.vertical!, targetScopeId: resolution.instance.scopeId } };
   return { done: { outcome: 'not-installed', master } };
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   entityRef,
   objectRef,
+  offerSpec,
   peerSpec,
   permissionKey,
   principalId,
@@ -13,7 +14,7 @@ import {
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
-import { boundToPeerDeclarations, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
+import { boundToPeerDeclarations, collectOffers, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
 import type { GrantedEntitiesPage } from '../src/grant-scoped-read.js';
 import * as kernelIndex from '../src/index.js';
 import { createTupleEvaluator, grantedEntitiesForContext, type PermissionTupleRow, type ScopeTupleReader } from '../src/permission-eval.js';
