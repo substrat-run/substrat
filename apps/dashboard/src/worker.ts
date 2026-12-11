@@ -4563,6 +4563,8 @@ async function installChoiceIn(
   if (!preflight?.contracts) return asked;
   const master = preflight.named.find((n) => n.via.includes('people'))?.app;
   const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(() => null);
+  // The master's installs could not be read, so the two choices cannot be compared: as an unread plan.
+  if (master !== undefined && !live) return asked;
   const people = live && {
     master: master!,
     installs: live[1]

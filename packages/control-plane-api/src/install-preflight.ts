@@ -251,10 +251,10 @@ export async function contractInstallsOf(
   return out;
 }
 
-/** The installs among `installs` that offer a contract, as the binding plan reads them. */
+/** The installs among `installs` that offer a contract, as the binding plan reads them. Never a child scope (K-64): no call reaches it, so no binding may. */
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
-    .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
+    .filter((i) => i.scope.parentScopeId == null && Object.keys(i.declared.offers ?? {}).length > 0)
     .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, offers: i.declared.offers! }));
 }
 
