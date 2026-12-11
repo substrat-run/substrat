@@ -688,6 +688,8 @@ export const MOCK_FLEET_HEALTH: AppHealthRow[] = [
   { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', name: 'Acme Field Ops', vertical: 'workorder', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
   { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FINA', name: 'Acme Finance', vertical: 'invoicing', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
   { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', name: 'Acme Support', vertical: 'ticket0', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: null },
+  // A plugin of Acme Support (D-84), so its row comes right after its host's.
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7HELP', name: 'Helpdesk', vertical: 'acme/helpdesk', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP' },
 ];
 
 export const MOCK_APP_METRICS: AppMetricsView = {

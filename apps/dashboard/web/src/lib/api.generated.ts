@@ -893,7 +893,7 @@ export interface DashboardClient {
    *
    * `GET /fleet-health` — `dashboard/fleet-health`
    */
-  fleetHealth(): Promise<{ rows: ({ scopeId: string; name: string; vertical: string; state: "failing" | "stale" | "silent" | "unknown" | "ok"; reason: string; failures: number; sweepFailures: number; stale: number; lastSweepAt: string | null; setup: { setting: "sign-in"; reason: string; remedy: string } | null })[] }>;
+  fleetHealth(): Promise<{ rows: ({ scopeId: string; name: string; vertical: string; state: "failing" | "stale" | "silent" | "unknown" | "ok"; reason: string; failures: number; sweepFailures: number; stale: number; lastSweepAt: string | null; setup: { setting: "sign-in"; reason: string; remedy: string } | null; hostScopeId: string | null })[] }>;
 
   /**
    * One app's stored identity choice with its write-only secret redacted and its callback URL
@@ -1847,6 +1847,8 @@ export const reads = {
   businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
+  /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
+  contractChoices: read("dashboard/contract-choices", "contractChoices"),
   /** Whether this deployment writes AI text, and the caller’s budget for today */
   explanationsStatus: read("dashboard/explanations-status", "explanationsStatus"),
   /** Export this app’s data as a dump */
