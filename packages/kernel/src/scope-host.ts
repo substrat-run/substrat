@@ -1738,6 +1738,13 @@ export interface ScheduleTick {
    * `alarmRunsPurges`, which a coordinator that cannot take that call already sends.
    */
   alarmRunsDue?: true;
+  /**
+   * K-69 (#3540): the deployment puts ordinary schedules on the scope's alarm too
+   * (`CADENCE_DUE_BINDING`). Beside `alarmRunsDue`, a pass offers the scope its schedules with a fixed
+   * cadence as it offers its `due: 'event'` ones; beside `dueAlarm`, the alarm runs those whose last
+   * run plus cadence has come. Absent, the pass runs them on their cadence, as it always did.
+   */
+  alarmRunsCadence?: true;
 }
 
 /**

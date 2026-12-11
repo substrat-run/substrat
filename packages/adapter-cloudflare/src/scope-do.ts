@@ -528,6 +528,8 @@ import {
   PURGE_ALARM_MIN_GAP_MS,
   PURGE_BATCH,
   PURGE_DUE_BY_EVENT,
+  CADENCE_DUE_BY_ALARM,
+  cadenceDueAt,
   consumeScheduleDue,
   dueByEventSchedulesOf,
   noteScheduleDue,
@@ -788,6 +790,13 @@ export interface ScopeDoEnv {
    */
   SUBSTRAT_PURGE_DUE?: string;
   /**
+   * K-69 (#3540): `alarm`, with `SUBSTRAT_PURGE_DUE=event`, runs this scope's ordinary schedules from
+   * its own alarm too: a fixed cadence is due at its last run plus the cadence, and the sweeper's pass
+   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The uploader binds it
+   * from the control plane's `VERTICAL_CADENCE_DUE` (`CADENCE_DUE_BINDING`).
+   */
+  SUBSTRAT_CADENCE_DUE?: string;
+  /**
    * D-85: `on` records each container pass of this scope's job runs (`jobPassOpen`): what it ran on,
    * from when to when, and how it ended. Unset (the default), no pass record is written. The uploader
    * binds it from the control plane's `VERTICAL_PASS_RECORDS` (`PASS_RECORDS_BINDING`).
@@ -843,6 +852,11 @@ export interface PurgeAlarmState {
   readonly scopeId: ScopeId;
   readonly notBefore?: number;
   /**
+   * K-69: `notBefore` is a whole cadence after a run that was refused or failed. A pass that finds an
+   * ordinary schedule due got through the gates that refused it, so it ends the wait.
+   */
+  readonly untilPass?: true;
+  /**
    * A pass said this scope's sweeper takes `runScopeDue` (`ScheduleTick.alarmRunsDue`), so the alarm
    * covers the `due: 'event'` schedules as well as the purges, and asks that call. Absent, it covers
    * the purges alone, through `runScopePurges`, which every sweeper carrying #3580 answers.
@@ -858,6 +872,8 @@ export interface PurgeAlarmState {
   readonly passDefers?: true;
 }
 
+const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
+
 /** #3540: what `dueScheduleGate` answers the host about one `due: 'event'` schedule. */
 export interface DueScheduleGate {
   /** When its operation last ran here, for its cadence where its cadence decides. */
@@ -868,6 +884,8 @@ export interface DueScheduleGate {
   readonly dueAt: number | null;
   /** The pass runs nothing: the scope's alarm runs it, and was armed for it. */
   readonly byAlarm?: true;
+  /** To the scope's alarm: this schedule is the alarm's, and its cadence says when (`CADENCE_DUE_BINDING`). */
+  readonly byCadence?: true;
 }
 
 interface RegisteredModule {
@@ -2228,6 +2246,8 @@ function scopeClass(
      * may name, and the operations whose every run clears their date in its own transaction.
      */
     private readonly dueSchedules = new Map<string, DueSchedule>();
+    /** K-69 (#3540): every registered schedule but the purges, with its module: what the alarm runs on a cadence. */
+    private readonly cadenceSchedules = new Map<string, DueSchedule & { readonly moduleId: string }>();
     /** D-85: the modules that declare jobs, and every declared job by name (`declaredJobsOf`). */
     private readonly jobDeclarers: { manifest: ModuleRegistration['manifest']; jobs: JobDeclarations }[] = [];
     private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
@@ -2237,6 +2257,8 @@ function scopeClass(
      * to set from what the run left.
      */
     #purgeAlarmRunning = false;
+    /** K-69: whether that run was asked for by a fixed cadence alone, which is what the bill counts it as. */
+    #alarmByCadence = false;
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
     private readonly operationIdempotencyOptOut = new Set<string>();
     /** #2821: the operations that declared `impersonation: 'refused'` — no session may invoke them. */
@@ -2559,6 +2581,13 @@ function scopeClass(
       this.purgeOnlyKeys.set(manifest.id, purgeOnlyKeysOf(manifest.schedules ?? []));
       for (const [operation, due] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, due);
       for (const schedule of manifest.schedules ?? []) {
+        if (!schedule.purge) {
+          this.cadenceSchedules.set(schedule.operation, {
+            moduleId: manifest.id,
+            operation: schedule.operation,
+            everyMinutes: schedule.cadence.everyMinutes,
+          });
+        }
         if (schedule.purge) {
           this.purgeSchedules.set(schedule.operation, {
             moduleId: manifest.id,
@@ -5251,6 +5280,7 @@ function scopeClass(
         broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
         ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+        ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
@@ -5363,17 +5393,28 @@ function scopeClass(
       return switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper;
     }
 
+    /** K-69 (#3540): whether the alarm runs this scope's ordinary schedules too (`SUBSTRAT_CADENCE_DUE`). */
+    private cadenceDueByAlarm(): boolean {
+      return this.cadenceSchedules.size > 0 && this.platformSwitches().cadenceDue === CADENCE_DUE_BY_ALARM && this.dueByEventSwitched();
+    }
+
     /**
-     * #3540: whether anything here can be due by event: the switch, and a purge horizon or a
-     * `due: 'event'` schedule among the registered modules.
+     * #3540: whether a commit here can make something due: the switch, and a purge horizon, a
+     * `due: 'event'` schedule or a job among the registered modules.
      */
-    private dueAlarmApplies(): boolean {
+    private commitMakesDue(): boolean {
       return this.dueByEventSwitched() && (this.purgeSchedules.size > 0 || this.dueSchedules.size > 0 || this.declaredJobs.size > 0);
+    }
+
+    /** #3540: whether this scope's alarm has any due work to run: what a commit can make due, or a cadence. */
+    private dueAlarmApplies(): boolean {
+      return this.commitMakesDue() || this.cadenceDueByAlarm();
     }
 
     /**
      * K-69 (#3540): what is running this scope's scheduled work now, for its scope-work points: its
-     * own due alarm (`due`), or a sweeper's pass on its fixed cadence (`cadence`). Null where no due
+     * own due alarm (`due`), or a fixed cadence (`cadence`): a sweeper's pass, or the alarm when only
+     * a schedule's cadence asked for the run. Null where no due
      * alarm can run here, so a point is stamped only where the two can differ; without one, all of it
      * is the cadence's. Read when an entry starts, so a pass's call that lands on this object while
      * its alarm runs counts as `due`. Never throws: a count must not fail the work it counts.
@@ -5381,7 +5422,7 @@ function scopeClass(
     private scopeWorkTrigger(): ScopeWorkTrigger | null {
       try {
         if (!this.dueAlarmApplies()) return null;
-        return this.#purgeAlarmRunning ? 'due' : 'cadence';
+        return this.#purgeAlarmRunning && !this.#alarmByCadence ? 'due' : 'cadence';
       } catch {
         return null;
       }
@@ -5409,6 +5450,29 @@ function scopeClass(
     }
 
     /**
+     * K-69 (#3540): when the alarm's next schedule timed by its cadence is due, or null. A `due: 'event'`
+     * schedule that has run under that form is left out, since `dueAtNow` answers for it. So is every
+     * schedule of a module whose grants are gone or switched off here: the door would refuse the run, and
+     * the pass arms the alarm again once they are back.
+     */
+    private cadenceDueAtNow(now: number, schedules: boolean): number | null {
+      if (!schedules || !this.cadenceDueByAlarm()) return null;
+      const sql = doSpineSql(this.sql);
+      const on = new Map<string, boolean>();
+      let earliest: number | null = null;
+      for (const schedule of this.cadenceSchedules.values()) {
+        if (this.dueSchedules.has(schedule.operation) && readScheduleDue(sql, schedule).established) continue;
+        if (!on.has(schedule.moduleId)) {
+          on.set(schedule.moduleId, systemScheduleState(this.switchSql(), schedule.moduleId, new Date(now).toISOString()) === 'on');
+        }
+        if (!on.get(schedule.moduleId)) continue;
+        const at = cadenceDueAt(sql, schedule, now);
+        if (earliest === null || at < earliest) earliest = at;
+      }
+      return earliest;
+    }
+
+    /**
      * #3540: arm the scope's alarm for its earliest due work, and record the pair the alarm will ask
      * for. Never before the `notBefore` a run with no progress left. A copy arms nothing: a fork, a
      * snapshot or a preview runs no schedule. Answers whether anything is armed.
@@ -5419,26 +5483,32 @@ function scopeClass(
      *
      * `fromPass` is a pass leaving the work to the alarm (`deferrable`), remembered as `passDefers`:
      * from then on the alarm may run it itself rather than ask the sweeper.
+     *
+     * `cadenceAt` is when the schedule a pass just left to the alarm is due by its cadence, and ends a
+     * wait a refused or failed run left (`untilPass`). A commit moves no cadence, so only the pass and
+     * the alarm's own re-arm look at them.
      */
-    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false): Promise<boolean> {
+    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number): Promise<boolean> {
       if (!this.dueAlarmApplies() || this.isCopyRead()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       const schedules = takesSchedules || held?.schedules === true;
       const samePair = held?.tenantId === tenantId && held.scopeId === scopeId;
       const defers = fromPass || (samePair && held?.passDefers === true);
-      const at = this.dueAtNow(Date.now(), schedules);
+      const at = earliestOf(this.dueAtNow(Date.now(), schedules), cadenceAt ?? null);
+      const lifted = cadenceAt !== undefined && held?.untilPass === true;
+      const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers)) {
+      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
-          ...(held?.notBefore !== undefined && samePair ? { notBefore: held.notBefore } : {}),
+          ...(notBefore !== undefined && samePair ? { notBefore, ...(held?.untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
-      await this.armAlarmBy(Math.max(at, held?.notBefore ?? 0));
+      await this.armAlarmBy(Math.max(at, notBefore ?? 0));
       return true;
     }
 
@@ -5448,7 +5518,7 @@ function scopeClass(
      * latency, and the sweeper's pass re-arms it (the safety net).
      */
     private async notePurgeDue(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (this.#purgeAlarmRunning || !this.dueAlarmApplies()) return;
+      if (this.#purgeAlarmRunning || !this.commitMakesDue()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
       } catch (err) {
@@ -5481,7 +5551,7 @@ function scopeClass(
     /**
      * #3540: the due alarm's half of `alarm()`. When something is due by event, the scope runs it for
      * itself alone — its purges, and its `due: 'event'` schedules once a pass has said its sweeper
-     * takes `runScopeDue` — through the host's door, with every gate a pass applies
+     * takes `runScopeDue`, with its ordinary schedules where `SUBSTRAT_CADENCE_DUE` says so — through the host's door, with every gate a pass applies
      * (`runScopeDueWork`). Once a pass has said it leaves that work to the alarm (`passDefers`), the
      * scope runs it with the vertical's own host (`dueRunHost`), and no sweeper is asked; until then,
      * or when the bundle gives it no host, it asks its sweeper to (`runScopeDue`, or `runScopePurges`
@@ -5508,10 +5578,10 @@ function scopeClass(
         }
         await this.ensureMigrations();
         const schedules = state.schedules === true;
-        const keep = (notBefore?: number): PurgeAlarmState => ({
+        const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
-          ...(notBefore !== undefined ? { notBefore } : {}),
+          ...(notBefore !== undefined ? { notBefore, ...(untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
         });
@@ -5521,7 +5591,8 @@ function scopeClass(
           else await this.ctx.storage.delete(PURGE_ALARM_KEY);
         };
         const now = Date.now();
-        const at = this.dueAtNow(now, schedules);
+        const eventAt = this.dueAtNow(now, schedules);
+        const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
           return;
@@ -5533,6 +5604,7 @@ function scopeClass(
         }
         let answer: ScopePurgeAnswer | { error: string };
         this.#purgeAlarmRunning = true;
+        this.#alarmByCadence = eventAt === null || eventAt > now;
         try {
           // Its own run once a pass has said it leaves the work here, so nothing else runs it; the
           // sweeper's call otherwise, and whenever this bundle gives the scope no host to run it with.
@@ -5541,6 +5613,7 @@ function scopeClass(
             const { tenantId, scopeId } = state;
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
+              cadence: this.cadenceDueByAlarm(),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
@@ -5550,14 +5623,17 @@ function scopeClass(
           answer = { error: err instanceof Error ? err.message : String(err) };
         } finally {
           this.#purgeAlarmRunning = false;
+          this.#alarmByCadence = false;
         }
         const after = Date.now();
-        const next = this.dueAtNow(after, schedules);
+        const nextEvent = this.dueAtNow(after, schedules);
+        const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
           return;
         }
-        const minutes = [...this.purgeSchedules.values(), ...(schedules ? this.dueSchedules.values() : [])].map((p) => p.everyMinutes);
+        const timed = schedules ? (this.cadenceDueByAlarm() ? this.cadenceSchedules : this.dueSchedules).values() : [];
+        const minutes = [...this.purgeSchedules.values(), ...timed].map((p) => p.everyMinutes);
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
@@ -5565,7 +5641,7 @@ function scopeClass(
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
           // every write. The pass arms it again once the scope's schedules run.
-          await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence));
+          await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence, true));
           return;
         }
         let floor: number;
@@ -5577,8 +5653,11 @@ function scopeClass(
           const open = [...this.purgeSchedules.keys()].some((op) => readPurgeLap(sql, op).after !== null);
           // D-85: a job pass that left its run going (`progressed`) is an open lap too.
           floor = open || answer.progressed === true ? after : after + PURGE_ALARM_MIN_GAP_MS;
+          // K-69: a cadence still due after a run that ran nothing was refused at the door. Asking again
+          // every minute would wake the scope far oftener than its schedules do, so it waits a cadence.
+          if (answer.ran === 0 && answer.failed === 0 && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
         }
-        await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor));
+        await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));
       } catch (err) {
         console.error('substrat: due alarm failed; the sweeper pass re-arms it', err);
@@ -8730,7 +8809,8 @@ function scopeClass(
      */
     /**
      * #3540: one `due: 'event'` schedule's state, for the host deciding who runs it (`DueScheduleGate`).
-     * `mode` is who asks: `deferrable`, a pass whose sweeper takes `runScopeDue` — then, with the switch
+     * An ordinary schedule is asked about too where the deployment puts those on the alarm
+     * (`ScheduleTick.alarmRunsCadence`). `mode` is who asks: `deferrable`, a pass whose sweeper takes `runScopeDue` — then, with the switch
      * on, the scope remembers that, and a schedule that has run under the form is left to its alarm
      * (`byAlarm`), which is armed for it; or `alarm`, the scope's own alarm through that call, which
      * only reads. Absent is a pass that cannot, answered with the state alone, as a cadence read.
@@ -8738,14 +8818,19 @@ function scopeClass(
     async dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate> {
       await this.ensureMigrations();
       const due = this.dueSchedules.get(operation);
-      if (!due) return { lastRunAt: await this.scheduleLastRun(operation), established: false, dueAt: null };
-      const row = readScheduleDue(doSpineSql(this.sql), due);
+      const timed = this.cadenceDueByAlarm() ? this.cadenceSchedules.get(operation) : undefined;
+      if (!due && !timed) return { lastRunAt: await this.scheduleLastRun(operation), established: false, dueAt: null };
+      const read = readScheduleDue(doSpineSql(this.sql), (due ?? timed)!);
+      // Only a run of a `due: 'event'` schedule puts it on that form.
+      const row: DueScheduleGate = due ? read : { lastRunAt: read.lastRunAt, established: false, dueAt: null };
+      const byCadence = timed !== undefined && !row.established;
       if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead()) {
         // The pair is the host's, which has already held it to this scope's record.
-        await this.armPurgeAlarm(tenantId, scopeId, true, true);
-        if (row.established) return { ...row, byAlarm: true };
+        const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
+        await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
+        if (row.established || byCadence) return { ...row, byAlarm: true };
       }
-      return row;
+      return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
     }
 
     async scheduleLastRun(operation: string): Promise<string | null> {

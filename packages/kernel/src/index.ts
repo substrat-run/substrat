@@ -1546,7 +1546,11 @@ export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, 
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
 export { SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, scheduleStateHasKind } from './schedule-state.js';
 export {
+  CADENCE_DUE_BINDING,
+  CADENCE_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  cadenceDueAt,
+  cadenceSlackMs,
   consumeScheduleDue,
   dueByEventSchedulesOf,
   noteScheduleDue,
