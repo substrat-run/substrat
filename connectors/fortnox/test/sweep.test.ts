@@ -540,6 +540,37 @@ describe('fortnox connector — inbound sync', () => {
       expect(filesLanded[1]).toMatchObject({ sie: sie(2026, 'Arrenden'), syncId: sha256(`sie\n7\n${sie(2026, 'Arrenden')}`) });
     });
 
+    it.each([
+      ['the summary', () => bind()],
+      ['the whole file', () => bindFile()],
+    ])('gives up on an export that keeps arriving for a minute, for %s', async (_form, bindAs) => {
+      await bindAs();
+      let ms = NOW;
+      let cancelled = 0;
+      const trickle: typeof fortnox.fetch = async (url, init) => {
+        const res = await fortnox.fetch(url, init);
+        if (!url.includes('/sie/4')) return res;
+        const body: NonNullable<typeof res.body> = {
+          getReader: () => ({
+            read: async () => {
+              ms += 5_000;
+              return ms - NOW > 10 * 60_000 ? { done: true } : { done: false, value: new TextEncoder().encode(sie(2026)) };
+            },
+            cancel: async () => void (cancelled += 1),
+            releaseLock: () => {},
+          }),
+        };
+        return { ...res, body };
+      };
+
+      const swept = await sweepFortnoxLedger(host, connId, { ...at(NOW), now: () => ms, fetch: trickle });
+
+      expect(swept.failed).toEqual([expect.objectContaining({ scopeId: s })]);
+      expect(JSON.stringify(swept.failed, (_k, v) => (v instanceof Error ? v.message : v))).toContain('still arriving after 60000 ms');
+      expect([cancelled, filesLanded, landed]).toEqual([1, [], []]);
+      expect(ms - NOW).toBeLessThan(2 * 60_000);
+    });
+
     // #4189: the control plane's scheduled pass sweeps up to eight connections in one 128 MB worker. A
     // changed export held about 18 times its file parsed whole, and an unchanged one its text.
     it.each([
@@ -559,8 +590,9 @@ describe('fortnox connector — inbound sync', () => {
         return process.memoryUsage().heapUsed;
       };
       let before = 0;
-      let atLanding = 0;
-      let atRead = 0;
+      // Not measured yet, which no limit below admits.
+      let atLanding = Infinity;
+      let atRead = Infinity;
       onLanding = () => {
         atLanding = live() - before;
       };
@@ -570,14 +602,13 @@ describe('fortnox connector — inbound sync', () => {
 
       before = live();
       expect((await sweepFortnoxLedger(host, connId, at(NOW))).synced).toHaveLength(1);
-      expect(atLanding).toBeGreaterThan(0);
       expect(atLanding / text.length).toBeLessThan(landing);
 
       filesLanded = [];
       landed = [];
+      atRead = Infinity;
       before = live();
       expect((await sweepFortnoxLedger(host, connId, at(NOW + PASS))).unchanged).toBe(1);
-      expect(atRead).toBeGreaterThan(0);
       expect(atRead / text.length).toBeLessThan(0.5);
     });
 

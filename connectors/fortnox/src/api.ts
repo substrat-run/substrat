@@ -372,8 +372,18 @@ function asJson(body: string, what: string): unknown {
   }
 }
 
-/** A response's bytes as they arrive, or in one piece from a stand-in that has no stream. */
-async function* chunksOf(res: ConnectorResponse): AsyncGenerator<Uint8Array> {
+/**
+ * How long one SIE4 export may take to arrive, from its first byte. A streamed body is otherwise cut
+ * only by the kernel's limits, 30 s of silence and 10 minutes in all, so a slow company that never goes
+ * silent could take most of the scheduled pass it shares with the others.
+ */
+const SIE_READ_MS = 60_000;
+
+/**
+ * A response's bytes as they arrive, or in one piece from a stand-in that has no stream. Gives up with
+ * a `TimeoutError` once the body has taken {@link SIE_READ_MS}.
+ */
+async function* chunksOf(res: ConnectorResponse, now: () => number): AsyncGenerator<Uint8Array> {
   if (!res.body) {
     yield new Uint8Array(await res.arrayBuffer());
     return;
@@ -381,7 +391,12 @@ async function* chunksOf(res: ConnectorResponse): AsyncGenerator<Uint8Array> {
   const reader = res.body.getReader();
   let finished = false;
   try {
+    let from: number | undefined;
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      from ??= now();
+      if (now() - from >= SIE_READ_MS) {
+        throw Object.assign(new Error(`The Fortnox SIE4 export was still arriving after ${SIE_READ_MS} ms`), { name: 'TimeoutError' });
+      }
       if (read.value) yield read.value;
     }
     finished = true;
@@ -691,7 +706,7 @@ export class FortnoxApi {
 
   /** {@link sieFile} as it arrives, decoded and in order, so a year need not be held whole (#4189). */
   async *sieText(financialYearId: number): AsyncGenerator<string> {
-    yield* decodeSieStream(chunksOf(await this.sieResponse(financialYearId)));
+    yield* decodeSieStream(chunksOf(await this.sieResponse(financialYearId), this.now));
   }
 
   private async sieResponse(financialYearId: number): Promise<ConnectorResponse> {
