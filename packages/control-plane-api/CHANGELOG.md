@@ -1,5 +1,91 @@
 # @substrat-run/control-plane-api
 
+## 0.260.0
+
+### Minor Changes
+
+- cd15762: A push that asks for an accepted build is accepted whatever the size of its source: the control plane streams the snapshot to the builder, which keeps it as it arrives. Before, a source over 8 MiB encoded was built while the push waited. `SourceBuildService` gains the optional `acceptStream`.
+- 1240470: An accepted build keeps whose push it is: its release is recorded in the audit log as the pusher's, not the builder's. A push by someone who may build for one scope alone is now accepted too, and judged within that scope's bounds when it is published. Such a build starts within two minutes of the push, as one that is waited for does, or ends asking for a new push. `SourceBuildService.accept` and `acceptStream` take the push (`SourcePush`), and the control plane API takes `serviceActor`.
+- a325431: A connector field that declares `injectAs` is never handed to the app's code, in any call, a typed credential's trial included. A field without it still is, and the install review says that the app sees it. `injectsConnectionCalls` is accepted and has no effect. `callConnectionFor` no longer takes the role, and `connectCredentialDrainHandler` takes the host and the actor, so a credential that was stored is never reported to the app as refused.
+- 964b962: The directory lake census counts the data sets keyed by several columns too: request days, cost days and meter days.
+- ee65aed: A subject erasure in a child scope finds the person's store actors at the parent, whose sign-in the child's store calls are made under, and the router signs a person into a child's store (K-64, K-67). The sign-in readiness read names child scopes apart from the instances missing a sign-in.
+- 6a3ead3: Staff can backfill the contract bindings of installs made before an install bound its contracts (`POST /contract-bindings/backfill`, one page of one app's installs per call, a dry run unless told otherwise). It records the contracts on the row an install already holds, binds where one install of the tenant fits, and names every other install with the choice its tenant has to make.
+- 5e7e2de: An install binds its app's contract uses as its last step, with the person's choice of host or install where several fit, and an install whose binding would be refused is refused before anything is made. The binding route answers an install that uses no contract without reading the team's other installs, and exports its answer type and the binding decision. Where the app also takes its people from the app its contracts bind to, the two choices are one (`oneInstallChoice`): either answers the other, and two installs of that app are refused before anything is made.
+
+  A peer binding is one row per app, whichever of a workspace app's two names it carries. Every write names it by the new kernel rule `peerBindingName` (the name the caller's running version declares in `calls`, else the registered one); `resolvePeerInstance`, the router's peer read and `peerBinding` find it under either name (`peerBindingFor`), so an install bound under the registered name is the one a call by the bare name reaches; and `setPeerBinding` takes a row the caller holds for the app under its other name along (`peerBindingWrite`). `peerBinding` answers the row's own name. A name that already means another app, by a row or by a live app registered as exactly it, is never taken for this one, unless a person picks by that name. `setPeerBinding` refuses a child scope as a target, as every call does, and no contract binding offers one.
+
+- 80065ec: A contract binding now admits the install it binds. The directory records the contracts a binding was made for on its peer-binding row (`contracts`, read back by `peerBinding`), and `HostAdmin.contractBindingsTo` reads the live bindings to an install. Every reconcile and provision carries that list, an empty one included, and the install's deployment converges its bound markers on it (`applyContractBindings`): a marker for each listed install, every other tombstoned, each bound contract's offered keys seated for the calling app. `/internal/provision` and `/internal/reconcile` take `contractBindings` and answer what they did. The contract-bindings route writes the contracts onto a row already held to the same install, and it and a move on the peers panel reconcile the installs they touch at once, answering `seated` per binding. An install's receipt keeps the list its reconcile delivered (`Scope.boundShapes.contracts`, compared with the new `HostAdmin.contractBindingTargets`), so the sweep reconciles one whose bindings moved while it could not be told. `setPeerBinding` with an empty `contracts` records none, and picking an install on the peers panel binds the contracts the app uses and that install offers. `peerGrantsStatus` counts a bound contract's keys. The retire guard and the push check read the install a row names and the contracts it carries. A use is bound to one install: picking another app's install on the panel takes the contracts it offers off the row that held them, and `contract-bindings` refuses (`binding_held`) a contract another install already holds. `setPeerBinding` takes `keepHeld`, which refuses (`conflict`) to move a row that names another install, in the write's own transaction; the contract-bindings route passes it, so two binds at once keep the first.
+- 5a8a1cb: A push of a version whose contract offer no longer fits, or no longer offers, a use bound to one of the app's installs is refused before the upload, naming the bound install, the contract and the field (another workspace's only as a count). A use that does not fit the version running now either is not held against the push.
+- 80065ec: The install review shows the contracts a version defines, offers and uses, in its digest (now `install-review/2`), and a tenant's read adds which of its active installs each use would bind to and whether it fits. The console's admission review shows the contracts.
+- b5437b5: The cost ledger records both Durable Objects of a scope in an app that runs both scope classes, so a scope served from a facet is billed for all it uses. The app names both at `/internal/scope-object-id`, `VerticalClient.scopeObjectId` is now `scopeObjectIds`, and a scope recorded before its app ran the second class is asked again once the bill shows an object of it that belongs to nobody. Nothing changes for an app with one scope class.
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+- 847ae35: The limit of 32 waiting requests can be lifted for every app the platform delivers for directly, with one setting (`VERTICAL_INTENT_CAPS_BROKER=all`) instead of a list of apps. An app whose requests still wait for the scheduled pass, a preview and a named environment keep the limit.
+- d02dea8: The platform can keep a fifth of its daily mail quota for sign-in mail, so one app's batch no longer stops people from signing in (#4374). The senders behind `send-email` and `connect-link-send` are told which app the mail is for. Off until the quota is set.
+- 964b962: A model usage summary, a team's month and the model reconciliation read lines older than the directory's window from the lake, once its reads are on. `DIRECTORY_LAKE_READS` can name data sets, each with its own mode.
+- 7aad3ed: `DELETE /tenants/:t/connections/:id/bindings/:scope` and `substrat connection unbind` take one app off a shared connection, leaving the connection and its other apps.
+- 964b962: Request, cost and meter days older than the directory's window are read from the lake, once `DIRECTORY_LAKE_READS` is on for them. A platform-wide read that comes back short of what the directory recorded is refused.
+- 00060eb: D-94: a person an app lets build in a scope pushes with a scope-builder credential (`mintScopeBuilderToken`, `scopeBuilderTokenAuth`), handed to the studio with the app's `allowed` answer. It reaches only the deploy routes, and a push is refused before anything is published unless it is a plugin whose every use the app serving the scope offers, it names no other app (`calls`, `people`) and imports no events by name, and an app already registered was recorded as built for that scope (`scopeBuildRefusal`). The directory records that scope on the app (`builtForScope`). Which app it may push, and that the scope is an active one, is judged before the build starts too (`scopePushTarget`), the directory refuses a registration for one scope on an app not recorded as built for it, and the build's source is kept in the scope's own studio workspace (`BUILT_FOR_SCOPE_HEADER`, the optional `builtForScope` of `SourceBuildService`), so a refused push changes no source of the tenant's.
+- dbc41d1: A script's scopes, sweeper and delivery broker ask for a drain over a binding that names the app, where the uploader gives one, instead of with the shared credential (K-58 step 6, #3374). Off until `SCOPE_PROMPTS_SERVICE` is set.
+- 54e7cb4: D-88's serving ceiling, off unless `BILLING_SERVING_CEILING=on`: when a team with no card on file writes usage, its month is checked against the ceiling (`BILLING_SERVING_CEILING_USD`, default 50), at most once per 15 minutes. Past 80% a warning notice is recorded once a month, and at the ceiling every tenant its payer pays for is held until the month turns and a stop notice is recorded; each notice goes to the control plane's `servingNotify` option, which the control plane wires to the dashboard's new `BillingNotices` entrypoint (a service binding, `BILLING_NOTICES`). The dashboard mails the team's active owners from its own roster, so no owner address enters the control plane; without the binding a notice is recorded and logged as unsent. A card, a staff clear (`POST /tenants/:tenantId/billing/serving-hold/clear`) or the month's turn ends the hold. Billing shows the ceiling and the hold, and the cost rollup takes an `onRecorded` hook.
+- 2d3255b: The store envelope's version 1 is gone (K-67): a store call always names its actor. Contracts signs, parses and verifies version 2 alone (`SCOPE_STORE_ENVELOPE_VERSION` is `2`, and `issueScopeStoreEnvelope` requires `actor`), and both store entries refuse a version 1 call as malformed. `STORE_CALLER_ENVELOPE_V2_SCRIPT` (router), `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_ENVELOPE_MIN_SCRIPT` (control plane) are no longer read. Removed from contracts: `SCOPE_STORE_ENVELOPE_VERSIONS`, `ScopeStoreEnvelopeVersion`, `STORE_SETTING_ALL`, `storeSettingSelects` and the `v` option. Removed from control-plane-api: `envelopeMin`, `envelopeV2Script` and `envelopeMinScript`.
+- a0a232a: D-94: each studio admission is written to the admin log of the tenant holding the scope (`admitStudioBuilder`, admin action `admitStudioBuilder`), naming the scope, the app, the version that answered and the login's issuer and subject; the directory lake keeps only the app and the version. An app's `allowed` answer is returned only once its row is written.
+- a6510fd: An app's own connector that declares `sweepConnection` is now called once per connection on every sweep, whoever runs it, where that used to need each connection swept from its own alarm. `VerticalConnectorDeps.connectionSweep` is gone. An install on an earlier major, and a connection a named environment owns, are still swept one binding at a time through their own version.
+
+### Patch Changes
+
+- f666521: `GET /observability/tenant-metrics` answers again. Its response-bytes sum gave Analytics Engine an `if()` with a double and an integer branch, which is refused with a 422, so the whole read failed. The public-reads query had the same mix.
+- f633fe3: Many declared reads in one request: `ScopeStub.readTogether`, and `POST /api/reads` for an app that mounts its operations with `reads: true`. The request's log line names each read and how it ended.
+- 393f0b7: A connection bound to several apps starts each sweep pass at the next one, so one with a long catch-up no longer keeps the others from being fetched at all.
+- 3a3110e: A reap refused for its backup names a `reason` (`backup_empty`, `kept_copy` or `backup_failed`). The dashboard's app delete then says the app is offline, why its data is kept, and whom to contact, also when it is deleted a second time.
+- a972a9d: A copy of a scope that stops half-way always expires after 30 days, and so does the copy taken before a single app is updated across a migration.
+- cd15762: An accepted build whose release the control plane refuses as a conflict ends at once with that answer instead of being handed over four more times, and a release whose version label another build has already published is refused as one before anything is uploaded.
+- 21ae836: Opening a connection's scope or attachments, its sealing keys, a rotation and a revoke can name the connection's tenant, and the platform's callers do. The hosted directory refuses a call that names another tenant (K-68).
+- 415223a: `recordConnectionUse` takes the connection's tenant as an optional last argument, as the connector-state calls do, and the platform's pass hands each connector sweeper the tenant of the connection it sweeps (`of`). A vertical connector's calls and every sweep name it (K-68).
+- dfd0f83: The production control plane may query the event lake: staff, and a team's owners and admins for their own team.
+- 56e2624: Mail refused because the platform's daily sending quota is spent waits for the quota to return, up to 48 hours, instead of being given up on after about three.
+- ca65733: D-80: a manager can list the tenants it provisioned (`GET /tenants/:tenantId/managed-tenants`) on the hosted platform. The control plane no longer reads `MANAGED_TENANT_LIST`; `managedTenantList` stays an option for a control plane run elsewhere.
+- 009a25d: With the tenants' alarms owning custom domains, archiving an app also arms the unbind of any hostname still bound to it.
+- 54e7cb4: The monthly overage charge (D-88) reads a team staff exempted with an end date as `exempt` instead of trying to charge a card it never saved, and refuses a month before January 2027, the first one charged.
+- 5887016: Exporting an app reads it in pages, so exporting a large app no longer restarts it. An app's export file holds at most 32 MiB of data and a tenant's 64 MiB; past that it is refused and the app is backed up instead. A promote that is live but could not take an installed app's safety copy says so, instead of saying the new code failed to go live.
+- f9fe0b4: A reap that takes a backup refuses (409, nothing wiped) when the copy holds none of the app's data, or when a kept copy in another script would be wiped without being in it. `backup: false` is the way past both.
+- 1159002: `HostAdmin.connectionTenant` answers whose connection a provider's callback or a mail address belongs to. The hosted directory can answer it from its registry (`DIRECTORY_CONNECTION_LOOKUP`, off by default).
+- e793a5b: `substrat serve --peer` binds the apps it serves by contract: an app that uses a contract is admitted by the served app that offers it, as a tenant's install is. `contractUseMisfits` says where an offer does not fit a use. `serve` also runs a served app's declared build in that app's own directory, so a peer with a build starts.
+- 54e7cb4: A card the billing app reports (`set-payment-standing`) ends a team's serving hold at once, as a staff grant of `payment-method` does.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f633fe3]
+- Updated dependencies [a325431]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [21ae836]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [c334e0d]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/kernel@0.260.0
+  - @substrat-run/control-plane-client@0.17.0
+
 ## 0.259.0
 
 ### Minor Changes

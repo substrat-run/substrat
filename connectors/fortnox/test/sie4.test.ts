@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { moneyOf } from '@substrat-run/contracts';
-import { CP437_HIGH, DECODE_BLOCK_BYTES, parseSie4, sieAmount, sieDate, splitSieLine, decodeSie } from '../src/sie4.js';
+import { CP437_HIGH, DECODE_BLOCK_BYTES, parseSie4, sieAmount, sieDate, sieReader, splitSieLine, decodeSie, decodeSieStream, type SieVoucher } from '../src/sie4.js';
 import { financialYearFor, summarizeLedger } from '../src/aggregate.js';
 import { SIE_FIXTURE } from './fixture.js';
 import { pc8Bytes } from '../src/mock.js';
@@ -304,6 +304,44 @@ describe('decodeSie', () => {
     }
     expect(decodeSie(all)).toBe(Array.from(all, one).join(''));
     expect(decodeSie(new Uint8Array(0))).toBe('');
+  });
+});
+
+describe('a file that arrives in pieces (#4189)', () => {
+  async function* cut(bytes: Uint8Array, size: number) {
+    for (let at = 0; at < bytes.length; at += size) yield bytes.slice(at, at + size);
+  }
+
+  // Through a line, a quoted text, a brace, and either side of the 512 bytes the charset is read from.
+  it.each([1, 7, 511, 512, 513, 100_000])('reads the same in pieces of %i bytes', async (size) => {
+    const bytes = pc8Bytes(SIE_FIXTURE);
+    const vouchers: SieVoucher[] = [];
+    const reader = sieReader((voucher) => vouchers.push(voucher));
+    let text = '';
+    for await (const piece of decodeSieStream(cut(bytes, size))) {
+      text += piece;
+      reader.push(piece);
+    }
+    expect(text).toBe(decodeSie(bytes));
+    expect({ ...reader.end(), vouchers }).toEqual(parseSie4(text));
+  });
+
+  it('refuses another charset before it hands on any text, however the header is cut', async () => {
+    const read: string[] = [];
+    await expect(async () => {
+      for await (const piece of decodeSieStream(cut(pc8Bytes('#FORMAT UTF8\n' + 'x'.repeat(2_000)), 5))) read.push(piece);
+    }).rejects.toThrow(/UTF8 is not supported/);
+    expect(read).toEqual([]);
+  });
+
+  it('reads a file shorter than the header it looks in, and an empty one', async () => {
+    const all = async (text: string) => {
+      let out = '';
+      for await (const piece of decodeSieStream(cut(pc8Bytes(text), 3))) out += piece;
+      return out;
+    };
+    expect(await all('#KONTO 1 "ö"')).toBe('#KONTO 1 "ö"');
+    expect(await all('')).toBe('');
   });
 });
 

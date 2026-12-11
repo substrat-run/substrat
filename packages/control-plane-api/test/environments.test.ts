@@ -96,6 +96,40 @@ describe('an app\'s environments over the API (D-83)', () => {
     expect(await host.admin.connectionReach(staff, t, prod)).toBe('all');
   });
 
+  it('answers connector calls from recordings only on a plane switched to, and lets an environment leave it on any (D-93 Q4)', async () => {
+    const on = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { desk: fakeVertical },
+      platformBaseDomains: ['global.substrat.run'],
+      environmentRecordedConnections: true,
+    });
+    const choose = (api: typeof app, effects: string) =>
+      api.request('/verticals/desk/environments/staging/effects', { headers, method: 'PUT', body: JSON.stringify({ effects }) });
+    expect((await choose(app, 'recorded-connections')).status).toBe(422);
+    expect((await environments()).find((e) => e.name === 'staging')?.effects).toBe('none');
+    expect((await choose(on, 'recorded-connections')).status).toBe(200);
+    expect((await environments()).find((e) => e.name === 'staging')?.effects).toBe('recorded-connections');
+    expect(await (await choose(app, 'none')).json()).toMatchObject({ changed: true, before: 'recorded-connections' });
+  });
+
+  it('keeps a scrubbed connector recording for a named environment, and refuses production, a raw one and a bad provider (D-93 Q3)', async () => {
+    const recording = { version: 1, scrubbed: true, calls: [{ request: { method: 'GET', url: 'https://box.example/me', headers: {}, body: null }, response: { status: 200, headers: {}, body: null } }] };
+    const at = (name: string, provider = 'acme.box') => `/verticals/desk/environments/${name}/connector-recordings/${provider}`;
+    const put = (path: string, body: unknown) => call(path, { method: 'PUT', body: JSON.stringify({ recording: body }) });
+    const held = async () => (await environments()).find((e) => e.name === 'staging')?.connectorRecordings;
+
+    expect((await put(at('staging'), { ...recording, scrubbed: false })).status).toBe(400);
+    expect((await put(at('staging', 'Acme'), recording)).status).toBe(400);
+    expect((await put(at('prod'), recording)).status).toBe(404);
+    expect(await held()).toBeUndefined();
+
+    expect(await (await put(at('staging'), recording)).json()).toEqual({ name: 'staging', provider: 'acme.box', recorded: true, calls: 1, changed: true });
+    expect(await held()).toEqual(['acme.box']);
+    expect(await (await call(at('staging'), { method: 'DELETE' })).json()).toEqual({ name: 'staging', provider: 'acme.box', recorded: false, changed: true });
+    expect(await held()).toBeUndefined();
+  });
+
   it('pairs a named environment with another of a target app only on a plane switched to, and undoes one on any (D-83, #3530)', async () => {
     const on = createControlPlaneApi({
       host,

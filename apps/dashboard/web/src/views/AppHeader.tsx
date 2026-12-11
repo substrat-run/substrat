@@ -4,6 +4,7 @@ import { api, type AppEnvironmentRow, type AppHealthRow, type AppRow } from '../
 import { PRODUCTION_ENVIRONMENT, environmentLabel } from '../lib/app-objects';
 import { DEV_MOCK, MOCK_FLEET_HEALTH } from '../lib/mock';
 import { VERDICTS, appVerdict } from '../lib/fleet-rows';
+import { compareNamed } from '../lib/name-order';
 import { appPagePath, navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
 import { Ic } from '../lib/icons';
 import { Pill, type PillKind } from '../components/ui';
@@ -78,6 +79,8 @@ export function AppHeader({
   // An app that is not running is judged by its install state, which needs no read.
   const installing = app.status !== 'active';
   const judged = installing || health !== undefined ? appVerdict(app, health?.find((h) => h.scopeId === app.app_scope_id)) : null;
+  // D-84: the app this one is a plugin of, and the plugins this one has.
+  const related = health ? pluginsAround(health, app.app_scope_id) : null;
   const go = (view: string) => () => navigate(obsPath({ app: app.app_scope_id, view }));
   const named = shownEnvironment !== PRODUCTION_ENVIRONMENT;
   const hostname = named ? environments?.find((e) => !e.production && e.name === shownEnvironment)?.hostname ?? null : app.hostname;
@@ -110,6 +113,18 @@ export function AppHeader({
               </a>
             </>
           )}
+          {related?.host && (
+            <>
+              <span aria-hidden>·</span>
+              <span>Plugin of <AppLink row={related.host} /></span>
+            </>
+          )}
+          {related !== null && related.plugins.length > 0 && (
+            <>
+              <span aria-hidden>·</span>
+              <span>{related.plugins.length === 1 ? 'Plugin' : 'Plugins'}: {related.plugins.map((p, i) => <span key={p.scopeId}>{i > 0 && ', '}<AppLink row={p} /></span>)}</span>
+            </>
+          )}
         </div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -118,6 +133,21 @@ export function AppHeader({
         {actions}
       </div>
     </div>
+  );
+}
+
+/** An app's host and plugins among the team's, from the rows the header already reads. */
+function pluginsAround(rows: readonly AppHealthRow[], scopeId: string) {
+  const hostScopeId = rows.find((r) => r.scopeId === scopeId)?.hostScopeId ?? null;
+  return { host: rows.find((r) => r.scopeId === hostScopeId) ?? null, plugins: rows.filter((r) => r.hostScopeId === scopeId).sort(compareNamed) };
+}
+
+function AppLink({ row }: { row: AppHealthRow }) {
+  const path = appPagePath(row.scopeId, 'overview');
+  return (
+    <a href={teamPath(path)} onClick={(e) => { if (isPlainClick(e)) { e.preventDefault(); navigate(path); } }} style={{ color: 'var(--text-link)' }}>
+      {row.name}
+    </a>
   );
 }
 

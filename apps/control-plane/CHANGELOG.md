@@ -1,5 +1,104 @@
 # @substrat-run/control-plane
 
+## 0.21.0
+
+### Minor Changes
+
+- 847ae35: The limit of 32 waiting requests can be lifted for every app the platform delivers for directly, with one setting (`VERTICAL_INTENT_CAPS_BROKER=all`) instead of a list of apps. An app whose requests still wait for the scheduled pass, a preview and a named environment keep the limit.
+- d02dea8: The platform can keep a fifth of its daily mail quota for sign-in mail, so one app's batch no longer stops people from signing in (#4374). The senders behind `send-email` and `connect-link-send` are told which app the mail is for. Off until the quota is set.
+
+### Patch Changes
+
+- cd15762: A push that asks for an accepted build is accepted whatever the size of its source: the control plane streams the snapshot to the builder, which keeps it as it arrives. Before, a source over 8 MiB encoded was built while the push waited. `SourceBuildService` gains the optional `acceptStream`.
+- 1240470: An accepted build keeps whose push it is: its release is recorded in the audit log as the pusher's, not the builder's. A push by someone who may build for one scope alone is now accepted too, and judged within that scope's bounds when it is published. Such a build starts within two minutes of the push, as one that is waited for does, or ends asking for a new push. `SourceBuildService.accept` and `acceptStream` take the push (`SourcePush`), and the control plane API takes `serviceActor`.
+- 223fa7e: A named environment's scope can hand its exported events to the relay, behind `ENVIRONMENT_BROKER_RELAY`, off by default (D-83, #3530).
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+- 79ac887: An event edge always runs between the two apps' home scopes (K-64, #3625). Where a tenant has several live installs of an app, the earliest one sends and receives its events, as it already answers a peer call. Before, such an edge was refused as ambiguous and delivered nothing. An edge still waits while the home scope is suspended and several other installs are active. The options `homeScopeEnds` and `eventEdgeHomeScope` and the control plane's `EVENT_EDGE_HOME_SCOPE` are gone.
+- a972a9d: A copy of a scope that stops half-way always expires after 30 days, and so does the copy taken before a single app is updated across a migration.
+- cd15762: An accepted build whose release the control plane refuses as a conflict ends at once with that answer instead of being handed over four more times, and a release whose version label another build has already published is refused as one before anything is uploaded.
+- 21ae836: Opening a connection's scope or attachments, its sealing keys, a rotation and a revoke can name the connection's tenant, and the platform's callers do. The hosted directory refuses a call that names another tenant (K-68).
+- 676c789: The event lake receives every event. An event that no person emitted (a schedule, a connection, a capability, another app or the platform) carried its actor in a form the lake's table does not take, and was left out while its outbox row was marked as shipped.
+- dfd0f83: The production control plane may query the event lake: staff, and a team's owners and admins for their own team.
+- 6c4da30: With the delivery broker live for every tenant, an install joins once its running version hands all its deliveries to the broker. An older version stays on the drain.
+- ca65733: D-80: a manager can list the tenants it provisioned (`GET /tenants/:tenantId/managed-tenants`) on the hosted platform. The control plane no longer reads `MANAGED_TENANT_LIST`; `managedTenantList` stays an option for a control plane run elsewhere.
+- 54e7cb4: The monthly overage charge (D-88) reads a team staff exempted with an end date as `exempt` instead of trying to charge a card it never saved, and refuses a month before January 2027, the first one charged.
+- 5887016: Exporting an app reads it in pages, so exporting a large app no longer restarts it. An app's export file holds at most 32 MiB of data and a tenant's 64 MiB; past that it is refused and the app is backed up instead. A promote that is live but could not take an installed app's safety copy says so, instead of saying the new code failed to go live.
+- 973c160: A request that stays pending under the delivery broker (a provider asking to wait, a person who has not answered) is tried again by the platform until it settles, and no longer pauses the app's other requests.
+- ca86112: A store connection's delete check goes on where the last pass stopped, its position is saved along the way, and a sweep row says when the pass's time or size limit ran out instead of "did not land".
+- 7aad3ed: `DELETE /tenants/:t/connections/:id/bindings/:scope` and `substrat connection unbind` take one app off a shared connection, leaving the connection and its other apps.
+- dbc41d1: A script's scopes, sweeper and delivery broker ask for a drain over a binding that names the app, where the uploader gives one, instead of with the shared credential (K-58 step 6, #3374). Off until `SCOPE_PROMPTS_SERVICE` is set.
+- 54e7cb4: D-88's serving ceiling, off unless `BILLING_SERVING_CEILING=on`: when a team with no card on file writes usage, its month is checked against the ceiling (`BILLING_SERVING_CEILING_USD`, default 50), at most once per 15 minutes. Past 80% a warning notice is recorded once a month, and at the ceiling every tenant its payer pays for is held until the month turns and a stop notice is recorded; each notice goes to the control plane's `servingNotify` option, which the control plane wires to the dashboard's new `BillingNotices` entrypoint (a service binding, `BILLING_NOTICES`). The dashboard mails the team's active owners from its own roster, so no owner address enters the control plane; without the binding a notice is recorded and logged as unsent. A card, a staff clear (`POST /tenants/:tenantId/billing/serving-hold/clear`) or the month's turn ends the hold. Billing shows the ceiling and the hold, and the cost rollup takes an `onRecorded` hook.
+- 54e7cb4: A card the billing app reports (`set-payment-standing`) ends a team's serving hold at once, as a staff grant of `payment-method` does.
+- 2d3255b: The store envelope's version 1 is gone (K-67): a store call always names its actor. Contracts signs, parses and verifies version 2 alone (`SCOPE_STORE_ENVELOPE_VERSION` is `2`, and `issueScopeStoreEnvelope` requires `actor`), and both store entries refuse a version 1 call as malformed. `STORE_CALLER_ENVELOPE_V2_SCRIPT` (router), `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_ENVELOPE_MIN_SCRIPT` (control plane) are no longer read. Removed from contracts: `SCOPE_STORE_ENVELOPE_VERSIONS`, `ScopeStoreEnvelopeVersion`, `STORE_SETTING_ALL`, `storeSettingSelects` and the `v` option. Removed from control-plane-api: `envelopeMin`, `envelopeV2Script` and `envelopeMinScript`.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f666521]
+- Updated dependencies [f633fe3]
+- Updated dependencies [393f0b7]
+- Updated dependencies [a325431]
+- Updated dependencies [964b962]
+- Updated dependencies [841b22d]
+- Updated dependencies [ee65aed]
+- Updated dependencies [6a3ead3]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [5a8a1cb]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [3a3110e]
+- Updated dependencies [8c78b04]
+- Updated dependencies [831784f]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [98c2d06]
+- Updated dependencies [a972a9d]
+- Updated dependencies [cd15762]
+- Updated dependencies [1159002]
+- Updated dependencies [ce2b854]
+- Updated dependencies [847ae35]
+- Updated dependencies [21ae836]
+- Updated dependencies [195d1ac]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [dfd0f83]
+- Updated dependencies [d02dea8]
+- Updated dependencies [56e2624]
+- Updated dependencies [ca65733]
+- Updated dependencies [964b962]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [5887016]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [f9fe0b4]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [b5437b5]
+- Updated dependencies [964b962]
+- Updated dependencies [00060eb]
+- Updated dependencies [b5437b5]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+- Updated dependencies [a6510fd]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-api@0.260.0
+  - @substrat-run/kernel@0.260.0
+  - @substrat-run/adapter-cloudflare@0.260.0
+  - @substrat-run/vertical-host@0.260.0
+
 ## 0.20.12
 
 ### Patch Changes

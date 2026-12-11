@@ -158,6 +158,7 @@ export const adminAction = z.enum([
   'restoreScope', // §8's write half — load a dump into an EXISTING scope in place (backup restore / backout)
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
   'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
+  'restoreDirectoryObject', // D-78 — load a tenant's exported directory object into a fresh one, under a new epoch
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
@@ -336,6 +337,9 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given a recording to answer its calls to an app with no pair, or that
   // taken away. Names the app, the preview's scope and the target app; never the recording, which holds its data.
   'setEnvironmentPeerRecording',
+  // D-93 Q3: a named environment given a recording of a connector's provider, or that taken away. Names the
+  // app, the preview's scope and the provider; never the recording, which holds what the provider answered.
+  'setEnvironmentConnectorRecording',
   // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',

@@ -21,6 +21,7 @@ import {
   homeScopeIn,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
@@ -39,6 +40,7 @@ import {
   toWireFailure,
   type AppEnvironment,
   type ConnectionReach,
+  type ConnectorRecording,
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
   type EnvironmentServeChange,
@@ -98,6 +100,7 @@ export type EnvironmentOp =
   | { kind: 'releaseServe'; input: EnvironmentKey; claim: string }
   | { kind: 'effects'; input: EnvironmentKey; effects: EnvironmentEffects; audit: EnvironmentAdminEntry }
   | { kind: 'peerRecording'; input: EnvironmentKey; target: string; recording: PeerRecording | null; audit: EnvironmentAdminEntry }
+  | { kind: 'connectorRecording'; input: EnvironmentKey; provider: string; recording: ConnectorRecording | null; audit: EnvironmentAdminEntry }
   | { kind: 'peerPair'; input: EnvironmentKey; target: string; pair: string | null; audit: EnvironmentAdminEntry }
   | { kind: 'setting'; input: EnvironmentKey; key: string; value: string | null; audit: EnvironmentAdminEntry }
   | { kind: 'secret'; input: EnvironmentKey; key: string; sealed: SealedSecret; at: string; audit: EnvironmentAdminEntry };
@@ -111,6 +114,7 @@ export interface EnvironmentAnswers {
   releaseServe: null;
   effects: { changed: boolean; before: EnvironmentEffects };
   peerRecording: { changed: boolean; had: boolean };
+  connectorRecording: { changed: boolean; had: boolean };
   peerPair: { changed: boolean; before: string | null };
   setting: EnvironmentSettingWrite;
   secret: EnvironmentSettingWrite;
@@ -171,6 +175,17 @@ function environmentUnit(store: EnvironmentStore, sql: SwitchSql, op: Environmen
         store.admin({
           ...op.audit, scopeId: out.scopeId, before: { recorded: out.had },
           after: { vertical, scopeId: out.scopeId, target: op.target, recorded: op.recording !== null },
+        });
+      }
+      return { changed: out.changed, had: out.had };
+    }
+    case 'connectorRecording': {
+      // D-93 Q3: the row names the provider, never the recording.
+      const out = setEnvironmentConnectorRecordingIn(sql, input, op.provider, op.recording);
+      if (out.changed) {
+        store.admin({
+          ...op.audit, scopeId: out.scopeId, before: { recorded: out.had },
+          after: { vertical, scopeId: out.scopeId, provider: op.provider, recorded: op.recording !== null },
         });
       }
       return { changed: out.changed, had: out.had };

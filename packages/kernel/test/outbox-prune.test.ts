@@ -5,6 +5,7 @@ import { ENTITY_SEQ_SQL, entitySeqParams } from '../src/entity-seq.js';
 import { OUTBOX_PRUNED_DDL, outboxPruneDue, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
 import { COPY_ORIGIN_DDL } from '../src/scope-copy.js';
 import type { SwitchSql } from '../src/system-switch.js';
+import { streamPosition } from '../src/timeline.js';
 
 /**
  * #1334: the prune's rule, over real SQLite. Each case builds one old drained row (`T`) that the
@@ -160,6 +161,39 @@ describe('pruneDrainedOutbox (#1334)', () => {
     expect(pass(true)).toBe(0); // its hour: the new lap steps over the front again
     expect(pass(false)).toBe(1); // and continues to E06
     expect(ids(s.db)).toEqual(['E01', 'E02', 'E03', 'E09']);
+  });
+});
+
+/** K-75: the position a list's first page hands out is one a walk takes, whatever the prune did before. */
+describe('streamPosition', () => {
+  const at = (s: ReturnType<typeof store>, cursor?: string) =>
+    streamPosition({ sql: { query: ((q: string) => s.sql.all(q)) as never } }, { cursor });
+  const floorAt = (s: ReturnType<typeof store>, through: string) =>
+    s.sql.run('INSERT INTO _substrat_outbox_pruned (id, through) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET through = excluded.through', through);
+
+  it.each<[string, string[], string | undefined, string]>([
+    ['the newest event', ['01A', '01C'], undefined, '01C'],
+    ['the newest event above the floor', ['01C'], '01B', '01C'],
+    ['the floor, where every row kept is below it', ['01A'], '01B', '01B'],
+    ['the floor, where no row is kept', [], '01B', '01B'],
+  ])('is %s', (_name, rows, floor, expected) => {
+    const s = store();
+    for (const id of rows) put(s.db, { id });
+    if (floor !== undefined) floorAt(s, floor);
+    expect(at(s)).toBe(expected);
+    expect(walkCursorPastFloor(expected, floor)).toBe(expected);
+  });
+
+  it('is before every event where none was emitted, and refused once a prune removed one', () => {
+    const s = store();
+    const start = at(s)!;
+    expect(start < '01A' && walkCursorPastFloor(start, undefined)).toBe(start);
+    floorAt(s, '01A');
+    expect(() => walkCursorPastFloor(start, '01A')).toThrow(WatermarkPruned);
+  });
+
+  it('is null on a later page', () => {
+    expect(at(store(), 'any')).toBeNull();
   });
 });
 

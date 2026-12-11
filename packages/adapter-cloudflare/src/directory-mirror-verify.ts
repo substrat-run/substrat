@@ -81,6 +81,9 @@ export interface MirrorCompareResult {
 /** Rows of a range the object reads at most, so a range a restore left full of extras stays bounded. */
 export const MIRROR_COMPARE_MAX_ROWS = 1_000;
 
+/** Rows an object writes itself and the directory never sends: a restored object mints its own epoch (D-78). */
+const OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
+
 /** The object's half: its rows of the request's range, digested and compared. */
 export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
   const keys = mirrorKeyColumns(sql, req.table);
@@ -89,7 +92,8 @@ export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequ
   const marks = `(${keyExprs.map(() => '?').join(', ')})`;
   const after = mirrorCursorOf(req.after, keys);
   const upTo = req.upTo === null ? null : (JSON.parse(req.upTo) as MirrorValue[]);
-  const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null].filter((w) => w !== null);
+  const own = OBJECT_OWN_ROWS[req.table];
+  const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null, own ? `NOT (${own})` : null].filter((w) => w !== null);
   const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
   const found = sql
     .exec(
@@ -508,7 +512,8 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       let rows = this.sql.exec(`UPDATE ${OWNERS} SET ord = ?, after = ?, tally = ? WHERE owner = ? AND run = ?`, at.ord, at.after, JSON.stringify(tally), owner, run.run).rowsWritten;
       if (finished) {
         const result = { ...tally, verified: verified(tally) };
-        rows += this.sql.exec(`UPDATE ${OWNERS} SET checked_at = ?, result = ? WHERE owner = ?`, this.iso(), JSON.stringify(result), owner).rowsWritten;
+        // Not for a comparison begun before its object's storage was replaced (`forget`).
+        rows += this.sql.exec(`UPDATE ${OWNERS} SET checked_at = ?, result = ? WHERE owner = ? AND started_at <> ''`, this.iso(), JSON.stringify(result), owner).rowsWritten;
         rows += this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`).rowsWritten;
       }
       return rows;
@@ -577,7 +582,17 @@ export class DirectoryVerify implements MirrorBackfillRunner {
    * counts, and the tables a difference was sampled in. No owner and no key: the report names those.
    */
   private logRun(run: RunRow): void {
-    const { tenants, verified: equal, differing, errored } = this.status();
+    // Only the owners this run compared: a row an earlier run left (a tenant restored away since) is the
+    // staff report's history, not this run's verdict.
+    const { tenants } = this.status();
+    const c = this.sql.exec(
+      `SELECT SUM(CASE WHEN json_extract(result, '$.verified') = 1 THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN result IS NOT NULL AND json_extract(result, '$.verified') = 0 AND json_extract(result, '$.error') IS NULL THEN 1 ELSE 0 END) AS differing,
+              SUM(CASE WHEN json_extract(result, '$.error') IS NOT NULL THEN 1 ELSE 0 END) AS errored
+         FROM ${OWNERS} WHERE run = ?`,
+      run.run,
+    ).one() as { ok: number | null; differing: number | null; errored: number | null };
+    const [equal, differing, errored] = [Number(c.ok ?? 0), Number(c.differing ?? 0), Number(c.errored ?? 0)];
     const samples = this.sql.exec(
       `SELECT json_extract(s.value, '$.table') || ' ' || json_extract(s.value, '$.kind') AS at, COUNT(*) AS n
          FROM ${OWNERS} o, json_each(o.result, '$.sample') s WHERE o.run = ? GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20`,
@@ -627,6 +642,15 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     const run = this.runRow();
     const tables = run && row.run === run.run && run.current !== owner ? this.tablesOf(run, owner) : null;
     return { checkedAt: row.checked_at, result: JSON.parse(row.result) as NonNullable<VerifyOwner['result']>, tables };
+  }
+
+  /**
+   * An owner's object was replaced under it (D-78: a restore, a rewind): its last comparison says nothing
+   * about what the object now holds, so no flip may rest on it, and one in progress finishes without a
+   * result. The next run compares it again.
+   */
+  forget(owner: string): void {
+    this.sql.exec(`UPDATE ${OWNERS} SET checked_at = NULL, result = NULL, started_at = '' WHERE owner = ?`, owner);
   }
 
   /** A page of owners' reports in owner order after `after`, or the one `owner` names. */

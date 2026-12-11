@@ -81,7 +81,15 @@ export function recordObjectIdIn(store: TouchStore, input: ScopeObjectReadInput)
 }
 
 /** What a meter reading folds of one tenant's storage (`MeterRows`). */
-export function storageMeterRowsIn(sql: SqlStorage, tenantId: string | undefined) {
+/** Named through the kernel's readers, so the published types reference the kernel rather than its schema library. */
+export interface StorageMeterRows {
+  storage: ReturnType<typeof listScopeStorageRows>;
+  storageAttempts: ReturnType<typeof listScopeStorageAttemptRows>;
+  storeStorage: ReturnType<typeof listScopeStoreStorageRows>;
+  attachmentStorage: ReturnType<typeof listScopeAttachmentStorageRows>;
+}
+
+export function storageMeterRowsIn(sql: SqlStorage, tenantId: string | undefined): StorageMeterRows {
   const read = doRedactionSql(sql);
   const tenant = tenantId as TenantId | undefined;
   return {
@@ -91,7 +99,6 @@ export function storageMeterRowsIn(sql: SqlStorage, tenantId: string | undefined
     attachmentStorage: listScopeAttachmentStorageRows(read, tenant),
   };
 }
-export type StorageMeterRows = ReturnType<typeof storageMeterRowsIn>;
 
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
 

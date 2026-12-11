@@ -1095,6 +1095,30 @@ describe('router kick (platform-intents)', () => {
     }
   });
 
+  it('kicks with no credential over the binding that names the router, and the old way while the control plane has no such entrypoint', async () => {
+    const kicked = async (routerKicks: Fetcher) => {
+      const kick = kickSpy();
+      const { ctx, settle } = collectingCtx();
+      const env = {
+        ROUTER_SECRET: SECRET,
+        CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+        VERTICAL_FSM: verticalFlaggingIntent(),
+        CONTROL_PLANE_KICK: kick.binding,
+        ROUTER_KICKS: routerKicks,
+        PLATFORM_SECRET: 'sekret',
+      } as unknown as Env;
+      await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx);
+      await settle();
+      return kick.calls();
+    };
+    const named = kickSpy();
+    const body = { tenantId: T, scopeId: S, platformRequests: true, exports: false };
+    expect(await kicked(named.binding)).toEqual([]);
+    expect(named.calls()).toEqual([{ url: 'https://control-plane/internal/drain-scope', secret: null, body }]);
+    const older = { fetch: async () => Promise.reject(new TypeError('no such entrypoint')) } as unknown as Fetcher;
+    expect(await kicked(older)).toMatchObject([{ secret: 'sekret', body }]);
+  });
+
   it('does NOT kick when the response carries no platform-intent flag', async () => {
     const kick = kickSpy();
     const { ctx, settle } = collectingCtx();

@@ -54,6 +54,7 @@ import type {
   SweepRunEntry,
   TenantId,
 } from '@substrat-run/contracts';
+import { upstreamReferenceMarker } from '@substrat-run/contracts';
 import { touchedBy, type RowsOf, type TouchStore } from './directory-touched-rows.js';
 import { doRedactionSql } from './sql.js';
 import type { ModelUsageQuery, ModelUsageRow, OpsFailureQuery, OpsFailureRow, SweepRunQuery, SweepRunRow } from './control-plane-do.js';
@@ -122,6 +123,11 @@ export function insertOpsFailureRow(store: TouchStore, row: OpsFailureRow, id: s
     row.reference, row.origin, row.code, row.fingerprint, row.at,
   );
   store.touched?.(OPS_FAILURES, [id]);
+}
+
+/** The failure retention alone, for a write that lands a failure's platform half without its row. */
+export function expireOpsFailuresIn(store: TouchStore, only: OnlyHere = everyRow): number {
+  return expireIn(store, OPS_FAILURES, only(OPS_FAILURES));
 }
 
 /** A failure's row, its table's retention, and the tenant's Recurring finding (#1748), over its own occurrences only. */
@@ -247,7 +253,30 @@ const equals = (where: string[], params: Binding[], column: string, value: strin
   params.push(value);
 };
 
-export function listOpsFailuresIn(sql: SqlStorage, query: OpsFailureQuery): OpsFailureEntry[] {
+/** At most this many platform references one upstream handle resolves to (`upstreamReferencesIn`). */
+export const UPSTREAM_REFERENCES_MAX = 50;
+
+/**
+ * The platform references an upstream handle names, read off the staff rows, which stay in the
+ * directory: a cut-over tenant's object holds only the tenant's half of each pair, so it is asked by
+ * these references and never sees the staff text. The kernel's predicate, minus the reference itself.
+ */
+export function upstreamReferencesIn(sql: SqlStorage, reference: string): string[] {
+  return (sql
+    .exec(
+      `SELECT DISTINCT reference FROM ${OPS_FAILURES}
+        WHERE tenant_id IS NULL AND reference IS NOT NULL AND instr(message, ?) = 1 LIMIT ?`,
+      upstreamReferenceMarker(reference),
+      UPSTREAM_REFERENCES_MAX,
+    )
+    .toArray() as { reference: string }[]).map((r) => r.reference);
+}
+
+/**
+ * A tenant's failures. `resolved`, when given, replaces the reference predicate: the reference and
+ * the platform references the directory resolved it to (`upstreamReferencesIn`).
+ */
+export function listOpsFailuresIn(sql: SqlStorage, query: OpsFailureQuery, resolved?: readonly string[]): OpsFailureEntry[] {
   const where: string[] = [];
   const params: Binding[] = [];
   equals(where, params, 'tenant_id', query.tenantId || undefined);
@@ -257,7 +286,10 @@ export function listOpsFailuresIn(sql: SqlStorage, query: OpsFailureQuery): OpsF
   equals(where, params, 'operation', query.operation || undefined);
   equals(where, params, 'code', query.code || undefined);
   equals(where, params, 'fingerprint', query.fingerprint || undefined);
-  if (query.reference) {
+  if (query.reference && resolved !== undefined) {
+    where.push('reference IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify([query.reference, ...resolved]));
+  } else if (query.reference) {
     const byReference = opsFailureReferenceWhere(query.reference, query.referenceInText === true);
     where.push(byReference.sql);
     params.push(...byReference.params);
@@ -444,7 +476,7 @@ export function runLedgerOp(store: LedgerStore, tenantId: string, op: LedgerOp):
 
 /** The family's reads of one tenant, as the directory asks its object. Each filter is judged before it is asked. */
 export type LedgerRead =
-  | { kind: 'opsFailures'; query: OpsFailureQuery }
+  | { kind: 'opsFailures'; query: OpsFailureQuery; references?: string[] }
   | { kind: 'sweepRuns'; query: SweepRunQuery }
   | { kind: 'modelUsage'; query: ModelUsageQuery }
   | { kind: 'modelUsageMeter'; query: TenantModelUsageMeterFilter }
@@ -467,7 +499,7 @@ export function runLedgerRead(sql: SqlStorage, tenantId: string, q: LedgerRead):
   const tenant = tenantId as TenantId;
   switch (q.kind) {
     case 'opsFailures':
-      return listOpsFailuresIn(sql, { ...q.query, tenantId });
+      return listOpsFailuresIn(sql, { ...q.query, tenantId }, q.references);
     case 'sweepRuns':
       return listSweepRunsIn(sql, { ...q.query, tenantId });
     case 'modelUsage':

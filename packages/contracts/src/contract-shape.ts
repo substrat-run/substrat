@@ -512,3 +512,57 @@ export function contractOperationFits(use: ContractOperationShape, offer: Contra
 export function contractEventFits(use: { readonly payload: unknown }, offer: { readonly payload: unknown }): ContractMisfit[] {
   return contractSchemaFits('reads', use.payload, offer.payload);
 }
+
+/**
+ * What an event of an entity contract says happened (K-75). A merge is one event on each entity:
+ * `merged` on the one that goes, `absorbed` on the one that stays.
+ */
+export const CONTRACT_ENTITY_EVENTS = ['created', 'changed', 'deleted', 'merged', 'absorbed'] as const;
+export type ContractEntityEvent = (typeof CONTRACT_ENTITY_EVENTS)[number];
+
+/**
+ * What a use of an entity contract must say it handles (K-75): a merge, and an erasure, which no event
+ * carries to another app (one about a person is withheld). Both always, also against an app that
+ * declares no merging today: it may tomorrow, and a copy that cannot follow is then already kept.
+ */
+export const CONTRACT_ENTITY_HANDLES = ['erasure', 'merge'] as const;
+export type ContractEntityHandles = (typeof CONTRACT_ENTITY_HANDLES)[number];
+
+/** An entity as a use relies on it: the list row, and the payload it reads from each kind of event. */
+export interface ContractEntityUse {
+  readonly identity: string;
+  readonly row: unknown;
+  readonly events?: Partial<Readonly<Record<ContractEntityEvent, { readonly payload: unknown }>>> | undefined;
+  readonly handles?: readonly string[] | undefined;
+}
+
+/** An entity as an app offers it: the list that starts a copy, and the event types of each kind. */
+export interface ContractEntityOffer {
+  readonly identity: string;
+  readonly list: { readonly row: unknown };
+  readonly events: Partial<Readonly<Record<ContractEntityEvent, readonly { readonly type: string; readonly payload: unknown }[]>>>;
+}
+
+/**
+ * Does an offered entity fit a used one (K-75)? The use reads the list's rows and every event type of
+ * each kind it names, keys its copy by the same field, and handles merge and erasure. A merge the use
+ * reads and the offer never sends is no misfit: it handles something that does not happen here.
+ */
+export function contractEntityFits(use: ContractEntityUse, offer: ContractEntityOffer): ContractMisfit[] {
+  const out: ContractMisfit[] = [];
+  for (const h of CONTRACT_ENTITY_HANDLES) {
+    if (!use.handles?.includes(h)) out.push({ path: 'handles', reason: `the use does not say that it handles ${h}, so its copy could keep what the offering app removed` });
+  }
+  if (use.identity !== offer.identity) {
+    out.push({ path: 'identity', reason: `the use keys its copy by '${use.identity}', and the offer identifies the entity by '${offer.identity}'` });
+  }
+  out.push(...schemaFits('reads', use.row, offer.list.row, 'row'));
+  for (const kind of CONTRACT_ENTITY_EVENTS) {
+    const read = use.events?.[kind];
+    if (!read) continue;
+    const sent = offer.events[kind] ?? [];
+    if (sent.length === 0 && kind !== 'merged' && kind !== 'absorbed') out.push({ path: kind, reason: `the offer sends no '${kind}' event` });
+    for (const e of sent) out.push(...schemaFits('reads', read.payload, e.payload, `${kind} (${e.type})`));
+  }
+  return out;
+}

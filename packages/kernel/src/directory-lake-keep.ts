@@ -91,6 +91,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
   // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
   setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
+  // D-93 Q3: the provider's slug and whether a recording is held; never the recording.
+  setEnvironmentConnectorRecording: both(['recorded'], ['vertical', 'scopeId', 'provider', 'recorded']),
   // D-83 (#3530): the declared key, whether a value is held and whether as a secret; never the value, which a person typed.
   setEnvironmentSetting: both(['set', 'secret'], ['vertical', 'scopeId', 'key', 'set', 'secret']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
@@ -140,6 +142,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   rewindScope: after('bookmark', 'force', 'delegated'),
   rewindDirectoryObject: after('object', 'bookmark', 'at', 'force'),
+  restoreDirectoryObject: after('object', 'key', 'force'),
   deleteSnapshot: after('forkedFrom', 'forkedAt', 'expiresAt', 'kind'),
   provisionTenantStore: after('binding', 'kind', 'ref'),
   provisionBlobStore: after('binding', 'kind', 'ref'),

@@ -486,7 +486,7 @@ export {
   withheldKeysFor,
 } from './entity-trash.js';
 export type { PurgeDue, PurgeDueSchedule, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
-export { capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
+export { assertDelegatedRead, capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
 export type { ScopeDelegation } from './delegation-ceiling.js';
 export type { EntityStateDeps, EntityStatePlan, EntityStateVerbs, StateColumns } from './entity-state.js';
 export { addUpdatedStampPlans, watchUpdatedStamps } from './entity-stamps.js';
@@ -975,6 +975,7 @@ export type {
   RelayRequest,
   RelayResume,
   RelayRouter,
+  RelaySubscription,
   ResumeResult,
   ResumeTarget,
   WaitRecord,
@@ -1197,6 +1198,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
@@ -1223,14 +1225,18 @@ export {
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
+  environmentRecordedConnectorIn,
   environmentSecretsIn,
   environmentServedVersionIn,
   environmentSettingAudit,
   environmentsOf,
+  openedRecorded,
   openEnvironmentSecretRows,
   previewScopeSlug,
+  recordedConnectorFetch,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
@@ -1248,7 +1254,7 @@ export {
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
@@ -1316,7 +1322,7 @@ export {
 } from './dependent-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
-export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
+export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
 export type { ScopeWalkPage } from './timeline.js';
 export type { TimelineReader } from './timeline.js';
 // #1636: one undecodable spine row no longer takes a list — or a delivery loop — with it.
@@ -1464,6 +1470,7 @@ export {
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  survivingChanges,
   totalChanges,
   watchHeldTarget,
 } from './process.js';
@@ -1548,7 +1555,11 @@ export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, 
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
 export { SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, scheduleStateHasKind } from './schedule-state.js';
 export {
+  CADENCE_DUE_BINDING,
+  CADENCE_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  cadenceDueAt,
+  cadenceSlackMs,
   consumeScheduleDue,
   dueByEventSchedulesOf,
   noteScheduleDue,
@@ -1880,6 +1891,7 @@ export type {
 export {
   VERTICAL_EVENTS_DDL,
   EXPORT_HOPS_SQL,
+  EXPORT_PREVIOUS_SQL,
   emptyImportResult,
   IMPORT_CURSORS_SQL,
   IMPORT_CURSOR_OF_SQL,
@@ -1892,6 +1904,7 @@ export {
   importCursorSourceOf,
   exportedSinceQuery,
   exportReadQuery,
+  exportDue,
   exportReadPlan,
   planExportBatch,
   withheldNote,
@@ -2022,8 +2035,11 @@ export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSum
 // K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
 export {
   createPipelinesEventSink,
+  OUTBOX_LAKE_COLUMNS,
   MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  pipelineMisfit,
   byteLength as pipelineRowBytes,
   sendPacked,
   type EventRowShape,
+  type PipelineColumn,
 } from './pipelines-sink.js';

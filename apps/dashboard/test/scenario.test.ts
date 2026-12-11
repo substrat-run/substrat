@@ -1286,6 +1286,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     ['backup_empty', /^The backup .* came out empty, so the data was kept/],
     ['kept_copy', /^An earlier version .* so the data was kept/],
     ['backup_failed', /^No backup could be made .* so the data was kept/],
+    ['reap_started', /^An earlier delete stopped partway, .* what is left was kept/],
+    ['workspace_busy', /^A build or an agent .* still working .* Wait until that is done and delete it again/],
     [undefined, /^Deleting the data did not finish/],
   ])('a delete whose wipe is refused (%s) says the data is kept, why, and whom to ask, in no API terms', async (reason, why) => {
     const acme = await bootstrap(`acme-kept-${ulid().toLowerCase()}`);
@@ -1306,7 +1308,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
 
     const kept = await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
     expect(kept).toMatch(why);
-    expect(kept).toContain(`Contact Substrat support to finish it, and quote this app id: ${appScopeId}`);
+    expect(kept).toMatch(new RegExp(`ontact Substrat support (to finish it, )?and quote this app id: ${appScopeId}$`));
     expect(kept).not.toContain('backup=false');
     // The app is off the team's list either way, which is why a throw would have told it nothing true.
     expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(0);

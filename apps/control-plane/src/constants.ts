@@ -54,3 +54,10 @@ export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this
  * exception, as in the pass: nothing else wakes it, so its daily reading does, fresh row or not.
  */
 export const GAUGE_HANDOFF_FRESH_MS = 15 * 60_000;
+
+/**
+ * K-69: how long after a promote's warm-up woke an install its tenant's alarm checks that the wake
+ * settled its reconcile (`RECONCILE_OWNER`). Past a drain and its first retries, so an install whose
+ * own ask was answered costs the check one directory read.
+ */
+export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;

@@ -123,6 +123,9 @@
       // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
       { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
       { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
+      // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
+      { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
+      { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -368,6 +371,10 @@
     {
       "tag": "v47",
       "new_sqlite_classes": ["RelayBoundBrokerDO"]
+    },
+    {
+      "tag": "v48",
+      "new_sqlite_classes": ["CadenceDueScopeDO", "CadenceDueSweeperDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

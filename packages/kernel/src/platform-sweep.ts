@@ -248,8 +248,11 @@ export interface EventSink {
    * Ship one scope's batch and return an opaque reference to where it landed. The
    * scope is passed alongside because a lake partitions by it — the sink decides
    * how, the kernel only reports the reference back.
+   *
+   * `refused` are the ids of the events the target cannot hold. The sink left them out and shipped
+   * the rest; they are not stamped, so they stay in the outbox, and are counted as skipped.
    */
-  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string }>;
+  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string; refused?: string[] }>;
 }
 
 /** How many access rows one access-log batch ships, and prunes, by default. */
@@ -436,6 +439,14 @@ export interface PlatformSweepOptions {
    * line keep saying where they stand; unsetting it puts them back in the next pass's window.
    */
   provisionReconcileWakeOnly?: string;
+  /**
+   * K-69: who reconciles the installs this phase selects, when the pass does not. Handed the window the
+   * phase would have reconciled, it makes each install due on its tenant's alarm, whose run judges the
+   * install again. Answers how many it could not hand over; a throw is all of them. Those, and one that
+   * is still open, are behind on the next pass too and are handed over again, so this is how installs
+   * behind from before the owner took over reach it. Unset, the pass reconciles the window itself.
+   */
+  provisionReconcileOwner?: { handOver(installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<number> };
   /**
    * Where the #1172 window starts, as a number in [0, 1) — `Math.random` unless given.
    *
@@ -719,7 +730,8 @@ export interface MigrationSweepReport extends MigrationProgress {
 export interface ProvisionReconcileReport {
   /**
    * Scopes whose running version differed from the one their provision last ran against
-   * this pass. Always `reconciled + failed + unsupported + deferred`.
+   * this pass. Always `reconciled + failed + unsupported + deferred`, plus `handedOver` and
+   * `leftToWake` where those are set.
    */
   behind: number;
   /** Of those, the ones whose reconcile succeeded and were marked. */
@@ -734,6 +746,8 @@ export interface ProvisionReconcileReport {
   unsupported: { count: number; scopeIds: string[] };
   /** Of those, the ones past this pass's `provisionReconcileBatch`. Next pass's work. */
   deferred: number;
+  /** K-69: of those, the ones handed to `provisionReconcileOwner` instead of reconciled here. Present only when set. */
+  handedOver?: number;
   /**
    * #3540: of those, the ones `provisionReconcileWakeOnly` left to the on-wake reconcile. Not in
    * `deferred`, since no later pass takes them while it names their vertical. Present only when set.
@@ -2189,7 +2203,20 @@ async function runPlatformSweepPass(
     const first = reconcileWindow(receiptBehind, batch - owed, rng);
     const window = [...first, ...reconcileWindow(retirementsOnly, batch - first.length, rng)];
     provisionReconcile.deferred = behind.length - window.length;
-    await mapBounded(window, concurrency, async (s) => {
+    const owner = options.provisionReconcileOwner;
+    if (owner) {
+      let refused = 0;
+      try {
+        if (window.length > 0) refused = await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
+        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over` });
+      } catch (err) {
+        refused = window.length;
+        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
+      }
+      provisionReconcile.handedOver = window.length - refused;
+      provisionReconcile.failed = refused;
+    }
+    await mapBounded(owner ? [] : window, concurrency, async (s) => {
       try {
         const outcome = await reconcile(s.tenantId, s.id, s.target);
         if (outcome === 'unsupported') {
@@ -2567,8 +2594,9 @@ async function runPlatformSweepPass(
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
           // A full batch means the scope has more waiting. Reported and handed over (#4364), never
-          // looped: one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) {
+          // looped: one busy scope must not starve every other scope in the pass. Read off `left`, not
+          // off `shipped`: a full batch with an event the sink refused ships fewer than the budget.
+          if (left && !left.elsewhere) {
             report.eventDrain!.incomplete += 1;
             await backlog?.handOver(s);
           }
@@ -3484,7 +3512,7 @@ export async function drainScopeEvents(
     if (parsed.success) events.push(parsed.data);
     else refused.push(String((event as { id?: unknown } | null)?.id));
   }
-  const skipped = skippedOf(read.skipped, refused);
+  let skipped = skippedOf(read.skipped, refused);
   if (events.length === 0) return { shipped: 0, skipped };
   // IDs keep rising when the wall clock steps back, so even the first event may be held while an
   // older one later in the batch can ship. Only the events we send may be stamped.
@@ -3504,15 +3532,20 @@ export async function drainScopeEvents(
   // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
   // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
   const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
-  await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+  const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+  const unfit = new Set(answer.refused);
+  const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
+  if (unfit.size > 0) skipped = skippedOf(read.skipped, [...refused, ...unfit]);
+  // Nothing landed: the batch is all events the lake cannot hold, and there is nothing to stamp.
+  if (landed.length === 0) return { shipped: 0, skipped, ...(held > 0 ? { held } : {}), ...late };
   const stamped = await host.admin.markEventsDrained(
     options.actor,
     input.tenantId,
     input.scopeId,
-    due.map((e) => e.id),
+    landed.map((e) => e.id),
   );
   return {
-    shipped: due.length,
+    shipped: landed.length,
     stamped,
     skipped,
     ...(held > 0 ? { held } : {}),
