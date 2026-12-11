@@ -105,6 +105,13 @@ export interface TokenExchangeDeps {
    * does not take, exactly as before it existed.
    */
   personExchange?: boolean;
+  /**
+   * This issuer's own userinfo endpoint, as Better Auth names it (`<its baseURL>/oauth2/userinfo`).
+   * Better Auth adds it as a second audience to a token whose scope asks `openid`, so a person's
+   * bearer at the actor's MCP endpoint carries it whenever their MCP client asked `openid`. The
+   * person exchange sets that one audience aside, and nothing else (#3360).
+   */
+  userinfoAudience?: string;
   /** This issuer's `iss`, the one its own tokens carry. */
   issuer: string;
   /** Seconds since the epoch, read once per request from the runtime's clock. */
@@ -201,6 +208,11 @@ function soleAudience(aud: unknown): string | null {
   if (typeof aud === 'string') return aud;
   if (Array.isArray(aud) && aud.length === 1 && typeof aud[0] === 'string') return aud[0];
   return null;
+}
+
+/** A token's audiences less one, when it names several: a sole audience is left as it is. */
+function withoutAudience(aud: unknown, drop: string | undefined): unknown {
+  return drop !== undefined && Array.isArray(aud) && aud.length > 1 ? aud.filter((a) => a !== drop) : aud;
 }
 
 function audiencesOf(aud: unknown): string[] {
@@ -728,7 +740,10 @@ async function personFor(
   // platform registered to the actor's app. Read from the delivered registry, so neither the
   // request nor the token can name the actor's endpoint for it. A bearer for another app's
   // endpoint, an id_token, or a token issued to the actor's own client is not one.
-  const subjectAud = soleAudience(subject['aud']);
+  // An MCP client that asked `openid` holds a bearer naming this issuer's userinfo endpoint too;
+  // the app it was minted for admits it (any audience naming its resource), so it is still the
+  // person's bearer there. That audience, and only that one, is set aside before the rule.
+  const subjectAud = soleAudience(withoutAudience(subject['aud'], deps.userinfoAudience));
   if (subjectAud === null || !isResourceOf(deps.sql, subjectAud, actor.appScopeId)) {
     return refuse('invalid_grant', "the subject token is not a bearer for this client's MCP endpoint");
   }

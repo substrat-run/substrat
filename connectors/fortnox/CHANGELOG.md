@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.16.3
+
+### Patch Changes
+
+- 5e5d669: A ledger sweep reads a Fortnox SIE4 export as it arrives instead of holding the whole file. Apps that receive the whole file still get it in one call, and only a year that changed is held for that.
+
 ## 0.16.2
 
 ### Patch Changes
