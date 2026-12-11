@@ -628,7 +628,7 @@ export function renderEntry(config: EntryConfig): string {
   // The reference at /api/docs offers the modules' event contract beside the HTTP one (#3691): the
   // modules the host registers, as `tools/asyncapi-emit.mts` reads them for the checked-in contract.
   const document = config.document !== undefined ? 'document: API_DOCUMENT, ' : '';
-  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules } });`);
+  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules }, reads: true });`);
   line();
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');

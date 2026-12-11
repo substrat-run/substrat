@@ -34,5 +34,5 @@ export function mountApi(
 
   // `/api/docs` renders the document this app already serves at `/openapi.json`, tags and prose
   // included, rather than the one the mount would derive from the same operations.
-  return mountOperations(app, todoOperations, resolveStub, { docs: { document: API_DOCUMENT } });
+  return mountOperations(app, todoOperations, resolveStub, { docs: { document: API_DOCUMENT }, reads: true });
 }

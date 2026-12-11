@@ -49,6 +49,7 @@ import {
   scopeId,
   STUDIO_BUILDER_CONTRACT,
   STUDIO_BUILDER_MEMBER,
+  STUDIO_BUILDER_ANSWER_TTL_MS,
   studioBuilderInput,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
@@ -268,6 +269,9 @@ import {
   isCustomHostname,
   type SocialRelayOptions,
   firstBuilderAuth,
+  mintScopeBuilderToken,
+  scopeBuilderTokenAuth,
+  type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
   tenantTokenAuth,
@@ -1937,8 +1941,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
-   * its routes reach takes a person (the router signs version 2 for `STORE_CALLER_ENVELOPE_V2_SCRIPT`
-   * alone) and every scope it serves has a recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
+   * its routes reach takes a person (a store built since W9 does) and every scope it serves has a
+   * recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
    * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
    * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
    * calls stay the app's.
@@ -2050,15 +2054,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
-  /** K-67: use envelope v2 for this exact rebuilt store script, or for every one at `all`. Unset sends v1 to every store. */
-  STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
-  /**
-   * K-67: the exact store script whose upload refuses a version 1 envelope, or every one at `all`.
-   * Setting it moves the store rebuild's fingerprint, so the walk re-uploads that script (at `all`,
-   * every script). Unset (the default), every store admits both versions. Set only once both
-   * signers have sent it only version 2 for a week.
-   */
-  STORE_ENVELOPE_MIN_SCRIPT?: string;
   /**
    * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
    * older one a session may still be bound under. A subject erasure that names the person's sign-ins
@@ -2395,14 +2390,12 @@ function storeEnsurerOptionsOf(env: Env) {
     } catch (e) {
       throw new ControlPlaneError(503, `a scope store is declared and the store public keys are not usable: ${(e as Error).message}`);
     }
-    const envelopeMinScript = env.STORE_ENVELOPE_MIN_SCRIPT?.trim() || undefined;
     return {
       accountId,
       namespace: dispatchNamespaceOf(env),
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
-      ...(envelopeMinScript ? { envelopeMinScript } : {}),
     };
   };
 }
@@ -4041,14 +4034,13 @@ export function storeStorageReaderFor(
   };
 }
 
-type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY' | 'STORE_PLATFORM_ENVELOPE_V2_SCRIPT'>;
+type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>;
 
 function platformStoreDispatchFor(env: PlatformStoreEnv): PlatformScopeStoreDispatch | undefined {
   const { DISPATCH: namespace, STORE_PLATFORM_KEY: platformKey } = env;
   if (!namespace || !platformKey) return undefined;
   return {
     platformKey,
-    envelopeV2Script: env.STORE_PLATFORM_ENVELOPE_V2_SCRIPT?.trim() || undefined,
     fetch: (scriptName, request) => namespace.get(scriptName).fetch(request),
   };
 }
@@ -6650,6 +6642,12 @@ export default {
           {
             admin: hostFor(c.env).admin,
             actor: SERVICE_ACTOR,
+            ...(c.env.TENANT_TOKEN_SECRET
+              ? {
+                  mintPushToken: (grant: ScopeBuilderGrant) =>
+                    mintScopeBuilderToken(c.env.TENANT_TOKEN_SECRET!, grant, Date.now(), STUDIO_BUILDER_ANSWER_TTL_MS),
+                }
+              : {}),
             ask: async (scope, operation, input) => {
               const client = await resolve(scope);
               if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
@@ -7606,6 +7604,11 @@ export default {
         authenticateBuilder: firstBuilderAuth(
           oidcBuilderReader(hostFor(env), env),
           ...(env.PUSH_TOKEN_SECRET ? [pushTokenBuilderAuth(env.PUSH_TOKEN_SECRET)] : []),
+          // D-94: a person the app holding a scope let build, pushing through the studio. Read only
+          // while the studio lets a tenant's people build at all.
+          ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
+            ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
+            : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves
