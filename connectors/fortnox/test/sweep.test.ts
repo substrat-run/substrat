@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   connectionId,
@@ -77,6 +79,8 @@ describe('fortnox connector — inbound sync', () => {
   let landed: FortnoxLedgerPage[] = [];
   let invoicesLanded: FortnoxSupplierInvoicePage[] = [];
   let filesLanded: FortnoxSieFile[] = [];
+  /** Called as a landing arrives, while the connector still holds whatever it read to make it. */
+  let onLanding = () => {};
   /** The financial year the file landing refuses. */
   let refuseYear: number | null = null;
   /** The entity type the filed landing names; a test points it at one nothing declares. */
@@ -108,12 +112,14 @@ describe('fortnox connector — inbound sync', () => {
     ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
       [OPERATION]: (async (ctx, input: FortnoxLedgerPage) => {
         assertAllowed(await ctx.check(LEDGER_RECORD));
+        onLanding();
         landed.push(input);
         return { ok: true };
       }) as OperationHandler<never, unknown>,
       'ledger/record-file': (async (ctx, input: FortnoxSieFile) => {
         assertAllowed(await ctx.check(LEDGER_RECORD));
         if (input.financialYear.id === refuseYear) throw new Error(`year ${refuseYear} is closed`);
+        onLanding();
         filesLanded.push(input);
         return { ok: true };
       }) as OperationHandler<never, unknown>,
@@ -168,6 +174,7 @@ describe('fortnox connector — inbound sync', () => {
     landed = [];
     invoicesLanded = [];
     filesLanded = [];
+    onLanding = () => {};
     refuseYear = null;
     fileEntityType = 'invoice';
     waiting = { hold: [], decisions: [] };
@@ -471,6 +478,37 @@ describe('fortnox connector — inbound sync', () => {
       await sweepFortnoxLedger(host, connId, at(NOW + 2 * PASS));
       expect(filesLanded).toHaveLength(2);
       expect(filesLanded[1]!.syncId).not.toBe(filesLanded[0]!.syncId);
+    });
+
+    // #4189: a changed export, parsed whole, held about 18 times its file here, and the control plane's
+    // scheduled pass sweeps up to eight connections in one 128 MB worker.
+    it.each([
+      ['the file', () => bindFile()],
+      ['its sums', () => bind()],
+    ])('holds a few times the file, never the parsed year, while it lands %s', async (_form, bindAs) => {
+      const voucher = (n: number) =>
+        `#VER A ${n} 20260315 "Invoice ${n} from a supplier of some kind"\n{\n` +
+        `#TRANS 4010 {"1" "2001"} 100.00 20260315 "Invoice ${n} from a supplier of some kind"\n`.repeat(3) + '}\n';
+      const text = sie(2026) + Array.from({ length: 3_000 }, (_, n) => voucher(n)).join('');
+      fortnox.setSie(7, text);
+      await bindAs();
+      setFlagsFromString('--expose-gc');
+      const gc = runInNewContext('gc') as () => void;
+      const live = () => {
+        gc();
+        return process.memoryUsage().heapUsed;
+      };
+      const before = live();
+      let atLanding = 0;
+      onLanding = () => {
+        atLanding = live() - before;
+      };
+
+      const result = await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(result.synced).toHaveLength(1);
+      expect(atLanding).toBeGreaterThan(0);
+      expect(atLanding / text.length).toBeLessThan(5);
     });
 
     it('brings older years in newest first, one a pass, and goes no further back than it keeps', async () => {
