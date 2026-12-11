@@ -823,6 +823,9 @@ export function peerBindingName(input: {
   return names.includes(app) ? app : (names[0] ?? app);
 }
 
+/** What a write that may not move a binding (`setPeerBinding`'s `keepHeld`) is refused with. */
+export const peerBindingHeldMessage = (heldScopeId: string): string => `this app is already bound to ${heldScopeId}`;
+
 /**
  * What writing a binding under `name` does to the caller's rows, judged where the directory writes it: a
  * caller holds one row per app, so the row it already has for the app `target` runs (for a clear, the app

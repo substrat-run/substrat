@@ -735,6 +735,11 @@ export function verticalResolutionContractSuite(
       await host.admin.markScopeProvisioned(staff, t, primary, 'v1', { boundShapes: [], contracts });
       expect((await host.admin.getScopeRecord(staff, t, primary))?.boundShapes).toEqual({ versionId: 'v1', types: [], contracts });
 
+      // A writer that may only make a binding never takes the row off another install; a person's move does.
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary, [CONTRACT], { keepHeld: true })).rejects.toMatchObject({ code: 'conflict' });
+      expect(await boundTo()).toEqual(bindings);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT], { keepHeld: true })).resolves.toMatchObject({ changed: false });
+
       // An empty list is a choice the row keeps; none given leaves what it holds.
       await host.admin.setPeerBinding(staff, t, caller, slug, primary, []);
       expect(await boundTo()).toEqual([]);

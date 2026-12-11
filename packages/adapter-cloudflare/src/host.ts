@@ -1158,9 +1158,9 @@ export interface ControlPlaneStub {
   contractBindingsTo(tenantId: string, targetScopeId: string): Promise<ContractBindingTo[]>;
   contractBindingTargets(): Promise<ContractBindingsOfTarget[]>;
   /** `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null): Promise<
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null, keepHeld?: boolean): Promise<
     { ok: true; changed: boolean; previous: string | null } |
-    { ok: false; code: 'not_found'; message: string }
+    { ok: false; code: 'not_found' | 'conflict'; message: string }
   >;
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
   homeScopeOf(tenantId: string, vertical: string, environment?: string): Promise<string | null>;
@@ -10478,8 +10478,8 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
         return rows;
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[]) => {
-        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts));
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean }) => {
+        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts), how?.keepHeld === true);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
       },

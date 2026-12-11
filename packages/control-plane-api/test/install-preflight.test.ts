@@ -194,6 +194,12 @@ describe('the install preflight (#3611)', () => {
     const other = await install(installer, 'shelf', v);
     const held = await bind({ host: other });
     expect([held.status, JSON.stringify(await held.json())]).toEqual([409, expect.stringContaining('binding_held')]);
+    // Nor when the row was written by another bind after this one read none: the write itself refuses.
+    const early = vi.spyOn(host.admin, 'peerBinding').mockResolvedValueOnce(undefined);
+    const raced = await bind({ host: other });
+    expect([raced.status, JSON.stringify(await raced.json())]).toEqual([409, expect.stringContaining(`binding_held: this app is already bound to ${shelf}`)]);
+    early.mockRestore();
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf });
 
     // The bound host is not retired from under the plugin; the unbound one is.
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });

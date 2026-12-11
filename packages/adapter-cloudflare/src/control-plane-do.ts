@@ -246,6 +246,7 @@ import {
   ulid,
   isPrimaryScopeRow,
   peerBindingFor,
+  peerBindingHeldMessage,
   peerBindingWrite,
   samePeerVertical,
   peerVerticalSpellings,
@@ -5507,7 +5508,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null) {
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false) {
     const caller = this.sql.exec(
       'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
     ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
@@ -5528,6 +5529,9 @@ export class ControlPlaneDO extends DurableObject {
       this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
     );
     const previous = write.held?.target_scope_id ?? null;
+    if (keepHeld && previous !== null && previous !== targetScopeId) {
+      return { ok: false as const, code: 'conflict' as const, message: peerBindingHeldMessage(previous) };
+    }
     // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
     const held = contractsColumnAfter(contracts, write.held?.contracts);
     const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));

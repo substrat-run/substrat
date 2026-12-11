@@ -1095,6 +1095,7 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  'peerBindingHeldMessage',
   'peerBindingName',
   'peerBindingOf',
   'peerBindingWrite',

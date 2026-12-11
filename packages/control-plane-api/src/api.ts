@@ -18898,6 +18898,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     targetScopeId: ScopeId | null,
     /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
     contracts?: readonly string[],
+    /** The write may make a binding, never move one a write beside this one made. */
+    how?: { readonly keepHeld?: boolean },
   ) => {
     const actor = c.get('actor');
     const operationId = ulid();
@@ -18906,9 +18908,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       flow: 'peer-binding', operationId,
       run: async () => {
         try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts);
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts, how);
         } catch (e) {
           if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
+          if (errorCodeOf(e) === 'conflict') throw new ControlPlaneError(409, `binding_held: ${e instanceof Error ? e.message : String(e)}; change it on the app's peers panel`);
           throw e;
         }
       },
@@ -19084,7 +19087,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const written: { app: string; operationId: string; auditWarning?: string }[] = [];
     for (const target of toWrite) {
-      const done = await auditedPeerBinding(c, tenantId, scopeId, target.name, scopeIdSchema.parse(target.targetScopeId), target.contracts);
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.name, scopeIdSchema.parse(target.targetScopeId), target.contracts, { keepHeld: true });
       if ('error' in done) {
         // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
         // plane that predates the route. What was written before it is kept by the next call.

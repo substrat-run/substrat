@@ -3457,6 +3457,9 @@ export interface HostAdmin {
    * the target's provision turns into bound markers; absent keeps what the row already records, so a
    * binding moved to another install of the app keeps them, and an empty list records none. A cleared
    * binding takes them with it.
+   * `keepHeld` is a writer that may make a binding and never move one: a row already naming another
+   * install is refused (`conflict`), judged in the write's own transaction, so of two such writes at
+   * once the later cannot take the row off the earlier.
    */
   setPeerBinding(
     actor: PlatformActorId,
@@ -3465,6 +3468,7 @@ export interface HostAdmin {
     vertical: string,
     targetScopeId: ScopeId | null,
     contracts?: readonly string[],
+    how?: { readonly keepHeld?: boolean },
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
   /**
    * App contracts step 5: the live contract bindings pointing at `targetScopeId`
