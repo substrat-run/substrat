@@ -230,6 +230,15 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
   });
 
+  // #4374, step B: a quota of 1 leaves an app's mail no place at all (80% of it, rounded down).
+  it('refuses an app the part of the daily quota kept for sign-in mail, as a rate limit', async () => {
+    const before = sent.length;
+    const res = await viaGateway('/internal/email/send', mail(tA, sA), callerHeader(tA, sA), { PLATFORM_MAIL_DAILY_QUOTA: '1' });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: 'rate_limited', detail: expect.stringContaining('kept for sign-in mail') });
+    expect(sent).toHaveLength(before);
+  });
+
   describe("a named environment's own mail through the relay (#3530 step 6)", () => {
     const ON = { ENVIRONMENT_OWN_MAIL: 'on' };
     const from = 'office@acme.example';

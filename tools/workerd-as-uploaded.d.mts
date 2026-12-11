@@ -26,8 +26,6 @@ export function storeScriptAsUploaded(
     script: string;
     callerPublicKeys: string[];
     platformPublicKeys: string[];
-    /** K-67: upload it as the one script the control plane's setting names, with the envelope minimum. */
-    envelopeMin?: 2;
   },
 ): Promise<{
   main: string;

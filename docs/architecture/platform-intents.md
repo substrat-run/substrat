@@ -275,7 +275,7 @@ the operation, so a rolled-back operation sends nothing. The control plane's han
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
-Four additions to the general mechanism, each usable by later kinds:
+Five additions to the general mechanism, each usable by later kinds:
 
 - **A settle can write one event.** `settlePlatformRequestIn` (kernel, shared by both
   adapters) writes a kernel-authored outcome event (`email.sent`, `email.refused`,
@@ -293,6 +293,21 @@ Four additions to the general mechanism, each usable by later kinds:
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
   than leaving the give-up to the generic ceiling, which writes no event.
+- **A spent daily quota is waited out (#4374).** The platform's sender has one quota a day for the
+  whole account. Ten attempts last about three hours and the quota is back within a day, so a mail it
+  refuses waits up to `EMAIL_QUOTA_WAIT_MS` (48 hours from the request) and counts only the first
+  refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
+  One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
+  quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
+  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
+  from a tenant's own address keep the ten attempts.
+- **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
+  control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
+  and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the
+  service's own code for a spent quota, so it waits as above; the synchronous relay answers `429`. Mail of
+  an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
+  other workers of the account send is not counted. Off by default, and a count that cannot be read never
+  stops a mail.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
@@ -586,6 +601,11 @@ counts it as failed: five in a row pause the app's other intents, and after eigh
 loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
 running an intent older than the hold, the pass hands it to the same object. That covers one no broker
 was told of: raised before the app was live, or by a new install before it first heard that it is.
+
+A scope learns that its app is live from the answer to its own wake, and hands its broker only what it
+commits after that. So the wake that hears it asks once more, as a broker would, for the intents still
+pending. Without that ask a new install's first intent waits out the hold (`BROKER_LIVE_HOLD_MS`, ten
+minutes) and then the next kick or pass.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A

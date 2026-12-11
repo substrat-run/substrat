@@ -590,7 +590,8 @@ export function recordCostContainerRows(sql: RedactionSql, input: CostContainers
   return { recorded: rows.length };
 }
 
-interface CostDayRow {
+/** A cost-day row as the directory stores it, and as the lake's copy of it reads. */
+export interface CostDayRow {
   day: string;
   script: string;
   scope_id: string;
@@ -631,26 +632,27 @@ export function listCostDayRows(sql: RedactionSql, filter: CostDayFilter = {}): 
       ORDER BY day, script, scope_id, object_class, object_id, dimension LIMIT ?`,
     params,
   ) as CostDayRow[];
-  return rows.map((r) =>
-    costDay.parse({
-      day: r.day,
-      script: r.script,
-      scopeId: r.scope_id === '' ? null : r.scope_id,
-      objectClass: r.object_class === '' ? null : r.object_class,
-      objectId: r.object_id === '' ? null : r.object_id,
-      dimension: r.dimension,
-      attribution: r.attribution,
-      tenantId: r.tenant_id,
-      vertical: r.vertical,
-      kind: r.kind,
-      versionId: r.version_id,
-      previewTag: r.preview_tag,
-      quantity: r.quantity,
-      lower: r.lower,
-      upper: r.upper,
-    }),
-  );
+  return rows.map(costDayOfRow);
 }
+
+export const costDayOfRow = (r: CostDayRow): CostDay =>
+  costDay.parse({
+    day: r.day,
+    script: r.script,
+    scopeId: r.scope_id === '' ? null : r.scope_id,
+    objectClass: r.object_class === '' ? null : r.object_class,
+    objectId: r.object_id === '' ? null : r.object_id,
+    dimension: r.dimension,
+    attribution: r.attribution,
+    tenantId: r.tenant_id,
+    vertical: r.vertical,
+    kind: r.kind,
+    versionId: r.version_id,
+    previewTag: r.preview_tag,
+    quantity: r.quantity,
+    lower: r.lower,
+    upper: r.upper,
+  });
 
 /** Filter for `sumCostDays`: an inclusive window of UTC days, optionally one tenant's rows. */
 export interface CostDayTotalsFilter {
@@ -683,6 +685,52 @@ export interface CostDayTotals {
   scopes: CostScope[];
 }
 
+/** The columns a sum reads, as stored. */
+export type CostTotalRow = {
+  day: string;
+  tenant_id: string | null;
+  attribution: CostAttribution;
+  vertical: string | null;
+  kind: 'live' | 'preview';
+  dimension: CostDimension;
+  quantity: string;
+};
+
+/**
+ * The fold `sumCostDays` answers with, a row at a time: what is held is the groups, never the rows, so
+ * a window read from the lake page by page (K-70) is summed as the directory sums its own.
+ */
+export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostDayTotal[] } {
+  const groups = new Map<string, CostDayTotal>();
+  return {
+    add: (r) => {
+      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
+      const held = groups.get(key);
+      if (held) held.quantity = addDecimal(held.quantity, r.quantity);
+      else
+        groups.set(key, {
+          day: r.day,
+          tenantId: r.tenant_id,
+          attribution: r.attribution,
+          vertical: r.vertical,
+          kind: r.kind,
+          dimension: r.dimension,
+          quantity: r.quantity,
+        });
+    },
+    done: () =>
+      [...groups.values()].sort(
+        (a, b) =>
+          a.day.localeCompare(b.day) ||
+          (a.tenantId ?? '').localeCompare(b.tenantId ?? '') ||
+          a.attribution.localeCompare(b.attribution) ||
+          (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
+          a.kind.localeCompare(b.kind) ||
+          a.dimension.localeCompare(b.dimension),
+      ),
+  };
+}
+
 /**
  * The stored cost rows of a window, summed per (day, tenant, attribution, vertical, kind,
  * dimension) with `addDecimal` (#3316): what a priced read needs, without carrying every
@@ -702,37 +750,14 @@ export function sumCostDayRows(sql: RedactionSql, filter: CostDayTotalsFilter): 
   const rows = sql(
     `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity FROM _substrat_cost_days ${clause}`,
     params,
-  ) as { day: string; tenant_id: string | null; attribution: CostAttribution; vertical: string | null; kind: 'live' | 'preview'; dimension: CostDimension; quantity: string }[];
-  const groups = new Map<string, CostDayTotal>();
-  for (const r of rows) {
-    const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
-    const held = groups.get(key);
-    if (held) held.quantity = addDecimal(held.quantity, r.quantity);
-    else
-      groups.set(key, {
-        day: r.day,
-        tenantId: r.tenant_id,
-        attribution: r.attribution,
-        vertical: r.vertical,
-        kind: r.kind,
-        dimension: r.dimension,
-        quantity: r.quantity,
-      });
-  }
+  ) as CostTotalRow[];
+  const totals = costDayTotaller();
+  for (const r of rows) totals.add(r);
   const scopes = sql(
     `SELECT scope_id, MAX(vertical) AS vertical, MAX(kind) AS kind FROM _substrat_cost_days ${clause} AND scope_id <> '' GROUP BY scope_id ORDER BY scope_id`,
     params,
   ) as { scope_id: string; vertical: string | null; kind: 'live' | 'preview' }[];
-  const totals = [...groups.values()].sort(
-    (a, b) =>
-      a.day.localeCompare(b.day) ||
-      (a.tenantId ?? '').localeCompare(b.tenantId ?? '') ||
-      a.attribution.localeCompare(b.attribution) ||
-      (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
-      a.kind.localeCompare(b.kind) ||
-      a.dimension.localeCompare(b.dimension),
-  );
-  return { totals, scopes: scopes.map((s) => ({ scopeId: s.scope_id, vertical: s.vertical, kind: s.kind })) };
+  return { totals: totals.done(), scopes: scopes.map((s) => ({ scopeId: s.scope_id, vertical: s.vertical, kind: s.kind })) };
 }
 
 /** The rollup's record of each day it tried, in day order, in the request rollup's shape (never saturated). */

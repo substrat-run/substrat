@@ -7,6 +7,7 @@ import {
   assertAllowed,
   credentialBoundFetch,
   isConnectorRefusal,
+  runConnectorSweep,
   ulid,
   undeclaredOperations,
   webCryptoSecretBox,
@@ -270,6 +271,47 @@ describe("keyed connector calls — a scope's own shop (#3201)", () => {
     const swept = await sweep(connB);
     expect(swept.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/is scope .*'s own, and is bound to/) }]);
     expect(landed.slice(before).every((l) => l.scopeId === b)).toBe(true);
+  });
+});
+
+describe("keyed connector calls — several bindings of one connection take turns", () => {
+  it("starts each pass at the next binding, so one that spends whole passes does not keep the other from being read", async () => {
+    // One shop call costs a minute, so a pass holds ten of them; each variable product costs one more.
+    let now = Date.parse('2026-11-03T10:00:00Z');
+    const products = Array.from({ length: 12 }, (_, i) => 100 + i);
+    for (const id of products) {
+      const at = `2026-11-02T11:00:${String(id - 100).padStart(2, '0')}`;
+      shopA.products.push({ ...shopA.products[0]!, id, name: `Product ${id}`, slug: `p-${id}`, type: 'variable', date_modified_gmt: at, date_modified: at });
+      shopA.variations[id] = [];
+    }
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a, b] });
+    for (const s of [a, b]) await bindings.bind(host, row(conn, 'a.example.com'), target(s));
+    const pass = () =>
+      runConnectorSweep(host, {
+        actor,
+        sweepers: { woocommerce: keyedSweeper(SPEC) },
+        clock: () => now,
+        fetch: (async (input: string, init?: unknown) => {
+          now += 60_000;
+          return shopA.fetch(input, init as never);
+        }) as unknown as FetchLike,
+      });
+
+    await pass();
+    const started = into(a).length > 0 ? a : b;
+    const other = started === a ? b : a;
+    const spent = into(started).length;
+    expect(into(other)).toEqual([]); // the pass ran out inside the first
+    await pass();
+    expect(into(other).length).toBeGreaterThan(0);
+    expect(into(started)).toHaveLength(spent);
+
+    for (let i = 0; i < 6; i += 1) await pass();
+    for (const s of [a, b]) {
+      const records = into(s).map((c) => (c.record === 'product' ? `product:${c.productId}` : c.record === 'order' ? `order:${c.orderId}` : c.record));
+      // Everything, once: a cut pass resumes after what it landed, so it neither skips nor repeats.
+      expect(records.sort()).toEqual([...[1, ...products].map((id) => `product:${id}`), 'order:10'].sort());
+    }
   });
 });
 

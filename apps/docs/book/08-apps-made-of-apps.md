@@ -186,9 +186,10 @@ exports, the read key, the classification and the version decide a pushed event 
 decide a pulled one, and every hop deduplicates by message id. No deployment is given that relay
 yet, so the pull described above is what runs.
 
-The current event-stream resolver still requires each end to be its app's unique
-primary instance in that tenant. **The instance binding for peer calls does not also
-bind an event stream.** Two eligible installs leave an unresolved edge.
+Each end of an event stream is its app's home scope in that tenant: of several installs, the
+earliest live one. The other installs send and receive nothing. **The instance binding for peer
+calls does not also bind an event stream.** An edge is left unresolved when the home scope is not
+active and several other installs are.
 
 The dashboard and console show edge health: caught up, behind, paused, unresolved or
 unavailable. They also expose replay and skip. A replay deliberately runs handlers again,

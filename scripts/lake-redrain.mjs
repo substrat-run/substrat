@@ -50,19 +50,31 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { lakeArgsOrExit } from './lake/args.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-const argv = process.argv.slice(2);
-const has = (n) => argv.includes(`--${n}`);
-const flag = (n) => {
-  const eq = argv.find((a) => a.startsWith(`--${n}=`));
-  if (eq) return eq.slice(n.length + 3);
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 ? argv[i + 1] : undefined;
-};
+const HELP = `Re-send drained history into a rebuilt events lake: reopen the events shipped before an instant.
+
+  node scripts/lake-redrain.mjs --drained-before=<ISO 8601>             reopen them, in every active scope
+  node scripts/lake-redrain.mjs --drained-before=<ISO 8601> --dry-run   count them; changes nothing
+
+  --expect-none       with --dry-run, a check: exit 1 if any scope holds such an event, 2 if none was
+                      found but a deployment could not be asked. Given the instant the lake's stream was
+                      created, it answers "was this lake ever refilled?"
+  --file <env file>   default secrets/platform.prod.env
+  --cp <url>          default https://console.substrat.net
+  --help              this text`;
+const { on, value } = lakeArgsOrExit(
+  process.argv.slice(2),
+  { flags: ['dry-run', 'expect-none', 'help'], values: ['drained-before', 'file', 'cp'] },
+  HELP,
+);
+const has = (n) => on.has(n);
+const flag = (n) => value[n];
 
 const dryRun = has('dry-run');
+const expectNone = has('expect-none');
 const secretsFile = flag('file') ?? 'secrets/platform.prod.env';
 const cpUrl = (flag('cp') ?? 'https://console.substrat.net').replace(/\/$/, '').replace(/\/api$/, '');
 
@@ -93,6 +105,7 @@ function readSecret(key) {
 
 // ── The instant ──────────────────────────────────────────────────────────────────────
 
+if (expectNone && !dryRun) fail('--expect-none is a check: give it with --dry-run');
 const drainedBeforeArg = flag('drained-before');
 if (!drainedBeforeArg) {
   fail(
@@ -206,14 +219,33 @@ if (dryRun) {
   }
 
   console.log(`\n${wouldTotal} row(s) would reopen across ${wouldScopes} scope(s).`);
+  if (expectNone) {
+    // Three answers, because "could not ask" is not "none": a deployment from before the count verb
+    // may hold history too, and a person has to judge it by name.
+    for (const e of countErrors) console.error(`  ? ${e.label}  ${e.why}`);
+    if (wouldTotal > 0) {
+      fail(
+        `${wouldScopes} scope(s) hold ${wouldTotal} event(s) shipped before ${drainedBefore} and not sent again since.\n` +
+          '  If the lake table was rebuilt at that instant, it lacks them, and an outbox deletes an event 90 days\n' +
+          '  after it was shipped. Run this again without --dry-run and --expect-none, with the instant the deploy\n' +
+          '  that bound the new stream finished.',
+      );
+    }
+    if (countErrors.length > 0) {
+      console.error(`? none found, but ${countErrors.length} scope(s) could not be asked (above).`);
+      process.exit(2);
+    }
+    console.log('✓ no scope holds an event from before that instant.');
+    process.exit(0);
+  }
   console.log(`
 Two things still decide whether you should:
 
   · Does the lake table hold anything? A table with zero Iceberg snapshots has never
     received a row, so there is nothing a re-send would be duplicating.
   · Is the history worth re-sending? This has NO lower bound — it reopens every stamped
-    row before the instant, not just the ones since a teardown — and the drain ships 200
-    per scope per 15 minutes, so a long backlog takes as long to re-send as it took to send.
+    row before the instant, not just the ones since a teardown. The pass ships 200 per scope
+    and hands the rest to that scope's own runner (#4364): hours for a few hundred thousand.
 
 Nothing changed. Drop --dry-run to reopen.`);
   if (countErrors.length > 0) {
@@ -260,8 +292,8 @@ for (const scope of scopes) {
 }
 
 // Past the dry-run exit above, so this is always the real run's report.
-console.log(`\n${total} row(s) reopened across ${changed} scope(s). The drain ships them on its next ticks —`);
-console.log('200 per scope per 15 minutes, so a large backlog takes as long to re-send as it took to send.');
+console.log(`\n${total} row(s) reopened across ${changed} scope(s). The next pass ships 200 per scope`);
+console.log("and hands the rest to each scope's own runner (#4364): hours for a few hundred thousand.");
 console.log('Re-running with the same instant is safe: it reopens nothing twice.');
 if (errors.length > 0) {
   console.error(`\n✗ ${errors.length} scope(s) not reopened:`);

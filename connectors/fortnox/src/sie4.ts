@@ -216,23 +216,20 @@ export function splitSieLine(line: string): string[] {
       continue;
     }
     if (ch === '"') {
+      // Cut whole, never `out += character`: as in `decodeSie`, that held about 20 bytes a character
+      // for every text of the year (#4189). Only an escape starts a new piece.
       let out = '';
       i += 1;
-      while (i < line.length) {
-        const c = line[i]!;
-        if (c === '\\' && i + 1 < line.length) {
-          out += line[i + 1];
+      let from = i;
+      while (i < line.length && line[i] !== '"') {
+        if (line[i] === '\\' && i + 1 < line.length) {
+          out += line.slice(from, i);
+          from = i + 1;
           i += 2;
-          continue;
-        }
-        if (c === '"') {
-          i += 1;
-          break;
-        }
-        out += c;
-        i += 1;
+        } else i += 1;
       }
-      fields.push(out);
+      fields.push(out + line.slice(from, i));
+      i += 1;
       continue;
     }
     let start = i;
@@ -293,8 +290,21 @@ export function sieAmount(raw: string | undefined): string {
   return frac === '' ? `${sign}${int}` : `${sign}${int}.${frac}`;
 }
 
+/** What a SIE4 document says beside its vouchers. */
+export type SieHeader = Omit<SieLedger, 'vouchers'>;
+
 /**
- * Parse a SIE4 document.
+ * Parse a SIE4 document whole. A year of vouchers is many times its file once parsed, so a caller
+ * with a memory limit reads with {@link readSie4} instead.
+ */
+export function parseSie4(text: string): SieLedger {
+  const vouchers: SieVoucher[] = [];
+  return { ...readSie4(text, (voucher) => vouchers.push(voucher)), vouchers };
+}
+
+/**
+ * Read a SIE4 document line by line, handing each voucher to `onVoucher` as it ends and keeping none
+ * (#4189). Without `onVoucher` the vouchers are stepped over unread.
  *
  * Tolerant by design: an unknown post is skipped, a malformed `#TRANS` outside a
  * voucher is ignored rather than fatal, and a voucher block that never closes still
@@ -302,8 +312,8 @@ export function sieAmount(raw: string | undefined): string {
  * is worse than one that reports what it could read — the caller can see the totals
  * and the account coverage, which is where a real problem shows up anyway.
  */
-export function parseSie4(text: string): SieLedger {
-  const ledger: SieLedger = {
+export function readSie4(text: string, onVoucher?: (voucher: SieVoucher) => void): SieHeader {
+  const ledger: SieHeader = {
     company: '',
     organizationNumber: '',
     currency: 'SEK',
@@ -311,26 +321,25 @@ export function parseSie4(text: string): SieLedger {
     accounts: [],
     dimensions: [],
     objects: [],
-    vouchers: [],
   };
 
   let current: SieVoucher | null = null;
-  let inBlock = false;
+  const endVoucher = () => {
+    if (current !== null) onVoucher?.(current);
+    current = null;
+  };
 
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === '') continue;
+  for (let at = 0, end = 0; at < text.length; at = end + 1) {
+    end = text.indexOf('\n', at);
+    if (end === -1) end = text.length;
+    const line = text.slice(at, end).trim();
 
-    if (line === '{') {
-      inBlock = true;
-      continue;
-    }
     if (line === '}') {
-      inBlock = false;
-      current = null;
+      endVoucher();
       continue;
     }
     if (!line.startsWith('#')) continue;
+    if (onVoucher === undefined && (line.startsWith('#VER') || line.startsWith('#TRANS'))) continue;
 
     const fields = splitSieLine(line);
     const post = fields[0];
@@ -365,6 +374,7 @@ export function parseSie4(text: string): SieLedger {
         break;
       case '#VER': {
         // `#VER <serie> <nr> <datum> [text] [regdatum] [sign]`
+        endVoucher();
         current = {
           series: fields[1] ?? '',
           number: fields[2] ?? '',
@@ -372,7 +382,6 @@ export function parseSie4(text: string): SieLedger {
           text: fields[4] ?? '',
           transactions: [],
         };
-        ledger.vouchers.push(current);
         break;
       }
       case '#TRANS': {
@@ -396,8 +405,8 @@ export function parseSie4(text: string): SieLedger {
       default:
         break;
     }
-    void inBlock;
   }
+  endVoucher();
 
   return ledger;
 }

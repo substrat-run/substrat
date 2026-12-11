@@ -295,21 +295,24 @@ Two traps worth knowing before debugging one:
   reader's three groups are all read groups, on both halves (`LAKE_TOKENS` in
   `scripts/env-provision.mjs`, which mints it).
 
-**Turning lake queries on.** The token alone does not do it. The control plane builds its R2 SQL
-client only when its `LAKE_BUCKET` var is set too, and that var is deliberately absent from prod's
-`apps/control-plane/wrangler.jsonc` until a person has run the client against the real lake:
+**Lake queries: on where the query token is.** The control plane builds its R2 SQL client when it
+has the token and its `LAKE_BUCKET` var, and prod's `apps/control-plane/wrangler.jsonc` sets that
+var. So any `push` that carries the token switches the reads on, at once, and there is no later step
+to stop at. Run the client against the real lake before the token first reaches a control plane, and
+again before replacing it with one of another shape:
 
 ```bash
 pnpm --filter @substrat-run/control-plane-api build
-pnpm lake:smoke                # every query shape the control plane compiles, matching no row
-pnpm lake:smoke --sample       # also the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke                # the event, trace and directory queries the control plane compiles, matching no row
+pnpm lake:smoke --sample       # also one event, and the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke --trace-id     # also the read by trace id, once the events table has that column
 ```
 
-When every line is ✓, a reviewed PR adds `"LAKE_BUCKET": "substrat-lake"` to prod's vars. Its
-release switches on both of the engine's readers: the staff events gateway
-(`GET /tenants/:id/lake/events`, 501 until then) and the directory's history reads (K-70), which
-still read nothing from the lake until `DIRECTORY_LAKE_READS` is `compare` or `on`. Reverting the
-PR switches both off again. A failing check names R2 SQL's own error: a permission missing from
+The engine has three readers: the events reads of staff and of a team's owners and admins
+(`GET /tenants/:id/lake/events`, 501 without the engine), the trace read's lake half, and the
+directory's history reads (K-70), which read nothing from the lake until `DIRECTORY_LAKE_READS` is
+`compare` or `on`. To switch all of them off at once, delete the token from the control plane;
+removing the var does the same at the next release. A failing check names R2 SQL's own error: a permission missing from
 the token, a query shape it does not accept, or a table with nothing in it yet.
 
 `scripts/lake-provision.mjs` is where the lake's shape is declared — bucket, namespace,
@@ -323,7 +326,8 @@ as long as it runs — redacting the log does not take it out of `ps`). `pnpm la
 dry-runs it against the account: every existing stream, sink and pipeline is fetched and
 **compared field by field with the declaration** — schema fields, HTTP auth, format,
 compression, rolling policy, namespace, table, SQL — and the run exits non-zero on a
-mismatch. `pnpm lake:provision` creates what is missing. Neither changes anything that
+mismatch. `pnpm lake:provision --apply` creates what is missing; without `--apply` it prints
+the same plan and changes nothing, and a flag the script does not know is refused. Neither changes anything that
 already exists, because Cloudflare has no update for a stream's schema or a sink's rolling
 policy, and a delete-and-recreate would orphan the Iceberg table the sink is committing
 to — drift is reported for a human, since resolving it is never mechanical. The stream
@@ -378,7 +382,7 @@ looking like a UUID or a 32-hex id in a committed config fails, so pasting a *ne
 in is caught too. Comments are exempt — prose explaining how to create a resource may
 legitimately quote one.
 
-**The stream id changes on every `pnpm lake:provision --recreate`**, and a stale value
+**The stream id changes on every `pnpm lake:provision --recreate --apply`**, and a stale value
 means the control plane ships events nowhere until it is redeployed. Nothing currently
 compares this file against the live account; that is the gap to close before the lake is
 load-bearing.
@@ -417,12 +421,19 @@ rows stamped before an instant you name, across every active scope, and the ordi
 ships them into the new table. The whole sequence, one command at a time:
 
 ```bash
-pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table>
+pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table>          # the plan
+pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table> --apply
 # set CF_PIPELINE_OUTBOX_STREAM_ID to the id it prints
 node scripts/secrets.mjs github
 pnpm --filter @substrat-run/control-plane cf:deploy        # note when it FINISHES
 pnpm lake:redrain --drained-before=<that instant>
+pnpm lake:redrain --dry-run --expect-none --drained-before=<when the new stream was created>
 ```
+
+**The last two lines are part of the recreate, not a follow-up.** The table is empty until the refill,
+everything else about such a lake looks healthy, and an outbox deletes an event 90 days after it was first
+shipped. The check exits 1 while any scope holds an event the new table never got, and 2 when none was found
+but a deployment could not be asked. `pnpm lake:check` prints it with the live stream's own date.
 
 The instant is the **deploy**: earlier leaves holes, later re-sends a few rows the new table
 already has, so pick later when unsure. Anything from the teardown onwards is equally safe —
@@ -430,7 +441,7 @@ the drain ships before it stamps and the sink throws while the stream is gone, s
 the window between teardown and deploy is ever stamped (#1546 corrected the scripts, which
 used to say the old plane kept stamping into a stream that no longer existed). Add
 `--dry-run` to count what the run would reopen, per scope, reopening nothing (#1545). It only
-works while the outboxes still hold the rows — true while no outbox pruning exists.
+works while the outboxes still hold the rows: 90 days from when each was shipped (`OUTBOX_RETENTION_DAYS`).
 
 ## Rotation caveats
 

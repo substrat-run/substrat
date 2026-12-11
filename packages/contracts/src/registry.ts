@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { instant, permissionKey, tenantId, verticalSlug } from './ids.js';
+import { instant, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { envVarSpec, capability, lifecycleHold } from './manifest.js';
 import { declaredSurface } from './routing.js';
 import { platformScriptCollision, platformScriptRefusal } from './script-names.js';
@@ -229,6 +229,13 @@ export const vertical = z.object({
    * app that never released a second major, which keeps its one script and name.
    */
   earlierMajors: earlierMajors.optional(),
+  /**
+   * D-94: the scope this app was built for, when a person the app holding that scope let build in
+   * the studio pushed it (a plugin). Written at the app's registration by that push and never
+   * changed by a later one; absent for every other app. A later push by such a builder is
+   * admitted only for the scope recorded here, and an install into any other scope is refused.
+   */
+  builtForScope: scopeId.nullish(),
   createdAt: instant,
 });
 export type Vertical = z.infer<typeof vertical>;
@@ -293,7 +300,7 @@ export function effectiveTraceSampling(asked: number, platformDefault: number | 
 }
 
 export const registerVerticalInput = vertical
-  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true })
+  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true, builtForScope: true })
   .extend({
   /**
    * #1923: a slug that would deploy under one of the platform's own script names is refused

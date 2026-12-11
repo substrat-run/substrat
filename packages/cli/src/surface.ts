@@ -26,7 +26,10 @@
  * ## What is judged
  *
  * A file the source emits and the revision carries is compared byte for byte, a CRLF checkout read
- * as LF (git's own conversion, not a difference in the file). A file the source declares and the
+ * as LF (git's own conversion, not a difference in the file). One more spelling is read past: the
+ * vertical's zod decides whether a union of plain types is written `anyOf` or `type: [...]`
+ * (`oneSchemaShape`), so a lockfile that moved zod does not refuse a file that says the same thing.
+ * A file the source declares and the
  * revision does not carry is refused, as D-76 counts it: a difference from what re-emitting gives.
  * It is refused without being re-emitted, so the refusal names the missing file rather than
  * whatever stops its source loading. A file the revision carries and nothing in the source emits
@@ -40,6 +43,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { oneSchemaShape } from '@substrat-run/contracts';
 import { ARTIFACT_FILES, CannotRun } from './changeset.js';
 import { importBundledAsData } from './push.js';
 
@@ -265,6 +269,30 @@ export function firstDifference(committed: string, emitted: string): { line: num
 }
 
 /**
+ * `firstDifference` for a JSON file, or null when the two differ in nothing but how they spell a
+ * union of plain types (`oneSchemaShape`). A line is reported against whichever spelling of the
+ * emitted file follows the committed one furthest, so a refusal names the change and not a spelling
+ * above it that was never the reason.
+ */
+function firstJsonDifference(committed: string, emitted: string): ReturnType<typeof firstDifference> {
+  const raw = firstDifference(committed, emitted);
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(committed);
+  } catch {
+    return raw;
+  }
+  // Only a file the emitter wrote is read past its spelling: not one edited out of its layout, where
+  // a key written twice would parse to something other than what a reviewer reads.
+  if (json(parsed) !== committed) return raw;
+  const one = json(oneSchemaShape(JSON.parse(emitted)));
+  if (json(oneSchemaShape(parsed)) === one) return null;
+  const respelled = firstDifference(committed, one);
+  return respelled && respelled.line > raw.line ? respelled : raw;
+}
+
+/**
  * Reads a file of the revision, relative to the vertical; undefined when the revision has none.
  * The surface files are read through it, and so is a declared generated entry (`entryVerdict`).
  */
@@ -307,7 +335,7 @@ export function judge(e: Emitted, raw: string): SurfaceVerdict {
   if ('none' in e) {
     return { file: e.file, status: 'stray', note: `${e.file} is in the revision, but nothing emits it: there is no ${e.source}. Delete ${e.file}, or restore what it was emitted from.` };
   }
-  const diff = firstDifference(committed, e.content);
+  const diff = e.file === 'PERMISSIONS.md' ? firstDifference(committed, e.content) : firstJsonDifference(committed, e.content);
   return diff ? { file: e.file, status: 'differs', ...diff } : { file: e.file, status: 'clean' };
 }
 

@@ -58,7 +58,6 @@ const token = (claims: JWTPayload = {}, options: { key?: CryptoKey; expiresIn?: 
 const notDispatched = { get: () => { throw new Error('not dispatched'); } };
 const personEnv = (overrides: Partial<StoreCallEnv> = {}): StoreCallEnv => ({
   STORE_CALLER_KEY: vector.privateKeyPkcs8,
-  STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT,
   STORE_ACTOR_KEY: ACTOR_KEY,
   DISPATCH: notDispatched,
   ...overrides,
@@ -121,7 +120,6 @@ describe('handleStoreCall names a verified person (K-67)', () => {
     ['a caller from an egress worker that carries no sign-in', async () => ({ signIn: undefined, token: await token() }), 403, 'substrat.person_refused'],
     ['a record that is not a sign-in', async () => ({ signIn: { issuer: ISSUER }, token: await token() }), 403, 'substrat.person_refused'],
     ['an issuer that is plain http off loopback', async () => ({ signIn: { issuer: 'http://auth.example.test', clientId: CLIENT }, token: await token() }), 403, 'substrat.person_refused'],
-    ['a store script still on version 1', async () => ({ env: { STORE_CALLER_ENVELOPE_V2_SCRIPT: undefined }, token: await token() }), 403, 'substrat.person_refused'],
     ['no actor key', async () => ({ env: { STORE_ACTOR_KEY: undefined }, token: await token() }), 503, 'substrat.unavailable'],
     ['an expired token', async () => ({ token: await token({}, { expiresIn: Math.floor(Date.now() / 1000) - 600 }) }), 401, 'substrat.person_refused'],
     ['a token issued to another client', async () => ({ token: await token({ azp: 'another-client' }) }), 401, 'substrat.person_refused'],

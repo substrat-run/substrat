@@ -311,7 +311,10 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
 3. **The install refusal, the binding and the retire guard** (#3611, rewritten onto contracts),
    with a plugin's two refusals: uses bound to more than one app, and a use bound to a plugin. The
    first pair is Todo offering `@substrat/identity.person@1` and Notes using it.
-4. **The push check against bound installs.** After 2 and 3.
+4. **The push check against bound installs.** After 2 and 3. Built 2026-12-10: both control-plane
+   push routes refuse, before the upload, a version whose offer no longer fits, or no longer
+   offers, a use bound to one of the app's installs in any tenant, where the version running now
+   did fit it; a confined pusher is shown its own workspace's installs and the others as a count.
 5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
    its plugins in `peers`. After 3. Built in two parts. The first is the door: a module manifest's
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its

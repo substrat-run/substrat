@@ -482,7 +482,7 @@ an Ed25519 signature over every field (#2287, `@substrat-run/contracts/scope-sto
 | `iat` | Issue time, in seconds |
 | `nonce` | 128 random bits |
 
-The signature covers a canonical encoding of every field (nine lines, in that order), and
+The signature covers a canonical encoding of every field (ten lines since K-67 added the actor, in that order), and
 every field travels inside the signed bytes. Nothing the store acts on rides beside the
 signature. The store checks, before any of the driver's code runs:
 
