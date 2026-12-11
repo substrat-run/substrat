@@ -382,6 +382,18 @@ export function observeFinding(sql: RedactionSql, o: FindingObservation, occurre
   );
 }
 
+/** The page a `FindingFilter` asks for, refused when its `limit` or `cursor` is not one (`listFindings`). */
+export function assertFindingPage(filter: FindingFilter): { limit: number; after: { lastSeen: string; id: string } | null } {
+  const limit = assertRowLimit('limit', filter.limit ?? FINDINGS_LIMIT_DEFAULT);
+  if (limit > FINDINGS_LIMIT_MAX) {
+    throw substratError('validation_failed', `limit must be at most ${FINDINGS_LIMIT_MAX}, got ${limit}`);
+  }
+  if (filter.cursor === undefined) return { limit, after: null };
+  const after = parseFindingCursor(filter.cursor);
+  if (!after) throw substratError('validation_failed', 'cursor is not a findings cursor');
+  return { limit, after };
+}
+
 /**
  * Findings, most recently seen first, keyset-paged (#2198): `lastSeen` descending, `id` ascending
  * on a tie, and `filter.cursor` resumes strictly after a row, `findingCursorOf`'s (lastSeen, id).
@@ -390,10 +402,7 @@ export function observeFinding(sql: RedactionSql, o: FindingObservation, occurre
  * is refused, never read as "from the start" — a walk that silently restarted would never end.
  */
 export function listFindings(sql: RedactionSql, filter: FindingFilter = {}): FindingEntry[] {
-  const limit = assertRowLimit('limit', filter.limit ?? FINDINGS_LIMIT_DEFAULT);
-  if (limit > FINDINGS_LIMIT_MAX) {
-    throw substratError('validation_failed', `limit must be at most ${FINDINGS_LIMIT_MAX}, got ${limit}`);
-  }
+  const { limit, after } = assertFindingPage(filter);
   const where: string[] = [];
   const params: (string | number)[] = [];
   if (filter.tenantId !== undefined) {
@@ -408,9 +417,7 @@ export function listFindings(sql: RedactionSql, filter: FindingFilter = {}): Fin
     where.push('kind = ?');
     params.push(filter.kind);
   }
-  if (filter.cursor !== undefined) {
-    const after = parseFindingCursor(filter.cursor);
-    if (!after) throw substratError('validation_failed', 'cursor is not a findings cursor');
+  if (after) {
     // The range form, not a bare OR: `last_seen <= ?` is what an index on last_seen can seek on,
     // and the inner test then drops the cursor's own tie-run up to and including the cursor row.
     where.push('last_seen <= ? AND (last_seen < ? OR id > ?)');
@@ -491,9 +498,10 @@ export function setFindingStatus(
 
 /**
  * A rule expires in the future and within `FINDING_RULE_MAX_DAYS` of `at`. A host whose store
- * sits behind an RPC hop calls `createFindingRule` as a replied method, so this keeps its code.
+ * sits behind an RPC hop calls `createFindingRule` as a replied method, so this keeps its code; one
+ * that runs it in another store calls this first, for the same reason.
  */
-function assertFindingRuleExpiry(expiresAt: string, at: string): void {
+export function assertFindingRuleExpiry(expiresAt: string, at: string): void {
   if (!(expiresAt > at)) throw substratError('validation_failed', 'a suppress rule must expire in the future');
   const ceiling = new Date(Date.parse(at) + FINDING_RULE_MAX_DAYS * 86_400_000).toISOString();
   if (expiresAt > ceiling) {
@@ -642,19 +650,24 @@ export interface FindingPruneReport {
  * `suppressed` finding is deleted once both its last occurrence and its last resolve are past
  * the horizon — so a stale-resolved finding stays readable for one more window. An expired rule
  * is deleted once its expiry is past the horizon; the admin log keeps its story.
+ *
+ * `only` narrows each table's rows (a SQL predicate), for a store that holds rows another store prunes.
  */
 export function pruneFindings(
   sql: RedactionSql,
   nowMs: number,
   limit: number,
   audit: (row: FindingAudit) => void,
+  only: (table: string) => string | undefined = () => undefined,
 ): FindingPruneReport {
   assertRowLimit('limit', limit);
+  const findingsOnly = only('_substrat_findings');
+  const narrowed = findingsOnly ? ` AND (${findingsOnly})` : '';
   const now = new Date(nowMs).toISOString();
   const horizon = new Date(nowMs - FINDING_RETENTION_DAYS * 86_400_000).toISOString();
   const quiet = sql(
     `SELECT id, tenant_id, vertical, status FROM _substrat_findings
-      WHERE last_seen < ? AND status IN ('open', 'acked') ORDER BY last_seen LIMIT ?`,
+      WHERE last_seen < ? AND status IN ('open', 'acked')${narrowed} ORDER BY last_seen LIMIT ?`,
     [horizon, limit],
   ) as Pick<FindingRow, 'id' | 'tenant_id' | 'vertical' | 'status'>[];
   if (quiet.length > 0) {
@@ -677,10 +690,10 @@ export function pruneFindings(
     `DELETE FROM _substrat_findings WHERE rowid IN (
        SELECT rowid FROM _substrat_findings
         WHERE last_seen < ? AND status IN ('resolved', 'suppressed')
-          AND (resolved_at IS NULL OR resolved_at < ?)
+          AND (resolved_at IS NULL OR resolved_at < ?)${narrowed}
         ORDER BY last_seen LIMIT ?) RETURNING 1`,
     [horizon, horizon, limit],
   ).length;
-  const rulesDeleted = sql(boundedRetentionDelete('_substrat_finding_rules', 'expires_at'), [horizon, limit]).length;
+  const rulesDeleted = sql(boundedRetentionDelete('_substrat_finding_rules', 'expires_at', only('_substrat_finding_rules')), [horizon, limit]).length;
   return { deleted, staled: quiet.length, rulesDeleted };
 }

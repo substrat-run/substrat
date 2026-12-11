@@ -539,6 +539,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertDelegatedRead',
   'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertFindingPage',
+  'assertFindingRuleExpiry',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -586,6 +588,7 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentTextJob',
   'attachmentTextRecheckJob',
   'attributeCostDay',
+  'attributeScopeObjectCost',
   'attributedView',
   'auditWarningOf',
   'auditedCapabilityRevoke',
@@ -1272,6 +1275,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
   'recordRequestDayRows',
+  'recordScopeObjectIdRow',
   'recordScopeObjectRow',
   'recordScopeStorageRows',
   'recordStaleScopeRows',
@@ -1498,6 +1502,7 @@ export const INDEX_VALUE_EXPORTS = [
   'startJobRun',
   'startPlatformSweeper',
   'statefulTablesOf',
+  'storageRetentionHorizon',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',

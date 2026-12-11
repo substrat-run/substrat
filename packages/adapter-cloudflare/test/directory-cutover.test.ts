@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
-import { roleDefinition } from '@substrat-run/contracts';
+import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
@@ -1399,19 +1399,18 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.markScopeStoresFenced(t, a, false);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
 
-    // A provisioning fork removed, with what is held of it. Its receipt and its count of transitions (#1713)
-    // are the object's; its failed object-id read is still the directory's, and reaches the object routed
-    // through the scope's row, so its removal must too (#4128): applied after the scope's row went, it found
-    // no tenant and never left the directory.
+    // A provisioning fork removed, with what is held of it. Its receipt, its count of transitions (#1713) and,
+    // with the tenant's storage windows cut over, its failed object-id read are the object's. Their removal is
+    // routed through the scope's row (#4128): applied after the row went, it found no tenant and never left
+    // the directory.
     expect(await directory.provisionScope(t, gone, scopeRecord('gone'), NOW)).toBe(true);
     const held = (sql: SqlStorage) => {
       insertOf(sql, 'scope_lifecycle_receipts', { scope_id: gone });
       insertOf(sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
+      insertOf(sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
     };
     await runInDurableObject(tenantObject(t), (_i, state) => held(state.storage.sql));
     await asFallback(directory, held);
-    await runInDurableObject(directory, (_i, state) =>
-      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' }));
     await directory.settleDirectoryMirror();
     const heldOf = (stub: DurableObjectStub) =>
       runInDurableObject(stub, (_i, state) =>
@@ -2407,5 +2406,264 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
     await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+});
+
+// -- the sixteenth family: failures, runs, usage, markup and findings ----------------------------
+
+describe('directory cut-over, what happened to a tenant (K-68 step 3e)', () => {
+  const at = new Date().toISOString();
+  const LONG_AGO = '2020-01-01T00:00:00.000Z';
+  const SCOPE = ulid();
+  const failure = (tenantId: string | null, more: Record<string, unknown> = {}) => ({
+    id: ulid(), actor: 'system:router', operation: 'scope.deliver', stage: 'deliver', tenant_id: tenantId, scope_id: null, vertical: 'meridian', version: 'v-1',
+    status: 500, message: 'it did not arrive', reference: null, origin: null, code: 'unavailable', fingerprint: `f-${tenantId}`, at, ...more,
+  });
+  const run = (tenantId: string, more: Record<string, unknown> = {}) => ({
+    id: ulid(), kind: 'schedule', unit: `${SCOPE}:meridian/tick`, outcome: 'failed', tenant_id: tenantId, scope_id: SCOPE, vertical: 'meridian', version: 'v-1',
+    operation: 'meridian/tick', connection_id: null, error: 'boom for p-9', elapsed_ms: 5, request_id: 'pass-1', event_type: null, observed_at: null,
+    platform_requests: null, at, ...more,
+  });
+  const usage = (tenantId: string) => ({
+    id: ulid(), request_id: `r-${tenantId}`, tenant_id: tenantId, scope_id: SCOPE, vertical: 'meridian', version: 'v-1', operation: 'ask', model: 'm', provider: 'p',
+    model_id: 'm-1', reported: 1, input_tokens: 10, output_tokens: 5, cached_input_tokens: 0, cache_write_tokens: 0, list_usd: null, at, elapsed_ms: 9, unit: null, quantity: null,
+  });
+  const idsIn = (stub: DurableObjectStub, table: string, where: string, ...params: string[]) =>
+    runInDurableObject(stub, (_i, state) => state.storage.sql.exec(`SELECT * FROM ${table} WHERE ${where}`, ...params).toArray());
+  const sameIn = async (directory: Directory, t: string, table: string) => {
+    const held = await idsIn(tenantObject(t), table, 'tenant_id = ?', t);
+    expect(await idsIn(directory, table, 'tenant_id = ?', t)).toEqual(held);
+    return held;
+  };
+
+  it('a verified tenant’s failures, runs, usage, markup and findings are recorded, judged and read first in its own object, the platform’s halves land here, and flipping it off returns them with no difference', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('_substrat_findings');
+
+    // A failure with its pair: the tenant's row and finding are the object's, the staff row and the issue the platform's.
+    const detail = { ...failure(t), detail: 'the upstream said no', detail_id: ulid() };
+    await directory.recordOpsFailure(detail);
+    await directory.recordOpsFailure(failure(t));
+    expect(await sameIn(directory, t, '_substrat_ops_failures')).toHaveLength(2);
+    expect(await idsIn(directory, '_substrat_ops_failures', 'id = ?', detail.detail_id)).toMatchObject([{ tenant_id: null, message: 'the upstream said no' }]);
+    expect(await idsIn(directory, '_substrat_issues', 'fingerprint = ?', detail.fingerprint)).toMatchObject([{ seen_count: 2 }]);
+
+    // A drained run is recorded once, and its finding counted once; usage the same.
+    await directory.recordSweepRun(run(t));
+    await directory.recordSweepRun(run(t));
+    expect(await sameIn(directory, t, '_substrat_sweep_runs')).toHaveLength(1);
+    expect([await directory.recordModelUsage(usage(t)), await directory.recordModelUsage(usage(t))]).toEqual([{ recorded: true }, { recorded: false }]);
+    const build = { buildId: ulid(), tenantId: t as never, vertical: 'meridian', ms: 40, at };
+    expect([await directory.recordBuildUsage(build), await directory.recordBuildUsage(build)]).toEqual([{ recorded: true }, { recorded: false }]);
+    const window = { tenantId: t as never, since: LONG_AGO, until: '2999-01-01T00:00:00.000Z', limit: 10 };
+    expect(await directory.listTenantBuildUsage(window)).toEqual([{ vertical: 'meridian', builds: 1, ms: 40 }]);
+    expect(await directory.listTenantModelUsageMeter(window)).toMatchObject([{ model: 'm', inputTokens: 10 }]);
+
+    // The tenant's own markup row, beside the platform's.
+    const marked = entry(t, 'setMarkup');
+    await directory.insertMarkupRowAndAudit([ulid(), null, null, null, at, 10, 'the default', at, 'staff:test'], entry(t, 'setMarkup') as never);
+    await directory.insertMarkupRowAndAudit([ulid(), t, null, null, at, 5, 'agreed', at, 'staff:test'], marked as never);
+    expect((await directory.listMarkupRows(t)).map((m) => m.percent).sort()).toEqual([10, 5]);
+    expect(await sameIn(directory, t, '_substrat_markup_schedule')).toHaveLength(1);
+
+    // The findings: a verdict and a rule are judged on the object's, with their admin rows.
+    const found = await directory.listFindings({ tenantId: t as never });
+    expect(found.map((f) => [f.kind, f.count]).sort()).toEqual([['invariant', 1], ['recurring', 2]]);
+    const resolved = entry(t, 'setFindingStatus');
+    expect((await directory.setFindingStatus(t as never, found[0]!.id, 'resolved', at, resolved as never))?.after.status).toBe('resolved');
+    expect(await directory.setFindingStatus(t as never, ulid(), 'resolved', at, resolved as never)).toBeUndefined();
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const rule = await directory.createFindingRule(t as never, { kind: 'invariant', expiresAt: until, reason: 'known' } as never, 'staff:test', at, entry(t, 'createFindingRule') as never);
+    expect((await directory.listFindingRules(t as never, undefined, undefined)).map((r) => r.id)).toEqual([rule.rule.id]);
+    expect((await directory.revokeFindingRule(t as never, rule.rule.id, at, entry(t, 'revokeFindingRule') as never))?.after.expiresAt).toBe(at);
+    // A refusal keeps its code: it is made here, before the hop.
+    await expect((async () => directory.createFindingRule(t as never, { expiresAt: LONG_AGO, reason: 'late' } as never, 'staff:test', at, entry(t, 'x') as never))()).rejects.toThrow(/expire in the future/);
+    const audited = await idsIn(directory, '_substrat_admin_log', "tenant_id = ? AND action IN ('setMarkup', 'setFindingStatus', 'createFindingRule', 'revokeFindingRule')", t);
+    expect(audited.map((r) => r['action']).sort()).toEqual(['createFindingRule', 'revokeFindingRule', 'setFindingStatus', 'setMarkup', 'setMarkup']);
+
+    // An erasure reaches the object's rows and the platform's.
+    await directory.recordOpsFailure(failure(null, { message: 'p-9 was refused' }));
+    await directory.redactSubjectText({ tenantId: t, scopeId: SCOPE, subjectId: 'p-9', intentIds: [] } as never);
+    expect((await sameIn(directory, t, '_substrat_sweep_runs')).filter((r) => String(r['error']).includes('p-9'))).toEqual([]);
+    expect(await idsIn(directory, '_substrat_ops_failures', "tenant_id IS NULL AND instr(message, 'p-9') > 0")).toEqual([]);
+
+    // The reads are the object's, not the copy's.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_ops_failures SET message = 'drift' WHERE tenant_id = ?`, t));
+    expect((await directory.listOpsFailures({ tenantId: t })).map((f) => f.message)).toEqual(['it did not arrive', 'it did not arrive']);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_ops_failures SET message = 'it did not arrive' WHERE tenant_id = ?`, t));
+    // Staff search by the upstream's handle: the pair's staff row is here, the tenant's in the object.
+    await directory.recordOpsFailure(failure(t, { reference: 'ref-p', message: 'it was refused' }));
+    await directory.recordOpsFailure(failure(null, { reference: 'ref-p', message: `${upstreamReferenceMarker('up-u')}the upstream said no` }));
+    expect((await directory.listOpsFailures({ tenantId: t, reference: 'up-u', referenceInText: true })).map((f) => f.reference)).toEqual(['ref-p']);
+    expect(await directory.listOpsFailures({ tenantId: t, reference: 'up-u' })).toEqual([]);
+
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a cut-over tenant’s expired rows are pruned by its own object, found by the directory’s copy, while another tenant’s write prunes everyone else’s here', async () => {
+    const { directory, world } = await verified((sql, w) => {
+      for (const t of [w.t, w.other]) {
+        insertOf(sql, '_substrat_ops_failures', { id: ulid(), actor: 'system:router', operation: 'old', message: 'old', tenant_id: t, at: LONG_AGO });
+        insertOf(sql, '_substrat_findings', {
+          id: ulid(), tenant_id: t, kind: 'invariant', subject: 'old', status: 'open', regressed: 0, severity: 'critical', title: 'old', codes: '[]',
+          seen_count: 1, first_seen: LONG_AGO, last_seen: LONG_AGO, evidence: '{"source":"sweep-runs","kind":"schedule","unit":"old"}',
+        });
+      }
+    });
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // A write of another tenant prunes here, and leaves the cut-over tenant's copy to its object.
+    await directory.recordOpsFailure(failure(world.other));
+    expect(await idsIn(directory, '_substrat_ops_failures', "operation = 'old'")).toMatchObject([{ tenant_id: t }]);
+
+    expect(await directory.pruneTelemetry(10)).toMatchObject({ opsFailures: 1 });
+    expect(await sameIn(directory, t, '_substrat_ops_failures')).toEqual([]);
+    const staled = entry(t, 'pruneFindings');
+    expect(await directory.pruneFindings(10, staled as never)).toEqual({ deleted: 0, staled: 2, rulesDeleted: 0 });
+    expect(await sameIn(directory, t, '_substrat_findings')).toMatchObject([{ status: 'resolved', resolution: 'stale' }]);
+    // Nothing is left to prune, so the tenant's object is not asked again.
+    expect(await directory.pruneFindings(10, staled as never)).toEqual({ deleted: 0, staled: 0, rulesDeleted: 0 });
+  });
+
+  it('a failure a cut-over tenant’s object could not be asked to record is kept as the platform’s', async () => {
+    const { directory, world } = await verified();
+    await flip(directory, world.t, 'on');
+    await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { tupleWrite: unknown } }).directoryCutover;
+      const write = cutover.tupleWrite;
+      cutover.tupleWrite = async () => { throw new Error('the object did not answer'); };
+      await instance.recordOpsFailure(failure(world.t, { operation: 'lost' }));
+      cutover.tupleWrite = write;
+    });
+    expect(await idsIn(directory, '_substrat_ops_failures', "operation = 'lost'")).toMatchObject([{ tenant_id: null, message: 'it did not arrive' }]);
+  });
+
+  it('an erasure for a cut-over tenant does not answer done while the directory’s copy is behind, and is done when asked again', async () => {
+    const { directory, world } = await verified();
+    await flip(directory, world.t, 'on');
+    await directory.recordOpsFailure(failure(null, { message: 'p-9 was refused' }));
+    const target = { tenantId: world.t, scopeId: SCOPE, subjectId: 'p-9', intentIds: [] } as never;
+    const platformText = () => idsIn(directory, '_substrat_ops_failures', "tenant_id IS NULL AND instr(message, 'p-9') > 0");
+    await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { drain: unknown } }).directoryCutover;
+      const drain = cutover.drain;
+      cutover.drain = async () => false;
+      await expect(instance.redactSubjectText(target)).rejects.toThrow(/is behind/);
+      cutover.drain = drain;
+    });
+    expect(await platformText()).toHaveLength(1);
+    await directory.redactSubjectText(target);
+    expect(await platformText()).toEqual([]);
+  });
+
+  it('an audited change left with no outcome is settled once for a cut-over tenant, its failure in the object and its outcome row here', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const intent = ulid();
+    await asFallback(directory, (sql) => insertOf(sql, '_substrat_admin_log', {
+      id: intent, actor: 'staff:test', action: 'revokeCapability', tenant_id: t, after: JSON.stringify({ phase: 'intent', operationId: ulid() }), at,
+    }));
+    const settle = () => directory.settleUnrecordedOutcome({ actor: 'system:sweep', intentId: intent, error: 'no answer' });
+    expect([await settle(), await settle()]).toEqual([true, false]);
+    expect(await sameIn(directory, t, '_substrat_ops_failures')).toHaveLength(1);
+  });
+});
+
+describe('directory cut-over, what a tenant’s scopes take up (K-68 step 3e)', () => {
+  const STORAGE = ['_substrat_scope_storage', '_substrat_scope_storage_attempts', '_substrat_scope_store_storage', '_substrat_scope_attachment_storage', '_substrat_scope_objects', '_substrat_scope_object_reads'];
+  const LONG_AGO = '2020-01-01T00:00:00.000Z';
+  const at = new Date().toISOString();
+  const day = at.slice(0, 10);
+  /** How many rows each table holds of a scope, in the order of `STORAGE`; a day that measured stores has its marker row too. */
+  const heldOf = (stub: DurableObjectStub, scopeId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      STORAGE.map((table) => state.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE scope_id = ?`, scopeId).one()['n']),
+    );
+  const reading = (tenantId: string, scopeId: string, bytes: number) =>
+    ({ tenantId, scopeId, bytes, readAt: at, stores: [{ binding: 'ARCHIVE', bytes: 7 }], attachments: 3 }) as never;
+  const objectOf = (tenantId: string, scopeId: string) => ({
+    tenantId, scopeId, script: 'script-a', vertical: 'meridian', kind: 'live', versionId: null, previewTag: null, attemptedAt: at,
+  });
+
+  it('a verified tenant’s readings and object ids are written and read first in its own object, a reap keeps the measured days, a removal none, and flipping it off returns them with no difference', async () => {
+    const theirs = ulid();
+    const { directory, world } = await verified((sql, w) => insertOf(sql, 'scopes', { scope_id: theirs, tenant_id: w.other, status: 'active' }));
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('_substrat_scope_storage');
+    const [a, gone] = [ulid(), ulid()];
+    for (const [id, slug] of [[a, 'alpha'], [gone, 'gone']] as const) {
+      await directory.provisionScope(t, id, scopeRecord(slug), NOW);
+      await directory.transitionScopeOrRefusal(t, id, ['provisioning'], 'active', 'activate');
+    }
+    const same = async (id: string, rows: number[]) => {
+      for (const stub of [tenantObject(t), directory]) expect(await heldOf(stub, id)).toEqual(rows);
+    };
+
+    // One pass's readings: each tenant's where its windows are.
+    expect(await directory.recordScopeStorage([reading(t, a, 100), reading(world.other, theirs, 5), reading(t, gone, 20)])).toEqual({ recorded: 3 });
+    await same(a, [1, 1, 2, 1, 0, 0]);
+    expect(await heldOf(directory, theirs)).toEqual([1, 1, 2, 1, 0, 0]);
+
+    // An id that could not be read, then the id; the cost days kept for its object are attributed here.
+    const object = 'a'.repeat(64);
+    await runInDurableObject(directory, (_i, state) =>
+      insertOf(state.storage.sql, '_substrat_cost_days', { day, script: 'script-a', scope_id: '', object_class: 'ScopeDO', object_id: object, dimension: 'requests', attribution: 'unmapped', kind: 'unmapped', quantity: '1' }),
+    );
+    for (const id of [a, gone]) await directory.recordScopeObject({ ...objectOf(t, id), error: 'no answer' } as never);
+    await same(a, [1, 1, 2, 1, 0, 1]);
+    await directory.recordScopeObject({ ...objectOf(t, a), objectId: object } as never);
+    await same(a, [1, 1, 2, 1, 1, 0]);
+    expect(await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT attribution, scope_id, tenant_id FROM _substrat_cost_days`).toArray()))
+      .toEqual([{ attribution: 'scope', scope_id: a, tenant_id: t }]);
+
+    // The reads of one tenant are the object's, not the copy's; the fleet's are the copy's.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_scope_storage SET bytes = 999 WHERE scope_id = ?`, a));
+    expect((await directory.listScopeStorage({ tenantId: t as never, scopeId: a as never })).map((s) => s.bytes)).toEqual([100]);
+    expect((await directory.readTenantStorageGauge(t as never, 10)).gauge).toMatchObject({ bytes: 120, sampled: 2 });
+    const meter = await directory.meterRows(t);
+    expect([meter.storage.map((s) => s.bytes).sort(), meter.storageAttempts.length, meter.storeStorage.length, meter.attachmentStorage.length]).toEqual([[100, 20], 2, 2, 2]);
+    expect((await directory.listScopeStorage({})).filter((s) => s.scopeId === a).map((s) => s.bytes)).toEqual([999]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_scope_storage SET bytes = 100 WHERE scope_id = ?`, a));
+
+    // A reaped scope is measured no more and keeps its days for the invoice; a removed one keeps no window.
+    await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive');
+    await directory.transitionScopeOrRefusal(t, a, ['archived'], 'reaped', 'reap');
+    await directory.deleteScopeDirectory(gone, undefined, t);
+    expect(await directory.recordScopeStorage([reading(t, a, 300), reading(t, gone, 300)])).toEqual({ recorded: 0 });
+    await same(a, [1, 0, 2, 1, 1, 0]);
+    await same(gone, [0, 0, 0, 0, 0, 0]);
+
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a cut-over tenant’s days past retention are pruned by its own object, and a tenant whose object does not answer loses its own readings alone', async () => {
+    const theirs = ulid();
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: theirs, tenant_id: w.other, status: 'active' });
+      for (const [scope_id, tenant_id] of [[w.scope, w.t], [theirs, w.other]] as const) {
+        insertOf(sql, '_substrat_scope_storage', { scope_id, tenant_id, day: '2020-01-01', bytes: 1, read_at: LONG_AGO });
+      }
+    });
+    const t = world.t;
+    await flip(directory, t, 'on');
+    expect(await directory.pruneScopeStorage(10)).toBe(2);
+    for (const stub of [tenantObject(t), directory]) expect(await heldOf(stub, world.scope)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(await directory.pruneScopeStorage(10)).toBe(0);
+
+    await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { tupleWrite: unknown } }).directoryCutover;
+      const write = cutover.tupleWrite;
+      cutover.tupleWrite = async () => { throw new Error('the object did not answer'); };
+      expect(await instance.recordScopeStorage([reading(t, world.scope, 1), reading(world.other, theirs, 5)])).toEqual({ recorded: 1 });
+      cutover.tupleWrite = write;
+    });
   });
 });

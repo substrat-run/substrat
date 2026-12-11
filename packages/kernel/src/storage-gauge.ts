@@ -389,14 +389,20 @@ export function listScopeStorageAttemptRows(sql: RedactionSql, tenantId?: Tenant
 
 /**
  * Delete at most `limit` samples older than retention, oldest first: the databases' first, then
- * the stores' and the attachments' with what the limit leaves. Returns how many went.
+ * the stores' and the attachments' with what the limit leaves. Returns how many went. `only` narrows each
+ * table's rows (a SQL predicate), for a store that holds rows another store prunes.
  */
-export function pruneScopeStorageRows(sql: RedactionSql, nowMs: number, limit: number): number {
+export function pruneScopeStorageRows(
+  sql: RedactionSql,
+  nowMs: number,
+  limit: number,
+  only: (table: string) => string | undefined = () => undefined,
+): number {
   const horizon = storageRetentionHorizon(nowMs);
   let remaining = assertRowLimit('limit', limit);
   for (const table of ['_substrat_scope_storage', '_substrat_scope_store_storage', '_substrat_scope_attachment_storage']) {
     if (remaining === 0) break;
-    remaining -= sql(boundedRetentionDelete(table, 'day'), [horizon, remaining]).length;
+    remaining -= sql(boundedRetentionDelete(table, 'day', only(table)), [horizon, remaining]).length;
   }
   return limit - remaining;
 }
