@@ -19,7 +19,7 @@
  */
 import { env } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { OWNER_ROLE_KEY, READ, WRITE } from './fixture/module.js';
@@ -165,6 +165,13 @@ describe("a supervised scope's permission checks read the directory through its 
     expect(await host.assignScopeRoleBounded(t, s, member, principalId.parse(ulid()), ROLE)).toMatchObject({ covered: true });
     // `principalHoldings` takes its tenant second: listing what the member holds walks the directory.
     expect(await (await host.getScope(member, t, s)).heldPermissions!()).toEqual(expect.arrayContaining([READ, WRITE]));
+    // #4361: so does a batched read, each check in it a read of the directory inside its one transaction.
+    const reads = [{ id: 'a', operation: 'facets/count', input: {} }, { id: 'b', operation: 'facets/count', input: {} }];
+    const ask = async () => (await host.getScope(member, t, s)).readTogether!(reads);
+    const held = await ask();
+    expect(held.map((x) => 'result' in x)).toEqual([true, true]);
+    await dropRole(t);
+    expect((await ask()).map((x) => 'error' in x && errorCodeOf(x.error))).toEqual(['permission_denied', 'permission_denied']);
   });
 
   it('reaches the platform with its own call after an await, while a later call is still inside', async () => {

@@ -275,7 +275,7 @@ the operation, so a rolled-back operation sends nothing. The control plane's han
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
-Three additions to the general mechanism, each usable by later kinds:
+Four additions to the general mechanism, each usable by later kinds:
 
 - **A settle can write one event.** `settlePlatformRequestIn` (kernel, shared by both
   adapters) writes a kernel-authored outcome event (`email.sent`, `email.refused`,
@@ -293,6 +293,18 @@ Three additions to the general mechanism, each usable by later kinds:
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
   than leaving the give-up to the generic ceiling, which writes no event.
+- **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
+  beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
+  sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
+  drain can reach whatever bundle the app runs. A drain that finds the mail claimed defers it. The
+  object also keeps a sent mail's outcome for seven days, written before the settle, so a lost settle
+  is answered from there and nothing is sent again.
+
+**Sent twice rather than never.** A claim ends by itself after five minutes. A drain that dies before
+sending therefore delays the mail, and one that dies between the provider's answer and the note of it
+has it sent a second time. Neither provider documents a key that would close that gap. Where the
+object cannot be reached, the mail is sent without a claim. `connect-link-send` runs under the same
+claim.
 
 **Personal data.** A `send-email` row holds a recipient's address and a message, which is the
 case §13.1 limit 7 warns about: an intent kind carrying a person directly. `requestEmail`
@@ -560,6 +572,20 @@ run out, trying each intent at most once. After each round that settled somethin
 the connector deliveries a full room left due (`/internal/platform-requests/route-due`). A drain that
 stops with more to do runs again at the end of the object's two-second window. Kicks within one
 window cost one drain and a trailing one.
+
+**What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
+`Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
+that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and
+then every fifteen, until the scope has nothing pending or the app is no longer live. Another kick
+does not start these over, and while the scheduled pass still runs the app's old intents
+(`DELIVERY_DRAIN_RETIRED` does not name it) the fifteen-minute ones only look whether any is left:
+an intent has 100 attempts, counted for one run every fifteen minutes. The wait is
+stored before the drain runs, so one cut off is come back for too. The kick's answer says so
+(`brokerKept`), and the broker then counts the intent as handed over. One built before that answer
+counts it as failed: five in a row pause the app's other intents, and after eight it gives up, which
+loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
+running an intent older than the hold, the pass hands it to the same object. That covers one no broker
+was told of: raised before the app was live, or by a new install before it first heard that it is.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A

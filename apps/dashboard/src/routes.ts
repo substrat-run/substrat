@@ -349,6 +349,11 @@ const findingRuleIn = z
     message: 'a suppress rule names at least one of kind, operation, code or subject',
   });
 
+/** An install's contract choice, as the control plane's contract-bindings route takes it. */
+const contractChoice = z
+  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .strict();
+
 /** What the install form posts. */
 export const installAppInput = z.object({
   verticalSlug,
@@ -366,6 +371,12 @@ export const installAppInput = z.object({
    * (`dashboard/people-master-choices` lists them). Absent ⇒ bound only when there is exactly one.
    */
   peopleMaster: z.string().min(1).optional(),
+  /**
+   * The app's contract choice (app-contracts §6): a plugin's host, or the install each of an app's uses
+   * binds to, where several of the team's installs fit. Absent ⇒ bound only where one fits; an install
+   * the binding would refuse is refused before anything is made.
+   */
+  contracts: contractChoice.optional(),
 });
 
 /**
@@ -1513,7 +1524,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/resume-app': {
     summary: 'Finish the install of an app stuck provisioning, in place (409 unless it is)',
     // `peopleMaster`: as the install takes it (K-63), for an app that takes its people from another.
-    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional() }),
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/resume' },
   },

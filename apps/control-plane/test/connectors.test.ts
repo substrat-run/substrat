@@ -417,6 +417,32 @@ describe('connector registry', () => {
     expect(err!.message).not.toContain('QUJDRA');
   });
 
+  it("names the connection's tenant on every state call of a connector's sweep, bindings list and unbind (K-68)", async () => {
+    const row = { id: connectionId.parse(ulid()), tenantId: tenantId.parse(ulid()), vertical: 'acme', externalAccountRef: null, ownerScopeId: null };
+    const calls: { provider: string; method: string; tenantId: string | undefined }[] = [];
+    let provider = '';
+    const note = (method: string, of?: { tenantId: string }) => void calls.push({ provider, method, tenantId: of?.tenantId });
+    const host = {
+      admin: {
+        getConnectorState: async (_id: string, _key: string, of?: { tenantId: string }) => note('get', of),
+        putConnectorState: async (_id: string, _key: string, _value: unknown, of?: { tenantId: string }) => note('put', of),
+        listConnectorState: async (_id: string, _prefix?: string, of?: { tenantId: string }) => (note('list', of), []),
+        swapConnectorState: async (_id: string, _key: string, _expected: unknown, _value: unknown, of?: { tenantId: string }) => (note('swap', of), true),
+        putConnectorStateFenced: async (_id: string, _fence: unknown, _writes: unknown, of?: { tenantId: string }) => (note('fenced', of), true),
+      },
+    } as unknown as ScopeHost;
+    const noFetch = async () => Promise.reject(new Error('nothing is bound, so nothing is fetched'));
+    for (const c of CONNECTORS) {
+      provider = c.provider;
+      await c.sweep(ENV)(host, row.id, { fetch: noFetch as never, of: { tenantId: row.tenantId } });
+      const inspector = c.inspector(ENV);
+      await inspector.bindings?.(host, row as never);
+      await inspector.unbindScope?.(host, row as never, scopeId.parse(ulid()));
+    }
+    expect(calls.filter((c) => c.tenantId !== row.tenantId)).toEqual([]);
+    expect([...new Set(calls.map((c) => c.provider))].sort()).toEqual(['bolagsverket', 'fortnox', 'ics', 'mail-in', 'microsoft365', 'planima', 'scrive', 'shopify', 'stripe', 'woocommerce']);
+  });
+
   it('refuses to act with no provider base rather than defaulting to the testbed', async () => {
     // #610/#990: the old default sent a PRODUCTION credential to the testbed, which
     // answers 401 — indistinguishable from a mistyped key. A named throw is the whole

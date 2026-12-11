@@ -7,13 +7,15 @@ import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tena
 import { stableDeploymentRefFor } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
+import { walkAll } from '../src/walk-all.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 /**
  * K-63: the install form's choice of master, driven through the route over a real control plane.
  * Notes takes its people from Todo; the form asks which of the team's Todo installs only when there
  * are several, so the read names the master and lists exactly the installs the control plane would
- * bind (the tenant-pinned spelling included, another tenant's never).
+ * bind (the tenant-pinned spelling included, another tenant's never). The install route reads the same
+ * preflight for the app's contract plan, and refuses there an install its binding would refuse.
  */
 
 const shared = vi.hoisted(() => ({ host: null as unknown }));
@@ -57,7 +59,11 @@ describe("the install form's choice of master (K-63)", () => {
   let host: SqliteScopeHost;
   let env: Record<string, unknown>;
   let background: Promise<unknown>[];
+  /** While set, the control plane cannot list the team's live scopes. */
+  let scopesUnreadable = false;
   const tenant = tenantId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const dashScope = scopeId.parse(ulid());
   const otherTenant = tenantId.parse(ulid());
 
   /** Register `slug`, listed, and serve one admitted version of it carrying `manifest`. */
@@ -83,12 +89,11 @@ describe("the install form's choice of master (K-63)", () => {
     host = new SqliteScopeHost({ dir });
     shared.host = host;
     background = [];
+    scopesUnreadable = false;
     for (const m of MODULES) host.registerModule(m);
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
-    const p = principalId.parse(ulid());
-    const dashScope = scopeId.parse(ulid());
-    await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner: p, slug: 'first', name: 'first' });
-    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-owner', principal: p, tenantId: tenant, scopeId: dashScope });
+    await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'first', name: 'first' });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-owner', principal: owner, tenantId: tenant, scopeId: dashScope });
     await host.admin.createTenant(staff, { id: otherTenant, slug: 'second', name: 'second' });
     await served('todo', { calls: ['notes'] });
     await served('notes', { calls: ['todo'], people: { master: 'todo' } });
@@ -102,6 +107,9 @@ describe("the install form's choice of master (K-63)", () => {
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
+          // The one round trip to the app's own script, which no node suite runs.
+          if (/\/verticals\/[^/]+\/instances$/.test(u.pathname)) return Response.json({}, { status: 201 });
+          if (scopesUnreadable && u.pathname.endsWith('/scopes') && u.searchParams.get('status') === 'active') return new Response('', { status: 503 });
           return plane.request(u.pathname.replace(/^\/api/, '') + u.search, init);
         },
       },
@@ -113,6 +121,16 @@ describe("the install form's choice of master (K-63)", () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  const post = async (path: string, body: Record<string, unknown>) => {
+    const res = await app.request(
+      `/api/teams/${tenant}/${path}`,
+      { method: 'POST', headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}`, 'content-type': 'application/json' }, body: JSON.stringify(body) },
+      env,
+      { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+    );
+    return [res.status, await res.text()] as const;
+  };
 
   const choices = async (verticalSlug: string) => {
     const res = await app.request(
@@ -141,5 +159,64 @@ describe("the install form's choice of master (K-63)", () => {
     // An app that names no master offers no choice; nor does one this team cannot read.
     expect(await choices('todo')).toEqual({ master: null, candidates: [] });
     expect(await choices('unknown-app')).toEqual({ master: null, candidates: [] });
+  });
+
+  it('refuses, before anything is made, an install whose contract uses the binding would refuse (app-contracts §6)', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    await served('shelf', { model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
+    await served('label', { model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
+    const installLabel = (body: Record<string, unknown> = {}) => post('apps', { verticalSlug: 'label', name: 'Label', ...body });
+
+    // No install of the team offers what the plugin uses.
+    expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
+    // Two could host it: the person chooses, never the platform.
+    const [a] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    expect(await installLabel()).toEqual([409, expect.stringContaining('choice_required')]);
+    expect(await installLabel({ contracts: { uses: { [person]: a } } })).toEqual([409, expect.stringContaining('choice_invalid')]);
+    // Nothing was made: the team holds no install of the plugin.
+    expect((await host.admin.listScopes(staff, { tenantId: tenant })).filter((s) => s.vertical === 'label')).toEqual([]);
+  });
+
+  // Over the 1 s node budget for the reason above: two installs and a resume, each through the route.
+  it("takes the people master and the plugin's host as one choice, at install and at resume, and refuses two that differ", { timeout: 15_000 }, async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    await served('shelf', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
+    const plugin = { calls: ['shelf'], people: { master: 'shelf' }, model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } };
+    await served('label', plugin);
+    await served('badge', plugin);
+    const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    const dash = await host.getScope(owner, tenant, dashScope);
+    /** The install's rows, and where its people and contracts steps ended; null when nothing was made. */
+    const made = async (vertical: string) => {
+      const scope = (await host.admin.listScopes(staff, { tenantId: tenant })).find((s) => s.vertical === vertical);
+      if (!scope) return null;
+      const steps = (await walkAll(dash, 'dashboard/install-steps', { appScopeId: scope.id })) as { step: string; status: string }[];
+      return {
+        rows: (await host.admin.peerBindings(staff, tenant, scope.id)).map((r) => [r.vertical, r.targetScopeId]),
+        steps: steps.filter((s) => s.step === 'people' || s.step === 'contracts').map((s) => s.status),
+      };
+    };
+
+    expect(await post('apps', { verticalSlug: 'label', name: 'Label', peopleMaster: b, contracts: { host: a } })).toEqual([409, expect.stringContaining('people_elsewhere')]);
+    expect(await made('label')).toBeNull();
+    expect((await post('apps', { verticalSlug: 'label', name: 'Label', peopleMaster: b }))[0]).toBe(201);
+    expect(await made('label')).toEqual({ rows: [['shelf', b]], steps: ['done', 'done'] });
+
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'badge', name: 'Badge' });
+    expect(await post(`apps/${stuck}/resume`, { peopleMaster: b, contracts: { host: a } })).toEqual([409, expect.stringContaining('people_elsewhere')]);
+    // The other way round: the host alone settles where the people come from, and neither step fails.
+    const [status, resumed] = await post(`apps/${stuck}/resume`, { contracts: { host: a } });
+    expect([status, JSON.parse(resumed)]).toMatchObject([200, { status: 'active' }]);
+    expect(await made('badge')).toEqual({ rows: [['shelf', a]], steps: ['done', 'done'] });
+
+    // With the team's installs unreadable the two choices cannot be compared: the person's answer is handed
+    // on as it was given, never refused as one that is missing.
+    await served('stamp', plugin);
+    scopesUnreadable = true;
+    expect((await post('apps', { verticalSlug: 'stamp', name: 'Stamp', peopleMaster: b }))[0]).toBe(201);
+    expect((await made('stamp'))?.rows).toEqual([['shelf', b]]);
   });
 });

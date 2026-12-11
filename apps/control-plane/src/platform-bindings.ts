@@ -5,7 +5,7 @@ import {
   type ConnectionId,
   type VerticalConnectorBinding,
 } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionOfTenant, HostAdmin, ScopeHost } from '@substrat-run/kernel';
 
 /**
  * A first-party connection's bindings, held by the platform (#3377).
@@ -37,13 +37,14 @@ export interface PlatformBindings {
     host: ScopeHost,
     connectionId: ConnectionId,
     input: { tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; grantPreflighted?: boolean; now?: () => number },
+    of?: ConnectionOfTenant,
   ): Promise<PlatformBinding>;
   /** Every scope this connection lands in. Tombstones are left out. */
-  list(host: ScopeHost, connectionId: ConnectionId): Promise<PlatformBinding[]>;
+  list(host: ScopeHost, connectionId: ConnectionId, of?: ConnectionOfTenant): Promise<PlatformBinding[]>;
   /** Stop landing in one scope. A tombstone, since `putConnectorState` is the only write verb. */
-  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
-  /** The binding to one scope, or null. */
-  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string): Promise<PlatformBinding | null>;
+  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<void>;
+  /** The binding to one scope, or null. `of`: the connection's tenant, for a caller that opened it (K-68). */
+  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<PlatformBinding | null>;
 }
 
 const isBinding = (v: unknown): v is PlatformBinding =>
@@ -53,7 +54,7 @@ export function platformBindings(provider: string): PlatformBindings {
   const prefix = `${provider}:binding:`;
   const key = (scope: string) => `${prefix}${scope}`;
   return {
-    async bind(host, connectionId, input) {
+    async bind(host, connectionId, input, of) {
       const tenant = tenantIdSchema.parse(input.tenantId);
       const scope = scopeIdSchema.parse(input.scopeId);
       if (!input.grantPreflighted) {
@@ -73,18 +74,18 @@ export function platformBindings(provider: string): PlatformBindings {
         permission: input.permission,
         boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
       };
-      await host.admin.putConnectorState(connectionId, key(input.scopeId), binding);
+      await host.admin.putConnectorState(connectionId, key(input.scopeId), binding, of);
       return binding;
     },
-    async list(host, connectionId) {
-      const rows = await host.admin.listConnectorState(connectionId, prefix);
+    async list(host, connectionId, of) {
+      const rows = await host.admin.listConnectorState(connectionId, prefix, of);
       return rows.map((r) => r.value).filter(isBinding);
     },
-    async unbind(host, connectionId, scopeId) {
-      await host.admin.putConnectorState(connectionId, key(scopeId), null);
+    async unbind(host, connectionId, scopeId, of) {
+      await host.admin.putConnectorState(connectionId, key(scopeId), null, of);
     },
-    async read(admin, connectionId, scopeId) {
-      const stored = await admin.getConnectorState(connectionId, key(scopeId));
+    async read(admin, connectionId, scopeId, of) {
+      const stored = await admin.getConnectorState(connectionId, key(scopeId), of);
       return isBinding(stored) ? stored : null;
     },
   };
