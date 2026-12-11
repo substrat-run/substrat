@@ -555,7 +555,12 @@
 				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
 				// remove BOTH lines (the hop probe alone still calls the script).
 				"REMOTE_CONNECTORS": "bolagsverket", // differs
-				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
+				"PROBE_CONNECTOR_HOP": "bolagsverket", // differs
+				// D-84 (#3612), TEST only: a listed app's release is admitted, promoted, uploaded and listed only on
+				// the bytes the control plane took a digest of at its push, and no upload goes out whose bytes read
+				// back differ. A listed release pushed before the digest has to be pushed again. Production leaves it
+				// unset until TEST has proven it. Off again: remove the line.
+				"BUNDLE_ADMISSION": "enforce" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
