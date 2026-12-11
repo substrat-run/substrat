@@ -521,8 +521,8 @@ export const CONTRACT_ENTITY_EVENTS = ['created', 'changed', 'deleted', 'merged'
 export type ContractEntityEvent = (typeof CONTRACT_ENTITY_EVENTS)[number];
 
 /**
- * What a use of an entity contract must say it handles (K-75): a merge, and an erasure, which empties
- * the payloads of events already sent and not their envelopes. Both always, also against an app that
+ * What a use of an entity contract must say it handles (K-75): a merge, and an erasure, which no event
+ * carries to another app (one about a person is withheld). Both always, also against an app that
  * declares no merging today: it may tomorrow, and a copy that cannot follow is then already kept.
  */
 export const CONTRACT_ENTITY_HANDLES = ['erasure', 'merge'] as const;

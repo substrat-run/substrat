@@ -3062,9 +3062,10 @@ export interface ContractEntityDeclaration {
 
 /**
  * A use's members. An entity's copy has to follow what the offering app removes, so the use says it
- * handles both: a merge (`merged` ends the entity, `absorbed` is the one that stays), and an erasure,
- * which arrives as an event whose payload is empty and means "read this entity again". An install of a
- * use that does not say so is refused (`contractEntityFits`).
+ * handles both: a merge (`merged` ends the entity, `absorbed` is the one that stays), and an erasure.
+ * No event carries an erasure to another app: one about a person is withheld, erased or not, so the copy
+ * reads the entity again when an event of it did not arrive. An install of a use that does not say so is
+ * refused (`contractEntityFits`).
  */
 export interface ContractUseDeclaration extends Omit<ContractMembersDeclaration, 'entities'> {
   readonly entities?: Readonly<Record<string, ContractEntityDeclaration & { readonly handles: { readonly merge: true; readonly erasure: true } }>>;

@@ -376,8 +376,9 @@ one that stays.
 
 A use states the row and payload fields it reads, and `handles: { merge: true, erasure: true }`. An
 install whose use does not say so is refused: a copy that cannot follow a removal would keep what
-the other app removed. An erased event arrives with its envelope and no payload, and means "read this
-entity again". The events reach the app through its `imports`, as any exported event does.
+the other app removed. `erasure` says the copy reads an entity again when
+an event of it did not arrive: an event about a person is never sent to another app, erased or not. The
+events reach the app through its `imports`, as any exported event does.
 
 ## App & version registry (`registry.ts`)
 
