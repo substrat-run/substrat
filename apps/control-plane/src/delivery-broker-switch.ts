@@ -202,9 +202,10 @@ export function deliveryBrokerSwitchesOf(
 
 /**
  * How young a live tenant's intent is left to its broker by a kick that is not the broker's. The
- * broker asks within a second of the handoff and retries on its policy for about 25 minutes, so ten
- * minutes is several of its attempts; past it, any kick runs the intent, as before A5. It is also
- * the longest a cut-over can delay an intent handed off in shadow and still pending.
+ * broker asks within a second of the handoff, and the drain object it asked comes back for what stays
+ * pending (`BROKER_INTENT_RETURNS_MS`), so ten minutes is several attempts; past it, any kick runs the
+ * intent, as before A5. It is also the longest a cut-over can delay an intent handed off in shadow and
+ * still pending.
  */
 export const BROKER_LIVE_HOLD_MS = 10 * 60_000;
 

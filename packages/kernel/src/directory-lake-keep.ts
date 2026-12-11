@@ -180,6 +180,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setVerticalEmailSender: both(['emailSender'], ['emailSender']),
   setVerticalTraceSampling: both(['serving', 'previews'], ['serving', 'previews']),
   recordMigrationsExtracted: after('vertical', 'versionId', 'digest'),
+  // D-94: never the login's issuer or subject, which name a person's account at an issuer.
+  admitStudioBuilder: after('vertical', 'versionId'),
   recordWireAuth: after(
     'vertical', 'deploymentRef', 'versionId', 'record.envelope', 'record.state', 'record.audience', 'record.routerKids',
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
