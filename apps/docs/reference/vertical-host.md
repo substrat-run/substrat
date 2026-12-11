@@ -566,82 +566,38 @@ What the platform decides, not the app:
 
 `owner: 'scope'` stores the scope's own connection, held to the same conditions as a consent round's.
 
-## `requestConnectUrl(request)`
+## Asking the platform from your worker
 
-::: warning Deprecated
-This call goes up to the control plane with the platform credential, which the platform is
-retiring. Write the request from your operation and redirect to
-[`connectRequestUrl`](#connectrequesturl-controlplaneurl-ids) instead: the platform's own page
-starts the round and returns the person to your app. The route this calls stays accepted until the
-platform credential is withdrawn, so a version built with it keeps working until then. This export
-is removed in the next major of `@substrat-run/vertical-host`.
-:::
+A few things your worker asks the platform for directly, while it serves a request: what became of
+the [connect links](#listconnectlinks-request) you name, how your
+[bindings](#listbindings-request) fare, a [poll now](#syncconnections-request), a hosted
+[checkout](/connectors/stripe#opening-a-checkout) and your [mail address](#mailinaddress-request).
 
-How an app starts a provider consent round **itself** (#1310), for the case the
-[connections hub](/connectors/) does not fit: the people connecting a new client company
-to its bookkeeping provider work inside the app and have no dashboard account, and
-there is no credential to paste until the round has happened.
+- **Check first, in your operation.** The worker's call makes no permission decision. Your operation
+  does, and answers what the worker then asks for.
+- **Call from the worker, never from inside a Durable Object.** The call carries no credential: the
+  platform accepts the app the request was dispatched to. From a Durable Object nothing shows which
+  app is asking, and the call is refused.
+- **Every call takes `{ controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId }`** beside its own
+  fields. Which app asks is read from the platform's record of the scope, never from the call.
+- **A refusal throws**, with the platform's `status` and, where it named one, the taxonomy code as
+  `problemCode` (branch on that, not on the sentence). An *unreachable* control plane is a different
+  failure: the `fetch` itself rejects, with a `TypeError` that has no `status`.
 
-```ts
-import { requestConnectUrl, ConnectUrlRequestError } from '@substrat-run/vertical-host';
+Everything that **changes** something is asked for by writing instead, from your operation, and
+answered by an event: see [`connectRequestUrl`](#connectrequesturl-controlplaneurl-ids),
+[`connectCredentialUrl`](#connectcredentialurl-controlplaneurl-ids) and the sections below.
 
-// module.ts — the authorizing act, and the only place a permission is checked
-const connectClientBooks: OperationHandler<{ clientId: string }, ConnectRequest> = async (ctx, raw) => {
-  assertAllowed(await ctx.check(PERM.manageIntegrations));
-  // …
-  return { provider: 'fortnox', subjectRef: client.id };   // no URL yet, and no secret ever
-};
+## `listConnectLinks(request)`
 
-// server.ts — the effect
-const request = await scope.invoke('crm/connect-client-books', { clientId });
-const { url, expiresAt, vertical } = await requestConnectUrl({
-  controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
-  tenantId, scopeId,
-  provider: request.provider,
-  createdBy: principal,                       // the principal whose check just passed
-  subjectRef: request.subjectRef,             // your name for what is being connected, echoed back
-  returnUrl: `https://${host}/clients/${clientId}`,
-});
-return Response.redirect(url, 302);
-```
+A **connect link** is a provider consent round you mail to somebody else. A bookkeeping bureau's staff
+work in the app, but the person who must approve at Fortnox is the client company's own
+administrator, who has no account anywhere and opens the link days later from an inbox. The platform
+holds each link as a row, so it is **single-use** (the platform's callback spends it before storing the
+credential), **revocable**, and lives seven days unless you ask for up to thirty.
 
-The permission check lives in the operation and the call lives in the harness, the shape
-the credential relay established: module code cannot `fetch`, and the authority behind a
-connect URL is a decision the scope already made. The app never learns the provider's
-client credentials, the consent code or the token — it receives a link and forgets it —
-and the resulting connection is stamped `createdBy` the principal named here, so the audit
-trail leads back to that `ctx.check` rather than to a platform actor. What the platform
-decides, not the caller: which app the connection lands on is re-derived from the
-directory's record for `(tenantId, scopeId)` and again at the callback, `returnUrl` must be
-an https surface bound to this scope, `ttlSeconds` may not exceed 900 (a longer value is
-refused with `400`, not clamped — 15 minutes is the ceiling, and the default when it is
-omitted), and a provider with no platform consent round is refused, naming the paste door.
-A refusal throws `ConnectUrlRequestError`, carrying the relay's status so a route can map
-it, and the refusal's taxonomy code as `problemCode` (branch on that, not on the sentence),
-`undefined` when the platform named none. An *unreachable* control plane is a different failure: the `fetch` itself rejects, and
-that rejection is passed through as-is — a `TypeError` with no `status` — so a handler
-that wants to answer `502` for both catches the two separately. The call goes through
-`POST /internal/connections/connect-url` on the control plane, under the platform secret
-injected into every dispatch script.
-
-## `mintConnectLink(request)`, `listConnectLinks(request)`, `revokeConnectLink(request)`
-
-::: warning Deprecated
-These calls go up to the control plane with the platform credential, which the platform is
-retiring. They are replaced by a link the platform mints and mails itself: your operation writes a
-request with `requestConnectLink` from `@substrat-run/kernel`, and your app never holds the link's URL.
-These exports are removed in the next major of `@substrat-run/vertical-host`.
-
-Until then, `listConnectLinks` needs no `platformSecret` when you call it from your worker, on the
-request it is serving: the platform accepts the caller the dispatch proves instead. Minting and
-revoking still present it.
-Revoking a link is asked for by writing now: call `requestConnectLinkRevoke(ctx, { linkId })` from
-`@substrat-run/kernel` in your operation, after its own check, and the platform tells your app with a
-`connect-link.revoked` event (or `connect-link.revoke-refused`).
-
-Minting is asked for by writing too, on a platform that has it switched on. The link's URL is a
-credential that must not be kept in your app's records, so the platform mails it for you:
+The link's URL is a credential that must not be kept in your app's records, so the platform mints and
+mails it for you, on a platform that has this switched on:
 
 ```ts
 import { requestConnectLink } from '@substrat-run/kernel';
@@ -659,148 +615,73 @@ const requestId = requestConnectLink(ctx, {
 
 The message is plain text; the platform appends the link and when it stops working, and sends from
 its own address (`fromName` sets the display name). Your app needs the email-sender capability. The
-platform answers with a `connect-link.sent` event carrying `linkId` and `expiresAt` (keep the id, as
-below), or `connect-link.send-refused`. The person whose check passed is the link's `createdBy`.
-:::
+platform answers with a `connect-link.sent` event carrying `linkId` and `expiresAt`, or
+`connect-link.send-refused`. The person whose check passed is the link's `createdBy`.
 
-The **mailed** sibling of `requestConnectUrl`. A bookkeeping bureau's staff work in the
-app, but the person who must approve at Fortnox is the client company's own
-administrator, who has no account anywhere and opens the link days later from an inbox. A
-connect URL lives fifteen minutes and cannot be withdrawn; a connect link is a row the
-platform holds, so it is **single-use** (the platform's callback spends it before storing the
-credential), **revocable**, and lives seven days unless you ask for up to thirty.
+**Keep the link id** on your own row, beside the `subjectRef` it was minted for. Reading and revoking a
+link both name it by that id; there is no "every link this scope minted" read.
 
 ```ts
-import { mintConnectLink, revokeConnectLink, ConnectLinkRequestError } from '@substrat-run/vertical-host';
+import { listConnectLinks, ConnectLinkRequestError } from '@substrat-run/vertical-host';
 
-// module.ts — the authorizing act, exactly as for requestConnectUrl
-const inviteClientBooks: OperationHandler<{ clientId: string }, ConnectRequest> = async (ctx, raw) => {
-  assertAllowed(await ctx.check(PERM.manageIntegrations));
-  // …
-  return { provider: 'fortnox', subjectRef: client.id };
-};
-
-// server.ts — the effect
-const request = await scope.invoke('crm/invite-client-books', { clientId });
-const { url, link } = await mintConnectLink({
-  controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
-  tenantId, scopeId,
-  provider: request.provider,
-  createdBy: principal,                       // the principal whose check just passed
-  subjectRef: request.subjectRef,             // stored on the link, shown when you list it
-  ttlSeconds: 14 * 24 * 60 * 60,              // optional: default 7 days, at most 30
-});
-await sendMail(client.fortnoxAdmin, url);     // mail the URL; keep link.id, not the URL
-await scope.invoke('crm/record-books-link', { clientId, linkId: link.id }); // on your client row
+const { linkIds } = await scope.invoke<{ linkIds: string[] }>('crm/books-links', {});   // your ctx.check
+const { links } = await listConnectLinks({ controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId, linkIds });
 ```
-
-**Keep the link id.** Store it on your own row beside the `subjectRef` it was minted for —
-the client row, here. Reading and revoking a link both name it by that id; there is no
-"every link this scope minted" read.
 
 `listConnectLinks({ …, linkIds, provider?, outstanding? })` answers the named links (1 to
 100 ids), newest first — each with its `status` (`outstanding`, `used`, `revoked`),
 `expiresAt`, and once spent, `usedAt`, `accountRef` and `accountLabel` (for Fortnox: the
 database number and the company name that consented). An id that is not one of this scope's
-links is left out of the answer rather than refused. `revokeConnectLink({ …, linkId })`
-withdraws one; it is idempotent, and a link that was already used answers `used` —
-disconnect the connection instead. Both are permission-checked acts like the mint: the
-operation checks and returns the ids, the harness calls the helper. Only this scope's links
-are reachable; for a revoke, another scope's id is a `404`, the same as an unknown one.
+links is left out of the answer rather than refused. A refusal throws `ConnectLinkRequestError`.
+
+**To withdraw a link**, call `requestConnectLinkRevoke(ctx, { linkId })` from `@substrat-run/kernel` in
+your operation, after its own check. The platform answers with `connect-link.revoked`, whose
+`linkStatus` is `used` for a link already spent (disconnect the connection instead), or with
+`connect-link.revoke-refused`. The tenant's admin also sees your outstanding links on the dashboard's
+integrations card and can revoke them there.
 
 Where the round ends is yours to choose. **Leave `returnUrl` out for a link mailed to someone
 with no account on your surface** — the round then ends on the platform's own page, whose copy
 sends the reader back to whoever sent the link. With a `returnUrl` (https, on a hostname
-bound to this scope), success and every refusal return there, as for `requestConnectUrl`,
-plus `link=<id>`; a spent, withdrawn, lapsed or unknown link arrives as
-`?error=link_used`, `link_revoked`, `link_expired` or `link_unknown`. A link is refused for a
-preview or a fork, and for a provider with no platform consent round. A refusal throws
-`ConnectLinkRequestError` with the relay's status, and its taxonomy code as `problemCode` (`undefined`
-when the platform named none). The calls go through
-`POST /internal/connections/connect-links`, `…/list` and `…/revoke` under the platform
-secret. The tenant's admin also sees your outstanding links on the dashboard's integrations
-card and can revoke them there.
+bound to this scope), success and every refusal return there, plus `link=<id>`; a spent, withdrawn,
+lapsed or unknown link arrives as `?error=link_used`, `link_revoked`, `link_expired` or `link_unknown`.
+A link is refused for a preview or a fork, and for a provider with no platform consent round.
 
-## `upsertConnection(request)`, `bindConnection(request)`, `unbindConnection(request)`, `listBindings(request)`, `syncConnections(request)`
+## `listBindings(request)`
 
-::: warning Deprecated
-These calls go up to the control plane with the platform credential, which the platform is
-retiring. Nothing replaces them, and they are removed in the next major of
-`@substrat-run/vertical-host`.
-
-Until then, the reads (`listBindings` and `syncConnections`, and `requestCheckout`) need no
-`platformSecret`: you call them from your worker, on the request it is serving, and the platform
-accepts the caller the dispatch proves instead. Storing a credential still presents it.
-
-Storing a pasted credential is asked for by writing too, on a platform that has turned it on: call
-`requestConnectCredential` from `@substrat-run/kernel` and send the browser to the platform's own form
-([`connectCredentialUrl`](#connectcredentialurl-controlplaneurl-ids)). The person types the key there,
-so your app never holds it.
-
-Binding and unbinding are asked for by writing now: call `requestConnectionBind(ctx, { connectionId,
-options })` or `requestConnectionUnbind(ctx, { connectionId })` from `@substrat-run/kernel` in your
-operation, after its own check. The platform runs it once the operation commits, as the person whose
-check passed, and tells your app with a `connection.binding-applied` event (or
-`connection.binding-refused`, with the code) naming the id the call returned.
-:::
-
-How an app stores a provider credential from its **own** admin screen, and binds a
-scope's own connection to that scope with that scope's options (#2732) — one folder of a
-file source per scope, say, where a tenant-wide landing would mirror the same folder into
-every scope.
+A scope's **own** connection is bound to that scope with that scope's options (#2732) — one folder of a
+file source per scope, say, where a tenant-wide landing would mirror the same folder into every scope.
+The credential is stored through the platform's form
+([`connectCredentialUrl`](#connectcredentialurl-controlplaneurl-ids)) or a consent round
+([`connectRequestUrl`](#connectrequesturl-controlplaneurl-ids)), with `owner: 'scope'`. Binding it is
+asked for by writing, in your operation, after its own check:
 
 ```ts
-import { upsertConnection, bindConnection, unbindConnection, listBindings, ConnectionRequestError } from '@substrat-run/vertical-host';
+import { requestConnectionBind, requestConnectionUnbind } from '@substrat-run/kernel';
 
-// module.ts — the authorizing act, and the only place a permission is checked
-const connectSource: OperationHandler = async (ctx, raw) => {
-  assertAllowed(await ctx.check(PERM.manageSource));
-  return { principal: ctx.principal, folder: schema.parse(raw).folder };
-};
-
-// worker.ts — the effect
-const { principal, folder } = await scope.invoke<{ principal: string; folder: string }>('drive/connect-source', { folder: body.folder });
-const access = { controlPlaneUrl: env.CONTROL_PLANE_URL, platformSecret: env.PLATFORM_SECRET, tenantId, scopeId };
-const { connectionId } = await upsertConnection({
-  ...access,
-  provider: 'acme-files',
-  secret: { token },                          // sealed by the platform, never echoed back
-  owner: 'scope',                             // this scope's own connection, not the tenant's
-  createdBy: principal,
-});
-const { options, boundAt } = await bindConnection({ ...access, connectionId, options: { folder }, boundBy: principal });
+assertAllowed(await ctx.check(PERM.manageSource));
+requestConnectionBind(ctx, { connectionId, options: { folder } });
 // later, from another permission-checked operation:
-await unbindConnection({ ...access, connectionId, unboundBy: principal });
+requestConnectionUnbind(ctx, { connectionId });
 ```
 
-The bodies are the relays' own request shapes (`connectionRelayRequest`, `connectionBindRequest`,
-`connectionUnbindRequest` in `@substrat-run/contracts`), and the answers are parsed by their
-result schemas. `upsertConnection` creates the connection, or rotates the live one's secret in
-place; it answers `{ connectionId, created, granted, probe? }`, never the secret. Leave `owner`
-out for a tenant-wide connection, as before.
+The platform runs it once the operation commits, as the person whose check passed, and tells your app
+with a `connection.binding-applied` event (or `connection.binding-refused`, with the code) naming the
+id the call returned. It binds through the `on-request` landing your running version declares for the
+provider, so the operation and the key it grants on this scope come from that declaration, never from
+the request. The connector validates and normalises `options`; a rebind keeps the options it does not
+name. An unbind drops the binding and takes the landing key back on this scope, keeps everything the
+scope already landed, and is idempotent. Only the scope's own connection is reachable: another one is
+refused as an unknown one is.
 
-`bindConnection` binds through the `on-request` landing your running version declares for the
-provider, so the operation and the key it grants on this scope come from that declaration, never
-from the call. The connector validates and normalises `options`, and the answer
-`{ connectionId, scopeId, options, boundAt }` carries the options as it stored them; a rebind keeps
-the options it does not name. `unbindConnection` drops the binding and takes the landing key back
-on this scope, keeps everything the scope already landed, and is idempotent; it answers
-`{ connectionId, scopeId, unbound: true }`. Only the scope's own connection is reachable: another
-one answers `404`, as an unknown one does.
-
-Bind, unbind, the bindings read and an `owner: 'scope'` upsert need a **proven caller**: call them
-from the worker, on the request it is serving, never from inside a Durable Object. A refusal, or a
-`2xx` that is not the relay's answer, throws `ConnectionRequestError` with the relay's status and its taxonomy code as `problemCode`
-(`undefined` when the platform named none). The
-calls go through `POST /internal/connections/upsert`, `…/bind`, `…/unbind` and `…/bindings`.
-
-### `listBindings(request)`
-
-What a settings screen shows for the scope's source: "last synced", and the last error.
+`listBindings` is what a settings screen shows for the scope's source: "last synced", and the last
+error.
 
 ```ts
-const { bindings } = await listBindings({ ...access });
+import { listBindings, syncConnections, ConnectionRequestError } from '@substrat-run/vertical-host';
+
+const access = { controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId };
+const { bindings } = await listBindings(access);
 // [{ connectionId, provider, status, options, boundAt, lastSyncedAt, lastError: { at, message } | null }]
 ```
 
@@ -833,13 +714,13 @@ connector that walks a provider's records reports it — WooCommerce today; othe
 `health`. Opt-in, because a `@substrat-run/vertical-host` older than this field refuses an answer
 that carries it.
 
-### `syncConnections(request)`
+## `syncConnections(request)`
 
 A "Sync now" button (#2672): poll the scope's bindings of one provider now, instead of waiting
 for the platform's next pass, and show what the poll did.
 
 ```ts
-// from a permission-checked operation, as with bind
+// from a permission-checked operation, as for every call here
 const { bindings } = await syncConnections({ ...access, provider: 'fortnox' });
 // [{ connectionId, outcome: 'landed' | 'unchanged' | 'failed' | 'in-progress', at, pending, error? }]
 ```
@@ -864,53 +745,31 @@ provider.
 
 A binding polled for this scope in the last minute refuses the whole call with `429`; nothing is
 queued, so ask again later. A provider whose bindings cannot be polled on request answers `501`;
-today that is every provider but Fortnox. The caller must be proven as the scope, as with bind.
-The call goes through `POST /internal/connections/sync`.
+today that is every provider but Fortnox. A refusal of either call
+throws `ConnectionRequestError`.
 
 ## `mailInAddress(request)`
 
-::: warning Deprecated
-This call goes up to the control plane with the platform credential, which the platform is
-retiring. Nothing replaces it, and it is removed in the next major of
-`@substrat-run/vertical-host`.
-
-Until then, reading the address (`action: 'get'`) needs no `platformSecret`: the platform accepts
-the caller the dispatch proves instead.
-
-Asking for, rotating and giving up an address are asked for by writing now: call
-`requestMailInAddressChange(ctx, { action, allowlist })` from `@substrat-run/kernel` in your operation,
-after its own check, and consume `mail-in.address-applied` (or `mail-in.address-refused`). The event
-says whether your app holds an address, never the address itself; read it with `action: 'get'`.
-:::
-
-This scope's [inbound mail](/connectors/mail-in) address (#2611): ask for one, read it, rotate
-it, or give it up. Mail sent to it lands through the operation your manifest declares under
+This scope's [inbound mail](/connectors/mail-in) address (#2611), or `null` when it has none. Mail sent
+to it lands through the operation your manifest declares under
 `connections: [{ provider: 'mail-in', … }]`, with attachment bytes stored on the entity that
 operation answers.
 
 ```ts
 import { mailInAddress, MailInAddressError } from '@substrat-run/vertical-host';
 
-const { principal } = await scope.invoke('docs/manage-mail-in', {});   // your ctx.check
-const address = await mailInAddress({
-  controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
-  tenantId, scopeId,
-  action: 'request',                 // 'get' | 'request' | 'rotate' | 'revoke'
-  createdBy: principal,              // required for everything but 'get'
-  allowlist: ['me@example.com'],     // optional; replaces the list
-});
+await scope.invoke('docs/manage-mail-in', {});   // your ctx.check
+const address = await mailInAddress({ controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId });
 // address?.address === 'mail+docs-x7k2…@in.substrat.run', or null when the scope has none
 ```
 
-The same split as `requestConnectUrl`: the check in the operation, the call in the worker.
-Unlike it, the platform requires a **proven caller** for every action, a read included — an
-address delivers into the scope it names — so call it from the worker, never from inside a
-Durable Object. Which operation and key the address lands through is read from the manifest
-the scope runs, never from this call; an app that declares none is refused with `409`. A
-refusal throws `MailInAddressError` with the relay's status, and its taxonomy code as `problemCode`
-(`undefined` when the platform named none). The call goes through
-`POST /internal/mail-in/address`.
+Asking for an address, rotating it and giving it up are asked for by writing: call
+`requestMailInAddressChange(ctx, { action, allowlist })` from `@substrat-run/kernel` in your operation,
+after its own check, and consume `mail-in.address-applied` (or `mail-in.address-refused`). Which
+operation and key the address lands through is read from the manifest the scope runs; an app that
+declares none is refused. The event says whether your app holds an address, never the address itself,
+since whoever has it can send mail into the app: read it with `mailInAddress` when a screen shows it.
+A refusal throws `MailInAddressError`.
 
 ## `mountUploadLinkRedeem(app, options)`
 
