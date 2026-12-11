@@ -83,6 +83,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
   /** The second team's, same states. */
   const theirs = { active: scopeId.parse(ulid()), failed: scopeId.parse(ulid()), stuck: scopeId.parse(ulid()) };
   let planeCalls: string[];
+  /** How many more reads of one scope the plane answers 503. */
+  let failStatusReads = 0;
   let env: Record<string, unknown>;
 
   const subs = { owner: 'sub-owner', member: 'sub-member', viewer: 'sub-viewer' } as const;
@@ -105,6 +107,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
     shared.host = host;
     for (const m of MODULES) host.registerModule(m);
     planeCalls = [];
+    failStatusReads = 0;
 
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
     await host.admin.createTenant(staff, { id: stranger, slug: 'stranger', name: 'Stranger' });
@@ -145,6 +148,10 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
           const path = u.pathname.replace(/^\/api/, '') + u.search;
           const method = init?.method ?? 'GET';
           planeCalls.push(`${method} ${path}`);
+          if (method === 'GET' && failStatusReads > 0 && /^\/tenants\/[^/]+\/scopes\/[^/?]+$/.test(path)) {
+            failStatusReads -= 1;
+            return Response.json({ title: 'unavailable', status: 503 }, { status: 503 });
+          }
           // The vertical's own round-trip (a hosted instance) is the one thing no suite can run.
           if (method === 'POST' && /^\/verticals\/[^/]+\/instances$/.test(u.pathname.replace(/^\/api/, ''))) {
             return Response.json({ ok: true });
@@ -311,6 +318,30 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect([done.status, await done.json()]).toEqual([200, { removed: true }]);
       // Another team's path still finds no such app.
       expect((await send('DELETE', path.replace(tenant, second))).status).toBe(404);
+    });
+
+    // The first read decides the archive, the second whether there is anything left to wipe.
+    it.each([
+      ['every read of its status fails', Infinity],
+      ['only the read before the archive fails, so it is never archived', 1],
+    ])('a delete is never a plain success while the data is there: %s', async (_case, fails) => {
+      const id = mine.active;
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: VERTICAL });
+      await host.admin.activateScope(staff, tenant, id);
+      const path = `/api/teams/${tenant}/apps/${(await byScope(tenant, id))!.id}`;
+      failStatusReads = fails;
+      const first = await send('DELETE', path);
+      expect([first.status, await first.json()]).toEqual([
+        200,
+        { removed: true, dataKept: `Deleting the data did not finish. Contact Substrat support to finish it, and quote this app id: ${id}` },
+      ]);
+      expect((await host.admin.getScopeRecord(staff, tenant, id))!.status).toBe('active');
+
+      // Read again, the second delete archives it and reaches the wipe, which this plane refuses.
+      failStatusReads = 0;
+      const second = await send('DELETE', path);
+      expect(await second.json()).toMatchObject({ dataKept: expect.stringContaining('No backup could be made') });
+      expect((await host.admin.getScopeRecord(staff, tenant, id))!.status).toBe('archived');
     });
 
     it('an unknown app is a 404 on all three', async () => {

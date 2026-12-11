@@ -2528,10 +2528,12 @@ export class TenantNarrowedControlPlane {
    * directory has been 'active' all along). Carries the scope's `vertical` too — a
    * rebind-vertical moves a scope onto a different lineage and only the
    * directory knows (#389); the read-path reconcile heals the row's slug from it.
-   * `null` when the scope can't be read — callers treat that as "unknown, change nothing".
+   * `null` when the scope can't be read — callers treat that as "unknown, change nothing". `strict`
+   * throws a failed read instead, so `null` is then only a scope the directory does not hold (404).
    */
   async scopeStatus(
     scopeId: ScopeId,
+    options: { strict?: boolean } = {},
   ): Promise<{ status: string; servingRef: string | null; vertical: string | null } | null> {
     try {
       const record = await this.call<
@@ -2540,7 +2542,8 @@ export class TenantNarrowedControlPlane {
       return record
         ? { status: record.status, servingRef: record.servingRef ?? null, vertical: record.vertical ?? null }
         : null;
-    } catch {
+    } catch (e) {
+      if (options.strict && !(e instanceof ControlPlaneError && e.status === 404)) throw e;
       return null;
     }
   }

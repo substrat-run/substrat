@@ -824,8 +824,10 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
       for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
         await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
       }
-      const cur = await input.controlPlane.scopeStatus(input.appScopeId);
-      if (cur?.status === 'archived') await input.controlPlane.reapScope(input.appScopeId);
+      // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
+      // scope left unarchived (its status could not be read above) is refused by the reap itself.
+      const cur = await input.controlPlane.scopeStatus(input.appScopeId, { strict: true });
+      if (cur && cur.status !== 'reaped') await input.controlPlane.reapScope(input.appScopeId);
       return null;
     } catch (e) {
       if (!(e instanceof ControlPlaneError)) throw e;
