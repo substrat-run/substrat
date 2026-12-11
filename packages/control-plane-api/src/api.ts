@@ -9600,9 +9600,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
       throw e;
     }
-    await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
-    if (pin.kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, fork, null);
+    await releaseSnapshotJob(c, job);
     return replay;
+  };
+
+  /** Forget a finished snapshot's job, its fork kept first when it was asked to be: only the job says so. */
+  const releaseSnapshotJob = async (c: ReqCtx, { spec }: StoreMoveJobRecord): Promise<void> => {
+    if (spec.snapshot?.kept) {
+      await c.var.admin.setScopeExpiresAt(c.get('actor'), tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId), null);
+    }
+    await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
+  };
+
+  /**
+   * Whether an earlier finish did everything but `releaseSnapshotJob`. `active` does not say it: a
+   * finish that died part-way leaves the fork active and not yet bound, routed or confirmed.
+   */
+  const snapshotFinishedButHeld = async (c: ReqCtx, fork: Scope | undefined, { spec }: StoreMoveJobRecord): Promise<boolean> => {
+    const { versionId, move } = spec.snapshot!;
+    if (fork?.status !== 'active' || fork.forkedFrom !== spec.snapshot!.sourceScopeId) return false;
+    if (versionId && fork.verticalVersionId !== versionId) return false;
+    if (!move) return true;
+    // A move still pending was never confirmed.
+    return (fork.servingRef ?? null) === move.servingRef
+      && !(await c.var.admin.renewScopeScriptCopy(c.get('actor'), fork.tenantId, fork.id, move.moveId, { leaseMs: move.leaseMs }));
   };
 
   /** D-69 (#2854): whether a new snapshot of this tenant's scope of `app` may start in a store job. */
@@ -9632,6 +9653,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (job.status !== 'done') {
       await giveUpSnapshotJob(c, job);
       return refuseStatus(c, job.error?.status ?? 500, job.error?.message ?? `snapshot ${snapshotId} of scope ${source.id} did not finish`);
+    }
+    // Before the claim, which the call that finished it may still hold. Keeping it twice changes nothing.
+    if (await snapshotFinishedButHeld(c, (await c.var.admin.getScopeRecord(actor, tenantId, snapshotId)) ?? undefined, job)) {
+      await releaseSnapshotJob(c, job);
+      return c.json(await c.var.admin.getScopeRecord(actor, tenantId, snapshotId), 201);
     }
     const claimed = await jobs.claim(jobId, STORE_RESTORE_FINISH_HOLD_MS);
     if (!claimed) return refuseStatus(c, 409, `snapshot ${snapshotId} of scope ${source.id} is being finished by another call`);

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,23 +71,26 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     versionId = await publish();
   });
 
+  afterEach(() => void vi.restoreAllMocks());
+
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** `switched`: the start opt-in (`true` by default); `jobs: false`: a control plane with no job store. */
-  const world = (opts: { switched?: boolean | ((tenantId: TenantId, app: string) => boolean); jobs?: false } = {}) => {
+  /** `switched`: the start opt-in (`true` by default); `jobs: false`: a control plane with no job store; `scripts`: each version has its own script, so a fork's bytes are a recorded move. */
+  const world = (opts: { switched?: boolean | ((tenantId: TenantId, app: string) => boolean); jobs?: false; scripts?: true } = {}) => {
     const deployment = { snapshotScope: async () => ({ tables: 1 }) };
     const driver = fakeStoreDriver({ pageRows: 10 });
     const { bucket } = fakeBucket();
     const backups = createR2BackupStore(bucket);
     // `stepMs: 0`: a job step moves one page, so a job takes several steps.
-    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups }, { stepMs: 0 });
+    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups, ...(opts.scripts ? { admin: host.admin } : {}) }, { stepMs: 0 });
     const app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       verticals: { [VERTICAL]: deployment as unknown as VerticalClient },
+      ...(opts.scripts ? { resolveVerticalVersion: async () => deployment as unknown as VerticalClient, resolveVerticalRef: async () => deployment as unknown as VerticalClient } : {}),
       scopeBackups: backups,
       platformScopeStores: platformOver(driver),
       storeDrivers: [graph],
@@ -169,6 +172,34 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     expect(w.jobs.jobs.size).toBe(0);
     // Asked again once finished, the fork is answered as it stands.
     expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(201);
+  });
+
+  it('a finish that could not clear the expiry is an error, and asking again clears it; one that stopped before routing the fork is not taken for finished', async () => {
+    const w = world({ scripts: true });
+    const { s, fork } = await started(w);
+    await w.settle();
+    const expiresAt = async () => (await host.admin.getScopeRecord(staff, t, fork))?.expiresAt;
+    const silent = () => Promise.reject(new Error('the directory did not answer'));
+    vi.spyOn(host.admin, 'setScopeExpiresAt').mockImplementationOnce(silent);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBeGreaterThanOrEqual(500);
+    expect(await expiresAt()).toEqual(expect.any(String));
+    expect(w.jobs.jobs.size).toBe(1);
+    const again = await snapshot(w, s, { snapshotId: fork });
+    expect(again.status, await again.clone().text()).toBe(201);
+    expect(await again.json()).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId, expiresAt: null });
+    expect(w.jobs.jobs.size).toBe(0);
+
+    // A request that died once the fork was active: not yet bound, or bound and its move unconfirmed.
+    for (const scripts of [undefined, true] as const) {
+      const died = world({ ...(scripts ? { scripts } : {}) });
+      const half = await started(died);
+      await died.settle();
+      expect([...died.jobs.jobs.values()][0]?.spec.snapshot?.move === null).toBe(!scripts);
+      await host.admin.activateScope(staff, t, half.fork);
+      if (scripts) await host.admin.bindScopeVersion(staff, t, half.fork, versionId);
+      expect((await snapshot(died, half.s, { snapshotId: half.fork })).status).toBe(409);
+      expect((await host.admin.getScopeRecord(staff, t, half.fork))?.expiresAt).toEqual(expect.any(String));
+    }
   });
 
   it('a job refused part-way drops every stage it made, answers its refusal once, leaves the fork unrouted, and a new snapshot starts afresh', async () => {
