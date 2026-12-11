@@ -444,6 +444,7 @@ export async function relayConnectionUpsert(
     id = live[0]!.id;
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
+      tenantId: input.tenantId,
     });
     created = false;
   } else {
