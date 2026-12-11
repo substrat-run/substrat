@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REDACTED, REDACTED_EMAIL, scrubRecording, type ConnectorRecording } from '../src/index.js';
+import { REDACTED, REDACTED_EMAIL, replayRecording, scrubRecording, type ConnectorRecording } from '../src/index.js';
 
 describe('scrubRecording (#3379)', () => {
   it('removes credentials, named secrets, e-mail addresses and files, and keeps the rest', () => {
@@ -49,7 +49,7 @@ describe('scrubRecording (#3379)', () => {
   it('removes a credential a form or a URL carries, by field name and in its percent-encoded spelling', () => {
     const secret = 'p~+/= x';
     const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
-    const body = form({ client_id: 'app-1', client_secret: 'never named', code: `c-${secret}`, login: 'ada@example.com', scope: 'a b' });
+    const body = form({ client_id: 'app-1', client_secret: 'never named', ref: `c-${secret}`, login: 'ada@example.com', scope: 'a b' });
     const raw: ConnectorRecording = {
       version: 1,
       scrubbed: false,
@@ -63,8 +63,71 @@ describe('scrubRecording (#3379)', () => {
     const { request, response } = once.calls[0]!;
 
     expect(request.url).toBe(`https://box.example/oauth?state=${encodeURIComponent(REDACTED)}&also=${encodeURIComponent(REDACTED)}`);
-    expect(request.body!.data).toBe(`client_id=app-1&client_secret=${REDACTED}&code=${encodeURIComponent(`c-${REDACTED}`)}&login=${encodeURIComponent(REDACTED_EMAIL)}&scope=a+b`);
+    expect(request.body!.data).toBe(`client_id=app-1&client_secret=${REDACTED}&ref=${encodeURIComponent(`c-${REDACTED}`)}&login=${encodeURIComponent(REDACTED_EMAIL)}&scope=a+b`);
     expect(response.body!.data).toBe(`access_token=${REDACTED}&scope=a+b`);
     expect(scrubRecording(once)).toEqual(once);
+  });
+
+  const call = (url: string, headers: Record<string, string>, data: string): ConnectorRecording['calls'][number] => ({
+    request: { method: 'GET', url, headers: {}, body: null },
+    response: { status: 200, headers, body: { encoding: 'utf8', data } },
+  });
+  const scrubbedCall = (url: string, headers: Record<string, string>, data: string) => {
+    const once = scrubRecording({ version: 1, scrubbed: false, calls: [call(url, headers, data)] });
+    expect(scrubRecording(once)).toEqual(once);
+    return once.calls[0]!;
+  };
+
+  it('removes a credential from a URL, a header and every kind of answer, whatever names it', () => {
+    const encoded = encodeURIComponent(REDACTED);
+    for (const [url, clean] of [
+      ['https://box.example/o?consumer_key=k1&consumer_secret=s1&page=2', `https://box.example/o?consumer_key=${encoded}&consumer_secret=${encoded}&page=2`],
+      ['https://box.example/f?sig=a1&hmac=b1', `https://box.example/f?sig=${encoded}&hmac=${encoded}`],
+      ['https://box.example/token/abc/revoke#access_token=x', `https://box.example/token/${encoded}/revoke`],
+      [`https://calendar.example/ical/team/private-${'0a1b'.repeat(8)}/basic.ics`, `https://calendar.example/ical/team/private-${encoded}/basic.ics`],
+    ] as const) expect(scrubbedCall(url, {}, '').request.url).toBe(clean);
+
+    expect(scrubbedCall('https://box.example/', { location: 'https://u:p1@box.example/cb?access_token=t1&page_token=2', 'set-cookie': 'sid=a1', 'x-functions-key': 'k1' }, '').response.headers)
+      .toEqual({ location: `https://box.example/cb?access_token=${REDACTED}&page_token=2`, 'set-cookie': REDACTED, 'x-functions-key': REDACTED });
+
+    const jwt = ['ey', 'JhbGciOi', '.', 'eyJzdWIiOi', '.', 'c2ln'].join('').replace('JhbGciOi', 'JhbGciOiJI');
+    for (const [data, clean] of [
+      // A link the connector follows keeps its place in the list and loses its credential.
+      [{ next: 'https://box.example/o?sig=a1&page_token=2' }, { next: `https://box.example/o?sig=${REDACTED}&page_token=2` }],
+      [{ settings: [{ name: 'api_key', value: 'k1' }, { name: 'limit', value: '5' }, { name: 'Session one', value: 3 }] }, { settings: [{ name: 'api_key', value: REDACTED }, { name: 'limit', value: '5' }, { name: 'Session one', value: 3 }] }],
+      [{ note: `use ${jwt} or ${'gh' + 'p_' + 'a1'.repeat(20)}` }, { note: `use ${REDACTED} or ${REDACTED}` }],
+      [{ mail: 'https://box.example?to=ada@example.com' }, { mail: `https://box.example?to=${REDACTED_EMAIL}` }],
+    ] as const) expect(JSON.parse(scrubbedCall('https://box.example/', {}, JSON.stringify(data)).response.body!.data)).toEqual(clean);
+    expect(scrubbedCall('https://box.example/', {}, '<r password="p1"><AccessToken type="a">t1</AccessToken><Key>a.pdf</Key></r>').response.body!.data)
+      .toBe(`<r password="${REDACTED}"><AccessToken type="a">${REDACTED}</AccessToken><Key>a.pdf</Key></r>`);
+  });
+
+  it('removes a token one answer hands out from every later call, and leaves an id or a date alone', () => {
+    const token = 'zq81'.repeat(5);
+    const calls = [
+      call('https://box.example/login', {}, JSON.stringify({ access_token: token, token_id: 'user-000000000042', token_at: '2026-12-11T08:00:00.000Z' })),
+      call(`https://box.example/s/${token}/files?since=2026-12-11T08:00:00.000Z`, {}, `user-000000000042 via ${token}`),
+    ];
+    const [, later] = scrubRecording({ version: 1, scrubbed: false, calls }).calls;
+    expect(later!.request.url).toBe(`https://box.example/s/${encodeURIComponent(REDACTED)}/files?since=2026-12-11T08:00:00.000Z`);
+    expect(later!.response.body!.data).toBe(`user-000000000042 via ${REDACTED}`);
+  });
+
+  it('answers a live request whose credential the recording lost, and one an earlier scrub had kept', () => {
+    const url = 'https://box.example/o?consumer_key=k1&page=2';
+    const raw: ConnectorRecording = { version: 1, scrubbed: false, calls: [call(url, {}, 'yes')] };
+    for (const recording of [scrubRecording(raw), { ...raw, scrubbed: true }]) {
+      expect(replayRecording(recording, 'r', '')('GET', url.replace('k1', 'k2')).status).toBe(200);
+    }
+  });
+
+  it('reads the largest body in linear time, whatever it repeats', () => {
+    const size = 128 * 1024;
+    const started = performance.now();
+    for (const unit of ['a', 'eyJ', 'eyJa.', '?token=', '<token>', '<token', 'a="', '-----BEGIN PRIVATE KEY-----', 'https://', 'Bearer ', 'a@', 'sk-', '&a', 'key=']) {
+      scrubbedCall('https://box.example/', {}, unit.repeat(Math.ceil(size / unit.length)));
+    }
+    // Quadratic work on one of these takes many seconds.
+    expect(performance.now() - started).toBeLessThan(4_000);
   });
 });

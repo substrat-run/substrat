@@ -9,9 +9,11 @@
  * {@link scrubRecording}: a replay from anywhere else refuses a recording that is not scrubbed.
  *
  * What the scrub does, and what it cannot: it redacts credential-bearing headers, query parameters
- * and body fields by name, every string it is told is a secret, every e-mail address, and every
- * binary body. It cannot know which other strings are a person's data. Read the scrubbed file
- * before committing it.
+ * and fields of a JSON, form or XML body by name, in a link inside an answer too; a credential its own
+ * shape gives away (a provider's token prefix, a JSON Web Token, a webhook's address); every string it
+ * is told is a secret, and every credential it removed by name, wherever else the recording repeats it;
+ * every e-mail address, and every binary body. It cannot know a credential nothing names and no shape
+ * gives away, nor which other strings are a person's data. Read the scrubbed file before committing it.
  */
 import { z } from 'zod';
 import { canonicalJson } from './idempotency.js';
@@ -96,7 +98,7 @@ export type SetEnvironmentConnectorRecordingBody = z.infer<typeof setEnvironment
 export function replayRecording(recording: ConnectorRecording, label: string, advice: string): (method: string, url: string) => Response {
   const byKey = new Map<string, RecordedCall[]>();
   for (const call of recording.calls) {
-    const key = `${call.request.method.toUpperCase()} ${call.request.url}`;
+    const key = `${call.request.method.toUpperCase()} ${recording.scrubbed ? scrubUrl(call.request.url) : call.request.url}`;
     byKey.set(key, [...(byKey.get(key) ?? []), call]);
   }
   const served = new Map<string, number>();
@@ -127,7 +129,8 @@ export const REDACTED_EMAIL = 'redacted@example.invalid';
 
 /** A header, query parameter or body field whose name says it carries a credential. */
 const SENSITIVE_NAME = /auth|token|secret|password|passwd|pwd|cookie|session|signature|api[-_]?key|^key$|credential/i;
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// The lookbehind keeps it linear: a long run of these characters with no `@` is tried once, not from each of them.
+const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 export interface ScrubOptions {
   /** Values to remove wherever they appear: the connection's credential fields, say. */
@@ -140,41 +143,128 @@ function scrubText(text: string, secrets: readonly string[]): string {
   return out.replace(EMAIL, REDACTED_EMAIL);
 }
 
-function scrubJson(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') return scrubText(value, secrets);
-  if (Array.isArray(value)) return value.map((v) => scrubJson(v, secrets));
+function scrubJson(value: unknown, rules: ScrubRules): unknown {
+  if (typeof value === 'string') return rules.text(value);
+  if (Array.isArray(value)) return value.map((v) => scrubJson(v, rules));
   if (value !== null && typeof value === 'object') {
+    const fields = value as Record<string, unknown>;
+    // `{ "name": "api_key", "value": "…" }`: the field's name is beside it.
+    const named = [fields['name'], fields['key']].find((n): n is string => typeof n === 'string' && rules.pairs === true && !/\s/.test(n) && rules.sensitive(n));
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, SENSITIVE_NAME.test(k) && v !== null ? REDACTED : scrubJson(v, secrets)]),
+      Object.entries(fields).map(([k, v]) => {
+        const name = k === 'value' && named !== undefined ? named : k;
+        if (!rules.sensitive(name) || v === null) return [k, scrubJson(v, rules)];
+        rules.removed?.(name, v);
+        return [k, REDACTED];
+      }),
     );
   }
   return value;
 }
 
+/** What one kind of recording removes: a value by its field's name, and anything in a string that stays. */
+interface ScrubRules {
+  sensitive(name: string): boolean;
+  text(text: string): string;
+  /** Whether a name and its value side by side in an object (`{ name, value }`) are read as a field. */
+  pairs?: boolean;
+  /** Told each value removed for its name. */
+  removed?(name: string, value: unknown): void;
+}
+
+/** What a provider's HTTP calls also name a credential, beside {@link SENSITIVE_NAME}. */
+const WIRE_NAME =
+  /pass(?:phrase|code)|assertion|(?:^|[-_.])(?:sig|hmac|jwt|bearer)$|(?:consumer|access|private|subscription|signing|encryption|shared|master|functions?)[-_]?key/i;
+/** A position in a list, not a credential, though its name says token: a replay follows the link that carries it. */
+const PAGE_TOKEN = /(?:skip|delta|page|next|prev|previous|continuation|sync)[-_]?token$/i;
+const sensitiveOnWire = (name: string): boolean => SENSITIVE_NAME.test(name) || WIRE_NAME.test(name);
+
 /**
- * A URL as a scrubbed recording keys it: no user info, and a query parameter whose name says it
- * carries a credential redacted. A replay keys a live request the same way, so it still finds the
- * call a scrubbed recording kept.
+ * Credentials that can be told by their own shape, wherever they stand: a provider's token prefix, a JSON
+ * Web Token, a private key, an address that is itself the secret. Each is linear in the text it reads.
  */
-export function scrubUrl(url: string, secrets: readonly string[] = []): string {
+const CREDENTIAL_SHAPES: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----)?/g,
+  /(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g,
+  /(?<=\bBearer\s)[\w.~+/=-]{16,}/gi,
+  /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{35}|ya29\.[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|npm_[A-Za-z0-9]{36}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[\w-]{20,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[\w+/=]{16,}|shp(?:at|ca|pa|ss)_[0-9a-f]{32}|c[ks]_[0-9a-f]{40})/g,
+  // A webhook's path, and the private address of a Google calendar.
+  /(?<=hooks\.slack\.com\/(?:services|workflows|triggers)\/|discord(?:app)?\.com\/api\/webhooks\/|\.webhook\.office\.com\/webhookb2\/)[\w/@-]{20,}/g,
+  /(?<=\/private-)[0-9a-f]{16,}/g,
+];
+/** `?name=value` and `&name=value` wherever a string holds one: a link in an answer, a `Location` header. */
+const QUERY_PAIR = /([?&;])([^=&?;\s"'<>\\]{1,64})=([^&;\s"'<>\\#]+)/g;
+const URL_USER = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/?#@"'<>]+@/gi;
+const XML_ELEMENT = /<([\w:.-]{1,64})((?:\s[^<>]*)?)>([^<]+)(?=<)/g;
+const ATTRIBUTE = /(?<![\w:.-])([\w:.-]{1,64})=(["'])([^"'<>]+)\2/g;
+
+/** The rules of a connector's recording. `secrets` are the values to remove wherever they stand, longest first. */
+function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']): ScrubRules {
+  const byName = (whole: string, name: string, value: string, kept: string): string => {
+    const plain = formDecoded(name);
+    // `Key` in markup is a file's name in a storage listing, or a setting's.
+    if (!sensitiveOnWire(plain) || PAGE_TOKEN.test(plain) || (/^key$/i.test(plain) && !/^[?&;]/.test(whole))) return whole;
+    removed?.(plain, formDecoded(value));
+    return kept;
+  };
+  return {
+    sensitive: sensitiveOnWire,
+    pairs: true,
+    ...(removed && { removed }),
+    text: (text) => {
+      let out = text.replace(URL_USER, '$1');
+      for (const shape of CREDENTIAL_SHAPES) out = out.replace(shape, REDACTED);
+      out = out
+        .replace(QUERY_PAIR, (whole, sep: string, name: string, value: string) => byName(whole, name, value, `${sep}${name}=${REDACTED}`))
+        .replace(XML_ELEMENT, (whole, name: string, attributes: string, value: string) => byName(whole, name, value, `<${name}${attributes}>${REDACTED}`))
+        .replace(ATTRIBUTE, (whole, name: string, quote: string, value: string) => byName(whole, name, value, `${name}=${quote}${REDACTED}${quote}`));
+      return scrubText(out, secrets);
+    },
+  };
+}
+
+/** `/token/<value>` in a URL's path: the segment after one that names a credential. */
+const PATH_VALUE = /(\/(?:token|secret|password|api[-_]?key)\/)[^/]+/gi;
+
+function scrubUrlWith(url: string, rules: ScrubRules): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return scrubText(url, secrets);
+    return rules.text(url);
   }
   parsed.username = '';
   parsed.password = '';
+  parsed.hash = '';
+  parsed.pathname = parsed.pathname.replace(PATH_VALUE, `$1${REDACTED}`);
   for (const key of [...parsed.searchParams.keys()]) {
-    if (SENSITIVE_NAME.test(key)) parsed.searchParams.set(key, REDACTED);
+    if (!rules.sensitive(key)) continue;
+    rules.removed?.(key, parsed.searchParams.get(key));
+    parsed.searchParams.set(key, REDACTED);
   }
-  const clean = scrubText(parsed.toString(), secrets);
+  const clean = rules.text(parsed.toString());
   // As a URL writes it, so scrubbing it again changes nothing.
   return URL.canParse(clean) ? new URL(clean).toString() : clean;
 }
 
-function scrubHeaders(h: Record<string, string>, secrets: readonly string[]): Record<string, string> {
-  return Object.fromEntries(Object.entries(h).map(([k, v]) => [k, SENSITIVE_NAME.test(k) ? REDACTED : scrubText(v, secrets)]));
+/**
+ * A URL as a scrubbed recording keys it: no user info, and whatever in it carries a credential redacted,
+ * a query parameter by its name first. A replay keys a live request the same way, so it still finds the
+ * call a scrubbed recording kept. A secret only `scrubRecording` was told of is not among what a live
+ * request loses, so a call with one in its URL finds no answer.
+ */
+export function scrubUrl(url: string, secrets: readonly string[] = []): string {
+  return scrubUrlWith(url, wireRules(secrets));
+}
+
+function scrubHeaders(h: Record<string, string>, rules: ScrubRules): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(h).map(([k, v]) => {
+      if (!rules.sensitive(k)) return [k, rules.text(v)];
+      rules.removed?.(k, v);
+      return [k, REDACTED];
+    }),
+  );
 }
 
 /** A form's name or value as it was before `application/x-www-form-urlencoded` wrote it, or as it stands when it is not one. */
@@ -187,43 +277,48 @@ function formDecoded(text: string): string {
 }
 
 /** A form body scrubbed as a JSON one is: by field name, then by value, a value the scrub leaves alone kept as it was sent. */
-function scrubForm(text: string, secrets: readonly string[]): string {
+function scrubForm(text: string, rules: ScrubRules): string {
   return text
     .split('&')
     .map((pair) => {
       const at = pair.indexOf('=');
-      if (at < 0) return scrubText(pair, secrets);
+      if (at < 0) return rules.text(pair);
       const name = pair.slice(0, at);
-      if (SENSITIVE_NAME.test(formDecoded(name))) return `${name}=${REDACTED}`;
-      const value = pair.slice(at + 1);
-      const plain = formDecoded(value);
-      const clean = scrubText(plain, secrets);
-      return `${scrubText(name, secrets)}=${clean === plain ? value : encodeURIComponent(clean)}`;
+      const value = formDecoded(pair.slice(at + 1));
+      const plainName = formDecoded(name);
+      // An OAuth exchange posts its one-time code as `code`.
+      if (rules.sensitive(plainName) || plainName === 'code') {
+        rules.removed?.(plainName, value);
+        return `${name}=${REDACTED}`;
+      }
+      const clean = rules.text(value);
+      return `${rules.text(name)}=${clean === value ? pair.slice(at + 1) : encodeURIComponent(clean)}`;
     })
     .join('&');
 }
 
-function scrubBody(body: RecordedBody, secrets: readonly string[]): RecordedBody {
+function scrubBody(body: RecordedBody, rules: ScrubRules): RecordedBody {
   if (body === null) return null;
   // Bytes are a file the provider holds: the scrub cannot read it, so it does not keep it.
   if (body.encoding === 'base64') return { encoding: 'base64', data: '' };
   try {
-    return { encoding: 'utf8', data: JSON.stringify(scrubJson(JSON.parse(body.data), secrets)) };
+    return { encoding: 'utf8', data: JSON.stringify(scrubJson(JSON.parse(body.data), rules)) };
   } catch {
     // A form has no white space: it writes one as `+` or `%20`.
-    const form = body.data.includes('=') && !/\s/.test(body.data);
-    return { encoding: 'utf8', data: form ? scrubForm(body.data, secrets) : scrubText(body.data, secrets) };
+    const form = /^[^\s<>=]+=[^\s<>]*$/.test(body.data.replaceAll(REDACTED, ''));
+    return { encoding: 'utf8', data: form ? scrubForm(body.data, rules) : rules.text(body.data) };
   }
 }
 
 /**
  * A JSON value scrubbed as a recording's JSON body is: a field whose name says it carries a credential
- * redacted, every e-mail address and every string in `secrets` replaced. The peer recordings of D-83
+ * redacted, every e-mail address and every string in `secrets` replaced, and no more. The peer recordings of D-83
  * (`peer-recording.ts`) scrub an operation's result with it; an input, which is matched, takes
  * {@link digestScrubJsonValue} instead.
  */
 export function scrubJsonValue(value: unknown, options: ScrubOptions = {}): unknown {
-  return scrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
+  const secrets = [...(options.secrets ?? [])].sort((a, b) => b.length - a.length);
+  return scrubJson(value, { sensitive: (name) => SENSITIVE_NAME.test(name), text: (text) => scrubText(text, secrets) });
 }
 
 /** What stands in for a value {@link digestScrubJsonValue} removed: the SHA-256 of the original, as canonical JSON. */
@@ -269,24 +364,46 @@ function spellingsOf(secrets: readonly string[]): string[] {
   return [...new Set(all)].sort((a, b) => b.length - a.length);
 }
 
+/** A name whose value is the credential itself, not something about it (`token_type`, `secret_id`). */
+const CREDENTIAL_NAME = /token|secret|passw|passphrase|pwd|cookie|authorization|key/i;
+const ABOUT_IT = /(?:id|at|type|url|uri|endpoint|expir\w*)$/i;
+/** The most values {@link scrubRecording} takes up as secrets from the recording itself. */
+const LEARNED_MAX = 200;
+
+/** The credentials in a removed value: what is long, holds a digit, and is no date, address or e-mail. */
+function credentialsIn(name: string, value: unknown): string[] {
+  if (typeof value !== 'string' || !CREDENTIAL_NAME.test(name) || ABOUT_IT.test(name) || PAGE_TOKEN.test(name)) return [];
+  return [value, ...value.split(/[\s;,="']+/)].filter(
+    (part) => part.length >= 16 && part.length <= 4096 && /\d/.test(part) && !/[\s@<>]|:\/\/|^\d{4}-\d\d-\d\d/.test(part),
+  );
+}
+
+function scrubCall(call: RecordedCall, rules: ScrubRules): RecordedCall {
+  return {
+    request: {
+      method: call.request.method,
+      url: scrubUrlWith(call.request.url, rules),
+      headers: scrubHeaders(call.request.headers, rules),
+      body: scrubBody(call.request.body, rules),
+    },
+    response: {
+      status: call.response.status,
+      headers: scrubHeaders(call.response.headers, rules),
+      body: scrubBody(call.response.body, rules),
+    },
+  };
+}
+
 /** A copy of `recording` fit to leave the data directory, marked `scrubbed`. See the module note for its limits. */
 export function scrubRecording(recording: ConnectorRecording, options: ScrubOptions = {}): ConnectorRecording {
-  const secrets = spellingsOf(options.secrets ?? []);
-  return {
-    version: 1,
-    scrubbed: true,
-    calls: recording.calls.map((call) => ({
-      request: {
-        method: call.request.method,
-        url: scrubUrl(call.request.url, secrets),
-        headers: scrubHeaders(call.request.headers, secrets),
-        body: scrubBody(call.request.body, secrets),
-      },
-      response: {
-        status: call.response.status,
-        headers: scrubHeaders(call.response.headers, secrets),
-        body: scrubBody(call.response.body, secrets),
-      },
-    })),
-  };
+  const given = options.secrets ?? [];
+  // Once to learn which values are credentials, then to remove them where no name says so: a token one answer
+  // hands out may be in the next call's path, or repeated in an answer.
+  const learned = new Set<string>();
+  const learning = wireRules(spellingsOf(given), (name, value) => {
+    for (const credential of credentialsIn(name, value)) if (learned.size < LEARNED_MAX) learned.add(credential);
+  });
+  for (const call of recording.calls) scrubCall(call, learning);
+  const rules = wireRules(spellingsOf([...given, ...learned]));
+  return { version: 1, scrubbed: true, calls: recording.calls.map((call) => scrubCall(call, rules)) };
 }

@@ -622,8 +622,9 @@ substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…
 
 It writes a copy of a recording fit to keep outside `.data/`. Credential headers, query parameters
 and body fields are removed, and so are the values of the named environment variables, e-mail
-addresses and binary bodies. It cannot tell which other strings are a person's data, so read the
-copy before you commit it.
+addresses, binary bodies, and tokens it knows by their shape. A credential under a name that does not
+say so needs its `--secret-env`, and it cannot tell which other strings are a person's data, so read
+the copy before you commit it.
 
 ### `whoami`
 
