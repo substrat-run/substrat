@@ -267,6 +267,11 @@ describe('the peer switch routes (#1706)', () => {
     expect(await bind(elsewhere)).toBe(409);
     expect(await bind(null)).toBe(409);
     expect(await (await get(`${path}?vertical=acme%2Fcrm`, asTenant)).json()).toMatchObject({ targetScopeId: store });
+    // A row to another app (its people master, say) is not held to the scope: bound, moved and cleared.
+    const [hr, hr2] = [await newScope(t, 'acme/hr'), await newScope(t, 'acme/hr')];
+    const other = async (targetScopeId: string | null) =>
+      (await app.request(path, { method: 'PUT', headers: asTenant, body: JSON.stringify({ vertical: 'acme/hr', targetScopeId }) })).status;
+    expect([await other(hr), await other(hr2), await other(null)]).toEqual([200, 200, 200]);
   });
 
   it('a reason is required, and an unknown field is refused — the body is strict', async () => {

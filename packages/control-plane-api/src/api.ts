@@ -19439,7 +19439,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
    * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
-   * is held to it. Clearing is refused as well: an unbound call resolves by name to the app's home scope.
+   * is held to it: its row to the app of that scope may name that scope only, and is not cleared, since
+   * an unbound call resolves by name to the app's home scope. Its rows to any other app (its people
+   * master, another app it calls) are left to the rules every app's are.
    */
   const auditedPeerBinding = (
     c: ReqCtx,
@@ -19461,7 +19463,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const app = (await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
         const builtFor = app ? await builtForScopeOf(c.var.admin, actor, app) : null;
         if (builtFor !== null && targetScopeId !== builtFor) {
-          throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          // The app the row is for: the one its new target runs, or, for a clear, the one it points at now.
+          const appOf = async (id: ScopeId | null | undefined) => (id ? (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical : undefined);
+          const rowApp = targetScopeId !== null
+            ? await appOf(targetScopeId)
+            : await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId);
+          const hostApp = await appOf(builtFor);
+          if (rowApp !== undefined && rowApp === hostApp) {
+            throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          }
         }
         try {
           return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts, how);
