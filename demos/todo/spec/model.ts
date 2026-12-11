@@ -765,14 +765,20 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
 });
 
 /**
- * The contracts this app offers (app-contracts §6): the person contract, served by the two
- * operations above. An install of a plugin that uses it is bound to one install of this app, and
- * that binding, not a `peers` entry, is what admits the plugin to them (`offersDeclaredBy` in
- * `src/manifest.ts`). `todo/vouch-access` is no member of it, so Notes stays a declared peer for that.
+ * Todo's own contract, for a plugin that keeps something about its lists: who may see one.
+ */
+export const TODO_LISTS_CONTRACT = '@todo/lists@1';
+
+/**
+ * The contracts this app offers (app-contracts §6): the person contract, and one of its own,
+ * together served by the three operations above. An install of a plugin that uses one is bound to
+ * one install of this app, and that binding, not a `peers` entry, is what admits the plugin to it
+ * (`offersDeclaredBy` in `src/manifest.ts`).
  */
 export const todoContracts = appContractsOf(todoOperations, {
   offers: {
     [IDENTITY_PERSON_CONTRACT]: { operations: { resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+    [TODO_LISTS_CONTRACT]: { operations: { vouch: 'todo/vouch-access' } },
   },
 });
 
