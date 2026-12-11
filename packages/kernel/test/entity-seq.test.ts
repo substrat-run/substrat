@@ -20,7 +20,7 @@ describe('ENTITY_SEQ_SQL', () => {
     ['an entity with no event', [['b', 7]], 1],
     ['after its newest, whatever the prune took before it', [['a', 41], ['b', 2]], 42],
     ['past rows from before the column, never as a first event', [['a', null], ['a', null]], 3],
-    ['past what a build without the column wrote after numbered ones', [['a', 5], ['a', null], ['a', null]], 8],
+    ['past what a build without the column wrote after numbered ones, the older rows counted once', [['a', null], ['a', null], ['a', null], ['a', null], ['a', 5], ['a', 6], ['a', null]], 8],
   ] as [string, [string, number | null][], number][])('%s', (_name, rows, expected) => {
     expect(next(rows)).toBe(expected);
   });
