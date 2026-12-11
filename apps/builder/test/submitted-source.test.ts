@@ -1,7 +1,8 @@
 /** What overlapping pushes of one tenant cost its one builder agent in memory (submitted-source.ts). */
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { sourceBuildRequest } from '@substrat-run/contracts';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BuilderAgent } from '../src/agent.js';
 import { MemoryTurns, MEMORY_TURN_MS, stageSnapshot } from '../src/submitted-source.js';
 
@@ -30,9 +31,9 @@ function agent(artifacts: unknown) {
 }
 
 /** A build request whose body says when it is first read. */
-function push(n: number, request: object, read: () => void): Request {
-	let body: Uint8Array | undefined = new TextEncoder().encode(JSON.stringify({ slug: 'todo', request: { version: '1.0.0', ...request } }));
-	return new Request('https://builder/internal/build', {
+function push(n: number, build: object, read: () => void): Request {
+	let body: Uint8Array | undefined = new TextEncoder().encode(JSON.stringify({ slug: 'todo', request: { version: '1.0.0', ...build } }));
+	const request = new Request('https://builder/internal/build', {
 		method: 'POST',
 		headers: { 'x-substrat-tenant': TENANT, 'x-substrat-build-id': buildId(n) },
 		body: new ReadableStream({
@@ -40,46 +41,62 @@ function push(n: number, request: object, read: () => void): Request {
 		}, { highWaterMark: 0 }),
 		duplex: 'half',
 	} as RequestInit);
+	const json = request.json.bind(request);
+	return Object.assign(request, {
+		json: async () => {
+			const asked = await json() as { request: { snapshot?: object } };
+			copied(asked.request.snapshot);
+			return asked;
+		},
+	});
 }
 
-const source = (bytes: number) => ({
-	snapshot: {
-		directory: '.',
-		files: [
-			{ path: 'package.json', base64: btoa('{}') },
-			...Array.from({ length: bytes / 100_000 }, (_, i) => ({ path: `src/f${i}.ts`, base64: 'QUJD'.repeat(25_000) })),
-		],
-	},
-});
+const source = (n: number) => ({ snapshot: { directory: '.', files: [{ path: 'package.json', base64: btoa('{}') }, { path: `push ${n}`, base64: '' }] } });
 
 setFlagsFromString('--expose-gc');
 const gc = runInNewContext('gc') as () => void;
-const live = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+
+/** Every copy of a push's source the agent was handed, as it was read and as it was parsed, by push. */
+const copies = new Map<number, WeakRef<object>[]>();
+const copied = (snapshot?: object) => {
+	const n = Number(/push (\d)/.exec(JSON.stringify(snapshot ?? ''))?.[1]);
+	if (snapshot && n) copies.set(n, [...(copies.get(n) ?? []), new WeakRef(snapshot)]);
+};
+/** The pushes whose source something still holds. A weak reference made or read in this job counts as held until the next. */
+const alive = async () => {
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	gc();
+	return [...copies].filter(([, refs]) => refs.some((ref) => ref.deref())).map(([n]) => n);
+};
 
 describe('overlapping pushes of one tenant', () => {
-	it('are read one at a time, each let go once it is on its container, and none waits for a build', async () => {
+	it('keep one source alive, not three: each is read in its turn and let go once it is on its container', async () => {
 		const events: string[] = [];
 		containers.open = (name) => ({
 			exec: async (cmd: string) => {
-				if (cmd.startsWith('cat ')) events.push(`staged ${name.at(-1)}`);
+				if (cmd.startsWith('cat ')) events.push(`staged ${name.at(-1)}, alive ${await alive()}`);
 				return ok;
 			},
 			writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
 		});
 		// No build gets past the first one's checkout, so every other waits in the queue behind it.
 		const builder = agent({ create: () => new Promise(() => undefined), get: () => new Promise(() => undefined) });
-		const SIZE = 10_000_000;
+		// Wrapped by hand: a vitest spy keeps every result it returned, and so every source.
+		const parse = sourceBuildRequest.safeParse;
+		onTestFinished(() => { sourceBuildRequest.safeParse = parse; });
+		sourceBuildRequest.safeParse = (value) => {
+			const parsed = parse(value);
+			copied(parsed.data?.snapshot);
+			return parsed;
+		};
 		// The first to ask builds a pinned revision: it has no source to hand over, so its turn ends as it queues.
 		void builder.fetch(push(0, { revision: REVISION }, () => events.push('read 0')));
-		await vi.waitFor(() => expect(events).toEqual(['read 0']));
-		const before = live();
-		const pushes = [1, 2, 3].map((n) => push(n, source(SIZE), () => events.push(`read ${n}`)));
-		for (const request of pushes.splice(0)) void builder.fetch(request);
-		await vi.waitFor(() => expect(events).toContain('staged 3'), 20_000);
-		expect(events).toEqual(['read 0', 'read 1', 'staged 1', 'read 2', 'staged 2', 'read 3', 'staged 3']);
-		// Three builds wait, and what they hold is less than one source: each source held is at least SIZE.
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(live() - before).toBeLessThan(SIZE / 2);
+		for (const n of [1, 2, 3]) void builder.fetch(push(n, source(n), () => events.push(`read ${n}`)));
+		await vi.waitFor(() => expect(events).toHaveLength(7), 20_000);
+		expect(events).toEqual(['read 0', 'read 1', 'staged 1, alive 1', 'read 2', 'staged 2, alive 2', 'read 3', 'staged 3, alive 3']);
+		expect([...copies.values()].map((refs) => refs.length)).toEqual([2, 2, 2]);
+		// All three now wait for the build queue, and none of them holds its source there.
+		expect(await alive()).toEqual([]);
 	}, 60_000);
 
 	it('are not read while a release is collected', async () => {
@@ -108,9 +125,9 @@ describe('overlapping pushes of one tenant', () => {
 			create: async () => repository,
 			get: async () => ({ info: async () => repository, createToken: async () => ({ plaintext: 'token' }), [Symbol.dispose]: () => undefined }),
 		});
-		const built = builder.fetch(push(1, source(0), () => events.push('read 1')));
+		const built = builder.fetch(push(1, source(1), () => events.push('read 1')));
 		await vi.waitFor(() => expect(events).toContain('collecting'), 20_000);
-		const next = builder.fetch(push(2, source(0), () => events.push('read 2')));
+		const next = builder.fetch(push(2, source(2), () => events.push('read 2')));
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		collected();
 		expect((await built).status).toBe(200);
