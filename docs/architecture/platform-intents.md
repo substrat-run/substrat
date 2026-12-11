@@ -573,6 +573,20 @@ the connector deliveries a full room left due (`/internal/platform-requests/rout
 stops with more to do runs again at the end of the object's two-second window. Kicks within one
 window cost one drain and a trailing one.
 
+**What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
+`Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
+that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and
+then every fifteen, until the scope has nothing pending or the app is no longer live. Another kick
+does not start these over, and while the scheduled pass still runs the app's old intents
+(`DELIVERY_DRAIN_RETIRED` does not name it) the fifteen-minute ones only look whether any is left:
+an intent has 100 attempts, counted for one run every fifteen minutes. The wait is
+stored before the drain runs, so one cut off is come back for too. The kick's answer says so
+(`brokerKept`), and the broker then counts the intent as handed over. One built before that answer
+counts it as failed: five in a row pause the app's other intents, and after eight it gives up, which
+loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
+running an intent older than the hold, the pass hands it to the same object. That covers one no broker
+was told of: raised before the app was live, or by a new install before it first heard that it is.
+
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
 scope whose caps are lifted (B18, above) has no room to fill: a routed delivery is always routed, and

@@ -91,6 +91,9 @@ import {
 	TENANT_PERSON_COOKIE,
 	TENANT_PERSON_MAXAGE,
 	verifyTenantPerson,
+	verifiedEmailOf,
+	type BuilderAnswer,
+	type TenantPerson,
 	type HeldSignIn,
 	type SignInScope,
 } from './tenant-sign-in.js';
@@ -310,6 +313,24 @@ async function heldSignInOf(env: Env, { tenantId, scopeId }: SignInScope): Promi
 	return (await res.json()) as HeldSignIn;
 }
 
+// D-94: the app's answer to whether a person may build for the scope they signed in for, asked and
+// kept by their tenant's own BuilderAgent (tenant-sign-in.ts). Null when it could not be had: the
+// caller lets nobody in on it.
+async function builderAnswerOf(env: Env, person: TenantPerson): Promise<BuilderAnswer | null> {
+	const res = await env.BUILDER_AGENT.get(env.BUILDER_AGENT.idFromName(person.tenantId)).fetch(
+		new Request('https://agent/internal/studio-builder', {
+			method: 'POST',
+			headers: { [TENANT_HEADER]: person.tenantId, 'content-type': 'application/json' },
+			body: JSON.stringify({ scopeId: person.scopeId, issuer: person.issuer, sub: person.sub, verifiedEmail: verifiedEmailOf(person) }),
+		}),
+	);
+	if (!res.ok) return null;
+	return (await res.json()) as BuilderAnswer;
+}
+
+/** The one path a person signed in at a scope's issuer reaches today: their own answer. */
+const SCOPE_ACCESS_PATH = '/api/studio/scope-access';
+
 const flowCookie = (origin: string, maxAge: number) => ({ httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'Lax' as const, path: '/', maxAge });
 
 /**
@@ -411,15 +432,25 @@ app.use('*', async (c, next) => {
 	const user: SessionUser | null = await verifySession(c.env, token);
 	if (!user) {
 		// D-94: a person signed in at a scope's issuer is no platform login. Whether they may build for
-		// the scope is the app's answer to `@substrat/studio.builder@1`, which the studio does not ask
-		// yet, so nobody is let in.
+		// the scope is the app's answer to `@substrat/studio.builder@1`, asked here and kept at most 300
+		// seconds; no answer lets nobody in. They reach their own answer (`SCOPE_ACCESS_PATH`) and
+		// nothing else yet: the studio has no workspace for one scope until a push can be bound to it.
 		const person = c.env.STUDIO_TENANT_SIGN_IN === 'on'
 			? await verifyTenantPerson(c.env, readCookie(c.req.header('cookie') ?? null, TENANT_PERSON_COOKIE))
 			: null;
 		if (person) {
-			const detail = 'You are signed in with your team’s own sign-in. Building in the studio with it is not open yet.';
-			if (c.req.header('accept')?.includes('text/html')) return c.html(deniedPage(detail), 403);
-			return refuse(403, detail);
+			const answer = await builderAnswerOf(c.env, person);
+			if (new URL(c.req.url).pathname === SCOPE_ACCESS_PATH && c.req.method === 'GET') {
+				if (!answer) return refuse(503, 'the app could not say whether you may build here; try again in a moment');
+				return c.json({ tenantId: person.tenantId, scopeId: person.scopeId, ...answer });
+			}
+			const detail = !answer
+				? 'The app could not say whether you may build here. Try again in a moment.'
+				: answer.allowed
+					? 'Your app lets you build for this place. Building for it in the studio is not open yet.'
+					: 'Your app does not let you build for this place.';
+			if (c.req.header('accept')?.includes('text/html')) return c.html(deniedPage(detail), answer ? 403 : 503);
+			return refuse(answer ? 403 : 503, detail);
 		}
 		// Browsers get sent to login; API callers get the 401 they can parse.
 		if (c.req.header('accept')?.includes('text/html')) {

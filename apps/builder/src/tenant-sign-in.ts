@@ -200,6 +200,47 @@ export class HeldSignIns {
 	}
 }
 
+/** The app's answer to whether a login may build for a scope (D-94), as the studio keeps it. */
+export interface BuilderAnswer {
+	allowed: boolean;
+	reason?: 'not_offered';
+}
+
+/** The most answers one tenant's object keeps; the oldest goes first. Losing one costs one ask. */
+export const BUILDER_ANSWERS_MAX = 512;
+
+/**
+ * One tenant's kept answers to `@substrat/studio.builder@1`, per scope and login, in memory: each
+ * kept at most `ttlMs` (the contract's 300 seconds), then asked again. An ask that fails is thrown,
+ * never turned into a kept answer, so a caller lets nobody in on it, and an expired answer is
+ * never used in its place: when the app does not answer, nobody is let in. Held in memory rather
+ * than storage, so nothing accumulates; an evicted object only asks again.
+ */
+export class HeldBuilderAnswers {
+	readonly #kept = new Map<string, { answer: BuilderAnswer; at: number }>();
+
+	constructor(
+		private readonly ttlMs: number,
+		private readonly now: () => number = Date.now,
+	) {}
+
+	async answer(person: Pick<TenantPerson, 'scopeId' | 'issuer' | 'sub'>, ask: () => Promise<BuilderAnswer>): Promise<BuilderAnswer> {
+		const key = JSON.stringify([person.scopeId, person.issuer, person.sub]);
+		const kept = this.#kept.get(key);
+		if (kept && this.now() - kept.at < this.ttlMs) return kept.answer;
+		this.#kept.delete(key);
+		const answer = await ask();
+		this.#kept.set(key, { answer, at: this.now() });
+		if (this.#kept.size > BUILDER_ANSWERS_MAX) this.#kept.delete(this.#kept.keys().next().value!);
+		return answer;
+	}
+}
+
+/** The address a person's issuer verified for them, or null: what the app may match on. */
+export function verifiedEmailOf(person: Pick<TenantPerson, 'email' | 'emailVerified'>): string | null {
+	return person.emailVerified === true && person.email ? person.email : null;
+}
+
 /** Whether a failed round failed because the issuer refused the held client or its secret (a 400 or 401 `invalid_client`). */
 export function clientRefused(error: unknown): boolean {
 	return error instanceof Error && /^token exchange failed \((400|401)\)/.test(error.message) && error.message.includes('invalid_client');
