@@ -360,6 +360,23 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
 
 The router still sends the shared value to such a script until the legacy headers are removed (W10).
 
+## The drain prompts without the credential
+
+A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With
+`SCOPE_PROMPTS_SERVICE` set on a control plane to that control plane's own Worker service name, every
+upload and in-place serve binds the drain door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the
+binding's props, and a script whose `@substrat-run/adapter-cloudflare` knows the door asks over it and
+sends no credential. No committed config and no env file carries the setting.
+
+- **When.** Only after a control plane that serves `ScopePrompts` is deployed: before that, an ask over
+  the binding has nothing to answer it. It reaches a script at its next upload, so nothing changes
+  until then.
+- **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
+  up-calls, and its `up-call` lines of that family stop while its intents are still drained.
+- **Revert.** Delete the setting and serve the app again: the upload leaves the binding out, and the
+  script asks on the credential. A script that still holds the door keeps working meanwhile, since the
+  control plane answers it whatever the setting says.
+
 ## The router signing version 2
 
 K-66's second envelope version names a peer call's calling app, calling scope and actor. The router

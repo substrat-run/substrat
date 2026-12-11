@@ -91,8 +91,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
   // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
   setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
-  // D-83 (#3530): the declared key and whether a value is held; never the value, which a person typed.
-  setEnvironmentSetting: both(['set'], ['vertical', 'scopeId', 'key', 'set']),
+  // D-83 (#3530): the declared key, whether a value is held and whether as a secret; never the value, which a person typed.
+  setEnvironmentSetting: both(['set', 'secret'], ['vertical', 'scopeId', 'key', 'set', 'secret']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -371,6 +371,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listVerticals: FILTER,
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
+  // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
+  openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
   peerBinding: FILTER,

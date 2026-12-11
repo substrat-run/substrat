@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
-import { ARCHIVE_SCOPE_KIND, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ARCHIVE_SCOPE_KIND, migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { boundUseBreakRefusal } from '../src/install-preflight.js';
 import {
   archiveScopeHandler,
   DEV_ACTOR_HEADER,
@@ -246,6 +247,85 @@ describe('the install preflight (#3611)', () => {
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: { app: 'shelf' } }] });
     expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: false });
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // Step 4: a new version of the host is held to the use bound to it. A narrowed shape or a dropped
+    // offer is refused, naming the bound install and the field; one that still fits is published.
+    const push = (offers: Record<string, unknown> | undefined) => {
+      const id = ulid();
+      return app.request('/verticals/shelf/versions', {
+        method: 'POST',
+        headers: { ...asStaff, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id, verticalSlug: 'shelf', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm-shelf', permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `shelf-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: `1.0.${id.toLowerCase()}`, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [],
+            digests: { manifest: 'm-shelf', permission: 'p', migration: 'g' }, calls: [],
+            model: { entities: {}, ...(offers ? { offers } : {}) },
+          }),
+        }),
+      });
+    };
+    const loose = { type: 'object', properties: { sub: { type: 'string' } } };
+    const narrowed = await push({ [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: loose } } } });
+    expect([narrowed.status, await narrowed.json()]).toEqual([409, expect.objectContaining({
+      detail: expect.stringContaining(`${label} uses ${person}, bound to ${shelf} (resolve.`),
+      contractBreaks: { affected: [expect.objectContaining({ tenantId: installer, scopeId: label, targetScopeId: shelf, contract: person })] },
+    })]);
+    const dropped = await push(undefined);
+    expect([dropped.status, JSON.stringify(await dropped.json())]).toEqual([409, expect.stringContaining('the new version no longer offers it')]);
+    // The studio's release and an accepted build's are staff calls for a workspace, which reads the
+    // refusal: another workspace's install is a count there, never named.
+    const deployVertical = vi.fn(async () => {});
+    const digests = { manifest: 'm', permission: 'p', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) };
+    const result = { projectId: 'p1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } } as const;
+    const release = () => {
+      const form = new FormData();
+      form.set('manifest', JSON.stringify({
+        version: '9.0.0', entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: [], bindings: [], migrations: [],
+        registry: { permissions: [], roles: [], entityGrants: [] }, digests,
+        build: { id: 'b1', projectId: 'p1', revision: result.revision, toolchain: 't' },
+      }));
+      return form;
+    };
+    const accepted = release();
+    accepted.set('tenant', publisher);
+    accepted.set('buildResult', JSON.stringify(result));
+    const platform = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical,
+      sourceBuilds: { build: async () => ({ form: release(), ...result }), projects: vi.fn(), record: vi.fn(), changes: vi.fn() },
+    });
+    const json = { ...asStaff, 'content-type': 'application/json' };
+    for (const [path, init] of [
+      ['deploy', { headers: json, body: JSON.stringify({ version: '9.0.0', revision: result.revision, tenant: publisher }) }],
+      ['builds/b1/release', { headers: asStaff, body: accepted }],
+    ] as const) {
+      const refused = await platform.request(`/verticals/shelf/${path}`, { method: 'POST', ...init });
+      const told = await refused.json();
+      expect([path, refused.status, told]).toEqual([path, 409, expect.objectContaining({
+        detail: expect.stringContaining('bound uses in 1 other workspace'), contractBreaks: { affected: [], otherTenants: 1 },
+      })]);
+      expect(JSON.stringify(told)).not.toContain(label);
+    }
+    expect(deployVertical).not.toHaveBeenCalled();
+
+    const unchanged = { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } };
+    expect((await push(unchanged)).status).toBe(201);
+
+    // The plugin moves to a version whose use needs what the host never offered. That is not the
+    // host's doing, so the host's next push goes through, and no plugin can hold up another's pushes.
+    const wants = { ...shape, properties: { sub: { type: 'string' }, email: { type: 'string' } }, required: ['sub', 'email'] };
+    const misfit = await served('label', '1.1.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: wants } } } } } });
+    await host.admin.bindScopeVersion(staff, installer, label, misfit);
+    expect((await push(unchanged)).status).toBe(201);
+  });
+
+  it("names another workspace's bound uses to a confined pusher only as a count", () => {
+    const own = { tenantId: publisher, scopeId: 'S1', targetScopeId: 'T1', contract: '@x/c@1', misfits: ['op.out: gone'] };
+    expect(boundUseBreakRefusal('shelf', [own], 2)).toBe(
+      "this version of 'shelf' breaks contract uses bound to its installs: S1 uses @x/c@1, bound to T1 (op.out: gone); " +
+        'bound uses in 2 other workspaces. Offer each contract with a shape every bound use fits, or offer the change under the next major of the contract',
+    );
   });
 
   it('binds the second of two installs of an offering app under the name the calling app declares, and calls reach it', async () => {

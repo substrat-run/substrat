@@ -153,7 +153,7 @@ export interface ScopePlatformSwitches {
   readonly intentCaps?: string;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
-  /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
+  /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
   readonly wake: boolean;
   /**
    * `CONTROL_PLANE` is bound: a permission check in a scope whose permission source is still the

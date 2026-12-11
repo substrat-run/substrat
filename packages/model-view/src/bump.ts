@@ -59,6 +59,7 @@
  * it from here, which is why it lives in this Apache-2.0 package and not in the CLI. It is its own
  * subpath (`@substrat-run/model-view/bump`), so a host importing it pulls in none of the renderer.
  */
+import { oneSchemaShape } from '@substrat-run/contracts';
 import {
   operationsTableProblem,
   operationsUnknownFor,
@@ -532,7 +533,8 @@ function parseJson(text: string | null, what: string): Record<string, unknown> |
     throw new Error(`${what} does not parse as JSON: ${(err as Error).message}`);
   }
   if (!isRecord(parsed)) throw new Error(`${what} is not a JSON object`);
-  return parsed;
+  // A lockfile that moved zod may respell a union of plain types (`oneSchemaShape`): not a change.
+  return oneSchemaShape(parsed);
 }
 
 /**

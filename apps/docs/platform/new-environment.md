@@ -361,8 +361,8 @@ The run names these at its end, and none of them is automated:
   none. The router's config describes the fallback origin `cname.<SaaS zone>` as a proxied
   placeholder record, which is also the default target tenants point their CNAME at
   (`CF_SAAS_ROUTING_TARGET`).
-- **Lake queries (production).** The query engine stays off until a reviewed PR sets
-  `LAKE_BUCKET` in production's vars, after `pnpm lake:smoke` passes
+- **Lake queries (production).** Production's vars name the lake's bucket, so the query engine is on
+  as soon as the control plane has the query token. Run `pnpm lake:smoke` before that
   ([`secrets/README.md`](https://github.com/substrat-run/substrat/blob/main/secrets/README.md#the-tier-2-lake-needs-three-separate-credentials)).
 - **The Artifacts namespace**, created by the builder's first repository.
 - **Optional values**: the social relay's providers, the builder's model-provider keys, and the
@@ -431,7 +431,7 @@ usage.
 | Artifacts | 10,000 operations, 1 GB | $0.15 per 1,000 operations, $0.50 per GB-month; billed from 2026-11-19. A per-repository charge is announced and not started | the builder's hosted source | [Artifacts](https://developers.cloudflare.com/artifacts/platform/pricing/) (2026-11-19) |
 | Basin Pipelines, production only | ingress free; 50 GB of SQL transforms; 50 GB to sinks | $0.04 per GB transformed (any query counts as a transform); $0.06 per GB to a Parquet or Iceberg sink | the Tier-2 lake streams | [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/platform/pricing/) (2026-10-01) |
 | Basin Catalog, production only | 1 M operations; compaction 10 GB and 1 M objects | $9.00 per M operations; compaction $0.005 per GB and $2.00 per M objects, only where compaction is on | the lake's Iceberg tables, on top of R2 | [Basin Catalog](https://developers.cloudflare.com/basin-catalog/platform/pricing/) (2026-10-01) |
-| Basin SQL, production only | 10 GB scanned | $0.0025 per GB scanned, 10 MB minimum a query | the lake query gateway, off until `LAKE_BUCKET` is set | [Basin SQL](https://developers.cloudflare.com/basin-sql/platform/pricing/) (2026-10-01) |
+| Basin SQL, production only | 10 GB scanned | $0.0025 per GB scanned, 10 MB minimum a query | the lake query gateway, where the control plane has the query token | [Basin SQL](https://developers.cloudflare.com/basin-sql/platform/pricing/) (2026-10-01) |
 | Queues | 1 M operations | $0.40 per M operations | **nothing**: no platform worker binds a queue today | [Queues](https://developers.cloudflare.com/queues/platform/pricing/) (2026-10-30) |
 
 **The builder's sandbox, per running hour**, from the rates above: a `standard-3` instance (2

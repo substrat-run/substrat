@@ -625,10 +625,22 @@ export async function setEnvironmentPeerPair(opts: {
   );
 }
 
+/** What the plane answered a setting's write: `secret` when the key is held sealed, and never its value. */
+export interface EnvironmentSettingResult {
+  name: string;
+  key: string;
+  set: boolean;
+  changed: boolean;
+  secret?: boolean;
+  delivered?: boolean;
+  note?: string;
+}
+
 /**
  * Give the environment its own value for a setting the app declares, or stop delivering it with `null`
- * (D-83, #3530). Refused for a key the version it serves does not declare, or declares secret or a model
- * choice. `delivered` says whether the running environment took it now; held either way.
+ * (D-83, #3530). Refused for a key the version it serves does not declare, or declares a model choice. A
+ * key it declares secret is sealed before it is stored, and refused when `typed` says the value was
+ * written on the command line. `delivered` says whether the running environment took it now; held either way.
  */
 export async function setEnvironmentSetting(opts: {
   controlPlaneUrl: string;
@@ -637,13 +649,14 @@ export async function setEnvironmentSetting(opts: {
   name: string;
   key: string;
   value: string | null;
-}): Promise<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }> {
+  typed?: boolean;
+}): Promise<EnvironmentSettingResult> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/settings/${encodeURIComponent(opts.key)}`;
-  return request<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }>(
+  return request<EnvironmentSettingResult>(
     'environment setting failed',
     previewPlane(opts),
     path,
-    opts.value === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ value: opts.value }) },
+    opts.value === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ value: opts.value, ...(opts.typed ? { secret: false } : {}) }) },
     { retry: 'idempotent' },
   );
 }
@@ -662,7 +675,8 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
             : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}` +
               `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}` +
               `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}` +
-              `${r.settings && Object.keys(r.settings).length ? `  settings: ${Object.keys(r.settings).join(', ')}` : ''}`,
+              `${r.settings && Object.keys(r.settings).length ? `  settings: ${Object.keys(r.settings).join(', ')}` : ''}` +
+              `${r.secrets?.length ? `  secrets: ${r.secrets.join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

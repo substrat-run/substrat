@@ -1,6 +1,6 @@
 import { addDecimal, moneyOf, type Money } from '@substrat-run/contracts';
 import type { FortnoxFinancialYear } from './api.js';
-import type { SieLedger } from './sie4.js';
+import type { SieHeader, SieLedger, SieVoucher } from './sie4.js';
 
 /**
  * The cost-centre dimension. SIE reserves dimension `1` for kostnadsställe, and
@@ -69,6 +69,19 @@ export function summarizeLedger(
   ledger: SieLedger,
   window?: { from: string; to: string },
 ): LedgerSummary {
+  const sum = ledgerSum(window);
+  for (const voucher of ledger.vouchers) sum.add(voucher);
+  return sum.summary(ledger);
+}
+
+/**
+ * {@link summarizeLedger} a voucher at a time, so a year can be summed as it is read and never held
+ * (#4189): the sums grow with the accounts, cost centres and months, not with the rows.
+ */
+export function ledgerSum(window?: { from: string; to: string }): {
+  add(voucher: SieVoucher): void;
+  summary(header: SieHeader): LedgerSummary;
+} {
   const sums = new Map<
     string,
     { account: string; costCentre: string | null; month: string; amount: string }
@@ -77,7 +90,7 @@ export function summarizeLedger(
   const seenCentres = new Set<string>();
   let outOfRange = 0;
 
-  for (const voucher of ledger.vouchers) {
+  const add = (voucher: SieVoucher): void => {
     for (const t of voucher.transactions) {
       if (t.account === '') continue;
       const date = t.date === '' ? voucher.date : t.date;
@@ -104,37 +117,41 @@ export function summarizeLedger(
       seenAccounts.add(t.account);
       if (costCentre !== null) seenCentres.add(costCentre);
     }
-  }
-
-  const accountNames = new Map(ledger.accounts.map((a) => [a.number, a.name]));
-  const centreNames = new Map(
-    ledger.objects.filter((o) => o.dimension === COST_CENTRE_DIMENSION).map((o) => [o.code, o.name]),
-  );
-
-  // Sorted so a sync is stable: the same year exported twice produces the same pages
-  // in the same order, which is what lets a consumer diff two runs and lets a test
-  // assert on a page without sorting it first.
-  const balances = [...sums.values()]
-    .sort(
-      (a, b) =>
-        a.account.localeCompare(b.account) ||
-        (a.costCentre ?? '').localeCompare(b.costCentre ?? '') ||
-        a.month.localeCompare(b.month),
-    )
-    .map((s) => ({
-      account: s.account,
-      costCentre: s.costCentre,
-      month: s.month,
-      amount: moneyOf(s.amount, ledger.currency),
-    }));
-
-  return {
-    currency: ledger.currency,
-    balances,
-    accounts: [...seenAccounts]
-      .sort()
-      .map((number) => ({ number, name: accountNames.get(number) ?? '' })),
-    costCentres: [...seenCentres].sort().map((code) => ({ code, name: centreNames.get(code) ?? '' })),
-    outOfRange,
   };
+
+  const summary = (ledger: SieHeader): LedgerSummary => {
+    const accountNames = new Map(ledger.accounts.map((a) => [a.number, a.name]));
+    const centreNames = new Map(
+      ledger.objects.filter((o) => o.dimension === COST_CENTRE_DIMENSION).map((o) => [o.code, o.name]),
+    );
+
+    // Sorted so a sync is stable: the same year exported twice produces the same pages
+    // in the same order, which is what lets a consumer diff two runs and lets a test
+    // assert on a page without sorting it first.
+    const balances = [...sums.values()]
+      .sort(
+        (a, b) =>
+          a.account.localeCompare(b.account) ||
+          (a.costCentre ?? '').localeCompare(b.costCentre ?? '') ||
+          a.month.localeCompare(b.month),
+      )
+      .map((s) => ({
+        account: s.account,
+        costCentre: s.costCentre,
+        month: s.month,
+        amount: moneyOf(s.amount, ledger.currency),
+      }));
+
+    return {
+      currency: ledger.currency,
+      balances,
+      accounts: [...seenAccounts]
+        .sort()
+        .map((number) => ({ number, name: accountNames.get(number) ?? '' })),
+      costCentres: [...seenCentres].sort().map((code) => ({ code, name: centreNames.get(code) ?? '' })),
+      outOfRange,
+    };
+  };
+
+  return { add, summary };
 }
