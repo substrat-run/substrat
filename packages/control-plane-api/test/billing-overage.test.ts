@@ -113,6 +113,10 @@ describe("charging a closed month's overage (D-88)", () => {
     const asTeam = await app.request(`/billing/overage/${MONTH}`, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: CARD }) } });
     expect(asTeam.status).toBe(403);
     expect((await run('2027-01')).status).toBe(400);
+    // Ended, and still whole in the window, but before D-88 gave anyone an allowance.
+    const early = await run('2026-11');
+    expect(early.status).toBe(400);
+    expect(await early.json()).toMatchObject({ detail: expect.stringContaining('never charged') });
     expect(asked).toEqual([]);
   });
 
@@ -154,6 +158,25 @@ describe("charging a closed month's overage (D-88)", () => {
     // Every team ahead of the first one owing a charge, and none from it on.
     expect(body.results.map((r) => r.tenantId)).toEqual(order.slice(0, order.indexOf(CARD)));
     expect(asked.length).toBe(before);
+  });
+
+  it('charges nothing to a team staff exempted, and charges it once it saves a card', async () => {
+    const EXEMPT = tenantId.parse(ulid());
+    const until = '2027-06-30T23:59:59.000Z';
+    await host.admin.createTenant(staff, { id: EXEMPT, slug: 'tenant-x', name: 'tenant-x' });
+    await host.admin.recordModelUsage({ requestId: ulid(), line: {
+      attribution: { tenant: EXEMPT, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+      model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+      inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '5.123', at: `${MONTH}-03T00:00:00.000Z`, elapsedMs: 10,
+    } });
+    const outcomeOf = async () => ((await (await run()).json()) as { results: { tenantId: TenantId; outcome: string }[] }).results.find((r) => r.tenantId === EXEMPT);
+    await host.admin.grantEntitlement(staff, EXEMPT, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: until });
+    const before = asked.length;
+    expect(await outcomeOf()).toEqual({ tenantId: EXEMPT, outcome: 'exempt', detail: expect.stringContaining(until) });
+    expect(asked.slice(before).filter((r) => (r as { holder: TenantId }).holder === EXEMPT)).toEqual([]);
+    // The billing app's grant for a saved card has no end, and replaces the exemption.
+    await host.admin.grantEntitlement(staff, EXEMPT, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
   });
 
   it("charges a team for every managed tenant below it, not only the first ones a view reads", async () => {

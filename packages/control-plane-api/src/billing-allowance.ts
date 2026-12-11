@@ -29,6 +29,9 @@ type TenantPlatformUsage = z.input<typeof tenantPlatformUsage>;
  */
 export const ALLOWANCE_MONTHS_BACK = 2;
 
+/** The first month the overage charge admits: D-88 was decided in it, and no earlier month had an allowance. */
+export const OVERAGE_FIRST_MONTH = '2026-12';
+
 const DAY_MS = 86_400_000;
 const monthOf = (day: string) => day.slice(0, 7);
 const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);

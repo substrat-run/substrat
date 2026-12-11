@@ -555,7 +555,7 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -4850,7 +4850,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
   // tenant registry's page). A team is charged only when it holds a card now, its month is settled
   // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
-  // nothing; a managed tenant (D-80) is its manager's. The connector keeps one charge per team-month,
+  // nothing; a managed tenant (D-80) is its manager's, and a team staff exempted with an end date reads
+  // `exempt`, since no card stands behind its grant. The connector keeps one charge per team-month,
   // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
   // Behind `billingOverage`.
   //
@@ -4878,6 +4879,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const now = options.billingOverage.now?.() ?? new Date();
     const managedMax = options.billingOverage.managedMax ?? OVERAGE_MANAGED_MAX;
     if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
+    if (month.data < OVERAGE_FIRST_MONTH) return refuse(c, 'validation_failed', `usage before ${OVERAGE_FIRST_MONTH}, the first month with an allowance, is never charged`);
     const window = allowanceWindow(month.data, now);
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const admin = c.var.admin;
@@ -4898,8 +4900,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const at = now.toISOString();
       const grants = await admin.listEntitlements(actor, tenant.id);
-      if (!grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) {
+      const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
+      if (!grant) {
         results.push({ tenantId: tenant.id, outcome: 'no-card' });
+        continue;
+      }
+      // A saved card's grant never ends (`setPaymentStandingHandler`); one with an end date is an
+      // exemption staff gave, with no card behind it.
+      if (grant.expiresAt != null) {
+        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${grant.expiresAt}` });
         continue;
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
