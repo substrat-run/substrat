@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
-import { roleDefinition } from '@substrat-run/contracts';
+import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
@@ -2492,6 +2492,11 @@ describe('directory cut-over, what happened to a tenant (K-68 step 3e)', () => {
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_ops_failures SET message = 'drift' WHERE tenant_id = ?`, t));
     expect((await directory.listOpsFailures({ tenantId: t })).map((f) => f.message)).toEqual(['it did not arrive', 'it did not arrive']);
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_ops_failures SET message = 'it did not arrive' WHERE tenant_id = ?`, t));
+    // Staff search by the upstream's handle: the pair's staff row is here, the tenant's in the object.
+    await directory.recordOpsFailure(failure(t, { reference: 'ref-p', message: 'it was refused' }));
+    await directory.recordOpsFailure(failure(null, { reference: 'ref-p', message: `${upstreamReferenceMarker('up-u')}the upstream said no` }));
+    expect((await directory.listOpsFailures({ tenantId: t, reference: 'up-u', referenceInText: true })).map((f) => f.reference)).toEqual(['ref-p']);
+    expect(await directory.listOpsFailures({ tenantId: t, reference: 'up-u' })).toEqual([]);
 
     expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
     await directory.settleDirectoryMirror();

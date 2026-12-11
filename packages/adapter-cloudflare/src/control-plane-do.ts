@@ -432,6 +432,7 @@ import {
   insertOpsFailureRow,
   listModelUsageIn,
   listOpsFailuresIn,
+  upstreamReferencesIn,
   listSweepRunsIn,
   markupRowsOf,
   modelUsageMeterIn,
@@ -9779,9 +9780,10 @@ export class ControlPlaneDO extends DurableObject {
 
   listOpsFailures(query: OpsFailureQuery): OpsFailureEntry[] | Promise<OpsFailureEntry[]> {
     if (query.limit !== undefined) assertRowLimit('limit', query.limit);
-    return this.ledgersCutOver(query.tenantId)
-      ? this.ledgerRead(query.tenantId, { kind: 'opsFailures', query })
-      : listOpsFailuresIn(this.sql, query);
+    if (!this.ledgersCutOver(query.tenantId)) return listOpsFailuresIn(this.sql, query);
+    // An upstream handle is resolved here, where the staff rows are, and the object is asked by references.
+    const references = query.reference && query.referenceInText === true ? upstreamReferencesIn(this.sql, query.reference) : undefined;
+    return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
   }
 
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
