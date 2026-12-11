@@ -488,3 +488,37 @@ pnpm --filter @substrat-run/control-plane cf:deploy
 `generate` writes the new values into the env file first, on purpose: Cloudflare never
 gives a secret back, so a value that lives only in the deployed worker is one you cannot
 check with `status`, diff, or restore.
+
+## The Turborepo remote cache has its own file
+
+`secrets/turbo.env` (template: `turbo.env.example`) holds the remote cache's values, and
+`node scripts/turbo-cache.mjs` (`pnpm turbo-cache …`) is the only tool that reads it. It is
+not a platform worker's secret, so `secrets.mjs` never sees it.
+
+```bash
+pnpm turbo-cache setup            # first time: generates the tokens, then does all of the below
+pnpm turbo-cache setup --dry-run  # what it would do, nothing changed
+pnpm turbo-cache check            # the endpoint, GitHub and this machine, without printing a value
+pnpm turbo-cache local            # another machine: copy secrets/turbo.env there first
+pnpm turbo-cache setup --rotate   # new tokens and key, set everywhere at once
+```
+
+`setup` creates the R2 bucket `substrat-turbo-cache` with a 14-day expiry rule, deploys
+`scripts/turbo-cache/worker.mjs` in front of it on `turbo-cache.substrat.net`, sets the worker's
+two tokens, sets the repository's Actions secrets and variables the workflow reads, and writes `~/.config/substrat/turbo.env` for this
+machine. Every step is safe to re-run. Cloudflare goes through the workspace's wrangler
+(`wrangler login` or `CLOUDFLARE_API_TOKEN`), GitHub through `gh`.
+
+Two tokens and a key:
+
+| Value | May |
+|---|---|
+| `TURBO_TOKEN` | read and write |
+| `TURBO_READ_TOKEN` | read |
+| `TURBO_REMOTE_CACHE_SIGNATURE_KEY` | sign and verify artifacts |
+
+The client settings `local` writes carry the read-only token, and the worker refuses it a write,
+whatever the client's `TURBO_CACHE` says: a machine with another toolchain, or a half-finished
+change, cannot put an artifact in front of everyone else. An artifact whose signature does not
+verify is a miss. `pnpm build` and `pnpm typecheck` (`tools/turbo-run.mjs`) read the machine's file in any
+checkout, so a new worktree needs no step of its own.

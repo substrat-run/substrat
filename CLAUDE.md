@@ -127,6 +127,10 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   `.builder/projects/**`, the gitignored builder-studio scratch projects that are also
   workspace members. A half-built one otherwise reddens repo-wide gates and blocks every
   push (#769), which is why `.githooks/pre-push` calls the script rather than the sweep.
+  `build` and `typecheck` run through **Turborepo** (`turbo.json`, `tools/turbo-run.mjs`): a
+  package whose inputs are unchanged is replayed from the cache, locally and from the shared
+  remote cache (`pnpm turbo-cache setup`, `secrets/README.md`). A build step that reads a file outside its package, or an env var,
+  declares it in `turbo.json`, or a cache hit hands back output built from other inputs.
   **CI runs `pnpm -r` instead, and that is deliberate, not a violation of this bullet**:
   both reasons the root scripts exist are absent there. A CI checkout has no
   `.builder/projects/**` to exclude — the directory is gitignored, so it is never cloned —
