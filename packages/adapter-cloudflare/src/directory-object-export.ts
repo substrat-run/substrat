@@ -20,6 +20,12 @@
  * An export counts as done only once every configured destination took it, so a failed outside copy is
  * retried, as a new export, rather than forgotten.
  *
+ * How long an export is kept: 35 days from the day a newer one replaced it (owner decision 2026-12-08), and
+ * the newest for as long as the object lives, whatever its age. An object at rest exports nothing, so an
+ * age rule on the bucket would delete the only export it has; hence the object deletes its own, right
+ * after it writes a new one (`expiredExportKeys`), in the account's bucket. The outside copy is written
+ * with credentials that cannot delete, so how long it keeps an export is that bucket's own configuration.
+ *
  * Residency (K-36): a tenant object in a jurisdiction (`eu`, `us`) is NOT exported, its writes do not
  * arm its alarm, and a skip already armed records why and arms nothing, because the one bucket configured here is not placed in a jurisdiction. A bucket per
  * jurisdiction is a configuration the owner adds; until then the daily directory copy (which already holds
@@ -45,9 +51,19 @@ const DEFAULT_INTERVAL_HOURS = 24;
 /** How long a failed export is waited out before the alarm tries again. */
 const DEFAULT_RETRY_MS = HOUR_MS;
 
+/** How long an export is kept after a newer one of the same object replaced it (owner decision 2026-12-08). */
+export const DIRECTORY_OBJECT_EXPORT_KEEP_DAYS = 35;
+
 /** Where an export is written: an R2 bucket binding, or the S3-compatible sink below. */
 export interface ExportSink {
   put(key: string, body: ArrayBuffer, meta: { contentType: string; contentEncoding: string }): Promise<unknown>;
+}
+
+/** The account's own copy, which an object also deletes its expired exports from. */
+export interface ExportStore extends ExportSink {
+  /** Every key under a prefix. */
+  list(prefix: string): Promise<string[]>;
+  delete(keys: string[]): Promise<unknown>;
 }
 
 export interface DirectoryObjectExportConfig {
@@ -56,7 +72,7 @@ export interface DirectoryObjectExportConfig {
   /** How long a failed export is waited out. */
   retryMs: number;
   /** The copy in the account. */
-  inAccount: ExportSink;
+  inAccount: ExportStore;
   /** The copy outside it, or null when none is configured. */
   outside: ExportSink | null;
 }
@@ -82,8 +98,11 @@ export function directoryObjectExportConfigOf(env: unknown): DirectoryObjectExpo
   const hours = Number(e.DIRECTORY_OBJECT_EXPORT_HOURS);
   const intervalHours = Number.isFinite(hours) && hours >= 1 ? hours : DEFAULT_INTERVAL_HOURS;
   const bucket = e.DIRECTORY_BACKUPS;
-  const inAccount: ExportSink = {
+  const inAccount: ExportStore = {
     put: (key, body, meta) => bucket.put(key, body, { httpMetadata: meta }),
+    // One page (1000 keys): an object writes one export a day, so about 36 are there at once.
+    list: async (prefix) => (await bucket.list({ prefix })).objects.map((o) => o.key),
+    delete: (keys) => bucket.delete(keys),
   };
   const outside =
     e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_URL && e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID && e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET
@@ -278,11 +297,29 @@ export function dumpDirectoryObject(sql: SqlStorage): ScopeDumpTable[] {
 /** `2026-12-07T10:15:00.000Z` → `20261207T101500000Z`: a key segment with nothing to escape. */
 const stampOf = (iso: string): string => iso.replace(/[-:.]/g, '');
 
-/** The key an export is written under: by kind, jurisdiction and owner, then time and change count. */
+/** The prefix one object's exports are written under: by kind, jurisdiction and owner. */
+const exportPrefixOf = (id: DirectoryObjectIdentity): string =>
+  `${DIRECTORY_OBJECT_EXPORT_PREFIX}${id.kind === 'registry' ? 'registry' : `tenant/${id.jurisdiction}/${encodeURIComponent(id.tenantId ?? '')}`}/`;
+
+/** The key an export is written under: its object's prefix, then time and change count. */
 export function directoryObjectExportKey(id: DirectoryObjectIdentity, capturedAt: string, changeSeq: number): string {
-  const owner = id.kind === 'registry' ? 'registry' : `tenant/${id.jurisdiction}/${encodeURIComponent(id.tenantId ?? '')}`;
-  return `${DIRECTORY_OBJECT_EXPORT_PREFIX}${owner}/${stampOf(capturedAt)}-${changeSeq}.json.gz`;
+  return `${exportPrefixOf(id)}${stampOf(capturedAt)}-${changeSeq}.json.gz`;
 }
+
+/**
+ * Of one object's export keys, those a newer export replaced more than `DIRECTORY_OBJECT_EXPORT_KEEP_DAYS`
+ * ago. The newest is never among them, however old it is. A key that is not an export's is left alone and
+ * replaces nothing.
+ */
+export function expiredExportKeys(prefix: string, keys: readonly string[], nowMs: number): string[] {
+  const cut = stampOf(new Date(nowMs - DIRECTORY_OBJECT_EXPORT_KEEP_DAYS * 24 * HOUR_MS).toISOString());
+  const exports = keys
+    .filter((k) => k.startsWith(prefix) && EXPORT_NAME.test(k.slice(prefix.length)))
+    .map((key) => ({ key, stamp: key.slice(prefix.length).split('-')[0]! }))
+    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : 0));
+  return exports.filter((_, i) => i + 1 < exports.length && exports[i + 1]!.stamp < cut).map((e) => e.key);
+}
+const EXPORT_NAME = /^\d{8}T\d{9}Z-\d+\.json\.gz$/;
 
 async function gzip(text: string): Promise<ArrayBuffer> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
@@ -293,7 +330,8 @@ async function gzip(text: string): Promise<ArrayBuffer> {
  * Run one export if one is owed: what the object's alarm does. Clears the armed time first; on a skip
  * for time, re-arms for when it is due; on a failure, records why and re-arms after `retryMs`; on a
  * success, records the export and, if writes landed while the destinations were being written, arms the
- * next one an interval on. Never throws for a destination's failure: the state row is the record.
+ * next one an interval on, then deletes its exports past their time. Never throws for a destination's
+ * failure: the state row is the record.
  */
 export async function runDirectoryObjectExport(
   storage: DurableObjectStorage,
@@ -342,6 +380,13 @@ export async function runDirectoryObjectExport(
     changeSeq, now, key, config.outside ? 1 : 0, config.outside ? null : 'no copy outside the account is configured',
   );
   armDirectoryObjectExport(storage, config, nowMs);
+  // After the new export is recorded, so a failure here costs nothing: the next export deletes them.
+  try {
+    const expired = expiredExportKeys(exportPrefixOf(id), await config.inAccount.list(exportPrefixOf(id)), nowMs);
+    if (expired.length > 0) await config.inAccount.delete(expired);
+  } catch (e) {
+    console.error('directory object export: expired exports not deleted', e);
+  }
   return { exported: { key, changeSeq, bytes: body.byteLength, outside: config.outside !== null } };
 }
 

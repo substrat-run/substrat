@@ -6,6 +6,7 @@ import {
   armDirectoryObjectExport,
   directoryObjectExportConfigOf,
   ensureDirectoryObjectExport,
+  expiredExportKeys,
   readDirectoryObjectExportState,
   retryDelayMs,
   runDirectoryObjectExport,
@@ -13,6 +14,7 @@ import {
   signV4,
   type DirectoryObjectExportConfig,
   type ExportSink,
+  type ExportStore,
 } from '../src/directory-object-export.js';
 
 /**
@@ -22,9 +24,16 @@ import {
  */
 const HOUR = 3_600_000;
 
-function memorySink(): ExportSink & { puts: { key: string; body: ArrayBuffer }[] } {
+function memorySink(older: string[] = []): ExportStore & { puts: { key: string; body: ArrayBuffer }[]; keys: () => string[] } {
   const puts: { key: string; body: ArrayBuffer }[] = [];
-  return { puts, put: async (key, body) => void puts.push({ key, body }) };
+  let keys = [...older];
+  return {
+    puts,
+    keys: () => keys,
+    put: async (key, body) => void (puts.push({ key, body }), keys.push(key)),
+    list: async (prefix) => keys.filter((k) => k.startsWith(prefix)),
+    delete: async (gone) => void (keys = keys.filter((k) => !gone.includes(k))),
+  };
 }
 
 const refusing: ExportSink = { put: async () => Promise.reject(new Error('refused')) };
@@ -149,6 +158,40 @@ describe('directory object export (D-78)', () => {
       instance.recordCrossing(tenantOwnerOf(tenantId), 'eu', crossingOf(tenantId));
       expect(await state.storage.getAlarm()).toBeNull();
       expect(readDirectoryObjectExportState(state.storage.sql)).toMatchObject({ dueAt: null, exportedAt: null });
+    });
+  });
+
+  it('keeps an export 35 days after a newer one replaced it, and the newest whatever its age', () => {
+    const at = (day: string, seq = 1) => `p/${day.replaceAll('-', '')}T000000000Z-${seq}.json.gz`;
+    const now = Date.parse('2026-12-11T00:00:00.000Z'); // The cut is 2026-11-06.
+    const keys = [at('2026-11-07', 4), at('2026-09-01'), at('2026-11-05', 3), at('2026-10-01', 2), 'p/note.txt', 'q/20260101T000000000Z-1.json.gz'];
+    // 11-05 was replaced on 11-07, inside the 35 days; the two before it were replaced earlier.
+    expect(expiredExportKeys('p/', keys, now)).toEqual([at('2026-09-01'), at('2026-10-01', 2)]);
+    // An object at rest since September keeps its one export.
+    expect(expiredExportKeys('p/', [at('2026-09-01')], now)).toEqual([]);
+  });
+
+  it('deletes its own expired exports after a new one, never another object\'s, and an export outlives a failed delete', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, { storage }) => {
+      ensureDirectoryObjectExport(storage.sql);
+      const own = (stamp: string) => `directory-objects/tenant/global/${tenantId}/${stamp}-1.json.gz`;
+      const others = ['directory/2020-01-01.json', 'directory-objects/registry/20200101T000000000Z-1.json.gz', 'directory-objects/registry/20200102T000000000Z-1.json.gz'];
+      const inAccount = memorySink([own('20200101T000000000Z'), own('20200102T000000000Z'), ...others]);
+      const config: DirectoryObjectExportConfig = { intervalMs: 24 * HOUR, retryMs: HOUR, inAccount, outside: null };
+      const id = { kind: 'tenant' as const, tenantId, jurisdiction: 'global' as const };
+      const t0 = Date.now();
+
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      expect(await runDirectoryObjectExport(storage, id, config, t0)).toHaveProperty('exported');
+      // The second of 2020 was replaced only now, so it stays; the first was replaced the day after it.
+      expect(inAccount.keys()).toEqual([own('20200102T000000000Z'), ...others, inAccount.puts[0]!.key]);
+
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      const broken = { ...config, inAccount: { ...inAccount, list: async () => Promise.reject(new Error('refused')) } };
+      expect(await runDirectoryObjectExport(storage, id, broken, t0 + 24 * HOUR)).toHaveProperty('exported');
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ failures: 0 });
     });
   });
 
