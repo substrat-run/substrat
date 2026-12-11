@@ -1,5 +1,30 @@
 # @substrat-run/control-plane-api
 
+## 0.258.0
+
+### Minor Changes
+
+- 6bc5f69: `brokerHandOffRequired`: a push whose version would still need the old delivery path (no platform broker, or scopes that do not hand a sweeper's report to it) is refused with the adapter-cloudflare release to update to. Off by default (K-74, #3473).
+- 586b68e: The install preflight reports, for an app that uses contracts, which live install of the tenant each use would bind to and what an install would be refused for (`contracts`), read from the offers the tenant's installs run. It refuses nothing yet. `appContractsOfManifestJson` reads a stored manifest's contracts.
+- 7746a8f: The studio can ask for its sign-in at the issuer a scope signs in at (D-94), naming the tenant and the scope: `POST /internal/builder/studio-sign-in` (`ControlPlaneClient.studioSignIn`, `studioSignInFor` in control-plane-api), off until `STUDIO_TENANT_SIGN_IN` names the studio's hostname. A managed tenant's scope reap also removes the studio's client at its manager's auth-servers.
+- f64d399: `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>`, `fleet`; off by default): an app's serving uploads carry values of their own in place of the shared legacy credentials.
+
+### Patch Changes
+
+- 84d0fe2: The D-88 change gate reads a team's month in a fixed number of rounds however many tenants the team manages, and keeps it for 60 seconds per team (`billingGateCache`, `gateAllowanceCache`); the card is still read on every change.
+- d89bf7f: Deleting a preview no longer fails with 503 when its scope object is cold or was wiped a moment before: a wiped object keeps its nonce tables, and the control plane signs a call again and resends it once when the platform's entry could not verify it.
+- 1e7d581: The wire readiness report and the flip's gate say why a count could not be read (the log store timed out, was busy, or refused the query with its HTTP status), never the store's own text.
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/control-plane-client@0.15.0
+
 ## 0.257.0
 
 ### Minor Changes

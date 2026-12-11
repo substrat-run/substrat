@@ -645,8 +645,13 @@ export async function deprovisionApp(
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
-  //    exactly as createApp does, before any platform effect.
+  //    exactly as createApp does, before any platform effect. An app another install is bound to
+  //    is refused between the two: after the record is gone, nothing here could try again.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  if (input.controlPlane) {
+    await scope.invoke('dashboard/authorize-scope-change', {});
+    await input.controlPlane.assertNothingBoundTo(input.appScopeId);
+  }
   await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
   // 1.5. Un-register the app's MCP endpoint at its issuer, BEFORE its hostnames are
@@ -708,6 +713,46 @@ export async function deprovisionApp(
   }
 }
 
+/** The plane's refusal to remove an app that another live install is bound to (app-contracts §6). */
+export const isInstallBound = (e: unknown): boolean =>
+  e instanceof ControlPlaneError && e.status === 409 && e.message.startsWith('install_bound:');
+
+/**
+ * Deprovision every app of a team that is being deleted, best-effort per app: one stuck app must
+ * not leave the rest running. An app another one is bound to is tried again once that one is gone,
+ * so a host goes after its plugins whatever order the list has. When a pass removes nothing, the
+ * apps left hold each other, or are held by one that could not be removed: every install here is
+ * going away, so `release` clears the bindings on each of them, once, and they are tried again. An
+ * app still left after that is logged, because it keeps serving a team that no longer exists.
+ */
+export async function deprovisionAll(
+  appScopeIds: readonly string[],
+  deprovision: (appScopeId: string) => Promise<void>,
+  release: (appScopeId: string) => Promise<void>,
+): Promise<void> {
+  let released = false;
+  for (let left = appScopeIds; left.length > 0; ) {
+    const bound: string[] = [];
+    for (const id of left) {
+      // Any other failure is recorded on the app's own trail; the team's delete proceeds.
+      await deprovision(id).catch((e: unknown) => void (isInstallBound(e) && bound.push(id)));
+    }
+    if (bound.length === left.length) {
+      if (released) {
+        console.error('dashboard: team delete left apps running, each still bound to', { appScopeIds: bound });
+        return;
+      }
+      released = true;
+      for (const id of bound) {
+        await release(id).catch((e: unknown) =>
+          console.error('dashboard: contract binding release failed', { appScopeId: id, reason: e instanceof Error ? e.message : String(e) }),
+        );
+      }
+    }
+    left = bound;
+  }
+}
+
 /** The scope statuses `archiveScope` accepts — anything else means the scope is already
  *  torn down, so deprovision skips the archive rather than throwing an illegal transition. */
 const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
@@ -759,7 +804,9 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
  * directory scope created but the vertical instance missing, which a naive re-run
  * would trip over. A retry that still can't come up marks the fresh row `failed` and
  * surfaces the real error, exactly like the first create. The deprovision is
- * best-effort: the app already failed, so anything that won't tear down is harmless.
+ * best-effort: the app already failed, so anything that won't tear down is harmless. The one
+ * exception is an app another install is bound to: a fresh scope would leave that install behind on
+ * the failed one, so the refusal is the answer.
  */
 export async function retryApp(
   host: ScopeHost,
@@ -785,7 +832,9 @@ export async function retryApp(
     node: input.node,
     appScopeId: input.failedScopeId,
     controlPlane: input.controlPlane,
-  }).catch(() => {});
+  }).catch((e: unknown) => {
+    if (isInstallBound(e)) throw e;
+  });
   return createApp(host, {
     node: input.node,
     appScopeId: input.newScopeId,
