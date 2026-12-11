@@ -309,6 +309,7 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
    the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   when it unbinds or retires the caller. Todo offering and Notes using
+   `@substrat/identity.person@1` is declared ahead of it, with Todo still naming Notes in `peers`
+   until the binding admits it.
 6. **The install review row** (#3613). After 3.

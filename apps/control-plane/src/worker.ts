@@ -88,7 +88,7 @@ import {
   errorCodeOf,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
   deliveryEnvironmentOf,
@@ -323,6 +323,9 @@ import {
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
   sendEmailHandler,
+  oncePerIntent,
+  type ClaimIntent,
+  type PlatformRequestOutcome,
   type ManagedTenantDeps,
   type PlatformDrainContext,
   type PlatformDrainReport,
@@ -379,6 +382,16 @@ import type { SendEmailBinding } from '@substrat-run/adapter-email';
 import { mountOidcRoutes, sessionFromHeaders, signVisitorIdentity } from '@substrat-run/oidc-rp';
 import { transportFor, senderFor } from './email.js';
 import { sendEmailDepsOf } from './email-intent.js';
+import {
+  INTENT_CLAIM_PREFIX,
+  INTENT_CLAIM_PRUNE,
+  INTENT_DONE_KEPT_MS,
+  claimIntentAt,
+  decideIntentClaim,
+  type IntentClaimAnswer,
+  type IntentClaimState,
+  type IntentClaims,
+} from './intent-claim.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
@@ -552,6 +565,30 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     return super.kick(tenantId, scopeId, wants);
   }
 
+  /**
+   * One drain at a time per intent whose effect cannot be taken back (`intent-claim.ts`). No other call
+   * is delivered between the read and the write.
+   */
+  async claimIntent(id: PlatformRequestId, holder: string): Promise<IntentClaimAnswer> {
+    const key = INTENT_CLAIM_PREFIX + id;
+    const now = Date.now();
+    const answer = decideIntentClaim(await this.ctx.storage.get<IntentClaimState>(key), now);
+    if (answer.state === 'claimed') await this.ctx.storage.put<IntentClaimState>(key, { at: now, holder });
+    const oldest = await this.ctx.storage.list<IntentClaimState>({ prefix: INTENT_CLAIM_PREFIX, limit: INTENT_CLAIM_PRUNE });
+    const old = [...oldest].filter(([, claim]) => claim.at < now - INTENT_DONE_KEPT_MS).map(([k]) => k);
+    if (old.length > 0) await this.ctx.storage.delete(old);
+    return answer;
+  }
+
+  /** Ends a claim its holder still has: with the outcome kept when it is done, else free to run again. */
+  async endIntent(id: PlatformRequestId, holder: string, done: PlatformRequestOutcome | null): Promise<void> {
+    const key = INTENT_CLAIM_PREFIX + id;
+    const held = await this.ctx.storage.get<IntentClaimState>(key);
+    if (held?.holder !== holder) return;
+    if (done) await this.ctx.storage.put<IntentClaimState>(key, { ...held, done });
+    else await this.ctx.storage.delete(key);
+  }
+
   /** When the scope's own wake last asked for its intents, or null when it never has. */
   async scopeWokeAt(): Promise<string | null> {
     return (await this.ctx.storage.get<string>(SCOPE_WOKE_AT_KEY)) ?? null;
@@ -579,6 +616,12 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
   const ns = env.PLATFORM_DRAIN_KICK;
   return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
+}
+
+/** The claim a mail is sent under, at the scope's drain object; none where it is not bound. */
+export function claimIntentFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ClaimIntent {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return claimIntentAt((t, s) => (ns ? (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as IntentClaims) : undefined));
 }
 
 /**
@@ -4909,9 +4952,9 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
 /**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
- * connection, of a vertical-defined connector its running version declares, and answers the value
- * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
- * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ * connection, or the one a connection-level connector call is made for, of a vertical-defined
+ * connector its running version declares, and answers the value with the field's D-81 binding and the
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -4923,6 +4966,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
         open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
+        connection: async (tenantId, vertical, provider, id) =>
+          (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -5329,14 +5375,18 @@ async function drainOneScope(
       }),
       // #2102: a vertical's mail, requested inside an operation and sent once it committed —
       // through the platform's sender, or the tenant connection that covers the `from`.
-      [SEND_EMAIL_KIND]: sendEmailHandler(
-        sendEmailDepsOf({
-          host,
-          actor: SWEEP_ACTOR,
-          transport: transportFor(env),
-          platformFrom: (name) => senderFor(env, name),
-          senders: mailSendersFor(env),
-        }),
+      // Claimed first, since another drain of the scope can hold the same pending row.
+      [SEND_EMAIL_KIND]: oncePerIntent(
+        claimIntentFor(env),
+        sendEmailHandler(
+          sendEmailDepsOf({
+            host,
+            actor: SWEEP_ACTOR,
+            transport: transportFor(env),
+            platformFrom: (name) => senderFor(env, name),
+            senders: mailSendersFor(env),
+          }),
+        ),
       ),
       // #3374 (K-58 step 6): a consent round a vertical asked for by writing. Redeemed by the
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
@@ -5344,7 +5394,7 @@ async function drainOneScope(
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
       // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
-      [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
+      [CONNECT_LINK_SEND_KIND]: oncePerIntent(claimIntentFor(env), connectLinkSendHandler(connectLinkSendDepsFor(env, host))),
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
       // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
       // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
