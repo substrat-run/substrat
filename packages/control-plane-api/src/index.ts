@@ -100,12 +100,15 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
+export { scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
   StaffSessionReader,
   StaffActorResolver,
   BuilderIdentity,
+  ScopeBuilderBound,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
@@ -252,6 +255,8 @@ export {
   MAX_EMAIL_SEND_ATTEMPTS,
   EMAIL_RETRY_BASE_MS,
   EMAIL_RETRY_MAX_MS,
+  EMAIL_QUOTA_WAIT_MS,
+  EMAIL_QUOTA_WAIT_ROOM,
   ENVIRONMENT_OWN_MAIL_UNWIRED,
   ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   type EmailSent,
