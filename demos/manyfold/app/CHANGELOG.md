@@ -1,5 +1,15 @@
 # @substrat-run/demo-manyfold-app
 
+## 0.3.129
+
+### Patch Changes
+
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+  - @substrat-run/contracts@0.252.0
+
 ## 0.3.128
 
 ### Patch Changes

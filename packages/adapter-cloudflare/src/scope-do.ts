@@ -773,8 +773,8 @@ export interface ScopeDoEnv {
    * alarm runs them for this scope alone, through the vertical's own host once a pass has left them to
    * it, or by asking this deployment's scope sweeper (`SWEEPER`) to; the sweeper's pass then runs
    * none, and only re-arms the alarm, which makes it the safety net. Unset (the default), or with no
-   * `SWEEPER` bound, the pass runs them on their cadence, as before. The uploader binds it from the
-   * control plane's `VERTICAL_PURGE_DUE` (`PURGE_DUE_BINDING`).
+   * `SWEEPER` bound, the pass runs them on their cadence, as before. The hosted control plane's
+   * uploader binds it on every script it uploads or serves (`PURGE_DUE_BINDING`).
    */
   SUBSTRAT_PURGE_DUE?: string;
   /**
@@ -12400,6 +12400,17 @@ function scopeClass(
       // permanent fence rather than a lock: any later write to this DO is refused
       // whenever it arrives, without coordinating with the lifecycle that killed it.
       await this.ctx.storage.put(REAPED_MARKER, true);
+      // The nonce tables are built when the object starts, and the wipe took them. A signed call to
+      // this object while it still runs (a delete retried over several scripts) claims its nonce
+      // before anything else, so without them it is refused until the object is evicted. Suspended, as
+      // the start's own DDL is: the revision's row went with the wipe, so there is nothing to advance.
+      const suspended = this.revisionSuspended;
+      this.revisionSuspended = true;
+      try {
+        this.sql.exec(WIRE_NONCE_DDL);
+      } finally {
+        this.revisionSuspended = suspended;
+      }
     }
 
     /** Whether this scope's storage was destroyed — see `destroyStorage`. */

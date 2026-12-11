@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { moneyOf } from '@substrat-run/contracts';
-import { parseSie4, sieAmount, sieDate, splitSieLine, decodeSie } from '../src/sie4.js';
+import { CP437_HIGH, DECODE_BLOCK_BYTES, parseSie4, sieAmount, sieDate, splitSieLine, decodeSie } from '../src/sie4.js';
 import { financialYearFor, summarizeLedger } from '../src/aggregate.js';
 import { SIE_FIXTURE } from './fixture.js';
 import { pc8Bytes } from '../src/mock.js';
@@ -284,6 +284,21 @@ describe('decodeSie', () => {
   it('accepts a file that declares no #FORMAT at all, as PC8', () => {
     const bytes = pc8(...[...'#FLAGGA 0\n#SIETYP 4\n'].map((c) => c.charCodeAt(0)), 0x94);
     expect(decodeSie(bytes)).toContain('ö');
+  });
+
+  it('decodes every byte value the same on both sides of a block edge, and in a short or empty file', () => {
+    const one = (b: number) => (b < 0x80 ? String.fromCharCode(b) : CP437_HIGH[b - 0x80]);
+    const all = Uint8Array.from({ length: 256 }, (_, b) => b);
+    // Two blocks and a bit: byte `b` is the last of one block, the first of the next, and the file's last.
+    for (const b of all) {
+      const bytes = new Uint8Array(2 * DECODE_BLOCK_BYTES + 1).fill(0x41);
+      for (const at of [DECODE_BLOCK_BYTES - 1, DECODE_BLOCK_BYTES, 2 * DECODE_BLOCK_BYTES]) bytes[at] = b;
+      const text = decodeSie(bytes);
+      const fill = 'A'.repeat(DECODE_BLOCK_BYTES - 1);
+      expect(text === `${fill}${one(b)}${one(b)}${fill}${one(b)}`, `byte ${b}`).toBe(true);
+    }
+    expect(decodeSie(all)).toBe(Array.from(all, one).join(''));
+    expect(decodeSie(new Uint8Array(0))).toBe('');
   });
 });
 

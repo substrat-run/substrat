@@ -243,5 +243,144 @@
     "todo/unarchive-list": {
       "derive": "unarchive"
     }
+  },
+  "offers": {
+    "@substrat/identity.person@1": {
+      "operations": {
+        "profile": {
+          "operation": "todo/person-profile",
+          "input": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "email": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "profile"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "resolve": {
+          "operation": "todo/resolve-person",
+          "input": {
+            "type": "object",
+            "properties": {
+              "issuer": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sub": {
+                "type": "string",
+                "minLength": 1
+              },
+              "verifiedEmail": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "issuer",
+              "sub",
+              "verifiedEmail"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "person": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "invited",
+                          "active",
+                          "blocked"
+                        ]
+                      },
+                      "roles": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "status",
+                      "roles"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "person"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
   }
 }
