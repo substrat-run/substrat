@@ -653,6 +653,8 @@ import {
   resolveVerticalInstanceFrom,
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
+  peerBindingFor,
+  peerBindingWrite,
   samePeerVertical,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -6790,6 +6792,14 @@ export class SqliteScopeHost implements ScopeHost {
     return rt;
   }
 
+  /** A caller's `peer_bindings` rows, as the kernel's name rule reads them (`peerBindingFor`). */
+  private heldPeerBindings(tenantId: TenantId, callerScopeId: ScopeId): { vertical: string; targetScopeId: ScopeId; invalidated: boolean }[] {
+    const rows = this.directory.prepare(
+      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+    return rows.map((r) => ({ vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+  }
+
   /**
    * The tenant a peer name is read in (#2252): the directory's own slug for that tenant, the one
    * prefix a push pinned to it registers under. Never parsed out of the name being matched.
@@ -12108,24 +12118,20 @@ export class SqliteScopeHost implements ScopeHost {
         const tenant = this.peerTenant(tenantId);
         const perEnvironment = environmentPeerResolutionIn(switchSqlOf(this.directory), tenant, callerScopeId, vertical);
         if (perEnvironment) return perEnvironment;
-        const binding = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
-        return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+        const candidates = this.peerCandidates(tenant, vertical);
+        const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
+        return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
-        const row = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
+        const tenant = this.peerTenant(tenantId);
+        const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
         this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? { tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id as ScopeId, invalidated: row.invalidated === 1 } : undefined;
+        return row && { tenantId, callerScopeId, ...row };
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
-        const rows = this.directory.prepare(
-          'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+        const rows = this.heldPeerBindings(tenantId, callerScopeId);
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => ({ tenantId, callerScopeId, ...r }));
       },
       // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
       homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
@@ -12234,33 +12240,30 @@ export class SqliteScopeHost implements ScopeHost {
           }
           if (targetScopeId !== null) {
             const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?',
+              'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?',
             ).get(targetScopeId) as {
               tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null;
+              kind: string | null; forked_from: string | null; parent_scope_id: string | null;
             } | undefined;
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+            // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
-          const key = [tenantId, callerScopeId, vertical] as const;
-          const before = this.directory.prepare(
-            'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-          ).get(...key) as { target_scope_id: string; invalidated: number } | undefined;
-          const previous = before?.target_scope_id as ScopeId | undefined;
-          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1) return { changed: false, previous: previous ?? null };
-          if (targetScopeId === null) {
-            this.directory.prepare(
-              'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-            ).run(...key);
-          } else {
+          const tenant = this.peerTenant(tenantId);
+          const write = peerBindingWrite(
+            this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId,
+          );
+          const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
+          for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
+          if (write.changed && targetScopeId !== null) {
             this.directory.prepare(
               `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
                VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
                DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-            ).run(...key, targetScopeId);
+            ).run(tenantId, callerScopeId, vertical, targetScopeId);
           }
-          return { changed: true, previous: previous ?? null };
+          return { changed: write.changed, previous: write.held?.targetScopeId ?? null };
         })(),
       resolveHostname: async (raw: string) => {
         // The router's per-request read. No actor, not logged — same carve-out as

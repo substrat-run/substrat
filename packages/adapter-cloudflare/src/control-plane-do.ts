@@ -240,6 +240,8 @@ import {
   DO_SQL_LIMITS,
   ulid,
   isPrimaryScopeRow,
+  peerBindingFor,
+  peerBindingWrite,
   samePeerVertical,
   peerVerticalSpellings,
   type PeerTenant,
@@ -5271,15 +5273,21 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
     const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
     if (perEnvironment) return perEnvironment;
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
-    return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+    const candidates = this.peerCandidates(tenant, vertical);
+    const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
+    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
   }
 
+  /** The caller's rows, as the kernel's name rule reads them. */
+  private heldPeerBindings(tenantId: string, callerScopeId: string) {
+    return this.peerBindings(tenantId, callerScopeId).map((b) => ({ ...b, targetScopeId: b.target_scope_id, invalidated: b.invalidated === 1 }));
+  }
+
+  /** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
-    return this.sql.exec(
-      'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-      tenantId, callerScopeId, vertical,
-    ).toArray()[0] as { target_scope_id: string; invalidated: number } | undefined;
+    const tenant = this.peerTenant(tenantId);
+    const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
+    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0 };
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
@@ -5490,21 +5498,22 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (targetScopeId !== null) {
       const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+        'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?', targetScopeId,
+      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; parent_scope_id: string | null } | undefined;
+      // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
-    const before = this.peerBinding(tenantId, callerScopeId, vertical);
-    const previous = before?.target_scope_id ?? null;
-    if (previous === targetScopeId && before?.invalidated !== 1) return { ok: true as const, changed: false, previous };
-    if (targetScopeId === null) {
-      this.sql.exec(
-        'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        tenantId, callerScopeId, vertical,
-      );
-    } else {
+    const tenant = this.peerTenant(tenantId);
+    const write = peerBindingWrite(
+      this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
+    );
+    const previous = write.held?.target_scope_id ?? null;
+    for (const name of write.drop) {
+      this.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, callerScopeId, name);
+    }
+    if (write.changed && targetScopeId !== null) {
       this.sql.exec(
         `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
          VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
@@ -5512,7 +5521,7 @@ export class ControlPlaneDO extends DurableObject {
         tenantId, callerScopeId, vertical, targetScopeId,
       );
     }
-    return { ok: true as const, changed: true, previous };
+    return { ok: true as const, changed: write.changed, previous };
   }
 
   /**

@@ -1,5 +1,5 @@
-import type { PeerGrantsStatusEntry, Scope, ScopeId } from '@substrat-run/contracts';
-import { isPeerInstanceOf, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant } from '@substrat-run/kernel';
+import type { PeerBinding, PeerGrantsStatusEntry, Scope, ScopeId } from '@substrat-run/contracts';
+import { isPeerInstanceOf, peerBindingFor, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant } from '@substrat-run/kernel';
 
 /**
  * The install disclosure (#1706) — what a tenant is told about one app's reach into its
@@ -62,6 +62,22 @@ export function targetScopeOf(
   if (resolution.outcome === 'ambiguous') return { ambiguous: true, count: resolution.count };
   if (resolution.outcome === 'bound-unavailable') return { boundUnavailable: true };
   return null;
+}
+
+/**
+ * The names the panel lists: each app the version declares it calls, with the binding a call by that name
+ * uses (the kernel's `peerBindingFor`, whichever of the app's names the row carries), then each binding no
+ * declared name reaches.
+ */
+export function heldTargetsOf(
+  declared: readonly string[],
+  bindings: readonly PeerBinding[],
+  scopes: readonly Scope[],
+  tenant: PeerTenant,
+): { vertical: string; binding: PeerBinding | undefined }[] {
+  const called = [...new Set(declared)].map((vertical) => ({ vertical, binding: peerBindingFor(bindings, scopes, tenant, vertical) }));
+  const rest = bindings.filter((b) => !called.some((t) => t.binding === b));
+  return [...called, ...rest.map((binding) => ({ vertical: binding.vertical, binding }))];
 }
 
 /** The instances a binding may choose for `vertical`: the kernel's peer rule, without the pick. */

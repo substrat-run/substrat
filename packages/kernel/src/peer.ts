@@ -591,6 +591,84 @@ export function resolveVerticalInstanceFrom(
   return { outcome: 'ambiguous', tenantId, vertical, count: chosen.length };
 }
 
+/** One `peer_bindings` row of a caller, as much of it as the name rule reads. */
+export interface HeldPeerBinding {
+  readonly vertical: string;
+  readonly targetScopeId: string;
+  readonly invalidated: boolean;
+}
+
+/**
+ * The caller's binding a name reaches: the one read rule for `peer_bindings.vertical` (#2252). A pinned
+ * app has two names, `<tenantSlug>/<slug>` and the bare one, and its row may stand under either, so:
+ *
+ * - the row of exactly that name;
+ * - else the row naming an install of an app the name reaches, whichever name the row carries. Where an
+ *   app registered under exactly that name is live, the name means that app, as it does unbound
+ *   (`resolveVerticalInstanceFrom`), and another app's row is not its.
+ *
+ * `scopes` are the tenant's scopes registered under a spelling of `name`, whatever their status.
+ */
+export function peerBindingFor<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+): B | undefined {
+  const named = bindings.find((b) => b.vertical === name);
+  if (named || bindings.length === 0) return named;
+  const all = [...scopes];
+  const exact = all.some((s) => s.vertical === name && isPeerInstanceOf(s, tenant, name));
+  return bindings.find((b) => {
+    const app = all.find((s) => s.id === b.targetScopeId)?.vertical;
+    return samePeerVertical(app, name, tenant.slug) && (!exact || app === name);
+  });
+}
+
+/**
+ * The name a caller's binding to an install of `app` (a registered name) is written under: the one name
+ * rule for every writer. It is the name the caller's running version declares in `calls`, so a call finds
+ * the row by its own name, the registered one first where it declares both; a name that already means
+ * another app to this caller (`elsewhere`) is not this app's. `asked` is the name a person or a
+ * declaration picked by, which stands when the version declares it, or declares none for this app.
+ */
+export function peerBindingName(input: {
+  readonly app: string;
+  readonly tenantSlug: string | null;
+  readonly declared: readonly string[];
+  readonly asked?: string;
+  readonly elsewhere?: readonly string[];
+}): string {
+  const { app, asked } = input;
+  const names = input.declared.filter((d) => samePeerVertical(app, d, input.tenantSlug) && !input.elsewhere?.includes(d));
+  if (asked !== undefined && (names.length === 0 || names.includes(asked))) return asked;
+  return names.includes(app) ? app : (names[0] ?? app);
+}
+
+/**
+ * What writing a binding under `name` does to the caller's rows, judged where the directory writes it: a
+ * caller holds one row per app, so the row it already has for the app `target` runs (for a clear, the app
+ * of the row `name` reaches) goes with the write, whichever name it carries. `held` is the row replaced.
+ */
+export function peerBindingWrite<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+  target: ScopeId | null,
+): { readonly changed: boolean; readonly held: B | undefined; readonly drop: readonly string[] } {
+  const all = [...scopes];
+  const appOf = (id: string | null | undefined) => all.find((s) => s.id === id)?.vertical ?? null;
+  const reached = peerBindingFor(bindings, all, tenant, name);
+  const app = appOf(target ?? reached?.targetScopeId);
+  const replaced = bindings.filter((b) => b === reached || (app !== null && appOf(b.targetScopeId) === app));
+  const held = reached ?? replaced[0];
+  // On a pick the row of the name written is updated in place, never dropped.
+  const drop = replaced.map((b) => b.vertical).filter((v) => target === null || v !== name);
+  const own = bindings.find((b) => b.vertical === name);
+  return { changed: drop.length > 0 || (target !== null && (own?.targetScopeId !== target || own.invalidated)), held, drop };
+}
+
 /**
  * Resolve a peer call using the tenant's explicit choice, if any. Every caller of this rule
  * supplies only scopes read from its own tenant; the predicate checks tenant and vertical again
