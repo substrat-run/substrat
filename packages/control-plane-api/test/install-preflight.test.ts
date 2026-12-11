@@ -229,7 +229,9 @@ describe('the install preflight (#3611)', () => {
     expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
     // The same binding from the plugin's side: the dashboard shows it under its host.
     const pluginHosts = (headers: Record<string, string>) => app.request(`/tenants/${installer}/plugin-hosts`, { headers });
-    expect(await (await pluginHosts(asInstaller)).json()).toEqual({ plugins: [{ scopeId: label, hostScopeId: shelf }] });
+    // The tenant is shared with the other cases in this file, so read this plugin's row alone.
+    const { plugins } = (await (await pluginHosts(asInstaller)).json()) as { plugins: { scopeId: string }[] };
+    expect(plugins.filter((p) => p.scopeId === label)).toEqual([{ scopeId: label, hostScopeId: shelf }]);
     expect((await pluginHosts(asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);

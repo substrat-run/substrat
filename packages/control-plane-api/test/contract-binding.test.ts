@@ -58,7 +58,7 @@ describe('useMisfits — an offer against a use, member by member', () => {
       },
     };
     const copy = (handles?: ('erasure' | 'merge')[]) => ({ uses: { [LISTS]: { entities: { account: { identity: 'id', row: obj({ id: 'string' }), handles } } } } });
-    const planned = (declared: EmittedAppContracts) => contractBindingPlan(declared, [install('s-crm', 'crm', { [LISTS]: offered })]);
+    const planned = (declared: EmittedAppContracts) => contractBindingPlan(declared, [install('s-crm', 'crm', { [LISTS]: offered })], null);
     expect(planned(copy(['erasure', 'merge'])).refusals).toEqual([]);
     const refused = planned(copy(['merge']));
     expect(refused.refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
