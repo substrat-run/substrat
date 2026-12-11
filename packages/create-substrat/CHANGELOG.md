@@ -1,5 +1,11 @@
 # create-substrat
 
+## 0.21.0
+
+### Minor Changes
+
+- d7003e9: The generated entry serves `POST /api/reads`, many of the app's own declared reads in one request. An app with a route of its own at that path moves it.
+
 ## 0.20.38
 
 ### Patch Changes
