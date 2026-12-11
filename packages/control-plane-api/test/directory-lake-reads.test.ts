@@ -6,6 +6,7 @@ import type { AdminLogEntry, PlatformActorId } from '@substrat-run/contracts';
 import type { AuditLogFilter, HostAdmin } from '@substrat-run/kernel';
 import {
   compileDirectoryLakeQuery,
+  parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   queryDirectoryLake,
   readAdminLogHistory,
