@@ -188,9 +188,10 @@ system beside the kernel. Instead, the platform says which app is calling:
   the caller holds no credential of its own. The one exception is a **plugin**: the app that
   owns a plugin's people can call it as the person signed in to it, within keys the plugin
   declares. See [calling a plugin as the person](/concepts/identity#calling-a-plugin-as-the-person).
-- **Same tenant only.** The target is found by slug, as the tenant's one primary, active
-  instance of that app. It is never found by hostname or in another tenant, it is never a
-  preview, and it is never guessed when a tenant runs two instances.
+- **Same tenant only.** The target is found by slug, as the tenant's primary, active
+  instance of that app. Of several it is the app's home scope, the earliest live install, unless a
+  team admin chose another for the caller. It is never found by hostname or in another tenant, and
+  it is never a preview.
 - **An environment calls its own environment.** A synchronous call from a named
   [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
   target app, never its production instance, and it makes no outside effects there. If the target
@@ -491,7 +492,8 @@ again. A promote dropping or re-versioning an export a running consumer uses req
 acknowledgement, and so does binding one installation to such a version (`bindScopeVersion`),
 judged for that installation alone.
 
-The event resolver still requires unique primary instances at both ends. The caller-instance
+Where a tenant has several installs of an app, the app's home scope, its earliest live install, is
+the end of the edge, and the other installs send and receive nothing. The caller-instance
 binding used by peer calls does not select an event-stream target. Chapter 7's
 [worked example](/book/07-engines-and-verticals#between-verticals-a-call-asks-an-event-announces)
 follows both paths, their permissions and their failure behavior with diagrams.
