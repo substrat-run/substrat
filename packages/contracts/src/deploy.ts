@@ -1356,7 +1356,7 @@ export function outboundOfManifestJson(manifestJson: string | null | undefined):
  * `plain_text` and never kept across uploads, so an in-place serve (promote, backout, rollback)
  * replaces it with the served version's, or drops it; an upload from before it existed has none.
  * The name is in the platform's reserved namespace, so no vertical can declare it.
- * Nothing reads it yet: the egress gate is bound nowhere.
+ * The uploader reads it for the egress gate's props ({@link egressGateBindingProps}).
  */
 export const SERVED_OUTBOUND_BINDING = `${PLATFORM_BINDING_PREFIX}OUTBOUND_HOSTS`;
 
@@ -1404,6 +1404,42 @@ export function servedOutboundOfBinding(raw: unknown): ServedOutbound {
   if (value === null) return { kind: 'legacy' };
   const parsed = z.array(outboundHost).max(32).safeParse(value);
   return parsed.success ? { kind: 'hosts', hosts: parsed.data } : { kind: 'invalid' };
+}
+
+/**
+ * The binding an app's script reaches the platform's egress gate through (#3476, D-91): a service
+ * binding to the gate worker's {@link EGRESS_GATE_ENTRYPOINT}, whose props only the upload sets. A
+ * supervised scope's facet exit (`SubstratFacetEgress`) hands its calls to it. In the platform's
+ * reserved namespace, so no vertical can declare it.
+ */
+export const EGRESS_GATE_BINDING = `${PLATFORM_BINDING_PREFIX}EGRESS_GATE`;
+
+/** The entrypoint the platform's gate worker exports (`defineEgressGate` in adapter-cloudflare). */
+export const EGRESS_GATE_ENTRYPOINT = 'EgressGate';
+
+/**
+ * What the gate judges a script's calls by: the app, the version, and the hosts that version declares
+ * (`null` for a version pushed before the declaration, which the gate takes as no declared-host rule).
+ * Static: the upload sets them, and nothing the script runs can change them.
+ */
+export interface EgressGateBindingProps {
+  readonly app: string;
+  readonly version: string;
+  readonly hosts: readonly string[] | null;
+}
+
+/**
+ * The gate binding's props for one upload, read from the same upload's {@link SERVED_OUTBOUND_BINDING}
+ * text, so the hosts are exact to the code it runs. Null when that carrier is absent or invalid: the
+ * upload then gets no gate binding, and a facet pointed at the gate has no network rather than one
+ * judged without the version's hosts.
+ */
+export function egressGateBindingProps(app: string, version: string, servedOutbound: unknown): EgressGateBindingProps | null {
+  if (app === '' || version === '') return null;
+  const served = servedOutboundOfBinding(servedOutbound);
+  if (served.kind === 'hosts') return { app, version, hosts: served.hosts };
+  if (served.kind === 'legacy') return { app, version, hosts: null };
+  return null;
 }
 
 /**

@@ -912,8 +912,8 @@ export interface ControlPlaneApiOptions {
    * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
    * uploaded version's declared outbound hosts from its stored manifest, beside
    * `SUBSTRAT_VERSION_ID`. Off unless `true`, and the hosted worker sets nothing: with it off, no
-   * upload carries the binding. Nothing reads it yet; it is what a future egress gate takes its
-   * hosts from, exact to the running code.
+   * upload carries the binding. The uploader reads it for the egress gate's props (`egressGate`), so
+   * the gate judges a call against the hosts of the code that made it.
    */
   servedOutboundBinding?: boolean;
   /**

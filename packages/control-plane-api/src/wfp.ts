@@ -1,5 +1,8 @@
 import {
   assetHash,
+  EGRESS_GATE_BINDING,
+  EGRESS_GATE_ENTRYPOINT,
+  egressGateBindingProps,
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
   LAKE_SEALER_BINDING,
@@ -10,6 +13,7 @@ import {
   PASS_PUBLIC_READS_ENTRYPOINT,
   SCOPE_PROMPTS_BINDING,
   SCOPE_PROMPTS_ENTRYPOINT,
+  SERVED_OUTBOUND_BINDING,
   scopePromptsProps,
   passPublicReadsProps,
   PLATFORM_DOMAINS_VAR,
@@ -202,6 +206,17 @@ export interface WfpUploaderOptions {
    * upload follows the setting.
    */
   scopePrompts?: { service: string };
+  /**
+   * D-91 (#3476): the platform's egress gate. With the gate worker's service named, every script whose
+   * upload carries its version's outbound hosts (`SUBSTRAT_OUTBOUND_HOSTS`) is given
+   * `SUBSTRAT_EGRESS_GATE`, a service binding to the gate's `EgressGate` whose props name the app, the
+   * version and those hosts, which only an upload can set (`egressGateBindingProps`). A script whose
+   * hosts carrier is absent or invalid gets none, so a facet pointed at the gate has no network rather
+   * than one judged without its version's hosts. Undefined binds nothing. Not kept by an in-place serve
+   * (only secrets are), so each upload follows the setting. Nothing calls it until a supervisor points
+   * a facet at it (`SUBSTRAT_FACET_EGRESS=gate`, set nowhere).
+   */
+  egressGate?: { service: string };
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -457,6 +472,16 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const passReadsProps = opts.passPublicReads && bundle.supplyPasses && relayApp !== undefined
       ? passPublicReadsProps.parse({ app: relayApp })
       : undefined;
+    // D-91: the gate's props, from the app the upload is for, the version it carries and that version's
+    // hosts carrier in the same upload; none without all three.
+    const servedOutbound = bundle.bindings.find((binding) => binding.name === SERVED_OUTBOUND_BINDING);
+    const gateProps = opts.egressGate && relayApp !== undefined && bundle.versionId
+      ? egressGateBindingProps(
+          relayApp,
+          bundle.versionId,
+          servedOutbound?.type === 'plain_text' && 'text' in servedOutbound ? servedOutbound.text : undefined,
+        )
+      : null;
     // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
     // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
     // the broker, so they are still the drain's however the scope was told.
@@ -535,6 +560,15 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             service: opts.scopePrompts.service,
             entrypoint: SCOPE_PROMPTS_ENTRYPOINT,
             props: scopePromptsProps.parse({ app: relayApp }),
+          }]
+        : []),
+      ...(gateProps && opts.egressGate
+        ? [{
+            type: 'service',
+            name: EGRESS_GATE_BINDING,
+            service: opts.egressGate.service,
+            entrypoint: EGRESS_GATE_ENTRYPOINT,
+            props: gateProps,
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),

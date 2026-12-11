@@ -1309,6 +1309,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   PASS_PUBLIC_READS_SERVICE?: string;
   /**
+   * D-91 (#3476): the platform's egress gate service name. Set, every upload carries its version's
+   * declared outbound hosts (`SUBSTRAT_OUTBOUND_HOSTS`) and is given `SUBSTRAT_EGRESS_GATE`, a binding
+   * to the gate's `EgressGate` naming the app, the version and those hosts (`egressGate` on the
+   * uploader). Nothing calls it until a supervisor points a facet at it (`SUBSTRAT_FACET_EGRESS=gate`,
+   * set nowhere). Unset, the default, binds nothing and no wrangler config sets it. Deploy the gate
+   * worker first: the entrypoint must exist before a script binds to it.
+   */
+  EGRESS_GATE_SERVICE?: string;
+  /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
    * is off. Production installs only, and only where the scope's drain object can ship the lake.
@@ -2317,6 +2326,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...supervisorRelayUploadOptions(env),
     // D-86: off unless set; only TEST's wrangler config sets it.
     ...passPublicReadsUploadOptions(env),
+    // D-91: off unless set; no wrangler config sets it.
+    ...egressGateUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
     // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
@@ -2354,6 +2365,25 @@ export function passPublicReadsUploadOptions(env: Pick<Env, 'PASS_PUBLIC_READS_S
 }
 
 let passPublicReadsRefusalLogged = false;
+
+/**
+ * D-91: the egress gate binding, given only when the setting names a service the way a Worker is
+ * named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function egressGateUploadOptions(env: Pick<Env, 'EGRESS_GATE_SERVICE'>): { egressGate?: { service: string } } {
+  const service = env.EGRESS_GATE_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!egressGateRefusalLogged) {
+      egressGateRefusalLogged = true;
+      console.warn('No pushed script is given the egress gate binding: EGRESS_GATE_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { egressGate: { service } };
+}
+
+let egressGateRefusalLogged = false;
 
 /**
  * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
@@ -7989,6 +8019,8 @@ export default {
         },
         // RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment's verifier.
         storeActorKeys: storeActorKeysFor(env),
+        // D-91: the hosts carrier the egress gate's props are read from, on whenever the gate is named.
+        servedOutboundBinding: egressGateUploadOptions(env).egressGate !== undefined,
         wireUpload: {
           rollout: env.WIRE_KEYS_ROLLOUT,
           scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,
