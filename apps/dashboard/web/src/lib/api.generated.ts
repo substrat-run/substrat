@@ -1996,6 +1996,8 @@ export const reads = {
   listMembers: read("dashboard/list-members", "listMembers"),
   /** A vertical's live previews: each a scope with data bound to a version, at its own `--<tag>` URL */
   listPreviews: read("dashboard/list-previews", "listPreviews"),
+  /** The plugins built in the studio for this team's apps that need an entitlement the team does not have (owner) */
+  listStudioApprovals: read("dashboard/list-studio-approvals", "listStudioApprovals"),
   /** One page of this team's whole admin log, or one app's with `scopeId`, newest first */
   listTeamAudit: read("dashboard/list-team-audit", "listTeamAudit"),
   /** Every first-party provider with this team's connections and the team's apps that can connect it */
