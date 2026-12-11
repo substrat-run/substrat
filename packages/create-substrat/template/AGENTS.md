@@ -105,6 +105,11 @@ app serves the API and 404s on `/`, with every local gate green. Declare it in t
 change that creates `app/`, not at deploy time. (`substrat push` refuses an undeclared UI,
 but by then you are already deploying.)
 
+**Its pages call the API through the generated client.** Declare `substrat.client` (the fields are
+in [the CLI reference](https://substrat.net/reference/cli#client)), run `npx substrat client`, and
+call `createClient()` from the file it writes. Re-run it when an operation changes; `--check` says
+whether it is current. Do not write a `fetch` to your own `/api`: nothing holds it to the model.
+
 Among the hooks `door.platform` passes, **`onConfigure` is the one you must not drop.** It is
 how per-instance settings reach the running app: the dashboard's Settings → Env
 and Identity tabs POST to `/internal/configure`, and an app that supplies no

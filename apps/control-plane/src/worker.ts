@@ -96,6 +96,7 @@ import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
+  type PlatformSweepOptions,
   OWNED_REAP_HORIZON_MS,
   retentionReapDueAt,
   retentionCutoff,
@@ -445,6 +446,9 @@ import {
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
+  LAKE_BACKLOG_AT_KEY,
+  LAKE_BACKLOG_KICK,
+  LAKE_BACKLOG_LEASE_MS,
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
   intentCheckTally,
@@ -540,12 +544,13 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
-      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events') }).catch((err) => {
+      const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
+      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return 0;
       });
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
-      if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events');
+      if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     return { more };
   },
@@ -561,12 +566,50 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  * wake ever asked, and no alarm of its own.
  */
 export class PlatformDrainKickDO extends PlatformDrainKickBase {
+  /** #4364: a run is under way in this instance, however long it takes. */
+  #inRun = false;
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
+    if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
       return super.kick(tenantId, scopeId, wants.filter((w) => w !== SCOPE_WAKE_KICK));
     }
     return super.kick(tenantId, scopeId, wants);
+  }
+
+  /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
+  override async alarm(): Promise<void> {
+    const renew = async () => {
+      if (await this.ctx.storage.get(LAKE_BACKLOG_AT_KEY)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
+    };
+    const asked = (await this.ctx.storage.get<{ wants?: string[] | null }>('state'))?.wants?.includes(LAKE_BACKLOG_KICK) === true;
+    if (!asked) return super.alarm?.();
+    await renew();
+    this.#inRun = true;
+    try {
+      await super.alarm?.();
+    } finally {
+      this.#inRun = false;
+      await renew();
+    }
+  }
+
+  /**
+   * #4364: whether this object ships the scope's lake, asked by a pass holding a batch it has read and
+   * not shipped. True while a run is under way and for {@link LAKE_BACKLOG_LEASE_MS} after the last one,
+   * and then the object is asked again, so the pass leaves nothing behind it. One that died, or finished
+   * long ago, answers false and forgets: the scope is the pass's.
+   */
+  async resumeLakeBacklog(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+    const at = await this.ctx.storage.get<string>(LAKE_BACKLOG_AT_KEY);
+    if (!at) return false;
+    if (!this.#inRun && Date.now() - Date.parse(at) >= LAKE_BACKLOG_LEASE_MS) {
+      await this.ctx.storage.delete(LAKE_BACKLOG_AT_KEY);
+      return false;
+    }
+    await this.kick(tenantId, scopeId, ['events', LAKE_BACKLOG_KICK]);
+    return true;
   }
 
   /**
@@ -731,6 +774,8 @@ function scopeWakeAnswerFor(env: Env) {
  * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
+ * #4364: a `backlog` the pass handed over is shipped here whoever owns the phase too: the pass asks
+ * this object before it ships a scope again (`resumeLakeBacklog`), so there is still one shipper.
  * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
  * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
  * events it left and those the backstop would have shipped (`overdueEvents`).
@@ -761,12 +806,13 @@ export async function lakeDrainOf(
   return { retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<number> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
-  if (!owner && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
+  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return 0;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const { shipped, stamped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -774,7 +820,25 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   });
   // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
   if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
-  return shipped;
+  // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
+  return stamped === 0 ? 0 : shipped;
+}
+
+/**
+ * #4364: the pass's side of a backlog: hand a scope's drain object the rest of it, and ask before
+ * shipping whether the object still has it. Undefined where the object is not bound, and the rest then
+ * waits for the next pass, as it always has.
+ */
+export function eventDrainBacklogFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): PlatformSweepOptions['eventDrainBacklog'] {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  if (!ns) return undefined;
+  return {
+    // A lost kick is logged there; the next pass finds the batch full again and kicks again.
+    handOver: async (scope) => void (await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events', LAKE_BACKLOG_KICK])),
+    resume: (scope) =>
+      (ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.id))) as unknown as Pick<PlatformDrainKickDO, 'resumeLakeBacklog'>)
+        .resumeLakeBacklog(scope.tenantId, scope.id),
+  };
 }
 
 /**
@@ -798,7 +862,7 @@ export async function kickPlatformDrain(
   env: Pick<Env, 'PLATFORM_DRAIN_KICK'>,
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // K-74: each marker lifts only the broker hold of the phase it names.
-  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK)[] = ['intents'],
+  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK | typeof LAKE_BACKLOG_KICK)[] = ['intents'],
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
@@ -1768,6 +1832,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
+  /**
+   * K-64 (#3625): `on` makes an event edge's ends the app's home scope where a tenant has several live
+   * installs of it, as a peer call's target already is: the sweep, the kick, the edge health read and
+   * the replay lever all read it. Unset, an end with several installs is ambiguous and its edge runs
+   * nothing, as before.
+   */
+  EVENT_EDGE_HOME_SCOPE?: string;
   /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
@@ -3610,6 +3681,7 @@ function crossVerticalFor(env: Env, host: CloudflareScopeHost): CrossVerticalOpt
       importsCache: VERSION_IMPORTS,
     }),
     ...(maxConsumers !== undefined ? { maxConsumers } : {}),
+    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { homeScopeEnds: true } : {}),
   };
 }
 
@@ -3745,6 +3817,7 @@ function hostFor(env: Env): CloudflareScopeHost {
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
     // The replay lever (#1705 PR 3): a hosted consumer's watermark moves where it lives.
     importCursorDelegation: importCursorDelegationFor(env),
+    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { eventEdgeHomeScope: true } : {}),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
     capabilityDelegation: capabilityDelegationFor(env),
     // #1691: one data point per connector call, beside the health line. Absent binding ⇒
@@ -5787,6 +5860,7 @@ export default {
       // one exhausted it, the reset took every phase after it, on every pass, for three days.
       const connectorOwner = connectorSweepOwnerFor(env);
       const connectorSweep = connectorSweepOptionsFor(env, host, writes, connectorOwner, 'pass');
+      const lakeBacklog = eventDrainBacklogFor(env);
       const report = await runPlatformSweep(host, {
         actor: SWEEP_ACTOR,
         // #1343 phase 2: a dashboard scope's object lives in the dashboard's own namespace, which
@@ -5867,6 +5941,8 @@ export default {
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
         ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
+        // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
+        ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
         // K-69, step 4: the scopes ship their own events; the phase checks and ships only what they left.
         ...(wakePhases.events === 'scope' ? { eventDrainCheck: { graceMs: SCOPE_WAKE_CHECK_GRACE_MS } } : {}),
         // K-70: the directory's own logs and meters, shipped through its outbox. Bound ⇒ the phase
@@ -5942,6 +6018,13 @@ export default {
       // while it lasts and filed as an ops-failure once, when it appears; never an `errors` entry.
       const notHeld = report.eventDrain?.notHeld;
       await fileNotHeld({ admin: host.admin, actor: SWEEP_ACTOR, recorded: eventDrainNotHeldRecorded, notHeld });
+      // #4364: scopes with more events than a pass ships, and how far behind the worst is. Counts and a
+      // time only: one scope was three days behind before anybody could see it here.
+      const behind = report.eventDrain?.behindSince === undefined ? undefined : {
+        full: report.eventDrain.incomplete,
+        running: report.eventDrain.backlogRunning ?? 0,
+        behindSince: report.eventDrain.behindSince,
+      };
       // #1637: pending intents nothing can settle, and where — the sweep row counts them, this says
       // which scope's journal to open. Standing, like `skipped`, so said on every pass while it lasts.
       const unsettleable = report.platformRequestUnsettleable;
@@ -5976,6 +6059,7 @@ export default {
         (al !== null && (al.shipped > 0 || al.pruned > 0)) ||
         skipped !== undefined ||
         notHeld !== undefined ||
+        behind !== undefined ||
         unsettleable !== undefined ||
         cvActive ||
         orphansActive ||
@@ -5994,6 +6078,7 @@ export default {
           // object the rows landed in, so a question about a pruned row has an address.
           ...(al ? { accessLog: al } : {}),
           ...(skipped ? { eventDrainSkipped: skipped } : {}),
+          ...(behind ? { eventDrainBehind: behind } : {}),
           ...(notHeld ? { eventDrainNotHeld: { count: notHeld.length, scopeIds: notHeld.slice(0, 20).map((n) => n.scopeId) } } : {}),
           ...(unsettleable ? { platformRequestUnsettleable: unsettleable } : {}),
           ...(cvActive

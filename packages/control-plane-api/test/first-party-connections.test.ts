@@ -16,7 +16,7 @@ describe('a first-party connection door', () => {
     const h = {
       admin: {
         openConnection: async () => ({ id: liveId, tenantId, vertical: 'meridian', provider: 'scrive', secret: { token: 't' }, expiresAt: null }),
-        getConnectorState: async (id: string, key: string) => void calls.push(`get ${id} ${key}`),
+        getConnectorState: async (id: string, key: string, of?: { tenantId: string }) => void calls.push(`get ${id} ${key} ${of?.tenantId ?? 'unnamed'}`),
         putConnectorState: async (id: string, key: string) => void calls.push(`put ${id} ${key}`),
         listConnectorState: async (id: string) => (calls.push(`list ${id}`), []),
         recordConnectionUse: async (id: string, use: { ok: boolean }) => void calls.push(`use ${id} ${use.ok}`),
@@ -27,17 +27,18 @@ describe('a first-party connection door', () => {
     return { h, calls };
   }
 
-  it('binds the state, the uses and both scope doors to its connection id', async () => {
+  it('binds the state, the uses and both scope doors to its connection id; the opened state names its tenant (K-68)', async () => {
     const id = ulid();
     const scope = ulid();
     const { h, calls } = host(id);
     const door = firstPartyConnectionDoor(h, id, 'scrive', { fetch: async () => ({ ok: true, status: 200, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) }) });
     await door.state.get('k');
     const conn = await door.open(at);
+    await conn.state.get('k');
     await conn.fetch('https://provider.test/');
     await conn.scope(scope);
     await conn.attachments(scope);
-    expect(calls).toEqual([`get ${id} k`, `use ${id} true`, `scope ${id} ${scope}`, `attachments ${id} ${scope}`]);
+    expect(calls).toEqual([`get ${id} k unnamed`, `get ${id} k ${tenantId}`, `use ${id} true`, `scope ${id} ${scope}`, `attachments ${id} ${scope}`]);
     expect(conn.connection).toMatchObject({ id, tenantId, vertical: 'meridian', provider: 'scrive' });
   });
 
