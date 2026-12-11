@@ -40,14 +40,16 @@ function plainTypes(schema: Record<string, unknown>): string[] | null {
 function walk(value: unknown, names: boolean): unknown {
   if (Array.isArray(value)) return value.map((v) => walk(v, false));
   if (!isRecord(value)) return value;
-  const types = names ? null : plainTypes(value);
+  const named = new Set(names ? null : plainTypes(value));
+  // One type is not a union: `type: ['string']` and a lone branch stay as written.
+  const types = named.size > 1 ? [...named] : null;
   const entries = Object.entries(value)
     .filter(([k]) => !types || (k !== 'type' && k !== 'anyOf'))
     .map(([k, v]): [string, unknown] => [k, !names && LITERALS.has(k) ? v : walk(v, !names && NAME_MAPS.has(k))]);
   if (!types) return Object.fromEntries(entries);
   // Where zod 4.4 puts it: after a `default`, before everything else.
   const at = entries.findIndex(([k]) => k === 'default') + 1;
-  entries.splice(at, 0, ['anyOf', [...new Set(types)].map((type) => ({ type }))]);
+  entries.splice(at, 0, ['anyOf', types.map((type) => ({ type }))]);
   return Object.fromEntries(entries);
 }
 

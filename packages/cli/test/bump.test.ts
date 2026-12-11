@@ -670,9 +670,9 @@ describe('alternatives are a set (#3569)', () => {
   it('a reordered union ranks no change, in openapi.json and model.json, at any depth', () => {
     expect(oas((d) => due(d).anyOf.reverse()).bump).toBe('none');
     // zod 4.5 respelled it: the lockfile moved, the document did not. Losing a type with it is a change.
-    const respell = (type: string[]) => (d: Json) => (list(d).properties.due = { type });
+    const respell = (type: string[]) => (d: Json) => (d.components.schemas.List.properties.due = { type });
     expect(oas(respell(['string', 'null'])).bump).toBe('none');
-    expect(oas(respell(['null'])).bump).toBe('major');
+    expect(oas(respell(['number', 'null'])).bump).toBe('major');
     for (const k of ['anyOf', 'oneOf', 'allOf'] as const) {
       expect(between(union(k, [S, N, NULL]), union(k, [NULL, S, N])).bump, k).toBe('none');
     }
