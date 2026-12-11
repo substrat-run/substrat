@@ -730,9 +730,9 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * deploy path's checks and admission and meters its minutes (#2951). A 2xx is the version it
 	 * became, a repeat included (the control plane answers it with the version the first published);
 	 * a 4xx is a refusal, recorded with the control plane's sentence. Anything else is tried again by
-	 * the next alarm from the same kept release, so nothing is built twice. A 409 is tried again too:
-	 * a store hold or a hand-over racing its own repeat answers one, and a refusal that stays a 409
-	 * ends in the record after `ACCEPTED_DELIVERIES` tries, with its sentence.
+	 * the next alarm from the same kept release, so nothing is built twice. So is a 409
+	 * that names no code, which a store hold answers; one that stays ends in the record after
+	 * `ACCEPTED_DELIVERIES` tries. A 409 coded `conflict` is a refusal (`refusedForGood`).
 	 */
 	async #deliverAccepted(build: AcceptedBuild): Promise<DeliveryOutcome> {
 		this.#tenant ||= build.tenant;
