@@ -593,7 +593,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			await log.begin('wait for the build queue');
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
-				const startedWork = Date.now();
+				let startedWork = Date.now();
 				await log.begin('check out the repository');
 				entry = (await this.#registry()).projects.find((p) => p.slug === slug);
 				if (!entry && !isSubmitted) {
@@ -671,7 +671,10 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				const checks = await runProjectChecks(checksPlan, { dir: input.root, deadline, exec: (command) => sb.exec(command) });
 				await log.begin('collect the release');
+				// The wait for the turn is the platform's too, so the meter leaves it out.
+				const asked = Date.now();
 				const collected = await this.#memoryTurns.take();
+				startedWork += Date.now() - asked;
 				const { form, dataLoss } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;

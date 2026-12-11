@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { sourceBuildRequest } from '@substrat-run/contracts';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BuilderAgent } from '../src/agent.js';
+import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
 import { MemoryTurns, MEMORY_TURN_MS, stageSnapshot } from '../src/submitted-source.js';
 
 vi.mock('cloudflare:workers', () => ({
@@ -27,17 +28,39 @@ function agent(artifacts: unknown) {
 		delete: async (keys: string | string[]) => [keys].flat().filter((k) => kept.delete(k)).length,
 		list: async () => new Map(), getAlarm: async () => null, setAlarm: async () => undefined,
 	};
-	return new BuilderAgent({ storage } as never, { ARTIFACTS: artifacts, Sandbox: {} } as never);
+	return { builder: new BuilderAgent({ storage } as never, { ARTIFACTS: artifacts, Sandbox: {} } as never), kept };
+}
+
+/** An agent whose builds run to the end; `index` is called as a release's index is read. */
+function buildsToTheEnd(index: () => Promise<void>) {
+	const release: Record<string, string> = { 'index.json': JSON.stringify({ parts: ['origin', 'manifest'].map((name) => ({ name, bytes: 2, chunks: 1 })), dataLoss: null }) };
+	containers.open = () => ({
+		exec: async (cmd: string) => {
+			// The runner left no refusal, and the checkout is a clean repository at REVISION.
+			if (cmd.includes('surface-refusal')) return { ...ok, exitCode: 1 };
+			return { ...ok, stdout: cmd.includes('package.json') ? '{}' : cmd.includes('rev-parse') ? REVISION : '' };
+		},
+		writeFile: async () => undefined, destroy: async () => undefined,
+		readFile: async (path: string) => {
+			if (path.endsWith('index.json')) await index();
+			return release[path.split('/').at(-1)!] ?? btoa('{}');
+		},
+	});
+	const repository = { name: 'project-1', remote: 'https://acct.artifacts.cloudflare.net/project-1.git' };
+	return agent({
+		create: async () => repository,
+		get: async () => ({ info: async () => repository, createToken: async () => ({ plaintext: 'token' }), [Symbol.dispose]: () => undefined }),
+	});
 }
 
 /** A build request whose body says when it is first read. */
-function push(n: number, build: object, read: () => void): Request {
+function push(n: number, build: object, read: () => void | Promise<void>): Request {
 	let body: Uint8Array | undefined = new TextEncoder().encode(JSON.stringify({ slug: 'todo', request: { version: '1.0.0', ...build } }));
 	const request = new Request('https://builder/internal/build', {
 		method: 'POST',
 		headers: { 'x-substrat-tenant': TENANT, 'x-substrat-build-id': buildId(n) },
 		body: new ReadableStream({
-			pull: (c) => { read(); c.enqueue(body); body = undefined; c.close(); },
+			pull: async (c) => { await read(); c.enqueue(body); body = undefined; c.close(); },
 		}, { highWaterMark: 0 }),
 		duplex: 'half',
 	} as RequestInit);
@@ -80,7 +103,7 @@ describe('overlapping pushes of one tenant', () => {
 			writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
 		});
 		// No build gets past the first one's checkout, so every other waits in the queue behind it.
-		const builder = agent({ create: () => new Promise(() => undefined), get: () => new Promise(() => undefined) });
+		const { builder } = agent({ create: () => new Promise(() => undefined), get: () => new Promise(() => undefined) });
 		// Wrapped by hand: a vitest spy keeps every result it returned, and so every source.
 		const parse = sourceBuildRequest.safeParse;
 		onTestFinished(() => { sourceBuildRequest.safeParse = parse; });
@@ -103,27 +126,10 @@ describe('overlapping pushes of one tenant', () => {
 		const events: string[] = [];
 		let collected!: () => void;
 		const reading = new Promise<void>((resolve) => { collected = resolve; });
-		const release: Record<string, string> = { 'index.json': JSON.stringify({ parts: ['origin', 'manifest'].map((name) => ({ name, bytes: 2, chunks: 1 })), dataLoss: null }) };
-		containers.open = () => ({
-			exec: async (cmd: string) => {
-				// The runner left no refusal, and the checkout is a clean repository at REVISION.
-				if (cmd.includes('surface-refusal')) return { ...ok, exitCode: 1 };
-				return { ...ok, stdout: cmd.includes('package.json') ? '{}' : cmd.includes('rev-parse') ? REVISION : '' };
-			},
-			writeFile: async () => undefined, destroy: async () => undefined,
-			readFile: async (path: string) => {
-				if (path.endsWith('index.json')) {
-					events.push('collecting');
-					await reading;
-					events.push('collected');
-				}
-				return release[path.split('/').at(-1)!] ?? btoa('{}');
-			},
-		});
-		const repository = { name: 'project-1', remote: 'https://acct.artifacts.cloudflare.net/project-1.git' };
-		const builder = agent({
-			create: async () => repository,
-			get: async () => ({ info: async () => repository, createToken: async () => ({ plaintext: 'token' }), [Symbol.dispose]: () => undefined }),
+		const { builder } = buildsToTheEnd(async () => {
+			events.push('collecting');
+			await reading;
+			events.push('collected');
 		});
 		const built = builder.fetch(push(1, source(1), () => events.push('read 1')));
 		await vi.waitFor(() => expect(events).toContain('collecting'), 20_000);
@@ -133,6 +139,27 @@ describe('overlapping pushes of one tenant', () => {
 		expect((await built).status).toBe(200);
 		await next;
 		expect(events.slice(0, 4)).toEqual(['read 1', 'collecting', 'collected', 'read 2']);
+	}, 60_000);
+
+	it('do not add the wait for them to the time a build is metered for', async () => {
+		let later = 0;
+		const now = Date.now;
+		const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + later);
+		onTestFinished(() => clock.mockRestore());
+		const { builder, kept } = buildsToTheEnd(async () => undefined);
+		const step = () => (kept.get(`${RECORD_PREFIX}${buildId(1)}`) as BuildRecord | undefined)?.steps.at(-1)?.step;
+		let sent!: () => void;
+		const sending = new Promise<void>((resolve) => { sent = resolve; });
+		const built = builder.fetch(push(1, source(1), () => undefined));
+		// The second push has the turn and is still sending when the first comes to collect its release.
+		const next = builder.fetch(push(2, source(2), () => sending));
+		await vi.waitFor(() => expect(step()).toBe('collect the release'), 20_000);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		later = 600_000;
+		sent();
+		const result = JSON.parse((await (await built).formData()).get('buildResult') as string);
+		expect(result.usage.ms).toBeLessThan(later / 2);
+		await next;
 	}, 60_000);
 });
 
