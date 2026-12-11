@@ -88,7 +88,7 @@ word.
 
 **A managed tenant (D-80) has no allowance of its own.** Its usage counts in its manager's team's month,
 against that team's allowance, and its changes are judged by that team's card and month (the owner,
-2026-12-09). It counts toward that team's serving ceiling too (amended 2026-12-09), which is not built yet.
+2026-12-09). It counts toward that team's serving ceiling too (amended 2026-12-09).
 
 ## Why
 
