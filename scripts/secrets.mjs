@@ -865,7 +865,7 @@ function randBase64(bytes) {
  * `tools/wrangler-config.mjs` resolves them from `process.env` before this file, which is
  * how one declaration serves both paths — but only if CI actually holds them. Doing it by
  * hand works exactly once and then rots: the stream id changes on every
- * `pnpm lake:provision --recreate`, and a stale one means the control plane ships events
+ * `pnpm lake:provision --recreate --apply`, and a stale one means the control plane ships events
  * nowhere, silently, until somebody redeploys.
  *
  * Values are compared, never printed. A variable is readable back (that is what makes it

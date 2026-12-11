@@ -67,7 +67,7 @@ export function targetScopeOf(
 /**
  * The names the panel lists: each app the version declares it calls, with the binding a call by that name
  * uses (the kernel's `peerBindingFor`, whichever of the app's names the row carries), then each binding no
- * declared name reaches.
+ * declared name reaches. `scopes` include the installs the bindings name that are gone.
  */
 export function heldTargetsOf(
   declared: readonly string[],

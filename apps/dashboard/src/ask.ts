@@ -216,6 +216,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/get-app-env': 'configuration values were not an assistant tool before this route moved',
   'dashboard/list-catalog': 'the install catalog was not an assistant tool before this route moved',
   'dashboard/people-master-choices': 'a choice the install form and its resume ask the person to make; not a question',
+  'dashboard/contract-choices': 'a choice the install form asks the person to make; not a question',
   'dashboard/model-catalog': 'the platform model price list feeds the install form’s picker; it says nothing about the team',
   'dashboard/explanations-status': 'the AI features’ own switch and budget',
   'dashboard/get-finding-explanation': 'an earlier model’s text, not the dashboard’s data',

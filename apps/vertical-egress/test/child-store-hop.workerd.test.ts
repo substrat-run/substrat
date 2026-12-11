@@ -72,7 +72,7 @@ const setting = (value: string | null) => post('router', { setting: value });
 async function counted(scope: string, tenant = TENANT, app = APP): Promise<string> {
   const name = scopeStoreObjectName(tenant, app, scope, 'NOTES');
   const body = JSON.stringify({ objectName: name, operation: 'read' });
-  const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: STORE_SCRIPT, name, op: 'read', body });
+  const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: STORE_SCRIPT, name, op: 'read', body, actor: 'app' });
   const res = await (await mf.getWorker(STORE_SCRIPT)).fetch('https://store/invoke', {
     method: 'POST',
     headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
