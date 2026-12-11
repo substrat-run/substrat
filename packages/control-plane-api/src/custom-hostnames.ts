@@ -310,7 +310,7 @@ export interface HostnameReconcileAdmin {
    */
   listScopesReadable?(
     actor: PlatformActorId,
-    filter?: { status?: ScopeStatus | ScopeStatus[] },
+    filter?: { tenantId?: TenantId; status?: ScopeStatus | ScopeStatus[] },
   ): Promise<{ scopes: Array<{ id: ScopeId }>; unreadable: Array<{ scopeId: string; tenantId: string; fields: string[] }> }>;
   unbindHostname(actor: PlatformActorId, hostname: string): Promise<void>;
 }
@@ -427,6 +427,30 @@ async function unbindOrphanHostname(
   await deps.admin.unbindHostname(deps.actor, h.hostname);
 }
 
+type HostnameScopeRead = Pick<HostnameReconcileAdmin, 'listScopesReadable'> & {
+  getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
+};
+
+/**
+ * Whether a hostname's scope is dead, for one run of a tenant's alarm, or null when there is no such
+ * scope. A row that does not read as a scope is judged by its status alone, as the pass judges it
+ * (`listScopesReadable`): thrown on, its hostnames would be retried for good and never unbound.
+ */
+async function hostnameScopeDead(
+  admin: HostnameScopeRead,
+  actor: PlatformActorId,
+  h: Pick<HostnameBinding, 'tenantId' | 'scopeId'>,
+): Promise<boolean | null> {
+  try {
+    const scope = await admin.getScopeRecord(actor, h.tenantId, h.scopeId);
+    return scope ? DEAD_SCOPE_STATUSES.includes(scope.status) : null;
+  } catch (err) {
+    if (!admin.listScopesReadable) throw err;
+    const dead = await admin.listScopesReadable(actor, { tenantId: h.tenantId, status: DEAD_SCOPE_STATUSES });
+    return dead.unreadable.some((u) => u.scopeId === h.scopeId) || dead.scopes.some((x) => x.id === h.scopeId);
+  }
+}
+
 /**
  * K-69 (#3540): one run of a tenant's alarm for one hostname. Re-reads the row and its scope and
  * judges them as the pass would, so a row armed for work that is no longer owed (activated, unbound,
@@ -436,9 +460,7 @@ async function unbindOrphanHostname(
  */
 export async function runHostnameIssuance(
   deps: HostnameIssuanceDeps & {
-    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames' | 'unbindHostname'> & {
-      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
-    };
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames' | 'unbindHostname'> & HostnameScopeRead;
     isCustom: (hostname: string) => boolean;
     now?: () => number;
   },
@@ -448,9 +470,9 @@ export async function runHostnameIssuance(
   const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
   const h = rows.find((r) => r.hostname === hostname);
   if (!h) return 'done';
-  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
-  if (!scope) return 'done';
-  if (DEAD_SCOPE_STATUSES.includes(scope.status)) {
+  const dead = await hostnameScopeDead(deps.admin, deps.actor, h);
+  if (dead === null) return 'done';
+  if (dead) {
     await unbindOrphanHostname(deps, h);
     return 'done';
   }
@@ -513,9 +535,7 @@ export async function healPlatformHostname(
  */
 export async function runPlatformHostnameHeal(
   deps: PlatformHostnameHealDeps & {
-    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & {
-      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
-    };
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & HostnameScopeRead;
     isCustom: (hostname: string) => boolean;
   },
   tenantId: TenantId,
@@ -524,8 +544,7 @@ export async function runPlatformHostnameHeal(
   const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
   const h = rows.find((r) => r.hostname === hostname);
   if (!h || !platformHostnameHealOwed(h, deps.isCustom)) return 'done';
-  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
-  if (!scope || DEAD_SCOPE_STATUSES.includes(scope.status)) return 'done';
+  if ((await hostnameScopeDead(deps.admin, deps.actor, h)) !== false) return 'done';
   await healPlatformHostname(deps, h);
   return 'done';
 }

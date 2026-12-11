@@ -560,6 +560,20 @@ describe('reconcilePendingHostnames over a directory with an unreadable dead sco
     expect((await host.admin.listHostnames(staff)).map((h) => h.hostname)).toEqual(['live-app.global.substrat.run']);
   });
 
+  it("a tenant's alarm unbinds the hostname of an unreadable archived scope, and leaves an unreadable live one bound (K-69)", async () => {
+    await scopeWithHostname('dead-app.global.substrat.run', { archive: true, storedVertical: '' });
+    await scopeWithHostname('live-app.global.substrat.run', { storedVertical: '' });
+    const run = (hostname: string, admin: typeof host.admin = host.admin) =>
+      runHostnameIssuance({ admin, actor: staff, provisioner, isCustom: () => false }, tenant, hostname);
+
+    expect(await run('dead-app.global.substrat.run')).toBe('done');
+    expect(await run('live-app.global.substrat.run')).toBe('done');
+    expect((await host.admin.listHostnames(staff)).map((h) => h.hostname)).toEqual(['live-app.global.substrat.run']);
+    // A host without the tolerant read still refuses, so the run is tried again rather than guessed.
+    const { listScopesReadable: _readable, ...strict } = host.admin;
+    await expect(run('live-app.global.substrat.run', strict as typeof host.admin)).rejects.toThrow();
+  });
+
   it('names at most the sweep cap of unreadable rows a pass and counts the rest, orphaning all of them', async () => {
     const dead: string[] = [];
     for (let i = 0; i < UNREADABLE_SCOPE_ROWS_NAMED + 2; i++) {
