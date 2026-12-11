@@ -10,11 +10,14 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseJsonc } from './jsonc.mjs';
+import { kvNamespaceOf } from '../scripts/kv-title.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const COPIED = [
   'scripts/env-provision.mjs',
   'scripts/secrets.mjs',
+  'scripts/kv-title.mjs',
   'scripts/lake/lakes.mjs',
   'tools/jsonc.mjs',
   'secrets/platform.prod.env.example',
@@ -216,3 +219,26 @@ for (const [args, said] of [
     assert.match(r.out, said);
   });
 }
+
+test('every KV namespace the platform workers bind has a title and an id variable of its own, and CI waits for it', () => {
+  const titles = {};
+  for (const rel of COPIED.filter((f) => f.endsWith('wrangler.jsonc'))) {
+    const top = parseJsonc(readFileSync(join(REPO, rel), 'utf8'));
+    for (const [env, block] of [['prod', top], ...Object.entries(top.env ?? {})]) {
+      for (const k of block.kv_namespaces ?? []) {
+        // Two variables meeting in one title would be one namespace with two writers.
+        const { title, key } = kvNamespaceOf(k, env);
+        titles[title] = [...new Set([...(titles[title] ?? []), key])];
+      }
+    }
+  }
+  assert.deepEqual(titles, {
+    'substrat-routes': ['CF_KV_ROUTES_ID'],
+    'substrat-routes-test': ['CF_KV_ROUTES_ID_TEST'],
+    'substrat-dashboard-routes': ['CF_KV_DASHBOARD_ROUTES_ID'],
+    'substrat-dashboard-routes-test': ['CF_KV_DASHBOARD_ROUTES_ID_TEST'],
+  });
+  const script = readFileSync(join(REPO, 'scripts/env-provision.mjs'), 'utf8');
+  const waited = /const CI_DEPLOY_VARIABLES = \[([^\]]*)\]/.exec(script)[1];
+  for (const key of Object.values(titles).flat()) assert.ok(waited.includes(`'${key}'`), key);
+});

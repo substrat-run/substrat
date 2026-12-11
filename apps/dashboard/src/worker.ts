@@ -27,7 +27,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
-import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
+import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
@@ -40,7 +40,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -147,7 +147,17 @@ const teamCookieOpts = (origin: string) => ({
 // customer's app is its own deployment reached through the control plane; the
 // verticals an app can run are never bundled here (#978, D-33).
 export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, { permissions });
-export { ControlPlaneDO };
+/**
+ * The dashboard's own directory. K-68: it sees its read model's namespace (`ROUTES`) only while
+ * `LOGIN_TEAMS_FROM_KV` is on, so binding the namespace switches nothing on by itself: the route read
+ * model in this directory (its triggers, its outbox, its writes to KV) starts with the switch and is
+ * taken down with it (`installRouteReadModel` uninstalls where no namespace is handed over).
+ */
+export class ControlPlaneDO extends AdapterControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    super(ctx, env['LOGIN_TEAMS_FROM_KV'] === 'on' ? env : { ...env, ROUTES: undefined });
+  }
+}
 
 const STAFF = platformActorId.parse('01JZ000000000000000000DAS1');
 
@@ -195,9 +205,9 @@ interface Env extends OidcEnv, EmailIdentityEnv {
   LOGIN_TEAMS_FROM_KV?: string;
   /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
-   * which the control plane's directory writes: one namespace has one writer. Unbound by default;
-   * binding it switches the dashboard directory's route read model on (`ControlPlaneDO` reads
-   * `ROUTES` from its env), and only `LOGIN_TEAMS_FROM_KV` makes anything read it.
+   * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
+   * and `-test`). Bound in wrangler.jsonc, and inert until `LOGIN_TEAMS_FROM_KV` is on: the directory
+   * is handed it only then (`ControlPlaneDO` below), and only then does the resolve read it.
    */
   ROUTES?: KVNamespace;
   /**
@@ -5708,25 +5718,20 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
     members: Array<{ principal: string; roleKey: string }>;
   };
   // Deprovision every app — the same per-app path as deleting one by hand, so
-  // shared-plane scopes archive and hostnames stop resolving. Best-effort per app:
-  // one stuck app must not leave the rest running.
+  // shared-plane scopes archive and hostnames stop resolving (`deprovisionAll`: best-effort per app).
   const apps = await allApps(dash);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Every app's issuer, resolved while the auth-servers are still among the apps (#1619).
   const issuers = await teamIssuersFor(host, cp, apps);
-  for (const a of apps) {
-    try {
-      const mcpIssuerScopeId = await mcpIssuerOf(dash, a.app_scope_id, issuers);
-      await deprovisionApp(host, {
-        node,
-        appScopeId: scopeId.parse(a.app_scope_id),
-        controlPlane: cp,
-        ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
-      });
-    } catch {
-      // recorded on the app's own trail; the org delete proceeds
-    }
-  }
+  await deprovisionAll(apps.map((a) => a.app_scope_id), async (id) => {
+    const mcpIssuerScopeId = await mcpIssuerOf(dash, id, issuers);
+    await deprovisionApp(host, {
+      node,
+      appScopeId: scopeId.parse(id),
+      controlPlane: cp,
+      ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
+    });
+  }, async (id) => cp?.releaseBoundTo(scopeId.parse(id)));
   await host.admin.setTenantStatus(STAFF, node.tenantId, 'deleting');
   for (const m of members) {
     const principal = principalId.parse(m.principal);

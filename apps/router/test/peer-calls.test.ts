@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
+import { SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
 /**
  * The router's peer entrypoint (#1706) — the hop that says WHO is calling.
@@ -38,6 +39,8 @@ interface DirectoryShape {
   environment?: string;
   /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
   pair?: string;
+  /** D-88: the serving hold on the caller's tenant; absent = none, or a control plane predating it. */
+  heldUntil?: string;
   /** D-83 (#3530): the recording the directory hands a router that asks for one. */
   recorded?: unknown;
 }
@@ -64,6 +67,7 @@ function directory(shape: DirectoryShape = {}) {
             ...(shape.tenantSlug === undefined ? {} : { tenantSlug: shape.tenantSlug }),
             ...(shape.environment === undefined ? {} : { environment: shape.environment }),
             ...(shape.pair === undefined ? {} : { pair: shape.pair }),
+            ...(shape.heldUntil === undefined ? {} : { heldUntil: shape.heldUntil }),
           },
           outcome,
           count: shape.count ?? 0,
@@ -401,6 +405,21 @@ describe('the router’s peer entrypoint (#1706)', () => {
     }).invoke(caller(), request());
     expect(outcome).toMatchObject({ ok: false, status: 403 });
     expect((outcome as { message: string }).message).toMatch(/suspended/);
+  });
+
+  it("refuses a held team's call with the neutral unavailable answer, and serves once the hold lapses (D-88)", async () => {
+    const d = dispatch();
+    const held = await entrypoint({
+      CONTROL_PLANE: directory({ heldUntil: new Date(Date.now() + 3_600_000).toISOString() }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(held).toMatchObject({ ok: false, status: 503, message: SERVING_HELD_DETAIL });
+    expect(d.seen()).toHaveLength(0);
+    const lapsed = await entrypoint({
+      CONTROL_PLANE: directory({ heldUntil: '2000-01-01T00:00:00.000Z' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(lapsed).toMatchObject({ ok: true });
   });
 
   it('a named environment\'s call goes to its pair as a scope that is no install: no outbound effects (D-83)', async () => {

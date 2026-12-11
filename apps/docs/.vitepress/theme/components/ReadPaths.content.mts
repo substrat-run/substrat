@@ -67,7 +67,7 @@ export const order = 'Reach for them in this order.';
 
 export const caption =
   'An in-scope projection has no visible gap when its consumer succeeds; a failed consumer can leave it behind. ' +
-  'External projections have delivery lag. The history gateway is staff-only and requires configuration; ' +
+  'External projections have delivery lag. The history gateway requires configuration; ' +
   'it is not an interactive read tier.';
 
 export function alt(): string {
