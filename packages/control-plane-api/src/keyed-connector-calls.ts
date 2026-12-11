@@ -128,7 +128,7 @@ export interface KeyedConnectorSpec {
   serve(request: ConnectorScriptCallRequest, io: KeyedCallIo): Promise<ConnectorCallResponse>;
   /**
    * How a sweep's own record is written back onto its binding row: a plain put of the row as the sweep
-   * read it (`put`, WooCommerce), or only if the row still holds what the sweep read (`swap`, Shopify),
+   * read it (`put`, the default), or only if the row still holds what the sweep read (`swap`),
    * so a scope unbound or re-bound while the pass ran keeps what was written meanwhile.
    */
   readonly syncWrite?: 'put' | 'swap';

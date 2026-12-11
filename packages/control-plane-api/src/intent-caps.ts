@@ -3,10 +3,10 @@
  * the pending-intent caps (the drain reads in pages, #4183) while their intents are their broker's (`SUBSTRAT_INTENT_CAPS`, bound at
  * upload), from the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
  *
- * Exact registry app IDs, comma-separated, and nothing fleet-wide: the caps are lifted per app, as
- * each app is seen running live on the broker. A listed app's scope still refuses unless it is told
+ * Exact registry app IDs, comma-separated, or `all` for every app (owner decision 2026-12-11). The
+ * setting only makes the lift possible: a scope still refuses at the caps unless it is told
  * `live` for production's broker on a version that binds the platform's broker (`intentCapsLifted`),
- * so listing an app before it is live changes nothing. The issuer whose mail the broker carries is
+ * so naming an app before it is live, or `all`, changes nothing for the scopes the drain serves. The issuer whose mail the broker carries is
  * never bound (`wfp.ts`): its drain holds nothing for the broker until the issuer acknowledges the
  * live mail binding, so its intents are still the drain's.
  */
@@ -14,18 +14,19 @@ import { REGISTRY_APP } from './broker-delivery-lake.js';
 
 export const INTENT_CAPS_SETTING = 'VERTICAL_INTENT_CAPS_BROKER';
 
-/** Unset or blank selects no app; anything but a list of exact app IDs is refused, which also selects none. */
+/** Unset or blank selects no app; anything but `all` alone or a list of exact app IDs is refused, which also selects none. */
 export function intentCapsBrokerApps(setting: unknown):
   | { state: 'none' }
-  | { state: 'selected'; apps: ReadonlySet<string> }
+  | { state: 'selected'; apps: ReadonlySet<string> | 'all' }
   | { state: 'refused'; reason: string } {
   if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'none' };
   if (typeof setting !== 'string') return { state: 'refused', reason: 'expected a comma-separated list of registry app IDs' };
+  if (setting.trim() === 'all') return { state: 'selected', apps: 'all' };
   const apps = new Set(setting.split(',').map((app) => app.trim()));
   if ([...apps].some((app) => !REGISTRY_APP.test(app) || app === 'on' || app === 'all')) {
     return {
       state: 'refused',
-      reason: 'expected exact registry app IDs, such as acme/todo; there is no fleet-wide value, since the caps are lifted app by app',
+      reason: 'expected `all` alone, or exact registry app IDs such as acme/todo',
     };
   }
   return { state: 'selected', apps };

@@ -20,6 +20,7 @@
  * before this family keeps its grants in the directory: a revocation's cascade to them, and a
  * tenant-level grant's record, ride the object's write there (`CarriedWrite`).
  */
+import { MAIL_IN_PROVIDER } from '@substrat-run/contracts';
 import type { ConnectionDoRow, ConnectionGrantDoRow } from './control-plane-do.js';
 
 export const CONNECTIONS = '_substrat_connections';
@@ -104,6 +105,12 @@ export type LiveConnectionRow = ConnectionDoRow & { key_id: string; ciphertext: 
 
 export function readConnectionIn(sql: SqlStorage, id: string): ConnectionDoRow | undefined {
   return sql.exec(`SELECT * FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as unknown as ConnectionDoRow | undefined;
+}
+
+/** The tenant of a minted mail tag in this store, a revoked address's included (its tag is never reused). */
+export function mailAddressTenantIn(sql: SqlStorage, tag: string): string | null {
+  const row = sql.exec(`SELECT tenant_id FROM _substrat_connections WHERE provider = ? AND external_account_ref = ? LIMIT 1`, MAIL_IN_PROVIDER, tag).toArray()[0] as { tenant_id: string } | undefined;
+  return row?.tenant_id ?? null;
 }
 
 /** This connection's key rows — every one, current and retired (#687). */

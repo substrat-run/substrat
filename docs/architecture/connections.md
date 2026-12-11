@@ -416,7 +416,15 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
     the binding; the connection's standing grants stay. It needs only ownership, so a version that
     has since dropped the landing or changed its key still lets the scope unbind. What the scope
     landed stays, and binding again resumes. A second unbind answers the same.
-  - **Rules for both.**
+  - **Taking one app off the tenant's connection.** `DELETE /tenants/:t/connections/:id/bindings/:s`
+    is the tenant's half of the unbind: for a connection bound to more apps than it belongs in, where
+    disconnecting would end it for all of them. It takes back the key the binding records and drops
+    the binding, in the relay's order, and audits both with the person who asked; the connection, its
+    credential and its other bindings stay. It is tenant-callable as disconnecting is, and the
+    dashboard gates both on `dashboard:manage-integrations`. It is refused (409) for a scope's own
+    connection, and while the app's running version declares the landing for every install, since the
+    next pass would bind it again.
+  - **Rules for both relays.**
     - They must come from the app's worker, on the request it is serving.
     - Any connection but the scope's own answers as an unknown one (404).
     - Bind refuses a landing that is not `on-request` (409) and options the connector refuses

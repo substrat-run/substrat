@@ -164,7 +164,8 @@ describe("the install form's choice of master (K-63)", () => {
   it('offers the contract choice the install owes, and refuses, before anything is made, an install the binding would refuse (app-contracts §6)', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
-    const typed = { registry: { scopeTypes: [{ name: 'home', modules: [], roles: [], children: ['store'] }, { name: 'store', modules: [], roles: [] }] } };
+    const type = (name: string, children: string[]) => ({ name, modules: ['shelf'], roles: [], stores: [], children, accepts: ['direct'] });
+    const typed = { registry: { scopeTypes: [type('home', ['store']), type('store', [])] } };
     await served('shelf', { ...typed, model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
     await served('label', { model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
     const installLabel = (body: Record<string, unknown> = {}) => post('apps', { verticalSlug: 'label', name: 'Label', ...body });

@@ -367,6 +367,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'DELETE /apps/{scopeId}/integrations/{provider} dashboard/disconnect-app-integration',
       'DELETE /apps/{scopeId}/integrations/{provider}/connect-links/{linkId} dashboard/revoke-app-connect-link',
       'DELETE /apps/{scopeId}/integrations/{provider}/connections/{connectionId} dashboard/disconnect-app-connection',
+      // Its gate and attribution are held in choose-connection-door.test.ts.
+      'DELETE /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding dashboard/remove-app-connection',
       'DELETE /apps/{scopeId}/snapshots/{snapshotId} dashboard/delete-app-snapshot',
       'POST /apps dashboard/install-app',
       'POST /apps/{scopeId}/bind dashboard/bind-installed-app',

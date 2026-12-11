@@ -38,7 +38,6 @@ describe('a contract binding the offering install was not told of is delivered b
   let label: ScopeId;
   /** A plugin as `label` is, which also takes its people from `shelf`. */
   let badge: ScopeId;
-  let store: ScopeId;
 
   /** The contracts each install was last handed, by the calling install. */
   const door = new Map<string, Record<string, string[]>>();
@@ -131,9 +130,6 @@ describe('a contract binding the offering install was not told of is delivered b
     const plugin = { plugin: true, uses: { [PERSON]: { operations: { resolve: member } } } };
     label = await installed('label', plugin);
     badge = await installed('badge', plugin, { calls: ['shelf'], people: { master: 'shelf' } });
-    store = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: store, vertical: 'shelf', scopeType: 'store', parentScopeId: shelf });
-    await host.admin.activateScope(staff, t, store);
     await sweep();
     expect(await sweep()).toEqual([]);
   });
@@ -196,6 +192,12 @@ describe('a contract binding the offering install was not told of is delivered b
   });
 
   it('a plugin whose people come from the app is refused a store of it by name and on the panel, and nothing is written (D-94)', async () => {
+    const store = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: store, vertical: 'shelf', scopeType: 'store', parentScopeId: shelf });
+    await host.admin.activateScope(staff, t, store);
+    const home = (await host.admin.getScopeRecord(staff, t, shelf))!;
+    await host.admin.setScopeServingRef(staff, t, store, home.servingRef!);
+    await host.admin.bindScopeVersion(staff, t, store, home.verticalVersionId!);
     const refused = async (method: string, path: string, body: object) => {
       const res = await app.request(`/tenants/${t}/scopes/${badge}/${path}`, { method, headers: asTenant, body: JSON.stringify(body) });
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('people_at_home_scope')]);
