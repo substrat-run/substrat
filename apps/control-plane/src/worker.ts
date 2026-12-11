@@ -242,7 +242,7 @@ import {
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
@@ -1184,14 +1184,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   DIRECTORY_LAKE_CAPTURE?: string;
   /**
    * K-70: where history before the directory's window is read: `off` (the default) the directory
-   * only, `compare` the directory with the lake checked beside it, `on` the lake. Needs the lake's
-   * query engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
+   * only, `compare` the directory with the lake checked beside it, `on` the lake. One word speaks
+   * for every data set, so `on` alone is for a lake all of them are backfilled into; until then name each
+   * one with its mode (`ops_failures:on,model_usage:compare`), the rest `off`. Needs the lake's query
+   * engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
    */
   DIRECTORY_LAKE_READS?: string;
   /**
    * K-70: which data sets the pass prunes to the window once the lake holds them, spelled as
    * `DIRECTORY_LAKE_CAPTURE` is. Off by default. A data set is pruned only if its history readers
-   * read the lake and `DIRECTORY_LAKE_READS` is `on`, or it is the access log, windowed on its lake
+   * read the lake and `DIRECTORY_LAKE_READS` is `on` for it, or it is the access log, windowed on its lake
    * copy by the owner's decision of 2026-12-08 (`prunableDirectoryDatasets`); the others are logged
    * and left alone. Read the census (`GET /directory-lake/census`) before naming one. `all` leaves
    * the access log out: it is pruned only when named.
@@ -3532,7 +3534,7 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
 }
 
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
-function directoryLakeReadsOf(env: Env): DirectoryLakeReads {
+function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
     return parseDirectoryLakeReads(env.DIRECTORY_LAKE_READS);
   } catch (err) {

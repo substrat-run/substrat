@@ -345,9 +345,11 @@ import {
   readAdminLogHistoryPage,
   readDirectoryHistory,
   readWholeAdminLog,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { modelUsageReads } from './model-usage-history.js';
+import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
@@ -817,9 +819,10 @@ export interface ControlPlaneApiOptions {
   /**
    * K-70: whether history before the directory's window is read from the lake (`directory-lake-
    * reads.ts`): `off` (the default) reads only the directory, `compare` also reads the lake and
-   * logs a difference, `on` reads the lake for it. Needs `lakeQuery`; without it, `off`.
+   * logs a difference, `on` reads the lake for it. One mode for every data set, or a mode per data
+   * set. Needs `lakeQuery`; without it, `off`.
    */
-  directoryLakeReads?: DirectoryLakeReads;
+  directoryLakeReads?: DirectoryLakeReadsSetting;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -2494,6 +2497,7 @@ async function markupScheduleFor(admin: HostAdmin, actor: PlatformActorId, tenan
  * when this plane keeps no cost rollup, request or storage history, or markup schedule.
  */
 export async function platformUsageInputsOf(
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>,
   admin: HostAdmin,
   actor: PlatformActorId,
   window: { since: string; until: string },
@@ -2510,16 +2514,32 @@ export async function platformUsageInputsOf(
   // the two reads would count as read with no usage. A ledger read once for a whole team was read
   // before any of the team's totals, so it holds the same.
   const reads = shared?.reads ?? (await admin.listCostRollupDays(actor, window));
+  // K-70: a window may start before the directory's.
+  const rollups = rollupReads(directoryHistoryDepsOf(options, admin, actor));
   const [costs, requests, storage] = await Promise.all([
-    admin.sumCostDays(actor, filter),
-    admin.listRequestDays(actor, { ...filter, limit: REQUEST_ROLLUP_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= REQUEST_ROLLUP_LIMIT_MAX })),
+    rollups.sumCostDays!(actor, filter),
+    rollups.listRequestDays!(actor, { ...filter, limit: REQUEST_ROLLUP_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= REQUEST_ROLLUP_LIMIT_MAX })),
     admin.listScopeStorage(actor, { ...filter, limit: STORAGE_HISTORY_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= STORAGE_HISTORY_LIMIT_MAX })),
   ]);
   return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
 }
 
-/** What `readTeamAllowanceOf` takes from the API's options: the model margin and the review scope. */
-export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage'>;
+/**
+ * What `readTeamAllowanceOf` takes from the API's options: the model margin, the review scope, and where
+ * rows older than the directory's window are read (K-70). The last two matter for a closed month
+ * alone; a caller that only reads the current one need not name them.
+ */
+export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage' | 'lakeQuery' | 'directoryLakeReads'>;
+
+/** K-70: what a history read across the directory's window takes from the API's options. */
+const directoryHistoryDepsOf = (options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>, admin: HostAdmin, actor: PlatformActorId) => ({
+  admin,
+  actor,
+  lake: options.lakeQuery,
+  mode: options.directoryLakeReads ?? 'off',
+  nowMs: Date.now(),
+  report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
+});
 
 /**
  * One tenant's own month at the platform's price: its closed days of platform usage and its model
@@ -2540,9 +2560,10 @@ async function readOwnMonthOf(
   const [platform, models] = await Promise.all([
     window.lastClosedDay === null
       ? null
-      : platformUsageInputsOf(admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId, { markup, ...(shared ? { reads: shared.reads } : {}) })
+      : platformUsageInputsOf(options, admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId, { markup, ...(shared ? { reads: shared.reads } : {}) })
           .then((inputs) => (inputs ? foldTenantPlatformUsage(inputs, tenantId) : null)),
-    admin.summarizeModelUsage(
+    // K-70: a closed month may start before the directory's window.
+    modelUsageReads(directoryHistoryDepsOf(options, admin, actor)).summarizeModelUsage(
       actor,
       { tenantId, since: window.modelsSince, until: window.modelsUntil },
       platformModelMarginFor(markup, window.modelsUntil, options.modelMarginPercent ?? DEFAULT_MODEL_MARGIN_PERCENT),
@@ -4584,7 +4605,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
     // One row past the page says whether the window holds more than it returned.
-    const rows = await admin.listRequestDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listRequestDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
@@ -4638,7 +4659,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
-    const rows = await admin.listCostDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listCostDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
@@ -4783,7 +4804,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = new Date(Date.parse(`${q.until}T00:00:00Z`) - (q.days - 1) * 86_400_000).toISOString().slice(0, 10);
     return { since, until: q.until };
   };
-  const platformUsageInputs = platformUsageInputsOf;
   // K-69 (#3316, owner decisions 2026-12-08 and 2026-12-10): the fixed cadence's rows, for the "scheduled
   // wakes" line the tenant fold carves out of the rows. Read live from the scope-work dataset as #3908
   // reads it, never stored. Anything short of a whole answer counts nothing, so the rows stay where they
@@ -4806,7 +4826,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const window = platformWindow(c);
     if (window instanceof Response) return window;
     const [inputs, scheduledWork] = await Promise.all([
-      platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId),
+      platformUsageInputsOf(options, c.var.admin, c.get('actor'), window, tenantId),
       scheduledWorkOf(tenantId, window),
     ]);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
@@ -4815,7 +4835,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/meters/platform-costs', async (c) => {
     const window = platformWindow(c);
     if (window instanceof Response) return window;
-    const inputs = await platformUsageInputs(c.var.admin, c.get('actor'), window);
+    const inputs = await platformUsageInputsOf(options, c.var.admin, c.get('actor'), window);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
   });
@@ -5162,7 +5182,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
-    const rows = await admin.listMeterDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listMeterDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       since,
       until: q.until,
@@ -12627,14 +12647,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
-  const adminLogHistoryDeps = (admin: HostAdmin, actor: PlatformActorId) => ({
-    admin,
-    actor,
-    lake: options.lakeQuery,
-    mode: options.directoryLakeReads ?? 'off',
-    nowMs: Date.now(),
-    report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
-  });
+  const adminLogHistoryDeps = (admin: HostAdmin, actor: PlatformActorId) => directoryHistoryDepsOf(options, admin, actor);
 
   // -- directory lake backfill (K-70) ---------------------------------------------------------
   // Ships the rows a directory data set held before its capture was switched on, one page per
@@ -19820,7 +19833,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3316: each line at the model-calls row in force for its tenant on its day; the summary's
     // `marginPercent` is the platform's rate on the window's last day.
     const markup = await markupScheduleFor(c.var.admin, c.get('actor'), q.tenantId);
-    const summary = await c.var.admin.summarizeModelUsage(
+    const summary = await modelUsageReads(adminLogHistoryDeps(c.var.admin, c.get('actor'))).summarizeModelUsage(
       c.get('actor'),
       { ...(q.tenantId ? { tenantId: q.tenantId } : {}), since, until },
       platformModelMargin(markup, until),
@@ -19873,7 +19886,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'validation_failed', `at most ${MODEL_RECONCILIATION_MAX_DAYS} days per read`);
     }
     const result = await reconcileModelDays(
-      { admin: c.var.admin, actor: c.get('actor'), reader: recon.reader, gatewayProviders: recon.gatewayProviders },
+      {
+        admin: {
+          listModelUsage: modelUsageReads(adminLogHistoryDeps(c.var.admin, c.get('actor'))).listModelUsage,
+          getTenant: (actor, id) => c.var.admin.getTenant(actor, id),
+        },
+        actor: c.get('actor'), reader: recon.reader, gatewayProviders: recon.gatewayProviders,
+      },
       days,
     );
     return c.json(modelReconciliation.parse({ since, until, days: result }));

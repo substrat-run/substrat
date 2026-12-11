@@ -16,8 +16,11 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import {
+  DIRECTORY_LAKE_DATASETS,
+  DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_PROJECTED,
-  DIRECTORY_LAKE_WINDOW_DAYS,
+  directoryLakeWindowStart,
+  ulidFloor,
   type AuditLogFilter,
   type DirectoryLakeDataset,
   type HostAdmin,
@@ -32,10 +35,10 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * window, read from the lake's directory table (`kernel.directory`, fed by the directory outbox,
  * `packages/kernel/src/directory-lake.ts`).
  *
- * **The split.** A read is cut at the window's start (`DIRECTORY_LAKE_WINDOW_DAYS` before now):
+ * **The split.** A read is cut at the window's start (`directoryLakeWindowStart`, 35 days before now):
  * rows from then on come from the directory, as today, and rows before it from the lake. The two
- * halves are disjoint by the row's own time, and walked in the read's order, so one page may hold
- * rows from both and its cursor (the last row's id) continues across the seam.
+ * halves are disjoint by the row's own time and merged by id, so one page may hold rows from both and
+ * its cursor (the last row's id) continues across the seam.
  *
  * **The switch** (`DirectoryLakeReads`), off by default, because the prune is what makes the lake
  * the only copy and it is not on yet:
@@ -44,6 +47,11 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  *   from the lake and the two are compared, the difference logged. The verify phase.
  * - `on`: the part before the window comes from the lake. Turned on before the prune, then the
  *   prune; switched back off, the directory answers again for what it still holds.
+ * `off`, `compare` or `on` alone speaks for every data set, so `on` alone is for a lake every one of
+ * them has been backfilled into: a data set the lake does not hold reads there as an empty history,
+ * and a sum over it as a low bill. Until then the switch names each data set with its mode
+ * (`ops_failures:on,model_usage:compare`), and one it does not name is `off`.
+ *
  * A data set whose lake row is a projection (the admin log, #3481) is read as `compare` under `on`:
  * its lake copy is not the whole row, so it never answers for the directory.
  *
@@ -61,12 +69,11 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * - ops failures: `GET /ops-failures` (the console's failures view, the `reference` lookup, the
  *   CLI's `status`, the dashboard's failure groups);
  * - sweep runs: `GET /sweep-runs` (the console's Sweeps);
- * - model usage: `GET /model-usage` (the console's ledger), and only that: the summary, billing,
- *   reconciliation and review-spend reads aggregate over the directory and do not read the lake,
- *   which is why model usage is not in `DIRECTORY_LAKE_HISTORY_READ`.
+ * - model usage: `GET /model-usage` (the console's ledger); and, through `model-usage-history.ts`,
+ *   the reads that need every line of a window: the summary, a team's month and the reconciliation.
  * Every other reader of these data sets asks for rows inside the window (a `since` of days, or the
- * newest few), which the directory keeps. The day-keyed rollups (request, cost and meter days, build
- * usage) are folded per day by their readers and are not read this way.
+ * newest few), which the directory keeps. The day-keyed rollups (request, cost and meter days) are read
+ * across the window by `rollup-history.ts`, since a day of theirs may be read again and replaced whole.
  *
  * **Filters the envelope does not carry** (a vertical, a code, a unit) are judged on the stored row
  * after the query, so a read may scan several lake pages to fill one; past a bound the page is short
@@ -74,11 +81,30 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  */
 export type DirectoryLakeReads = 'off' | 'compare' | 'on';
 
-export function parseDirectoryLakeReads(value: string | undefined): DirectoryLakeReads {
+/** The switch: one mode for every data set, or a mode per data set it names, the rest `off`. */
+export type DirectoryLakeReadsSetting = DirectoryLakeReads | Readonly<Partial<Record<DirectoryLakeDataset, DirectoryLakeReads>>>;
+
+/** How one data set's history is read under the switch. */
+export const directoryLakeReadsFor = (setting: DirectoryLakeReadsSetting, dataset: DirectoryLakeDataset): DirectoryLakeReads =>
+  typeof setting === 'string' ? setting : (setting[dataset] ?? 'off');
+
+const isReads = (v: string | undefined): v is DirectoryLakeReads => v === 'off' || v === 'compare' || v === 'on';
+
+/** The switch as the environment spells it. A value, a data set or a mode this code does not know is refused. */
+export function parseDirectoryLakeReads(value: string | undefined): DirectoryLakeReadsSetting {
   const v = (value ?? '').trim();
-  if (v === '' || v === 'off') return 'off';
-  if (v === 'compare' || v === 'on') return v;
-  throw new Error(`directory lake reads: expected off, compare or on, got ${v}`);
+  if (v === '') return 'off';
+  if (isReads(v)) return v;
+  const named: Partial<Record<DirectoryLakeDataset, DirectoryLakeReads>> = {};
+  for (const item of v.split(',')) {
+    const [name, mode, ...more] = item.trim().split(':');
+    const dataset = DIRECTORY_LAKE_DATASET_NAMES.find((d) => d === name);
+    if (!dataset || !isReads(mode) || more.length > 0 || named[dataset] !== undefined) {
+      throw new Error(`directory lake reads: expected off, compare or on, or a list of <data set>:<mode> naming each once, got ${v}`);
+    }
+    named[dataset] = mode;
+  }
+  return named;
 }
 
 /** The lake's directory table — `LAKES.directory` in `scripts/lake-provision.mjs`. */
@@ -102,6 +128,26 @@ export interface DirectoryLakeFilter {
   limit: number;
 }
 
+/**
+ * A row key as a SQL string literal, or null when the lake's alphabet does not hold it. A key of one
+ * column is its value. A key of several is a JSON array of text parts as `json_array` writes it, and
+ * is asked for only when it is exactly that: the number of parts the data set's key has, each empty
+ * (a rollup's "no scope", "no object") or inside the alphabet, and nothing else in the text. What is
+ * added to the checked parts is then `[`, `]`, `"` and `,` alone, none of which can end the literal.
+ */
+export function lakeKeyLiteral(rowKey: string, columns: number): string | null {
+  if (columns === 1) return LAKE_LITERAL.test(rowKey) ? `'${rowKey}'` : null;
+  let parts: unknown;
+  try {
+    parts = JSON.parse(rowKey);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parts) || parts.length !== columns) return null;
+  if (!parts.every((p) => typeof p === 'string' && (p === '' || LAKE_LITERAL.test(p)))) return null;
+  return JSON.stringify(parts) === rowKey ? `'${rowKey}'` : null;
+}
+
 function literal(value: string): string {
   if (!LAKE_LITERAL.test(value)) throw new Error('directory lake: refusing a literal outside the lake alphabet');
   return `'${value}'`;
@@ -121,7 +167,11 @@ export function compileDirectoryLakeQuery(dataset: DirectoryLakeDataset, filter:
   }
   if (filter.since !== undefined) where.push(`at >= ${literal(filter.since)}`);
   if (filter.until !== undefined) where.push(`at < ${literal(filter.until)}`);
-  if (filter.cursor !== undefined) where.push(`row_key ${filter.order === 'desc' ? '<' : '>'} ${literal(filter.cursor)}`);
+  if (filter.cursor !== undefined) {
+    const after = lakeKeyLiteral(filter.cursor, DIRECTORY_LAKE_DATASETS[dataset].key.length);
+    if (after === null) throw new Error('directory lake: refusing a cursor outside the lake alphabet');
+    where.push(`row_key ${filter.order === 'desc' ? '<' : '>'} ${after}`);
+  }
   const order = filter.order === 'desc' ? 'DESC' : 'ASC';
   // Twice the page, so a key's other versions (a retried batch, a backfill beside a capture) cannot
   // shorten a page that has more rows behind it.
@@ -139,9 +189,12 @@ export class DirectoryLakeMismatchError extends Error {
   }
 }
 
-/** One lake row, reduced to what a reader needs: its key, and the source row as stored. */
+/** One lake row, reduced to what a reader needs: its key, its capture time, and the source row as stored. */
 export interface DirectoryLakeRecord {
   rowKey: string;
+  /** When the directory queued this version of the row, and its place in that queue. */
+  capturedMs: number;
+  seq: number;
   row: Record<string, unknown>;
 }
 
@@ -175,9 +228,9 @@ export async function queryDirectoryLake(
   const full = answered.length > filter.limit * 2;
   const usable = full ? keys.slice(0, -1) : keys;
   const records = usable.slice(0, filter.limit).map((key) => {
-    const raw = latest.get(key)!.raw;
+    const { raw, at: capturedMs, seq } = latest.get(key)!;
     const row = typeof raw['row'] === 'string' ? (JSON.parse(raw['row']) as Record<string, unknown>) : (raw['row'] as Record<string, unknown>);
-    return { rowKey: key, row };
+    return { rowKey: key, capturedMs, seq, row };
   });
   return { records, more: full || usable.length > filter.limit };
 }
@@ -200,17 +253,12 @@ export function adminLogEntryOfLakeRow(row: Record<string, unknown>): AdminLogEn
   });
 }
 
-/** The start of the directory's window: rows at or after it are the directory's to answer. */
-export function directoryWindowStart(nowMs: number, windowDays = DIRECTORY_LAKE_WINDOW_DAYS): string {
-  return new Date(nowMs - windowDays * 86_400_000).toISOString();
-}
-
 /** What a history read needs, per request. */
 export interface DirectoryHistoryDeps {
   admin: HostAdmin;
   actor: PlatformActorId;
   lake: LakeQueryEngine | undefined;
-  mode: DirectoryLakeReads;
+  mode: DirectoryLakeReadsSetting;
   nowMs: number;
   /** Where a compare's difference is reported. `console.warn` in the worker. */
   report?: (line: Record<string, unknown>) => void;
@@ -271,6 +319,13 @@ export interface DirectoryHistoryPage<E> {
  */
 export const DIRECTORY_LAKE_SCAN_PAGE = 200;
 export const DIRECTORY_LAKE_SCAN_PAGES = 4;
+
+/**
+ * How long after it happened a row may be recorded and still be found by a page of rows inside the window:
+ * a page whose ids are all this much newer than the window's start asks the directory alone, so a list of
+ * the newest rows costs no lake query. A sum does not rest on this (`model-usage-history.ts`).
+ */
+export const DIRECTORY_LAKE_LATE_MS = 7 * 86_400_000;
 
 const later = (a: string | undefined, b: string): string => (a !== undefined && a > b ? a : b);
 const earlier = (a: string | undefined, b: string): string => (a !== undefined && a < b ? a : b);
@@ -348,10 +403,11 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   // lake never answers for it. `on` reads it as `compare`: the directory answers, and the lake is
   // still checked for holding every row.
   const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset);
-  const mode = deps.mode === 'on' && projected ? 'compare' : deps.mode;
+  const wanted = directoryLakeReadsFor(deps.mode, spec.dataset);
+  const mode = wanted === 'on' && projected ? 'compare' : wanted;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
   if (mode === 'off' || !lake) return whole();
-  const ws = directoryWindowStart(deps.nowMs);
+  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs);
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
 
@@ -379,25 +435,23 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
     return { entries: answer, resume: null };
   }
 
-  // `on`: the window from the directory, the rest from the lake, walked in the read's order.
-  const fromDirectory = async (need: number, cursor: string | undefined): Promise<DirectoryHistoryPage<E>> =>
-    filter.until !== undefined && filter.until <= ws
-      ? { entries: [], resume: null }
-      : { entries: await read({ ...filter, since: later(filter.since, ws), limit: need, ...(cursor !== undefined ? { cursor } : {}) }), resume: null };
-  const fromLake = (need: number, cursor: string | undefined) => lakeSegment(deps, lake, spec, filter, ws, need, cursor, false);
-  const segments = order === 'asc' ? [fromLake, fromDirectory] : [fromDirectory, fromLake];
-  const entries: E[] = [];
-  let cursor = filter.cursor;
-  for (const segment of segments) {
-    const got = await segment(filter.limit - entries.length, cursor);
-    entries.push(...got.entries);
-    if (entries.length >= filter.limit) break;
-    // The lake was not read to its end: the next page starts where the scan stopped, before the
-    // directory's half (ascending) or after it (descending, where this is the last segment).
-    if (got.resume !== null) return { entries, resume: got.resume };
-    if (entries.length > 0) cursor = spec.idOf(entries[entries.length - 1]!);
-  }
-  return { entries, resume: null };
+  // `on`: the window from the directory, the rest from the lake. The two are split by a row's own time and
+  // paged by its id, and the two orders differ: a row recorded late has a newer id than rows that happened
+  // after it. So both are read from the page's own cursor and merged by id, never one after the other.
+  if (filter.until !== undefined && filter.until <= ws) return lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  const inWindow = await read({ ...filter, since: later(filter.since, ws) });
+  const last = inWindow.at(-1);
+  const lowest = order === 'asc' ? filter.cursor : inWindow.length >= filter.limit && last ? spec.idOf(last) : undefined;
+  if (lowest !== undefined && lowest >= ulidFloor(Date.parse(ws) + DIRECTORY_LAKE_LATE_MS)) return { entries: inWindow, resume: null };
+  const held = await lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  const { resume } = held;
+  const follows = (a: string, b: string): boolean => (order === 'asc' ? a > b : a < b);
+  // Past where a bounded scan stopped, the lake may hold rows this page has not seen: the next page reads on.
+  const entries = [...inWindow, ...held.entries]
+    .filter((e) => resume === null || !follows(spec.idOf(e), resume))
+    .sort((a, b) => (follows(spec.idOf(a), spec.idOf(b)) ? 1 : -1))
+    .slice(0, filter.limit);
+  return { entries, resume: entries.length >= filter.limit ? null : resume };
 }
 
 /** A history page as the list routes answer it: `pageOf`'s cursor, or `resume` on a short page. */
@@ -554,7 +608,7 @@ const HISTORY_WALK_PAGE = 1_000;
  * it is the one directory read it always was; otherwise it pages the history read to its end.
  */
 export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: AuditLogFilter): Promise<AdminLogEntry[]> {
-  if (deps.mode === 'off' || !deps.lake) return deps.admin.auditLog(deps.actor, filter);
+  if (directoryLakeReadsFor(deps.mode, 'admin_log') === 'off' || !deps.lake) return deps.admin.auditLog(deps.actor, filter);
   const out: AdminLogEntry[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -583,18 +637,24 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  * - `sweep_runs`: `GET /sweep-runs` (#3425). The cadence guards read the last outcome per unit, and
  *   the table is already pruned on write at `SWEEP_RUN_RETENTION_DAYS`, inside the window.
  *
+ * - `model_usage`: the ledger list, and every sum or walk over a window that can start before the
+ *   directory's (`model-usage-history.ts`). The readers left on the directory look back 30 days at
+ *   most: the tenant's usage view, its reviews, and the reviews' daily spend limit.
+ * - `request_days`, `cost_days`, `meter_days`: the day lists and the platform's usage and cost figures
+ *   (`rollup-history.ts`). Two readers stay on the directory: a tenant's usage view looks back 30 days,
+ *   and the stale-scopes report asks for idle days, and holds its judgement back on a day whose rows have left.
+ * - `build_usage`: its one reader is a tenant's last 30 days, inside the window.
+ *
  * Not listed, and why:
  * - `admin_log`: its lake row is a projection that leaves out the free text and the external ids in
  *   `before` and `after` (#3481), so the directory keeps the whole record and is never pruned to its
  *   window on the strength of the lake. Its history reads go through this file all the same, and
  *   `on` reads it as `compare`.
  * - `access_log`: windowed on its lake copy instead (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
- * - `model_usage`: the ledger list reads the lake, but the summary, billing, reconciliation and
- *   review-spend reads fold the directory's rows over any window asked for.
- * - `build_usage`, `request_days`, `cost_days`, `meter_days`: their readers (Billing, Meters) fold
- *   per day over the directory; none reads the lake yet.
  */
-export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['ops_failures', 'sweep_runs'];
+export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
+  'ops_failures', 'sweep_runs', 'model_usage', 'build_usage', 'request_days', 'cost_days', 'meter_days',
+];
 
 /**
  * The data sets the directory windows on their lake copy although that copy is a projection: the
@@ -624,12 +684,13 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
-  reads: DirectoryLakeReads,
+  setting: DirectoryLakeReadsSetting,
   spelledAll = false,
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
+    const reads = directoryLakeReadsFor(setting, dataset);
     if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
       if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
       else allowed.push(dataset);
@@ -637,7 +698,7 @@ export function prunableDirectoryDatasets(
     else if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
       refused.push({ dataset, reason: 'its lake row is a projection, so the directory keeps the whole record (#3481)' });
     } else if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
-    else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads}, not on` });
+    else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads} for it, not on` });
     else allowed.push(dataset);
   }
   return { allowed, refused };

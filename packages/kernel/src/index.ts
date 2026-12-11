@@ -661,7 +661,7 @@ export {
 } from './scope-work-bindings.js';
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
-export { createUlid, ulid, ulidTime, type UlidMint } from './ulid.js';
+export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
   personaPrincipal,
   seatWorld,
@@ -1747,6 +1747,8 @@ export {
   REQUEST_ROLLUP_LIMIT_MAX,
   RequestRollupSaturated,
   listRequestDayRows,
+  requestDayOfRow,
+  type RequestDayRow,
   listRequestRollupDayRows,
   pruneRequestDayRows,
   recordRequestDayRows,
@@ -1765,6 +1767,10 @@ export {
   COST_ROLLUP_LIMIT_MAX,
   attributeCostDay,
   listCostDayRows,
+  costDayOfRow,
+  costDayTotaller,
+  type CostDayRow,
+  type CostTotalRow,
   listCostRollupDayRows,
   pruneCostDayRows,
   readCostDirectory,
@@ -1802,6 +1808,8 @@ export {
   METER_DAYS_LIMIT_DEFAULT,
   METER_DAYS_LIMIT_MAX,
   listMeterDayRows,
+  meterDayOfRow,
+  type MeterDayRow,
   listMeterDayTakeRows,
   pruneMeterDayRows,
   recordMeterDayRows,
@@ -1909,6 +1917,7 @@ export {
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_DDL,
   DIRECTORY_LAKE_WINDOW_DAYS,
+  directoryLakeWindowStart,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
   advanceDirectoryLakeBackfill,

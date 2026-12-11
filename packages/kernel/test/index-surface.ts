@@ -694,6 +694,9 @@ export const INDEX_VALUE_EXPORTS = [
   'copyMoveRenewParams',
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
+  // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
+  'costDayOfRow',
+  'costDayTotaller',
   'countChecks',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'countDumpRows',
@@ -749,6 +752,8 @@ export const INDEX_VALUE_EXPORTS = [
   'derivedMigrationDigest',
   'derivesAnything',
   'directAccessRefusal',
+  // K-70: where the directory's window starts; the history readers split there.
+  'directoryLakeWindowStart',
   'domainEventOf',
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
@@ -1016,6 +1021,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a handoff read's rows as the messages they become; both adapters.
   'messagesOf',
   'metaValueIn',
+  'meterDayOfRow',
   'migratesFrom',
   'migrationChangeRefusal',
   'migrationDigest',
@@ -1305,6 +1311,7 @@ export const INDEX_VALUE_EXPORTS = [
   'requestConnectLinkRevoke',
   'requestConnectionBind',
   'requestConnectionUnbind',
+  'requestDayOfRow',
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
@@ -1507,6 +1514,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',
+  // K-70: the lowest id of an instant, so a history page knows when it is past the seam.
+  'ulidFloor',
   'ulidTime',
   'unbindEntityHolderBounded',
   'uncheckedView',
