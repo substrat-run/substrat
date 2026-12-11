@@ -386,9 +386,10 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
+import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
-import type { SendEmailBinding } from '@substrat-run/adapter-email';
+import type { EmailTransport, SendEmailBinding } from '@substrat-run/adapter-email';
 import { mountOidcRoutes, sessionFromHeaders, signVisitorIdentity } from '@substrat-run/oidc-rp';
 import { transportFor, senderFor } from './email.js';
 import { sendEmailDepsOf } from './email-intent.js';
@@ -1051,6 +1052,7 @@ export { ControlPlaneDO };
 export { DirectoryRegistryDO, TenantDirectoryDO } from '@substrat-run/adapter-cloudflare';
 export { ObservabilityCacheDO };
 export { PersonaIssuerDO };
+export { MailQuotaDO };
 export { ReviewJobDO };
 export { RelayGateway } from './relay-gateway.js';
 
@@ -2001,6 +2003,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   EMAIL?: SendEmailBinding;
   EMAIL_FROM?: string;
+  /** #4374, step B: the mail service's quota a day for this account. Unset: no part is kept for sign-in mail. */
+  PLATFORM_MAIL_DAILY_QUOTA?: string;
+  /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
+  MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -3037,6 +3043,13 @@ function connectionUpsertOptionsFor(
   };
 }
 
+/** The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`). */
+function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string): EmailTransport {
+  return countedTransport(env, transportFor(env), async () =>
+    mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+  );
+}
+
 /**
  * The mint, the re-sign and the mail the drain's `connect-link-send` handler runs (#3374 (b)). The
  * mint is the relay's own core under the relay's actor, so the admin log reads the same either way;
@@ -3051,7 +3064,7 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
   const mail = sendEmailDepsOf({
     host,
     actor: SWEEP_ACTOR,
-    transport: transportFor(env),
+    transportOf: (vertical) => platformMailFor(env, host, vertical),
     platformFrom: (name) => senderFor(env, name),
     senders: mailSendersFor(env),
   });
@@ -5522,7 +5535,7 @@ async function drainOneScope(
           sendEmailDepsOf({
             host,
             actor: SWEEP_ACTOR,
-            transport: transportFor(env),
+            transportOf: (vertical) => platformMailFor(env, host, vertical),
             platformFrom: (name) => senderFor(env, name),
             senders: mailSendersFor(env),
           }),
@@ -6220,7 +6233,7 @@ export default {
         const digest = await sendFailureDigest({
           admin: host.admin,
           actor: SWEEP_ACTOR,
-          transport: transportFor(env),
+          transport: countedTransport(env, transportFor(env), async () => 'kept'),
           from: senderFor(env, 'Substrat alerts'),
           recipients: env.STAFF_ALERT_EMAIL,
           since: digestSince,
@@ -6951,14 +6964,19 @@ export default {
         );
       }
       if (!from) {
-        const result = await transportFor(c.env).send({
-          to,
-          from: senderFor(c.env, fromName),
-          subject,
-          html,
-          text,
-        });
-        return c.json({ sent: true, ...result });
+        try {
+          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered)).send({
+            to,
+            from: senderFor(c.env, fromName),
+            subject,
+            html,
+            text,
+          });
+          return c.json({ sent: true, ...result });
+        } catch (e) {
+          if (e instanceof MailQuotaHeld) return refuse('rate_limited', `not sent: ${e.message}`);
+          throw e;
+        }
       }
       // #2098: sending as a tenant's own address. Never on the platform credential alone — the
       // body's scope is the caller's claim until the platform has proven who is calling (#2103),
