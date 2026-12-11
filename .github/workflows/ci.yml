@@ -35,13 +35,21 @@ concurrency:
 # Turborepo's remote cache (turbo.json; set up by `node scripts/turbo-cache.mjs setup`). Every
 # build and typecheck below runs through Turborepo, which replays a package's task from the cache
 # when its inputs are byte-identical to a run that already did it, and stores what it ran.
-# Each artifact is signed with the key, and one that does not verify is a miss. A pull request
-# from a fork sees no secret, so it builds everything itself: slower, never wrong.
+# Each artifact is signed with the key, and one that does not verify is a miss.
+#
+# Only a push to main and the nightly run may write. A pull request runs code nobody has merged,
+# in every step of every job, so it gets the read-only token: the worker refuses its upload, and an
+# unmerged branch cannot put an artifact under a hash main will compute, by accident (an input
+# turbo.json does not declare) or on purpose. TURBO_CACHE says the same, so turbo does not try.
+# Written so a pull request can never fall through to the read-write token: in `a && b || c` an
+# empty `b` is false, so a missing read-only secret would otherwise select `c`. Here it selects ''.
+# A pull request from a fork sees no secret, so it builds everything itself: slower, never wrong.
 # The nightly run trusts no artifact (TURBO_FORCE): it rebuilds everything, and writes what it built.
 env:
   TURBO_API: ${{ vars.TURBO_API }}
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+  TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+  TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
   TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
   TURBO_TELEMETRY_DISABLED: '1'
   TURBO_FORCE: ${{ github.event_name == 'schedule' }}

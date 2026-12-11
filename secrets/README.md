@@ -519,6 +519,8 @@ Two tokens and a key:
 
 The client settings `local` writes carry the read-only token, and the worker refuses it a write,
 whatever the client's `TURBO_CACHE` says: a machine with another toolchain, or a half-finished
-change, cannot put an artifact in front of everyone else. An artifact whose signature does not
-verify is a miss. `pnpm build` and `pnpm typecheck` (`tools/turbo-run.mjs`) read the machine's file in any
+change, cannot put an artifact in front of everyone else. The same holds in CI: a pull request's
+run gets the read-only token, so only a push to main and the nightly run write, and an unmerged
+branch cannot place an artifact that main would build or deploy from. An artifact whose signature
+does not verify is a miss. `pnpm build` and `pnpm typecheck` (`tools/turbo-run.mjs`) read the machine's file in any
 checkout, so a new worktree needs no step of its own.

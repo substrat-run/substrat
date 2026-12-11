@@ -6,7 +6,7 @@
  *
  *   node scripts/turbo-cache.mjs setup             # all of the below, in order; safe to re-run
  *   node scripts/turbo-cache.mjs cloudflare        # bucket + lifecycle rule + deploy + worker secrets
- *   node scripts/turbo-cache.mjs github            # TURBO_TOKEN, TURBO_REMOTE_CACHE_SIGNATURE_KEY (secrets),
+ *   node scripts/turbo-cache.mjs github            # TURBO_TOKEN, TURBO_READ_TOKEN, TURBO_REMOTE_CACHE_SIGNATURE_KEY (secrets),
  *                                                  # TURBO_API, TURBO_TEAM (variables)
  *   node scripts/turbo-cache.mjs local             # ~/.config/substrat/turbo.env: read token, remote:r
  *   node scripts/turbo-cache.mjs check             # the endpoint answers, the read token cannot write,
@@ -230,7 +230,8 @@ function cloudflare(opts, v) {
 function github(opts, v) {
   console.log('\nGitHub Actions');
   const repo = opts.repo ? ['--repo', opts.repo] : [];
-  for (const key of ['TURBO_TOKEN', 'TURBO_REMOTE_CACHE_SIGNATURE_KEY']) {
+  // The read-only token too: the workflow hands it, not the read-write one, to a pull request.
+  for (const key of ['TURBO_TOKEN', 'TURBO_READ_TOKEN', 'TURBO_REMOTE_CACHE_SIGNATURE_KEY']) {
     run('gh', ['secret', 'set', key, ...repo], { input: v[key], dryRun: opts.dryRun, describe: `gh secret set ${key}` });
   }
   for (const key of ['TURBO_API', 'TURBO_TEAM']) {
@@ -278,7 +279,7 @@ async function check(opts, v) {
   else {
     const names = new Set(JSON.parse(secrets.stdout).map((s) => s.name));
     const values = Object.fromEntries(JSON.parse(vars.stdout).map((x) => [x.name, x.value]));
-    for (const key of ['TURBO_TOKEN', 'TURBO_REMOTE_CACHE_SIGNATURE_KEY']) say(names.has(key), `secret ${key} is set (its value cannot be read back)`);
+    for (const key of ['TURBO_TOKEN', 'TURBO_READ_TOKEN', 'TURBO_REMOTE_CACHE_SIGNATURE_KEY']) say(names.has(key), `secret ${key} is set (its value cannot be read back)`);
     for (const key of ['TURBO_API', 'TURBO_TEAM']) say(values[key] === v[key], `variable ${key} = ${values[key] ?? '(unset)'}`);
   }
 
