@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
@@ -138,6 +138,80 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(mine.entries.map((a) => a.app_scope_id).sort()).toEqual([...apps].sort());
     const theirs = await json(await get(`/api/teams/${second}/apps`, tenant));
     expect(theirs.entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
+  });
+
+  it('a plugin installed from the studio joins the list of the team that holds its store, once, and stays deleted (D-94, D-80)', async () => {
+    const install = async (slug: string, builtForScope?: string) => {
+      const at = scopeId.parse(ulid());
+      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
+      await host.admin.activateScope(staff, tenant, at);
+      return at;
+    };
+    const plugin = await install('first/stickers', apps[0]);
+    const other = await install('first/desk');
+    await host.admin.bindHostname(staff, { hostname: 'first-stickers.global.test', tenantId: tenant, scopeId: plugin, surface: 'app', region: null, canonical: true });
+    await host.admin.setHostnameStatus(staff, 'first-stickers.global.test', 'active');
+    const row = { app_scope_id: plugin, vertical_slug: 'first/stickers', name: 'Stickers', status: 'active', hostname: 'first-stickers.global.test', created_by: 'studio' };
+    for (let load = 0; load < 2; load++) {
+      const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
+      expect(entries.filter((a) => a.app_scope_id === plugin)).toEqual([expect.objectContaining(row)]);
+      // An install nobody made here, of an app built for no scope, is not the dashboard's to list.
+      expect(entries.some((a) => a.app_scope_id === other)).toBe(false);
+    }
+    expect((await json(await get(`/api/teams/${second}/apps`))).entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
+
+    // Deleted here, its scope not archived yet: the list does not bring it back.
+    await dash.invoke('dashboard/delete-app', { appScopeId: plugin });
+    expect((await json(await get(`/api/teams/${tenant}/apps`))).entries.some((a) => a.app_scope_id === plugin)).toBe(false);
+  });
+
+  it('the team owner allows a plugin built in the studio the entitlements it was shown, and only the owner (D-94)', async () => {
+    const plugin = (slug: string, entitlements: string[], builtForScope?: string) =>
+      host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, entitlements, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
+    const store = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: store, vertical: 'acme/widgets' });
+    await host.admin.activateScope(staff, tenant, store);
+    await plugin('first/stickers', ['stickers', 'protocol', 'invoicing'], store);
+    await plugin('first/plain', [], store); // its own name, which its install adds
+    await plugin('first/widgets', [], store); // named after an app the team runs
+    await plugin('first/desk', ['desk']); // the team's own app, built for no scope
+    await plugin('first/gone', ['gone'], ulid()); // its store no longer runs
+    await host.admin.grantEntitlement(staff, tenant, 'protocol');
+    const orgId = orgIdSchema.parse(ulid());
+    await host.admin.createOrg(staff, { id: orgId, tenantId: tenant, slug: 'team', name: 'First' });
+    await dash.invoke('dashboard/init-team', { orgId, ownerEmail: 'owner@acme.test' });
+    const path = `/api/teams/${tenant}/studio-approvals`;
+    const waiting = async () => (await json(await get(path))) as unknown;
+    const held = async () => (await host.admin.listEntitlements(staff, tenant)).map((e) => e.entitlementKey);
+    const approve = (body: unknown, sub = 'sub-owner') =>
+      app.request(
+        path,
+        { method: 'POST', headers: { cookie: `sb_session=${sub}`, 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        env,
+        { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+      );
+    const stickers = { slug: 'first/stickers', name: 'Stickers', entitlements: ['invoicing'] };
+    expect(await waiting()).toEqual([stickers, { slug: 'first/widgets', name: 'Stickers', entitlements: ['widgets'] }]);
+
+    // An admin runs the team's apps, and still may not give the team an entitlement.
+    const admin = principalId.parse(ulid());
+    const { invitationId } = await dash.invoke<{ invitationId: string }>('dashboard/invite-member', { email: 'jane@acme.test', roleKey: 'admin' });
+    await (await host.getScope(admin, tenant, dashScope)).invoke('dashboard/accept-invite', { invitationId, identifier: 'jane@acme.test' });
+    await host.admin.assignRole(staff, { principalId: admin, roleKey: 'admin', node: { tenantId: tenant, scopeId: null } });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: tenant, scopeId: dashScope });
+    const refused = await approve({ vertical: 'first/stickers', entitlements: ['invoicing'] }, 'sub-admin');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/Only the team owner/) });
+    // A push asked for more since the owner looked, and an app that waits for nothing.
+    expect((await approve({ vertical: 'first/stickers', entitlements: ['other'] })).status).toBe(409);
+    expect((await approve({ vertical: 'first/desk', entitlements: ['desk'] })).status).toBe(404);
+    expect(await held()).not.toContain('invoicing');
+
+    expect((await approve({ vertical: 'first/stickers', entitlements: ['invoicing'] })).status).toBe(200);
+    expect(await held()).toContain('invoicing');
+    expect(await held()).not.toContain('stickers');
+    expect(await waiting()).toMatchObject([{ slug: 'first/widgets' }]);
   });
 
   it('the remaining app reads use the path team when another tab has moved the cookie', async () => {

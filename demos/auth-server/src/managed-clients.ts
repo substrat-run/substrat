@@ -11,6 +11,7 @@ import {
 import type { SqlExec } from './introspect.js';
 import { PreviewClientRefusal, type RegisterClientFn } from './preview-clients.js';
 import { syncClientRedirects } from './client-redirects.js';
+import { registerPlace } from './places.js';
 
 /**
  * A MANAGED tenant's sign-in client at this issuer (#3202, D-72, #3261) — the issuer's half of
@@ -41,7 +42,7 @@ import { syncClientRedirects } from './client-redirects.js';
  * else. A client an operator registered, one somebody registered dynamically, an installed app's
  * client and a machine client have no row there, so no argument to either verb can select one.
  * The place a remove clears is the `place_app` row for that scope under the managed tenant's
- * own key, which only the platform's `provision-tenant` delivery writes, and the members it
+ * own key, which only the platform writes, by delivery or through the ensure, and the members it
  * clears are those reported under that row: another app's entries, and so another person's
  * list of other businesses, are never touched.
  *
@@ -167,14 +168,24 @@ function lendSecret(
  * and re-reads the record inside it: another ensure for the same app may have landed meanwhile.
  * Whatever happens, the client just registered either becomes the app's client, lends the
  * recorded one its secret and goes, or is removed.
+ *
+ * A call that names a `place` lists the app under its tenant in the same transaction, with the
+ * client recorded here and no other, leaving the tenant's other places alone.
  */
 export async function ensureManagedClient(
   sql: SqlExec,
   register: RegisterClientFn,
   input: ManagedClientEnsure,
   transaction: <T>(fn: () => T) => T,
+  nowMs: number,
 ): Promise<EnsuredManagedClient> {
   const fresh = await register(registration(input));
+  const listed = (client: EnsuredManagedClient): EnsuredManagedClient => {
+    if (input.place !== undefined) {
+      registerPlace(sql, input.appTenantId, { appScopeId: input.appScopeId, clientId: client.clientId, hostname: input.hostname, name: input.place }, nowMs);
+    }
+    return client;
+  };
   try {
     return transaction(() => {
       const current = recordedClient(sql, input.appScopeId, input.appTenantId);
@@ -185,9 +196,9 @@ export async function ensureManagedClient(
           input.appTenantId,
           fresh.client_id,
         );
-        return { clientId: fresh.client_id, clientSecret: fresh.client_secret, registered: true };
+        return listed({ clientId: fresh.client_id, clientSecret: fresh.client_secret, registered: true });
       }
-      return lendSecret(sql, current, fresh, input);
+      return listed(lendSecret(sql, current, fresh, input));
     });
   } catch (e) {
     // The transaction rolled back, so the registration is still an ordinary client nothing

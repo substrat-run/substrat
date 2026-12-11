@@ -1,4 +1,4 @@
-import { denialQuery } from '@substrat-run/contracts';
+import { denialQuery, type StudioInstallReview } from '@substrat-run/contracts';
 import type {
   EntitlementGrant,
   EntitlementGrantInput,
@@ -20,9 +20,11 @@ import { ControlPlaneError, ControlPlaneTransport } from './transport.js';
 import {
   identityTenantsResponse,
   studioBuilderResponse,
+  studioInstallResponse,
   studioSignInResponse,
   type IdentityTenant,
   type StudioBuilderResponse,
+  type StudioInstallResponse,
   type StudioSignInResponse,
 } from './identity-tenants.js';
 
@@ -207,6 +209,27 @@ export class ControlPlaneClient extends ControlPlaneTransport {
     const parsed = studioBuilderResponse.safeParse(await res.json().catch(() => null));
     if (!parsed.success) {
       throw new ControlPlaneError(res.status, `studio-builder returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Install a plugin a login built for a scope, confirmed by that login (D-94). Without `review`, or
+   * with one that no longer holds, the answer is the review to confirm and
+   * nothing was made. The plane asks the app again on every call, so an answer the studio kept lets
+   * nobody install. Service-token gated, and answered only where the plane's setting names the studio.
+   */
+  async studioInstall(
+    tenantId: TenantId,
+    request: { scopeId: ScopeId; issuer: string; sub: string; verifiedEmail: string | null; vertical: string; versionId: string; review?: StudioInstallReview },
+  ): Promise<StudioInstallResponse> {
+    const res = await this.send('/internal/builder/studio-install', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId, ...request }),
+    });
+    const parsed = studioInstallResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `studio-install returned an unexpected shape: ${parsed.error.message}`);
     }
     return parsed.data;
   }

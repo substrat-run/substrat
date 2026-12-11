@@ -88,5 +88,13 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
       const elsewhere = { ...admission, scopeId: scopeId.parse(ulid()) };
       expect(await refusal(fixture.host.admin.admitStudioBuilder!(staff, elsewhere))).toBe('not_found');
     });
+
+    it("writes an install confirmed in the studio to the holding tenant's admin log, and refuses a scope that is not its", async () => {
+      const after = { vertical: 'acme/store-plugin', versionId: 'v-1', issuer: 'https://login.acme.test', sub: 'person-1', installScopeId: scopeId.parse(ulid()), reviewDigest: 'a'.repeat(64) };
+      await fixture.host.admin.confirmStudioInstall!(staff, { tenantId: t, scopeId: s, ...after });
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['confirmStudioInstall'], tenantId: t });
+      expect(rows).toEqual([expect.objectContaining({ tenantId: t, scopeId: s, vertical: after.vertical, after })]);
+      expect(await refusal(fixture.host.admin.confirmStudioInstall!(staff, { tenantId: t, scopeId: scopeId.parse(ulid()), ...after }))).toBe('not_found');
+    });
   });
 }

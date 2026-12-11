@@ -162,6 +162,38 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     expect(calls).toEqual([{ at: s, verb: 'wipe' }]);
   });
 
+  it("the reap of a plugin built for a scope takes its sign-in off the tenant's own auth-server, and no other app's does (D-94)", async () => {
+    const { t, s } = await business(false);
+    const issuer = scopeId.parse(ulid());
+    await scope(t, issuer, 'team-auth');
+    const plugin = async () => {
+      const slug = `plug-${ulid().toLowerCase()}`;
+      const at = scopeId.parse(ulid());
+      await host.admin.registerVertical(staff, { slug, name: 'Plugin', source: 'cli', ownerTenant: t, builtForScope: s });
+      await scope(t, at, slug);
+      await host.admin.archiveScope(staff, t, at);
+      return at;
+    };
+    const asked = (at: ScopeId) => calls.filter((c) => c.verb !== 'wipe' && 'appScopeId' in c && c.appScopeId === at);
+    const first = await plugin();
+    expect((await reapScope(t, first)).status).toBe(200);
+    expect(asked(first)).toEqual([{ at: issuer, verb: 'remove', tenantId: t, appTenantId: t, appScopeId: first }]);
+
+    // One that predates the verb holds none, and the tenant's set of places is not cleared there.
+    calls = [];
+    issuerMode = 'legacy';
+    expect((await reapScope(t, await plugin())).status).toBe(200);
+    expect(calls.filter((c) => c.verb === 'configure')).toEqual([]);
+
+    calls = [];
+    issuerMode = 'ok';
+    const other = scopeId.parse(ulid());
+    await scope(t, other, 'crm');
+    await host.admin.archiveScope(staff, t, other);
+    expect((await reapScope(t, other)).status).toBe(200);
+    expect(calls.filter((c) => c.verb !== 'wipe')).toEqual([]);
+  });
+
   it('an auth-server that cannot be told while deleting is answered, and repeating the request finishes it', async () => {
     const { t } = await business();
     issuerMode = 'down';

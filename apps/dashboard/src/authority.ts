@@ -1150,12 +1150,12 @@ export class TenantNarrowedControlPlane {
    * the dashboard's Deployments view shows a customer only their own pushed verticals.
    */
   async listVerticals(): Promise<
-    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean }>
+    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
   > {
     // `ownerTenant` asks the plane for this tenant's slice instead of the registry. The
     // filter below STAYS: it is the narrowing this seam answers for, and a plane that
     // predates the param (the two ship separately) ignores it and returns everything.
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>(
       `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}`,
     );
     return all.filter((v) => v.ownerTenant === this.tenantId);
@@ -1168,9 +1168,9 @@ export class TenantNarrowedControlPlane {
    * same posture as `listVerticals` above, plus the public (`listed`) tier.
    */
   async listCatalog(): Promise<
-    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
+    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
   > {
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
       // Same posture as `listVerticals`: ask for the slice, keep the filter.
       `/verticals?visibleTo=${encodeURIComponent(this.tenantId)}`,
     );
@@ -1182,6 +1182,7 @@ export class TenantNarrowedControlPlane {
         source: v.source,
         owned: v.ownerTenant === this.tenantId,
         listed: !!v.listed,
+        builtForScope: v.builtForScope,
         entitlements: v.entitlements,
         ownerGrants: v.ownerGrants,
         // The declared env-spec rides the registry too (manifest → push → here), so
