@@ -35,8 +35,8 @@ import {
   type FortnoxSupplierInvoice,
   type FortnoxSupplierInvoiceFile,
 } from './api.js';
-import { financialYearFor, summarizeLedger } from './aggregate.js';
-import { parseSie4 } from './sie4.js';
+import { financialYearFor, ledgerSum } from './aggregate.js';
+import { readSie4 } from './sie4.js';
 import {
   FORTNOX_CONSENT_SCOPES,
   FORTNOX_INVOICE_FILE_SCOPES,
@@ -906,8 +906,10 @@ export async function syncFortnoxScope(
     };
   }
 
-  const ledger = parseSie4(sie);
-  const summary = summarizeLedger(ledger, period);
+  // Summed as it is read: a parsed year is many times its file, in a worker that shares 128 MB (#4189).
+  const sum = ledgerSum(period);
+  const ledger = readSie4(sie, sum.add);
+  const summary = sum.summary(ledger);
 
   // The connection acting as itself (#97). Refuses a scope in another tenant or running
   // another vertical by construction, and the invoke below is gated on the connection's
@@ -1023,7 +1025,7 @@ export async function syncFortnoxSieFiles(
       const changed = held(financialYear)?.contentHash !== contentHash;
       if (changed) {
         // The file names its company (#FNAMN, #ORGNR), as the summary form reads it.
-        const ledger = parseSie4(sie);
+        const ledger = readSie4(sie);
         // The connection acting as itself (#97), gated on the grant the binding was seated with.
         const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
         await scope.invoke(

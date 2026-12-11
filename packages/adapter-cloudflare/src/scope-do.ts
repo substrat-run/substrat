@@ -688,6 +688,7 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -749,6 +750,8 @@ export interface ScopeDoEnv {
    */
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
+  /** K-58 step 6 (#3374): the control plane's drain door, which the same asks go over where it is bound (`scopePromptOf`). */
+  SUBSTRAT_SCOPE_PROMPTS?: ScopePromptEnv['SUBSTRAT_SCOPE_PROMPTS'];
   /**
    * K-74: the app's delivery brokers (`defineDeliveryBrokerDO`), one per (tenant, app). Bound, every
    * commit hands off the events the scope emitted and the intents it raised; unbound, nothing is
@@ -5215,7 +5218,7 @@ function scopeClass(
         ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
-        wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+        wake: scopePromptOf(env) !== null,
       };
     }
 
@@ -5546,20 +5549,18 @@ function scopeClass(
     }
 
     /**
-     * K-69: a scope with the control plane's origin and secret asks for its own drains, or null when
-     * it has neither. #3466: a facet asks through its supervisor, which holds both: the secret never
-     * enters the facet.
+     * K-69: a scope with a control plane to ask (`scopePromptOf`) asks for its own drains, or null when
+     * it has none. #3466: a facet asks through its supervisor, which holds the binding and the secret:
+     * neither enters the facet.
      */
     private wakeKick(): ((body: WakeKick, timeoutMs?: number) => Promise<WakeAnswer | null>) | null {
       if (runtime === 'facet') {
         const handle = this.platformSwitches().wake ? this.platformHandle() : null;
         return handle ? (body, timeoutMs) => handle.kick(body, timeoutMs) : null;
       }
-      const url = this.env.CONTROL_PLANE_URL;
-      const secret = this.env.PLATFORM_SECRET;
-      if (!url || !secret) return null;
-      const transport = { controlPlaneUrl: url, secret };
-      return (body, timeoutMs) => kickControlPlane(transport, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
+      const ask = scopePromptOf(this.env);
+      if (!ask) return null;
+      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
     }
 
     /**
@@ -5628,7 +5629,13 @@ function scopeClass(
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
         // that broker's, and (K-74) whether its events go to the relay as well.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
+        if (answered) {
+          const wentLive = await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
+          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
+          if (wentLive && this.wakeWork().pendingIntents) {
+            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
+          }
+        }
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -5832,6 +5839,7 @@ function scopeClass(
      * answer carried it. Going on from off seeds the handoff at what the scope holds now: the drain
      * delivers everything committed before, and the broker sees only what follows. Off stops the
      * handoff; what the broker already holds stays with it, owed the receivers it was owed.
+     * Answers whether this made the scope live, from which on the drain holds its intents for the broker.
      *
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
@@ -5843,7 +5851,7 @@ function scopeClass(
       environment?: string,
       lake?: boolean,
       relay?: boolean,
-    ): Promise<void> {
+    ): Promise<boolean> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
@@ -5851,18 +5859,19 @@ function scopeClass(
       const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
       if (next === prior) {
         this.noteDeliveryMode(prior);
-        return;
+        return false;
       }
       if (!next) {
         await this.ctx.storage.delete(DELIVERY_MODE_KEY);
         this.noteDeliveryMode(null);
-        return;
+        return false;
       }
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       this.noteDeliveryMode(next);
       // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
       if (seeded) await this.handOffCommitted(tenantId, scopeId);
+      return next.mode === 'live' && prior?.mode !== 'live';
     }
 
     /**

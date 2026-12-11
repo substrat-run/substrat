@@ -74,9 +74,15 @@ export type ModuleId = z.infer<typeof moduleId>;
  * (`format: date-time`) are all unchanged. It runs even when the `datetime` check
  * above already failed, so it leaves an unparseable string alone — the caller must
  * get that string's `ZodError`, never a `RangeError` from here.
+ *
+ * A time to the minute (`2026-08-28T10:00Z`) is accepted, as ISO 8601 allows, and leaves with its
+ * seconds like every other. zod refuses it from 4.5, and an app's lockfile decides its zod, so the
+ * seconds are written in before zod looks: a lockfile bump is not the moment an app's callers are
+ * turned away.
  */
 export const instant = z
   .string()
+  .overwrite((s) => s.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/, '$1:00$2'))
   .datetime({ offset: true })
   .overwrite((s) => {
     const ms = Date.parse(s);

@@ -95,6 +95,8 @@ export { runWooCommerceCall, woocommerceCallOptionsOf, type WooCommerceCallDeps 
  *
  * A pass lands at most {@link WOOCOMMERCE_PAGES_PER_SYNC} pages per resource, so a store's first
  * sweep (every product and order it ever had) is spread over several passes rather than holding one.
+ * The cursor is saved every {@link WOOCOMMERCE_SAVE_EVERY_ROWS} records as well as at the end, so a
+ * pass that dies part-way loses the last few of them rather than everything it landed.
  *
  * ## What it does NOT see, and says so
  *
@@ -140,9 +142,13 @@ export { runWooCommerceCall, woocommerceCallOptionsOf, type WooCommerceCallDeps 
  * 3. each still unaccounted for is read on its own, and only WooCommerce's "invalid id" 404 makes
  *    it `deleted`. Deletes are rare, so this is the one per-id cost, and it is what keeps a store
  *    that ignores `include` (a plugin) or answers a 404 from no route from reading as "everything
- *    was deleted". At most {@link WOOCOMMERCE_MAX_PAGE} are read per resource per pass; the next
- *    pass reconciles again and reads on from the last id read (`lastSync.confirmAfter`), wrapping
- *    round, so every one is reached however many a store leaves unaccounted.
+ *    was deleted". At most {@link WOOCOMMERCE_MAX_PAGE} are read per pass.
+ *
+ * The ids are settled a hundred at a time, lowest first, products before orders, and the last one
+ * settled is kept (`lastSync.reconciling`). A round that a pass cannot finish (it asks about at most
+ * {@link WOOCOMMERCE_RECONCILE_CHUNKS_PER_SYNC} hundreds, and its time may run out first) goes on
+ * from there on the next pass, so a store with years of orders is asked a little at a time, and
+ * every id is reached however slowly the store answers.
  *
  * Each removal lands through the binding's operation as a `commerceChange` with `change:
  * 'removed'`, before its id is marked reported, so a failure re-reports it (at least once). An id
@@ -205,6 +211,12 @@ export const WOOCOMMERCE_RECONCILE_EVERY_MS = 60 * 60 * 1000;
 /** How many pages (of {@link WOOCOMMERCE_MAX_PAGE}) of each resource one sync lands at most. */
 export const WOOCOMMERCE_PAGES_PER_SYNC = 10;
 
+/** How many records a walk lands between two saves of its cursor. */
+export const WOOCOMMERCE_SAVE_EVERY_ROWS = 25;
+
+/** How many batches (of {@link WOOCOMMERCE_MAX_PAGE} delivered ids) one pass's reconcile asks about at most. */
+export const WOOCOMMERCE_RECONCILE_CHUNKS_PER_SYNC = 20;
+
 /** The provider slug: what its connections, bindings and dispatch kind are keyed by. */
 export const WOOCOMMERCE_PROVIDER = 'woocommerce';
 
@@ -212,6 +224,13 @@ export const WOOCOMMERCE_PROVIDER = 'woocommerce';
 export interface WooCommerceCursor {
   at: string | null;
   landedAt: string[];
+}
+
+/** A reconcile round under way: when it started, and the last delivered id it has settled. */
+export interface WooCommerceReconcileRound {
+  startedAt: string;
+  resource: SeenResource;
+  after: number;
 }
 
 /**
@@ -260,8 +279,8 @@ export interface WooCommerceSync {
    * binding synced before that: its walk starts over once, so every delivered id is recorded.
    */
   tracksDelivered?: true;
-  /** Where the capped one-by-one confirmation stopped, per resource; the next pass reads on from there. */
-  confirmAfter?: { products?: number; orders?: number };
+  /** The reconcile round a pass left unfinished; the next pass goes on with it. Absent between rounds. */
+  reconciling?: WooCommerceReconcileRound;
   /** The record each resource's walk waits at, and tries first on the next pass (#3241). Absent when none. */
   stalled?: WooCommerceRowFailure[];
   /** Records the walk moved past without landing, each with its error; retried on the reconcile cadence (#3241). */
@@ -283,6 +302,8 @@ export interface WooCommerceConnectorOptions {
   pagesPerSync?: number;
   /** How often delivered ids are reconciled; {@link WOOCOMMERCE_RECONCILE_EVERY_MS} by default. */
   reconcileEveryMs?: number;
+  /** Batches of delivered ids one pass reconciles; {@link WOOCOMMERCE_RECONCILE_CHUNKS_PER_SYNC} by default. */
+  reconcileChunksPerSync?: number;
   /** For the live test's local store only. Never set by the platform. */
   allowLocalHttp?: boolean;
 }
@@ -387,6 +408,8 @@ async function walkChanged<T extends { id: number }>(
   operation: string,
   walk: Walk,
   pages: number,
+  /** Called each time the cursor has moved. */
+  moved: () => Promise<void>,
 ): Promise<void> {
   // Asked from one second before the cursor, the list starts with the rows already landed at the
   // cursor's second (after, if `modified_after` is inclusive, the few of the second before). Whole
@@ -422,6 +445,7 @@ async function walkChanged<T extends { id: number }>(
       const { at } = r;
       walk.cursor = cursor.at === at ? { at, landedAt: [...cursor.landedAt, id] } : { at, landedAt: [id] };
       if (landed) walk.landed += 1;
+      await moved();
     }
     if (raw.length < WOOCOMMERCE_MAX_PAGE) {
       walk.caughtUp = true;
@@ -436,61 +460,55 @@ async function walkChanged<T extends { id: number }>(
 }
 
 /**
- * Reconcile one resource's delivered ids against the store (see "Deletes" above). Each removal is
- * landed through `land` before `seen` records it. Answers how many it reported, and whether every
- * missing id was accounted for (false when the per-pass read budget stopped it).
+ * Settle one resource's delivered ids against the store (see "Deletes" above), from the one after
+ * `round.after`, moving it on as each is settled. Each removal is landed through `land` before
+ * `seen` records it. Answers false when `budget` stopped it before the last id.
  */
 async function reconcile(
   api: WooCommerceApi,
   seen: SeenIds,
-  /** The last id the previous pass confirmed on its own, when it stopped at the budget. */
-  confirmAfter: number | undefined,
-  land: (id: number, removal: 'trashed' | 'deleted') => Promise<void>,
-): Promise<{ removed: number; complete: boolean; confirmAfter: number | undefined }> {
+  round: WooCommerceReconcileRound,
+  /** What the pass may still spend: batches asked about, and ids read one by one. */
+  budget: { chunks: number; reads: number },
+  remove: (id: number, removal: 'trashed' | 'deleted') => Promise<void>,
+  /** Called after each batch, with `round` standing at its last id. */
+  settled: () => Promise<void>,
+): Promise<boolean> {
   const resource: SeenResource = seen.resource;
   await seen.loadAll();
-  const tracked = seen.all();
-  const chunks = <T>(xs: readonly T[]): T[][] =>
-    Array.from({ length: Math.ceil(xs.length / WOOCOMMERCE_MAX_PAGE) }, (_, i) => xs.slice(i * WOOCOMMERCE_MAX_PAGE, (i + 1) * WOOCOMMERCE_MAX_PAGE));
-
-  const present = new Set<number>();
-  for (const chunk of chunks(tracked.map((t) => t.id))) for (const id of await api.presentIds(resource, chunk, 'any')) present.add(id);
-  const missing = tracked.filter((t) => !present.has(t.id));
-  const inTrash = new Set<number>();
-  for (const chunk of chunks(missing.map((t) => t.id))) for (const id of await api.presentIds(resource, chunk, 'trash')) inTrash.add(id);
-
-  let removed = 0;
-  // Back from the trash: watched as live again. Restoring saves it, so the walk lands its upsert.
-  for (const t of tracked) if (t.trashed && present.has(t.id)) await seen.live(t.id);
-  const unaccounted: typeof missing = [];
-  for (const t of missing) {
-    if (!inTrash.has(t.id)) unaccounted.push(t);
-    else if (!t.trashed) {
-      await land(t.id, 'trashed');
-      await seen.trashed(t.id);
-      removed += 1;
+  const due = seen.all().filter((t) => t.id > round.after);
+  for (let i = 0; i < due.length; i += WOOCOMMERCE_MAX_PAGE) {
+    if (budget.chunks <= 0) return false;
+    budget.chunks -= 1;
+    const chunk = due.slice(i, i + WOOCOMMERCE_MAX_PAGE);
+    const present = await api.presentIds(resource, chunk.map((t) => t.id), 'any');
+    const missing = chunk.filter((t) => !present.has(t.id));
+    const inTrash = await api.presentIds(resource, missing.map((t) => t.id), 'trash');
+    for (const t of chunk) {
+      if (present.has(t.id)) {
+        // Back from the trash: watched as live again. Restoring saves it, so the walk lands its upsert.
+        if (t.trashed) await seen.live(t.id);
+      } else {
+        let status: string | null = 'trash';
+        if (!inTrash.has(t.id)) {
+          if (budget.reads <= 0) return false;
+          budget.reads -= 1;
+          status = await api.statusOf(resource, t.id);
+        }
+        if (status === null) {
+          await remove(t.id, 'deleted');
+          await seen.forget(t.id);
+        } else if (status === 'trash' && !t.trashed) {
+          await remove(t.id, 'trashed');
+          await seen.trashed(t.id);
+        }
+        // Any other status: still at the store, missed by the batch read. Nothing to report.
+      }
+      round.after = t.id;
     }
+    await settled();
   }
-  // Read on from where the last capped pass stopped, wrapping round: a store whose batch answer
-  // always leaves the same ids out would otherwise spend every pass on the lowest of them.
-  const from = confirmAfter === undefined ? 0 : unaccounted.findIndex((t) => t.id > confirmAfter);
-  const rotated = from <= 0 ? unaccounted : [...unaccounted.slice(from), ...unaccounted.slice(0, from)];
-  const batch = rotated.slice(0, WOOCOMMERCE_MAX_PAGE);
-  for (const t of batch) {
-    const status = await api.statusOf(resource, t.id);
-    if (status === null) {
-      await land(t.id, 'deleted');
-      await seen.forget(t.id);
-      removed += 1;
-    } else if (status === 'trash' && !t.trashed) {
-      await land(t.id, 'trashed');
-      await seen.trashed(t.id);
-      removed += 1;
-    }
-    // Any other status: still at the store, missed by the batch read. Nothing to report.
-  }
-  const complete = unaccounted.length <= WOOCOMMERCE_MAX_PAGE;
-  return { removed, complete, confirmAfter: complete ? undefined : batch.at(-1)?.id };
+  return true;
 }
 
 /**
@@ -522,46 +540,50 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
   const start: WooCommerceCursor = { at: null, landedAt: [] };
   const products: Walk = { cursor: (tracked ? lastSync?.products : undefined) ?? start, landed: 0, caughtUp: false };
   const orders: Walk = { cursor: (tracked ? lastSync?.orders : undefined) ?? start, landed: 0, caughtUp: false };
-  const lastConfirmAfter = lastSync?.confirmAfter ?? {};
-  let confirmAfter = lastConfirmAfter;
   const seenProducts = new SeenIds(ctx.state, 'products');
   const seenOrders = new SeenIds(ctx.state, 'orders');
   const now = (): number => options.now?.() ?? Date.now();
   const lastReconciled = lastSync?.reconciledAt;
+  let reconciling = lastSync?.reconciling;
   const reconcileDue =
+    reconciling !== undefined ||
     lastReconciled === undefined || now() - Date.parse(lastReconciled) >= (options.reconcileEveryMs ?? WOOCOMMERCE_RECONCILE_EVERY_MS);
   let reconciledAt = lastReconciled;
   let removed = 0;
   const failures = new RowFailures(lastSync, () => new Date(now()).toISOString());
+  /** What a save is for: everything but when it was made and how much the pass landed. */
+  const position = (sync: WooCommerceSync | undefined): string | undefined => sync && JSON.stringify({ ...sync, syncedAt: undefined, landed: undefined });
+  let saved = position(lastSync);
   const save = async (): Promise<void> => {
     // The ids first: a pass that dies between the two writes lands its rows again, which is safe;
     // the other order could leave a delivered id unrecorded, and its delete unreported.
     await seenProducts.flush();
     await seenOrders.flush();
-    const caughtUp = products.caughtUp && orders.caughtUp;
-    const moved =
-      products.cursor !== lastSync?.products ||
-      orders.cursor !== lastSync?.orders ||
-      reconciledAt !== lastReconciled ||
-      confirmAfter !== lastConfirmAfter ||
-      !tracked ||
-      removed > 0 ||
-      failures.changed;
-    // An idle pass writes nothing: most passes find a store nobody has touched.
-    if (!moved && lastSync?.caughtUp === caughtUp) return;
     const synced: WooCommerceSync = {
       syncedAt: new Date(now()).toISOString(),
       products: products.cursor,
       orders: orders.cursor,
-      caughtUp,
+      caughtUp: products.caughtUp && orders.caughtUp,
       landed: { products: products.landed, orders: orders.landed, removed },
       ...(reconciledAt === undefined ? {} : { reconciledAt }),
       tracksDelivered: true,
-      ...(Object.keys(confirmAfter).length === 0 ? {} : { confirmAfter }),
+      // A copy: the platform holds what it was handed to compare its next write against, and the round moves on.
+      ...(reconciling === undefined ? {} : { reconciling: { ...reconciling } }),
       ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
       ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
     };
+    // An idle pass writes nothing: most passes find a store nobody has touched.
+    const at = position(synced);
+    if (at === saved) return;
     await ctx.state.put(WOOCOMMERCE_SYNC_STATE, synced);
+    saved = at;
+  };
+  let unsavedRows = 0;
+  const moved = async (): Promise<void> => {
+    unsavedRows += 1;
+    if (unsavedRows < WOOCOMMERCE_SAVE_EVERY_ROWS) return;
+    unsavedRows = 0;
+    await save();
   };
 
   const landProduct = async (row: WcProduct): Promise<boolean> => {
@@ -631,30 +653,32 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
       }
     }
   };
-  await step(() => walkChanged(api, 'products', parseProduct, productAt, landProduct, failures, operation, products, pages));
-  await step(() => walkChanged(api, 'orders', parseOrder, orderAt, landOrder, failures, operation, orders, pages));
+  await step(() => walkChanged(api, 'products', parseProduct, productAt, landProduct, failures, operation, products, pages, moved));
+  await step(() => walkChanged(api, 'orders', parseOrder, orderAt, landOrder, failures, operation, orders, pages, moved));
   if (reconcileDue) {
+    // Skipped records are tried again as a round starts: slowly, since each costs a read.
+    if (reconciling === undefined) {
+      await step(async () => {
+        await retrySkipped('products', parseProduct, productAt, landProduct, products);
+        await retrySkipped('orders', parseOrder, orderAt, landOrder, orders);
+      });
+    }
     await step(async () => {
-      const startedAt = new Date(now()).toISOString();
-      let complete = true;
-      const next: { products?: number; orders?: number } = {};
-      for (const seen of [seenProducts, seenOrders]) {
-        const r = await reconcile(api, seen, lastConfirmAfter[seen.resource], async (id, removal) => {
+      const round: WooCommerceReconcileRound = { ...(reconciling ?? { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 }) };
+      reconciling = round;
+      const budget = { chunks: options.reconcileChunksPerSync ?? WOOCOMMERCE_RECONCILE_CHUNKS_PER_SYNC, reads: WOOCOMMERCE_MAX_PAGE };
+      for (const seen of round.resource === 'products' ? [seenProducts, seenOrders] : [seenOrders]) {
+        if (round.resource !== seen.resource) Object.assign(round, { resource: seen.resource, after: 0 });
+        const remove = async (id: number, removal: 'trashed' | 'deleted'): Promise<void> => {
           const key = seen.resource === 'products' ? { record: 'product', productId: String(id) } : { record: 'order', orderId: String(id) };
           await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal, observedAt: new Date(now()).toISOString() }));
-        });
-        removed += r.removed;
-        complete &&= r.complete;
-        if (r.confirmAfter !== undefined) next[seen.resource] = r.confirmAfter;
+          removed += 1;
+        };
+        // Out of budget: the round stays where it is, and the next pass goes on with it.
+        if (!(await reconcile(api, seen, round, budget, remove, save))) return;
       }
-      confirmAfter = next;
-      // An incomplete pass leaves the clock where it was, so the next pass reconciles again.
-      if (complete) reconciledAt = startedAt;
-    });
-    // Skipped records are tried again on the reconcile's cadence: slowly, since each costs a read.
-    await step(async () => {
-      await retrySkipped('products', parseProduct, productAt, landProduct, products);
-      await retrySkipped('orders', parseOrder, orderAt, landOrder, orders);
+      reconciling = undefined;
+      reconciledAt = round.startedAt;
     });
   }
   // Keep what did land, so the next pass resumes after it instead of landing it all again.

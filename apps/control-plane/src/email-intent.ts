@@ -17,7 +17,8 @@ import { sendAsTenant } from './tenant-mail.js';
 export interface EmailIntentWiring {
   host: ScopeHost;
   actor: PlatformActorId;
-  transport: EmailTransport;
+  /** The platform's sender for one app's mail (#4374: an app's and an issuer's mail are counted apart). */
+  transportOf(vertical: string): EmailTransport;
   platformFrom(name?: string): EmailAddress;
   senders: Readonly<Record<string, MailSender>>;
 }
@@ -26,9 +27,9 @@ export function sendEmailDepsOf(w: EmailIntentWiring): SendEmailDeps {
   return {
     mayEmail: async (vertical) =>
       (await w.host.admin.listVerticals(w.actor)).find((v) => v.slug === vertical)?.emailSender === true,
-    sendAsPlatform: async (mail) => {
+    sendAsPlatform: async (mail, vertical) => {
       try {
-        const result = await w.transport.send({
+        const result = await w.transportOf(vertical).send({
           to: mail.to,
           from: w.platformFrom(mail.fromName),
           subject: mail.subject,

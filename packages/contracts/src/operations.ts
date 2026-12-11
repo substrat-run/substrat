@@ -49,6 +49,7 @@ import {
   type EmittedContractOffer,
 } from './app-contracts.js';
 import { contractSchemaOutsideSubset } from './contract-shape.js';
+import { oneSchemaShape } from './schema-shape.js';
 
 // ---------------------------------------------------------------------------
 // Reading an operation's own declarations back off itself.
@@ -3201,10 +3202,9 @@ function emittedPayloadSchema(caller: string, name: string, op: object): Record<
  * `model.json` and `asyncapi.json` goes through this one conversion.
  */
 export function eventPayloadJsonSchemaOf(payload: z.ZodType, io: 'input' | 'output' = 'output'): Record<string, unknown> {
-  const { $schema: _drop, ...schema } = z.toJSONSchema(payload, { io, target: 'draft-2020-12' }) as Record<
-    string,
-    unknown
-  >;
+  const { $schema: _drop, ...schema } = oneSchemaShape(
+    z.toJSONSchema(payload, { io, target: 'draft-2020-12' }),
+  ) as Record<string, unknown>;
   return schema;
 }
 

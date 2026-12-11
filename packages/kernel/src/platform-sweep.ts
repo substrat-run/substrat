@@ -73,13 +73,12 @@ import {
 } from './cost-rollup.js';
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
-import { budgetedFetch, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
 import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
-import { soleInstance } from './sole-instance.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -171,10 +170,26 @@ interface SweepFailure {
   landing?: boolean;
 }
 
+/** #3324: a connection's share of the pass ran out. Not a failure of what it was landing, so never said as one. */
+const spentSentence = (spent: 'time' | 'size'): string => `this connection's ${spent} limit for one pass ran out`;
+
+/** What became of the bindings a poll did not finish: those that failed, then those the pass's share ran out on. */
+function pollSaid(failed: readonly { error: string; said?: string }[], found: number): string[] {
+  const spent = failed.map((f) => budgetSpentIn(f.error)).find((s) => s !== null);
+  const refused = failed.filter((f) => budgetSpentIn(f.error) === null);
+  const of = counted(found, 'binding');
+  return [
+    ...(refused.length > 0 ? [`${refused.length} of ${of} did not land${saidOf(refused)}`] : []),
+    ...(spent ? [`${spentSentence(spent)} before ${failed.length - refused.length} of ${of} finished; what was landed is kept`] : []),
+  ];
+}
+
 /** #3235: what a failed binding's tenant row says, in the platform's words. */
 function tenantSentence(provider: string, f: SweepFailure): string {
   if (f.landing) return `the ${provider} connection's declared landing could not be granted or bound for this app`;
   const said = f.said ? `: ${f.said.slice(0, SAID_LIMIT)}` : '';
+  const spent = budgetSpentIn(f.error);
+  if (spent) return `${spentSentence(spent)} before the ${provider} sweep finished in this app; what it landed is kept`;
   return `the ${provider} sweep did not land in this app${said}`;
 }
 
@@ -1565,14 +1580,6 @@ export interface CrossVerticalOptions {
   maxConsumers?: number;
   /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test fairness. */
   rng?: () => number;
-  /**
-   * K-64 (#3625): an edge's ends are the app's home scope where the tenant has several live installs,
-   * as a peer call's target is. Off by default (the control plane's `EVENT_EDGE_HOME_SCOPE`): an end
-   * with several installs is then `ambiguous` and the edge runs nothing. On, it is still `ambiguous`
-   * while the home scope is not active: a later install never stands in for it. The replay lever reads the
-   * same setting through its host's own option, so the two cannot disagree.
-   */
-  homeScopeEnds?: boolean;
 }
 
 /**
@@ -1594,7 +1601,7 @@ export const CROSS_VERTICAL_CONSUMERS_PER_PASS = 100;
  * - `paused`: one side refused the other. The producer's principal check or the consumer's
  *   door answered no, so nothing moved and the backlog waits in the producer's outbox.
  * - `unresolved`: the platform could not name both ends. The producer is not installed in
- *   the tenant, or either vertical has more than one primary instance there.
+ *   the tenant, the consumer is not its app's home scope there, or an app has several installs there and its home scope is not active.
  * - `stale`: the consumer's watermark moved under this pass, and the batch was refused.
  * - `failed`: a transport or host error. Also in `errors`.
  */
@@ -2743,15 +2750,14 @@ async function sweepCrossVertical(
   //
   // A producer-scoped run reads only that tenant's scopes: both ends of an edge are in one
   // tenant, so nothing outside it can be a consumer of this producer or change how it resolves.
-  const home = cv.homeScopeEnds === true;
-  const { scopes, judged } = edgeScopes(await listScopes({ status: edgeScopeStatuses(home), ...(only ? { tenantId: only.tenantId } : {}) }));
+  const { scopes, judged } = edgeScopes(await listScopes({ status: [...EDGE_SCOPE_STATUSES], ...(only ? { tenantId: only.tenantId } : {}) }));
   // The kick names a scope, and the edges run are the ones whose producer RESOLVES to it. A
   // fork, a preview, a second install or a scope of another tenant is not a producer, so a
   // kick naming one runs nothing (the sweep would resolve the same way).
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? soleInstanceOf(judged, exactIn(named.tenantId), named.vertical, home) : null;
+    const resolved = named ? resolveVerticalInstanceFrom(judged, exactIn(named.tenantId), named.vertical) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2877,7 +2883,7 @@ async function sweepCrossVertical(
     // Sequential per consumer: its edges share the consumer's serialization queue anyway,
     // and one consumer with many sources must not hold more than one slot of the pass.
     for (const [from, wants] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      record(await sweepEdge(reach, judged, consumer, from, wants, state, budget, home));
+      record(await sweepEdge(reach, judged, consumer, from, wants, state, budget));
     }
   });
   return out;
@@ -2966,13 +2972,11 @@ export function registryImportCandidates(input: {
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
 /**
- * The scope statuses an edge's ends are judged over. Two installs hold an edge by default, so only the
- * active ones matter. With `home` on, every live one does (all but `archived` and `reaped`, as
- * `isHomeScopeCandidate` reads it): a suspended home scope keeps the role, and one the list left out
- * would hand its events to a later install (#3625). A peer call's directory read holds them too.
+ * The scope statuses an edge's ends are judged over: every live one (all but `archived` and `reaped`,
+ * as `isHomeScopeCandidate` reads it). A suspended home scope is what makes several others
+ * `ambiguous`: left out of the list, the next install would take its events (K-64, #3625). A peer call's directory read holds them too.
  */
-const edgeScopeStatuses = (home: boolean): ScopeStatus | ScopeStatus[] =>
-  home ? scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped') : 'active';
+const EDGE_SCOPE_STATUSES: readonly ScopeStatus[] = scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped');
 
 /**
  * The listed scopes an edge reads: `judged`, the primary ones its ends resolve over, and `scopes`, the
@@ -2983,16 +2987,12 @@ function edgeScopes(listed: readonly Scope[]): Record<'scopes' | 'judged', (Scop
   return { judged, scopes: judged.filter((s) => s.status === 'active') };
 }
 
-/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge unless `home` lets the home scope stand (#3625). */
-function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string, home: boolean): VerticalResolution {
-  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical), { homeScope: home });
-}
-
 /**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
- * (`resolveVerticalInstanceFrom`: same tenant, active, primary; two are `ambiguous`, refused rather
- * than guessed). The producer is who is read. The consumer is who the producer's grant names, and a
- * grant naming a slug cannot tell two installs of it apart. Shared by the sweep and the health read,
+ * (`resolveVerticalInstanceFrom`: same tenant, active, primary, and of several the app's home scope,
+ * as a peer call's target is, K-64). Several without an active home scope are `ambiguous`,
+ * refused rather than guessed. The producer is who is read. The consumer is who the producer's grant
+ * names: a grant naming a slug means that app's home scope. Shared by the sweep and the health read,
  * so the view cannot disagree with the next pass about where an edge points, or why it points
  * nowhere.
  *
@@ -3004,27 +3004,23 @@ function edgeEnds(
   scopes: readonly Scope[],
   consumer: Scope,
   from: string,
-  /** `CrossVerticalOptions.homeScopeEnds`: the home scope stands for an app with several installs. */
-  home: boolean,
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical, home);
-  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id && home) {
+  const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
+  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id) {
     return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
   }
-  if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
-    return {
-      reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
-    };
+  if (self.outcome !== 'resolved') {
+    return { reason: `'${vertical}' has several installs and no active home scope in this tenant — delivery waits until it has one` };
   }
-  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from, home);
+  const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
     return {
       reason:
         producer.outcome === 'not-installed'
           ? `'${from}' is not installed in this tenant`
-          : `this tenant has more than one primary instance of '${from}' — delivery waits until one is chosen`,
+          : `'${from}' has several installs and no active home scope in this tenant — delivery waits until it has one`,
     };
   }
   return { source: { vertical: from, scopeId: producer.instance.scopeId } };
@@ -3050,8 +3046,6 @@ async function sweepEdge(
   wants: WantedEvent[],
   state: ImportState,
   budget: number,
-  /** `CrossVerticalOptions.homeScopeEnds`. */
-  home: boolean,
 ): Promise<CrossVerticalEdge> {
   const vertical = consumer.vertical!;
   const edge = (
@@ -3066,7 +3060,7 @@ async function sweepEdge(
     duplicates: 0,
     ...rest,
   });
-  const ends = edgeEnds(scopes, consumer, from, home);
+  const ends = edgeEnds(scopes, consumer, from);
   if ('reason' in ends) return edge({ state: 'unresolved', reason: ends.reason });
   const { source } = ends;
   const at = { producer: source };
@@ -3195,7 +3189,6 @@ export async function crossVerticalHealth(
     history: { available: true, reason: null },
   };
   const cv = options.crossVertical ?? {};
-  const home = cv.homeScopeEnds === true;
   // No reach, on a host whose apps live in their own deployments (the shared control plane without
   // DISPATCH): this host's own verbs cannot see a single hosted scope, and its registered modules
   // import nothing, so the default would report "no edges". That is an answer it cannot give.
@@ -3221,7 +3214,7 @@ export async function crossVerticalHealth(
   };
 
   const listed = await (async () => {
-      const { scopes, judged } = edgeScopes(await host.admin.listScopes(actor, { status: edgeScopeStatuses(home), tenantId }));
+      const { scopes, judged } = edgeScopes(await host.admin.listScopes(actor, { status: [...EDGE_SCOPE_STATUSES], tenantId }));
       if (options.focus === undefined) return { judged, candidates: await candidatesOf(scopes, { known }) };
       const focus = scopes.find((s) => s.id === options.focus);
       if (!focus) return { judged, candidates: [] as readonly Scope[] };
@@ -3316,7 +3309,7 @@ export async function crossVerticalHealth(
     });
 
     async function edgeHealthOf(from: string, wants: WantedEvent[]): Promise<EdgeHealth> {
-      const ends = edgeEnds(judged, consumer, from, home);
+      const ends = edgeEnds(judged, consumer, from);
       if ('reason' in ends) return edge(from, { state: 'unresolved', reason: ends.reason });
       const { source } = ends;
       const cursor = state.cursors.find((c) => c.source === source.scopeId) ?? null;
@@ -4713,7 +4706,11 @@ async function sweepConnections(
       });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
-      fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);
+      const spent = budgetSpentIn(message(err));
+      fail(
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingFailures, { error: message(err) }],
+      );
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -4732,7 +4729,7 @@ async function sweepConnections(
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       fail(
-        [...landingSaid, ...(pollFailed.length > 0 ? [`${pollFailed.length} of ${counted(answer!.found, 'binding')} did not land${saidOf(pollFailed)}`] : [])],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );

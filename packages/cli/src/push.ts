@@ -1810,9 +1810,9 @@ export interface PushOptions {
    */
   requireDataLossCheck?: boolean;
   /**
-   * Ask the platform to accept the build and answer at once, then follow it to its version (#2951)
-   * — the CLI's --async-build. The push prints what it prints waiting; a platform that cannot
-   * accept one builds while the push waits, as it always has.
+   * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
+   * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
+   * version (#2951), printing the same; a platform that cannot accept one builds while it waits.
    */
   asyncBuild?: boolean;
   /**
@@ -2525,9 +2525,12 @@ const builderBusy = (status: number, body: string): boolean =>
  */
 export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
 
-/** Whether a push asked for an accepted build: --async-build, or SUBSTRAT_ASYNC_BUILD=1/true/yes. */
+/**
+ * Whether a push asks for an accepted build: yes (D-66), unless SUBSTRAT_ASYNC_BUILD is 0, false or
+ * no. --async-build, how a push asked before it was the default, says so over the variable.
+ */
 export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
-  return argv.includes('--async-build') || /^(1|true|yes)$/i.test((env.SUBSTRAT_ASYNC_BUILD ?? '').trim());
+  return argv.includes('--async-build') || !/^(0|false|no)$/i.test((env.SUBSTRAT_ASYNC_BUILD ?? '').trim());
 }
 
 /** Submit persisted source input; the platform returns the release after building it. */
@@ -2609,13 +2612,14 @@ async function sendSource(
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
   // body whole reads it in any order, and ignores the header.
   const { snapshot, ...scalars } = input;
+  const asks = opts.asyncBuild !== false;
   const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
-  // #2951: asked for, the platform accepts the build and answers 202 at once; a platform that cannot
+  // #2951: asked to, the platform accepts the build and answers 202 at once; a platform that cannot
   // ignores the preference and answers once it has built, so the rest of this reads either answer.
   const headers = {
     'content-type': 'application/json',
     ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
-    ...(opts.asyncBuild ? { prefer: RESPOND_ASYNC } : {}),
+    ...(asks ? { prefer: RESPOND_ASYNC } : {}),
     // D-66: which CLI asked, so the platform can count the waited-for builds still asked for.
     [DEPLOY_CLIENT_HEADER]: deployClientHeader('cli', cliVersion()),
   };
@@ -2630,7 +2634,7 @@ async function sendSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (opts.asyncBuild && res.status === 202) {
+    if (asks && res.status === 202) {
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
@@ -2736,7 +2740,8 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
       if (++failures >= ACCEPTED_BUILD_READ_FAILURES) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body) + resume);
       continue;
     }
-    if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body));
+    // A login that ran out while the build ran says nothing about the build.
+    if (!res.ok) throw new Error(failureMessage(`reading build ${buildId} failed`, res.status, body) + (res.status === 401 ? resume : ''));
     failures = 0;
     const progress = sourceDeployProgress.safeParse(parseJsonBody(body, plane.urlFor(status)));
     if (!progress.success) throw new Error(`the platform answered build ${buildId}'s progress in a shape this CLI does not know`);

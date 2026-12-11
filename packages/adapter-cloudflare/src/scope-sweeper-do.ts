@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
   ExecutorDrainReport,
@@ -660,11 +660,5 @@ export async function runScopeDueWork(
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
 export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const platform = env as { CONTROL_PLANE_URL?: string; PLATFORM_SECRET?: string };
-  if (!platform.CONTROL_PLANE_URL || !platform.PLATFORM_SECRET) return;
-  await fetch(new URL('/internal/drain-scope', platform.CONTROL_PLANE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platform.PLATFORM_SECRET },
-    body: JSON.stringify({ tenantId, scopeId, platformRequests: true, exports: false }),
-  });
+  await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
 }
