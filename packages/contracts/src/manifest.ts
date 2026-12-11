@@ -379,6 +379,13 @@ export const PLATFORM_PASS_JOBS_KEY = 'substrat.container-pass-jobs';
  * facet carries the kernel.
  */
 export const PLATFORM_SCOPE_FACET_MODULE = 'substrat-scope-facet.txt';
+
+/**
+ * The class name of the scope supervisor in an app that runs it beside the object form (#3466,
+ * `substrat.entry.scopes: "new-supervised"`): what the generated entry exports, the CLI declares and
+ * the cost ledger reads a billed object's class as.
+ */
+export const SUPERVISED_SCOPE_CLASS = 'SupervisedScopeDO';
 export const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
 /** The `Symbol.for` key the platform entry publishes a supervised scope's facet text under. */
 export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';

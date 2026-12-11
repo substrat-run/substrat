@@ -1,4 +1,4 @@
-import { SOURCE_REQUEST_BYTES_MAX, sourceBuildScalars, type BuiltSource, type SourceBuildScalars } from '@substrat-run/contracts';
+import { SOURCE_REQUEST_BYTES_MAX, sourceBuildScalars, type SourceBuildScalars } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -75,6 +75,8 @@ export class SourceBodyScanner {
   scalarsEnd = -1;
   /** Just past the snapshot key's `:`, `-1` until it is read. */
   snapshotAt = -1;
+  /** Just past the snapshot's closing brace, `-1` until it is read. */
+  snapshotEnd = -1;
 
   constructor(readonly limit: number = SOURCE_REQUEST_BYTES_MAX) {}
 
@@ -121,6 +123,7 @@ export class SourceBodyScanner {
         if (stack.pop() !== b) throw new SourceBodyRefused('the source request is not well-formed JSON');
         if (stack.length === 0) {
           this.#phase = 'after-snapshot';
+          this.snapshotEnd = this.#offset + i;
           return i;
         }
       }
@@ -257,7 +260,12 @@ export interface StreamedSourceBody {
    * Hands the body to `send` (a `SourceBuildService.buildStream`) and settles as it does, except that
    * a body refused while it streamed is answered with that refusal, whatever the builder said.
    */
-  build(send: (body: ReadableStream<Uint8Array>) => Promise<BuiltSource>): Promise<BuiltSource>;
+  build<T>(send: (body: ReadableStream<Uint8Array>) => Promise<T>): Promise<T>;
+  /**
+   * `build`, handing over the snapshot's own bytes alone (a `SourceBuildService.acceptStream`): the
+   * scalars before it are in `scalars`, and what follows it is still read and judged.
+   */
+  accept<T>(send: (snapshot: ReadableStream<Uint8Array>) => Promise<T>): Promise<T>;
   /** Reads what is left and drops it, for a request answered without a build. A no-op once handed over. */
   discard(): Promise<void>;
 }
@@ -295,33 +303,49 @@ export async function streamedSourceBody(body: ReadableStream<Uint8Array> | null
   }
   let refused: SourceBodyRefused | undefined;
   let handedOver = false;
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const held = read.shift();
-      if (held) {
-        controller.enqueue(held);
-        return;
-      }
-      const { done, value } = await reader.read();
-      try {
-        if (done) {
-          scanner.end();
-          controller.close();
-          return;
+  /** The body's chunks as `cut` leaves them, each judged before it is passed on. */
+  const streamOf = (cut: (chunk: Uint8Array, at: number) => Uint8Array) => {
+    let at = 0;
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        // A chunk cut to nothing is not enqueued, and a pull that enqueues nothing is not repeated.
+        for (;;) {
+          let chunk = read.shift();
+          if (!chunk) {
+            const { done, value } = await reader.read();
+            try {
+              if (done) {
+                scanner.end();
+                controller.close();
+                return;
+              }
+              // Judged before it is passed on: no byte past one out of shape reaches the builder.
+              scanner.push(value);
+            } catch (e) {
+              refused = e instanceof SourceBodyRefused ? e : new SourceBodyRefused('the source request could not be read');
+              controller.error(refused);
+              await reader.cancel(refused).catch(() => {});
+              return;
+            }
+            chunk = value;
+          }
+          const part = cut(chunk, at);
+          at += chunk.length;
+          if (part.length > 0) {
+            controller.enqueue(part);
+            return;
+          }
         }
-        // Judged before it is passed on: no byte past one out of shape reaches the builder.
-        scanner.push(value);
-        controller.enqueue(value);
-      } catch (e) {
-        refused = e instanceof SourceBodyRefused ? e : new SourceBodyRefused('the source request could not be read');
-        controller.error(refused);
-        await reader.cancel(refused).catch(() => {});
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+  };
+  const snapshotOnly = (chunk: Uint8Array, at: number) => chunk.subarray(
+    Math.min(chunk.length, Math.max(0, scanner.snapshotAt - at)),
+    scanner.snapshotEnd < 0 ? chunk.length : Math.max(0, Math.min(chunk.length, scanner.snapshotEnd - at)),
+  );
   /** Reads what is left and drops it, so a client still uploading reads the answer it is given. */
   const drain = async () => {
     read = [];
@@ -335,22 +359,24 @@ export async function streamedSourceBody(body: ReadableStream<Uint8Array> | null
       await reader.cancel().catch(() => {});
     }
   };
+  const handOver = <T>(stream: ReadableStream<Uint8Array>, send: (body: ReadableStream<Uint8Array>) => Promise<T>): Promise<T> => {
+    handedOver = true;
+    return send(stream).then(
+      (answer) => {
+        if (refused) throw refused;
+        return answer;
+      },
+      async (e: unknown) => {
+        // A service that failed before it took the body (one not configured) left it unread.
+        if (!stream.locked) await drain();
+        throw refused ?? e;
+      },
+    );
+  };
   return {
     scalars,
-    build(send) {
-      handedOver = true;
-      return send(stream).then(
-        (built) => {
-          if (refused) throw refused;
-          return built;
-        },
-        async (e: unknown) => {
-          // A service that failed before it took the body (one not configured) left it unread.
-          if (!stream.locked) await drain();
-          throw refused ?? e;
-        },
-      );
-    },
+    build: (send) => handOver(streamOf((chunk) => chunk), send),
+    accept: (send) => handOver(streamOf(snapshotOnly), send),
     async discard() {
       if (handedOver) return;
       handedOver = true;

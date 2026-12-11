@@ -301,10 +301,13 @@ describe('substrat entry (#3525)', () => {
     declareScopes(() => {});
     await emitEntry(root);
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk' });
+    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk', newScopesOnly: true });
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['a value other than "supervised"', (s) => (s.entry.scopes = 'object'), /scopes is "supervised" or absent/],
+    ['a value it does not know', (s) => (s.entry.scopes = 'object'), /scopes is "supervised", "new-supervised" or absent/],
     ['no substrat.slug', (s) => delete s.slug, /substrat\.slug declares none/],
   ])('scopes (#3466): refuses %s', async (_label, patch, refusal) => {
     declareScopes(patch);
@@ -315,6 +318,10 @@ describe('substrat entry (#3525)', () => {
     declareScopes(() => {});
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// the scope class as an object\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/0\.1\.0 does not render substrat\.entry\.scopes/);
+    // One that knows the first spelling alone would supervise every scope, the ones that exist included.
+    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
+    pinEmitter(root, '0.2.0', 'export function renderEntry() { return "export const ScopeDO = defineScopeSupervisorDO({});\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/0\.2\.0 does not render substrat\.entry\.scopes/);
   });
 
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
@@ -473,10 +480,10 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
 });
 
 describe('a supervised entry ships only where the platform is known to ship its facet (#3466, scope-facets.md §7)', () => {
-  const supervise = () => {
+  const supervise = (scopes = 'supervised') => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.slug = 'desk';
-    pkg.substrat.entry.scopes = 'supervised';
+    pkg.substrat.entry.scopes = scopes;
     write(root, 'package.json', JSON.stringify(pkg));
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
@@ -487,6 +494,8 @@ describe('a supervised entry ships only where the platform is known to ship its 
     expect(() => assertScopesDeployable(root)).toThrow(
       /^substrat push --check refused: substrat\.entry\.scopes is "supervised"[^]*SCOPE_LOADER binding[^]*`substrat push` asks the control plane[^]*remove substrat\.entry\.scopes/,
     );
+    supervise('new-supervised');
+    expect(() => assertScopesDeployable(root)).toThrow(/^substrat push --check refused: substrat\.entry\.scopes is "new-supervised"/);
   });
 
   it('substrat serve still runs a current supervised entry: a local run is where it is tried', async () => {

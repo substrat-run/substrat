@@ -69,6 +69,31 @@ describe('the reviewed surface (D-76)', () => {
     );
   });
 
+  it('passes a model.json in either spelling zod has for a union of plain types, and still names a real change', async () => {
+    const older = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+    const newer = { type: ['string', 'null'] };
+    const model = (note: object, more: object = {}) => ({
+      entities: { ticket: { table: 'desk_tickets', fields: { type: 'object', properties: { note, ...more } } } },
+    });
+    const file = (m: object) => `${JSON.stringify(m, null, 2)}\n`;
+    const judged = async (committed: string, source: object) => {
+      write(root, 'spec/model.ts', `export const model = ${JSON.stringify(source)};\n`);
+      await writeSurface(root);
+      write(root, 'model.json', committed);
+      return (await checkSurface(root)).verdicts[0];
+    };
+    expect(await judged(file(model(older)), model(newer))).toEqual({ file: 'model.json', status: 'clean' });
+    expect(await judged(file(model(newer)), model(older))).toEqual({ file: 'model.json', status: 'clean' });
+
+    // A field the file lacks is refused at its own line, not at the spelling above it.
+    const lacking = file(model(older, { size: { type: 'string' } }));
+    const refused = await judged(lacking, model(newer, { size: { type: 'number' } }));
+    expect(refused).toMatchObject({ status: 'differs', emitted: expect.stringContaining('"type": "number"') });
+    expect(lacking.split('\n')[refused!.line! - 1]).toBe(refused!.committed);
+    // Not a file the emitter wrote.
+    expect(await judged(JSON.stringify(model(older)), model(newer))).toMatchObject({ status: 'differs' });
+  });
+
   it('refuses a file the source declares and the revision lacks, a file nothing emits, and a vertical pinning no renderer', async () => {
     rmSync(join(root, 'node_modules/@substrat-run/model-emit'), { recursive: true });
     write(root, 'PERMISSIONS.md', 'anything\n');

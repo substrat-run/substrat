@@ -99,6 +99,7 @@ import {
   directoryObjectExportConfigOf,
   exportsFrom,
   ensureDirectoryObjectExport,
+  expireDirectoryObjectExports,
   readDirectoryObjectExportState,
   runDirectoryObjectExport,
   type DirectoryObjectExportConfig,
@@ -289,7 +290,10 @@ abstract class DirectoryObjectBase extends DurableObject {
   override async alarm(): Promise<void> {
     // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
     if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
-    else await this.runExport(this.exportConfig);
+    else {
+      await this.runExport(this.exportConfig);
+      await expireDirectoryObjectExports(this.ctx.storage, this.exportIdentity(), this.exportConfig, Date.now());
+    }
     if (this.kind === 'tenant') {
       if (!this.summaryConfig) clearDirectorySummaryDue(this.sql);
       else await this.runSummaryProjection(this.summaryConfig);
