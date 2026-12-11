@@ -3878,6 +3878,13 @@ function scopeClass(
       /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
       connectionKeys?: ProjectedConnectionKeyRow[],
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
+      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys);
+      if (!('refused' in seated)) await this.armDueAtProjection(tenantId);
+      return seated;
+    }
+
+    /** `seatTuplesFor`'s unit. */
+    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
         const reaped = await this.isReaped();
@@ -5609,6 +5616,54 @@ function scopeClass(
       } catch (err) {
         console.error('substrat: due alarm not armed after commit; the sweeper pass re-arms it', err);
       }
+    }
+
+    /**
+     * K-69 (#3540): a scope provisioned or reconciled here arms its own due alarm at once, as a pass that
+     * leaves its work to the alarm would (`takesSchedules`, `fromPass`), instead of waiting for its
+     * sweeper's first pass to say so. Two conditions, each the pass's word stated another way:
+     *
+     * - the bundle registers the vertical's own host (`SCOPE_DUE_HOST_KEY`), which is what runs the
+     *   work with no sweeper asked;
+     * - the sweeper says its pass leaves that work to the scope (`leavesDueWorkToScopes`). It may be
+     *   older than this scope (the platform supplies one), and an older pass may run the work itself,
+     *   which together with the alarm would run it twice.
+     *
+     * Otherwise the pass's word stays the only one, as before. A pass that comes later finds the alarm
+     * armed and leaves the work to it. Never fails the projection it follows: the pass arms it as before
+     * (the safety net).
+     */
+    private async armDueAtProjection(tenantId: string): Promise<void> {
+      if (runtime === 'facet' || typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] !== 'function') return;
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      if (!scope.success) return;
+      try {
+        await this.ensureMigrations();
+        if (!this.dueAlarmApplies() || this.isCopyRead()) return;
+        if (!(await this.sweeperLeavesDueWork())) return;
+        const cadenceAt = this.cadenceDueAtNow(Date.now(), true);
+        await this.armPurgeAlarm(tenantId as TenantId, scope.data, true, true, cadenceAt ?? undefined);
+      } catch (err) {
+        console.error('substrat: due alarm not armed after a projection; the sweeper pass arms it', err);
+      }
+    }
+
+    /** What this scope's sweeper answered `leavesDueWorkToScopes`, once per instance: the bundle, and so the answer, changes only with a new instance. */
+    #sweeperLeavesDue: boolean | undefined;
+
+    /** Whether this scope's sweeper leaves its due work to the scope's alarm. False for a sweeper that cannot say. */
+    private async sweeperLeavesDueWork(): Promise<boolean> {
+      if (this.#sweeperLeavesDue !== undefined) return this.#sweeperLeavesDue;
+      const sweeper = this.env.SWEEPER;
+      if (!sweeper) return false;
+      try {
+        const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as { leavesDueWorkToScopes(): Promise<boolean> };
+        this.#sweeperLeavesDue = (await stub.leavesDueWorkToScopes()) === true;
+      } catch {
+        // A sweeper from before the method: its pass may still run the work itself.
+        this.#sweeperLeavesDue = false;
+      }
+      return this.#sweeperLeavesDue;
     }
 
     /**
@@ -13991,7 +14046,9 @@ function scopeClass(
       // The whole body is synchronous storage work, so it is ONE transaction (#1738): the queue
       // serializes but does not roll back, and a role insert that throws part-way must not leave
       // the receipt (or a half-replaced role set) behind for `servesTenant` to trust.
-      return this.queue.enqueue(() => this.revision.transactionSync(() => this.projectionBody(judge && { judge }, ...args)));
+      const switchedOff = await this.queue.enqueue(() => this.revision.transactionSync(() => this.projectionBody(judge && { judge }, ...args)));
+      await this.armDueAtProjection(args[0]);
+      return switchedOff;
     }
 
     /**
