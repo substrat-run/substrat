@@ -1178,6 +1178,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
   'processDeadlineOf',
+  // K-80: the terms a person's peer call started a process under, which both adapters keep on the run.
+  'processDelegationOf',
   'processDueBy',
   'processPassHolds',
   // D-90: a process run's status, for the person following it (the status address of a declared wait).
@@ -1509,6 +1511,8 @@ export const INDEX_VALUE_EXPORTS = [
   'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
+  // K-80: those terms read back off the run, which both adapters reopen the person's door under at each step.
+  'startedUnderOf',
   'statefulTablesOf',
   'storageRetentionHorizon',
   'storeDriverApprovalsIn',
