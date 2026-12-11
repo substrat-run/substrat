@@ -66,8 +66,11 @@ export function bumpLifecycleRevisionIn(store: LifecycleStore, subject: string):
  * every delivery walk, so its go too.
  */
 export function forgetLifecycleDeliveriesIn(store: LifecycleStore, scopeId: string): void {
+  // Each key is reported whether or not a row went here: a cut-over tenant's object reports it, and the
+  // directory's fallback deletes the key in its copy too, where a row the object never held may stand.
   for (const table of LIFECYCLE_DELIVERY_TABLES) {
-    if (store.sql.exec(`DELETE FROM ${table} WHERE scope_id = ?`, scopeId).rowsWritten > 0) store.touched?.(table, [scopeId]);
+    store.sql.exec(`DELETE FROM ${table} WHERE scope_id = ?`, scopeId);
+    store.touched?.(table, [scopeId]);
   }
 }
 
@@ -79,7 +82,8 @@ export function forgetLifecycleDeliveriesIn(store: LifecycleStore, scopeId: stri
 export function forgetScopeLifecycleIn(store: LifecycleStore, scopeId: string): void {
   forgetLifecycleDeliveriesIn(store, scopeId);
   const subject = `scope:${scopeId}`;
-  if (store.sql.exec('DELETE FROM lifecycle_revisions WHERE subject = ?', subject).rowsWritten > 0) store.touched?.(LIFECYCLE_REVISIONS, [subject]);
+  store.sql.exec('DELETE FROM lifecycle_revisions WHERE subject = ?', subject);
+  store.touched?.(LIFECYCLE_REVISIONS, [subject]);
 }
 
 /** #2016: note that the heal asked these scopes for their tenant record at `at`, before it asks. */
