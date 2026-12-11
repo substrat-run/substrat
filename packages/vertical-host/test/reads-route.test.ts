@@ -22,6 +22,8 @@ const operations = {
   'together/count': { input: z.object({ label: z.string() }), http: { method: 'GET', path: '/count/{label}' } },
   'together/refused': { http: { method: 'GET', path: '/refused' } },
   'together/noted': { http: { method: 'GET', path: '/noted' } },
+  // Declares `concurrency`, so its own route sends the tag the next write needs.
+  'together/clock': { concurrency: { over: 'togethernote', idFrom: 'id' }, http: { method: 'GET', path: '/clock/{id}' } },
 } as const;
 
 const dir = mkdtempSync(join(tmpdir(), 'substrat-reads-'));
@@ -146,8 +148,10 @@ describe('POST /api/reads', () => {
   it('sends back to its own route a read the app answers in its own way', async () => {
     const alone = async (app: Hono, operation: string, input?: object) =>
       (await answersOf(app, [{ id: 'x', operation, input }]))[0]!['alone'] === true;
-    // A write inside the read, an error the app's own mapper answers, and a stub with no batch.
+    // A write inside the read, an answer with an entity tag, an error the app's own mapper answers, and a stub
+    // with no batch.
     expect(await alone(appWith(), 'together/noted')).toBe(true);
+    expect(await alone(appWith(), 'together/clock', { id: 'x' })).toBe(true);
     expect(await alone(appWith({ reads: true, onError: (c) => c.json({ ours: true }, 403) }), 'together/refused')).toBe(true);
     const { readTogether: _none, ...plain } = await host.getScope(alice, t, s);
     expect(await alone(appWith({ reads: true }, undefined, async () => plain), 'together/count', { label: 'x' })).toBe(true);
@@ -155,9 +159,11 @@ describe('POST /api/reads', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const guard = async (_c: unknown, next: () => Promise<void>) => next();
     const covers = async (path: string) => alone(appWith({ reads: true }, (app) => app.use(path, guard)), 'together/count', { label: 'x' });
-    expect(await Promise.all(['/api/count/*', '/api/count/:l', '/api/:kind/secret', '/api/count/:l?'].map(covers))).toEqual([true, true, true, true]);
+    // The last four stretch over more than one segment, or over none.
+    const inFront = ['/api/count/*', '/api/count/:l', '/api/:kind/secret', '/api/count/:l?', '/api/count/:rest{.+}', '/api/cou*', '/api/:x{count/[a-z]+}', '/api/count/x/*/:y?'];
+    expect((await Promise.all(inFront.map(covers))).every(Boolean)).toBe(true);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('together/count'));
-    expect(await Promise.all(['*', '/api/*', '/api/notes/*', '/api/count'].map(covers))).toEqual([false, false, false, false]);
+    expect(await Promise.all(['*', '/api/*', '/api/:rest{.+}', '/api/notes/*', '/api/count'].map(covers))).toEqual([false, false, false, false, false]);
     expect(await alone(appWith({ reads: true }, (app) => app.get('/api/count/x', (c) => c.text('mine'))), 'together/count', { label: 'x' })).toBe(true);
     warn.mockRestore();
   });
