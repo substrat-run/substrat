@@ -91,6 +91,7 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
+import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
@@ -212,6 +213,8 @@ export class BuilderAgent extends DurableObject<Env> {
 	#occupant: Occupant | null = null;
 	/** The vertical the running studio operation works on, once it knows — a build of it waits. */
 	#studioSlug: string | null = null;
+	/** Keeps the builds a request is held for and the deletion of the whole workspace apart. */
+	#removal = new RemovalGate();
 	#builds = new BuildQueue();
 	/** The builds whose submitted snapshot is being kept now (kept-source.ts). A reset empties it. */
 	#keeping = new Set<string>();
@@ -341,6 +344,20 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (build) return busyRefusal(build, Date.now());
 		this.#studioSlug = entry.slug;
 		return null;
+	}
+
+	/** How `scope-workspace.ts` deletes one of this agent's projects. */
+	#projectHold(): ProjectHold<ProjectEntry> {
+		return {
+			repositories: this.env.ARTIFACTS,
+			destroySandbox: (entry) => this.#sandboxPair(entry).raw.destroy(),
+			forget: async (entry) => {
+				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
+				// Read again: a build of another vertical may have written its entry meanwhile.
+				const next = withoutProject(await this.#registry(), entry.id);
+				if (next) await this.#save(next.registry);
+			},
+		};
 	}
 
 	get #busy(): boolean {
@@ -1165,7 +1182,10 @@ export class BuilderAgent extends DurableObject<Env> {
 	// ── routes ────────────────────────────────────────────────────────────────
 
 	override async fetch(req: Request): Promise<Response> {
-		return orUnhandled(() => this.#route(req));
+		const answer = () => orUnhandled(() => this.#route(req));
+		if (req.method !== 'POST' || !['/internal/build', '/internal/builds'].includes(new URL(req.url).pathname)) return answer();
+		// A build that ran beside the deletion of the workspace would put back what was deleted.
+		return await this.#removal.build(answer) ?? refuse(409, 'the workspace this build is for is being deleted');
 	}
 
 	async #route(req: Request): Promise<Response> {
@@ -1209,6 +1229,22 @@ export class BuilderAgent extends DurableObject<Env> {
 				console.warn(JSON.stringify({ msg: 'studio.builder.unanswered', tenant: tenant.data, scope: scope.data, reason: reasonOf(e) }));
 				return refuse(503, 'the app could not say whether you may build here; nobody is let in until it does');
 			}
+		}
+		// D-94: the scope this workspace was for is reaped. Refused while anything runs in it, so a turn
+		// or a build cannot write back what was just deleted; the reap is retried. The worker addresses
+		// a scope's workspace only, never a tenant's own.
+		if (url.pathname === '/internal/workspace' && req.method === 'DELETE') {
+			// Asked first: nothing below waits before the workspace is claimed.
+			const accepted = await this.#accepted.first();
+			const running = this.#occupant ?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : null);
+			if (running) return busyRefusal(running, Date.now());
+			const removed = await this.#removal.remove(async () => {
+				this.#occupy('removing this workspace');
+				try {
+					await deleteWorkspace((await this.#registry()).projects, this.#projectHold(), this.ctx.storage);
+				} finally { this.#releaseStudio(); }
+			});
+			return removed ? new Response(null, { status: 204 }) : busyRefusal({ what: 'a build' }, Date.now());
 		}
 		if (url.pathname === '/internal/build' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
@@ -1568,19 +1604,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (building) return building;
 				this.#occupy(`removing project "${entry.name}"`);
 				try {
-					// The repository first: a refused delete leaves the project listed and the
-					// removal retryable, never a repository no entry points at any more. A GitHub
-					// repository is the team's own and is never deleted.
-					if (entry.repository.kind === 'artifacts') await this.env.ARTIFACTS.delete(entry.repository.name);
-					// The submitted snapshots of its builds (#2952). Absent unless it is a GitHub
-					// project that took a CLI push; a missing repository deletes as false.
-					await this.env.ARTIFACTS.delete(snapshotRepositoryName(entry.id));
-					await this.#sandboxPair(entry).raw.destroy().catch(() => undefined);
-					await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
-					// Read again: a build of another vertical may have written its entry meanwhile.
-					const next = withoutProject(await this.#registry(), entry.id);
-					if (next) await this.#save(next.registry);
-					return json(200, { removed: entry.id, current: next?.registry.currentId ?? null });
+					await deleteProject(entry, this.#projectHold());
+					return json(200, { removed: entry.id, current: (await this.#registry()).currentId });
 				} finally { this.#releaseStudio(); }
 			}
 			case 'PUT /api/project': {

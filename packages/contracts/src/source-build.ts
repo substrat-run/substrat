@@ -455,6 +455,12 @@ export interface SourceBuildService {
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
   repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  /**
+   * Delete the studio workspace kept for one scope (D-94), its source and chats included: the scope
+   * is being reaped. Refused while a turn or a build runs in it, for the caller to repeat. One that
+   * holds nothing answers the same. Optional: a service without it keeps no such workspace.
+   */
+  removeWorkspace?(tenantId: string, scopeId: string): Promise<void>;
 }
 
 /**

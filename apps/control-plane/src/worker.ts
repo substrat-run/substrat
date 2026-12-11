@@ -1,4 +1,4 @@
-import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, removeScopeWorkspace, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -4094,6 +4094,7 @@ function retainedReapDepsFor(
     stores: platformStoresFor(env),
     ...(resolveRef ? { resolveRef } : {}),
     ...(resolveVersion ? { resolveVersion } : {}),
+    sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
   };
@@ -4641,6 +4642,8 @@ export async function reapRetainedScope(
      * retries it.
      */
     removeManagedSignIn?: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) => Promise<unknown>;
+    /** D-94: where a scope's studio workspace is deleted (`removeScopeWorkspace`). A throw leaves the scope to the next pass. */
+    sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'removeWorkspace'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -4680,6 +4683,7 @@ export async function reapRetainedScope(
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
+  if (rec) await removeScopeWorkspace({ admin: host.admin, actor }, deps.sourceBuilds, rec, mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
   // (that guard stops the interactive per-scope mistake, not the aged-out sweep).
   await host.admin.reapScope(actor, tenantId, scopeId, { force: true });

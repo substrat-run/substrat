@@ -231,6 +231,15 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       if (!record.success) throw new ControlPlaneError(502, 'the build service answered a record in a shape this control plane does not know');
       return record.data;
     },
+    async removeWorkspace(tenantId, scopeId) {
+      // Nothing was ever built through a service this control plane was not given.
+      if (!service || !token) return;
+      const response = await request(tenantId, 'workspace', { method: 'DELETE' }, scopeId);
+      if (response.ok) return;
+      // A 404 is a builder from before this route, which may hold the workspace all the same: a failure to repeat.
+      const problem = await response.json().catch(() => null) as { detail?: string } | null;
+      throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service refused the removal');
+    },
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);
       if (!response.ok) {
