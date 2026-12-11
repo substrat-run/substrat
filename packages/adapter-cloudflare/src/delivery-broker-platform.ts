@@ -119,6 +119,7 @@ function scopeOf(env: PlatformBrokerEnv, scopeId: string): ScopeDeliveryRpc {
 /**
  * Ask the control plane to drain one scope's intents now, as the broker's delivery of one of them.
  * `not-live` when the control plane says the tenant is not live: the intent is the drain's again.
+ * `kept` when it says it comes back for what the drain leaves pending; one from before never says so.
  */
 export async function askControlPlaneToDrain(env: PlatformBrokerEnv, m: Pick<BrokerMessage, 'tenantId' | 'scopeId'>): Promise<DriveAnswer> {
   if (!env.CONTROL_PLANE_URL || !env.PLATFORM_SECRET) {
@@ -133,8 +134,9 @@ export async function askControlPlaneToDrain(env: PlatformBrokerEnv, m: Pick<Bro
     await res.body?.cancel();
     throw new DeliveryFailure(`the control plane answered ${res.status} to the broker's drain`, { status: res.status });
   }
-  const answer = (await res.json().catch(() => ({}))) as { broker?: unknown };
-  return answer.broker === 'declined' ? 'not-live' : 'driven';
+  const answer = (await res.json().catch(() => ({}))) as { broker?: unknown; brokerKept?: unknown };
+  if (answer.broker === 'declined') return 'not-live';
+  return answer.brokerKept === true ? 'kept' : 'driven';
 }
 
 /**

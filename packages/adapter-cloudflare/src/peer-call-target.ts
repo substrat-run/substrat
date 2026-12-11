@@ -5,7 +5,9 @@ import {
   environmentPeerResolutionIn,
   environmentPreviewOfScopeIn,
   isPrimaryScopeRow,
+  peerBindingFor,
   peerVerticalSpellings,
+  type HeldPeerBinding,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
@@ -101,7 +103,7 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The binding and the tenant's slug join the caller read, so even an unbound
+ * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
@@ -133,23 +135,21 @@ export function readPeerCallTarget(
     .exec(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
-              t.status AS tenant_status, t.serving_held_until, pb.target_scope_id AS bound_target_scope_id,
-              pb.invalidated AS binding_invalidated,
+              t.status AS tenant_status, t.serving_held_until,
+              (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false'))))
+                 FROM (SELECT * FROM peer_bindings WHERE tenant_id = s.tenant_id AND caller_scope_id = s.scope_id ORDER BY vertical)) AS bindings_json,
               (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
          FROM scopes s
          LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
-         LEFT JOIN peer_bindings pb ON pb.tenant_id = s.tenant_id
-           AND pb.caller_scope_id = s.scope_id AND pb.vertical = ?
         WHERE s.scope_id = ?`,
       tenantId,
-      vertical,
       callerScopeId,
     )
     .toArray()[0] as
     | {
         tenant_id: string; vertical: string | null; status: string; tenant_status: string | null; kind: string | null;
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
-        bound_target_scope_id: string | null; binding_invalidated: number | null; peer_tenant_slug: string | null;
+        bindings_json: string; peer_tenant_slug: string | null;
         serving_held_until: string | null;
       }
     | undefined;
@@ -200,22 +200,24 @@ export function readPeerCallTarget(
   const callerEnvironment = callerEnvironmentOf?.name ?? null;
   // D-83 (#3530): the environment of the target app it was paired with, when not its own name's.
   const callerPair = callerEnvironmentOf ? environmentPeerPairIn(readSql(sql), tenant, callerEnvironmentOf, vertical) : null;
+  const scopes = candidates.map((r) => ({
+    id: r.scope_id as ScopeId,
+    tenantId: r.tenant_id as TenantId,
+    vertical: r.vertical,
+    status: r.status as ScopeStatus,
+    kind: r.kind ?? '',
+    forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+    parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+    ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+    createdAt: r.created_at,
+  }));
+  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as HeldPeerBinding[], scopes, tenant, vertical);
   const resolution = perEnvironment ?? resolvePeerInstanceFrom(
-    candidates.map((r) => ({
-      id: r.scope_id as ScopeId,
-      tenantId: r.tenant_id as TenantId,
-      vertical: r.vertical,
-      status: r.status as ScopeStatus,
-      kind: r.kind ?? '',
-      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
-      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
-      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
-      createdAt: r.created_at,
-    })),
+    scopes,
     tenant,
     vertical,
-    (caller?.bound_target_scope_id as ScopeId | undefined) ?? null,
-    caller?.binding_invalidated === 1,
+    (binding?.targetScopeId as ScopeId | undefined) ?? null,
+    binding?.invalidated,
   );
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
