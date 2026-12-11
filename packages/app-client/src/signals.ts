@@ -218,7 +218,8 @@ export function signalsFor(options: SignalOptions): Signals {
     due(everything) {
       const fns: (() => void)[] = [];
       for (const w of byKey.values()) {
-        if (!everything && open && w.mark === 'full' && w.owedSince === undefined) continue;
+        // Vouched for only while the scope knows the answer the page holds: one with no token it cannot compare.
+        if (!everything && open && w.mark === 'full' && w.token !== undefined && w.owedSince === undefined) continue;
         fns.push(...w.fns);
       }
       return fns;
