@@ -4923,8 +4923,9 @@ function scopeClass(
       watch.clock = check.clock && !check.changed ? check.at : null;
       tables.set(watch.id, check.tables);
       if (check.mark !== before) out.watching.push({ id: watch.id, live: check.mark });
-      // A `poll` read is asked for on the interval anyway: a signal would only add a request.
-      if (check.changed && check.mark !== 'poll') out.stale.push(watch.id);
+      // A `poll` read is asked for on the interval anyway: a signal would only add a request. A page that
+      // has named no answer yet has an ask on its way, and says `have` when it comes.
+      if (check.changed && check.mark !== 'poll' && watch.have !== null) out.stale.push(watch.id);
     }
 
     /**
