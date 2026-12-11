@@ -207,7 +207,7 @@ describe('the hosted build uses it', () => {
 	it('the worker marks the record on a new stub, and keeps that route to itself', () => {
 		const worker = read('worker.ts');
 		const caught = worker.slice(worker.indexOf('const interruption = interruptionOf(error);'));
-		expect(caught).toContain('c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant))');
+		expect(caught).toContain('c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName))');
 		expect(caught).toContain("'https://builder/internal/build-interrupted'");
 		expect(worker).toContain("if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');");
 		// The others the gate lets through each name exactly one method and path, not the interrupted route.

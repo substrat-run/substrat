@@ -100,12 +100,15 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
+export { scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
   StaffSessionReader,
   StaffActorResolver,
   BuilderIdentity,
+  ScopeBuilderBound,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
