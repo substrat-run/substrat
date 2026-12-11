@@ -151,3 +151,7 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   own routes, as the person, after the person's own read of the list there. `item-note:write` stays
   Notes'. No operation, role or other key changed.
 
+- 2026-12-10: Notes declares itself a plugin that uses the person contract, `@substrat/identity.person@1`
+  (app contracts §4): its host is the one app that use is bound to at install. It names no host, so
+  any app offering the contract with a fitting shape can be one. Todo's `notes` peer entry still
+  admits it today. No operation, key or role changed.
