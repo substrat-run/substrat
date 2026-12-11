@@ -97,13 +97,14 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     const s = await install();
     const preview = await install({ kind: 'preview' });
     await inDirectory(async (plane, due) => {
-      const armedBy = async (write: () => unknown): Promise<number> => {
+      const armedBy = async (write: () => unknown, fresh = false): Promise<number> => {
         due.length = 0;
         await write();
+        expect(due.every((item) => (item.fresh ?? false) === fresh)).toBe(true);
         expect(due.every((item) => item.kind === 'reconcile' && item.unit === s && item.dueAt > Date.now())).toBe(true);
         return due.length;
       };
-      expect(await armedBy(() => plane.bindScopeVersion(s, version, slug))).toBe(1);
+      expect(await armedBy(() => plane.bindScopeVersion(s, version, slug), true)).toBe(1);
       expect(await armedBy(() => plane.markScopeProvisioned(s, version, ...FINISHED))).toBe(0);
       // A retirement left open, then shapes the deployment could not report.
       expect(await armedBy(() => plane.markScopeProvisioned(s, version, false, []))).toBe(1);
@@ -112,7 +113,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       expect(await armedBy(() => plane.markScopeProvisioned(s, null))).toBe(1);
       expect(await armedBy(() => plane.transitionScopeOrRefusal(t, s, ['active'], 'suspended', 'suspendScope'))).toBe(0);
       expect(await armedBy(() => plane.markScopeProvisioned(s, null))).toBe(0);
-      expect(await armedBy(() => plane.transitionScopeOrRefusal(t, s, ['suspended'], 'active', 'unsuspendScope'))).toBe(1);
+      expect(await armedBy(() => plane.transitionScopeOrRefusal(t, s, ['suspended'], 'active', 'unsuspendScope'), true)).toBe(1);
       // Nothing reconciles a copy, and a refused move wrote nothing.
       expect(await armedBy(() => plane.markScopeProvisioned(preview, null))).toBe(0);
       expect(await armedBy(() => plane.bindScopeVersion(s, version, slug, 'another-version'))).toBe(0);
@@ -150,6 +151,45 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     expect((await record(s))?.provisionedVersionId).toBeNull();
   });
 
+  it('ends a standing back-off for new work, also when it lands during a run that fails, and for nothing else', async () => {
+    const s = await install();
+    const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+    await runInDurableObject(ns.get(ns.idFromName(tenantDueWorkName(t))), async (_instance, state) => {
+      const key = `row:reconcile:${s}`;
+      const row = () => state.storage.get<TenantDueRow>(key);
+      const later = () => Date.now() + 120_000;
+      let during: (() => Promise<unknown>) | undefined;
+      const app = deployment(503);
+      const owner: InstanceType<typeof TenantDueWorkDO> = new TenantDueWorkDO(state, {
+        ...env, RECONCILE_OWNER: 'tenant', PLATFORM_SECRET: app.PLATFORM_SECRET,
+        DISPATCH: { get: () => ({ fetch: async (url: string, init: RequestInit) => (await during?.(), app.DISPATCH.get().fetch(url, init)) }) },
+      } as never);
+      const held = { kind: 'reconcile', unit: s, dueAt: 1, nextAt: Date.now() + 6 * 3_600_000, attempts: 10, generation: 1 } as const;
+
+      // The pass's hand-over, and the receipt a run writes, leave it.
+      await state.storage.put('tenant', t);
+      await state.storage.put(key, held);
+      await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: later() }]);
+      expect(await row()).toMatchObject({ attempts: 10, nextAt: held.nextAt });
+      const bound = later();
+      await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: bound, fresh: true }]);
+      expect(await row()).toMatchObject({ attempts: 0, nextAt: bound });
+
+      // The old version's run is refused after the bind: the bind's own time stands.
+      const inFlight = async (fresh: boolean): Promise<{ left: TenantDueRow | undefined; dueAt: number }> => {
+        await state.storage.put(key, { ...held, nextAt: Date.now() - 1 });
+        const dueAt = later();
+        during = () => owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt, ...(fresh ? { fresh } : {}) }]);
+        await owner.alarm();
+        return { left: await row(), dueAt };
+      };
+      const changed = await inFlight(true);
+      expect(changed.left).toMatchObject({ attempts: 0, nextAt: changed.dueAt });
+      expect((await inFlight(false)).left).toMatchObject({ attempts: 11 });
+      await state.storage.deleteAll();
+    });
+  });
+
   it('leaves a check on the tenant alarm for each install a promote warmed, the kick lost or not', async () => {
     const s = scopeId.parse(ulid());
     const left: TenantDueItem[] = [];
@@ -169,7 +209,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       await warmup.alarm();
       expect(await warmup.status()).toMatchObject({ phase: 'done', woken: 0, lost: 1 });
     });
-    expect(left).toEqual([{ kind: 'reconcile', unit: s, dueAt: expect.any(Number) }]);
+    expect(left).toEqual([{ kind: 'reconcile', unit: s, dueAt: expect.any(Number), fresh: true }]);
     expect(left[0]!.dueAt).toBeGreaterThanOrEqual(at + RECONCILE_WARMUP_CHECK_MS);
   });
 

@@ -49,16 +49,24 @@ export interface TenantDueItem {
   unit: string;
   /** Epoch ms it is due. */
   dueAt: number;
+  /**
+   * The work changed (an install bound to another version, say), so what failed before says nothing about
+   * it: a standing back-off ends and this `dueAt` counts. Absent, as the pass's hand-over and a run's own
+   * receipt leave it, a back-off stands.
+   */
+  fresh?: boolean;
 }
 
 /** A row as the object keeps it. */
-export interface TenantDueRow extends TenantDueItem {
+export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
   /** Epoch ms the row is next looked at: its due time, or a retry's. */
   nextAt: number;
   /** Runs that failed in a row, for the back-off. */
   attempts: number;
   /** A handoff during the run needs another look even if the run reports completion. */
   generation: number;
+  /** The last `fresh` handoff that met this row: one later than a run's own `generation` outranks its retry. */
+  freshAs?: { generation: number; dueAt: number };
 }
 
 /**
@@ -362,7 +370,7 @@ export function defineTenantDueWorkDO<Env>(
           }
         }
         if (stored === undefined) await this.ctx.storage.put(TENANT_KEY, tenantId);
-        for (const item of items) {
+        for (const { fresh, ...item } of items) {
           const key = rowKey(item.kind, item.unit);
           const row = await this.ctx.storage.get<TenantDueRow>(key);
           if (!row) {
@@ -371,9 +379,11 @@ export function defineTenantDueWorkDO<Env>(
             continue;
           }
           // Revalidation follows a deadline moved later. An earlier deadline can advance the
-          // alarm, unless a failed run already has a back-off.
-          const nextAt = row.attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
-          await this.ctx.storage.put(key, { ...row, nextAt, generation: row.generation + 1 });
+          // alarm, unless a failed run already has a back-off, which only fresh work ends.
+          const attempts = fresh ? 0 : row.attempts;
+          const nextAt = attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
+          const generation = row.generation + 1;
+          await this.ctx.storage.put(key, { ...row, nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
@@ -487,7 +497,10 @@ export function defineTenantDueWorkDO<Env>(
         await this.ctx.blockConcurrencyWhile(async () => {
           const current = await this.ctx.storage.get<TenantDueRow>(key);
           if (!current) return;
-          if (run === 'retry') {
+          if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
+            // The work changed under the run, so its failure is not the new work's: no back-off.
+            await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+          } else if (run === 'retry') {
             const attempts = row.attempts + 1;
             await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
           } else if (current.generation !== row.generation) {

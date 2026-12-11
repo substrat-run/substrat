@@ -358,13 +358,18 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
     const handed: string[] = [];
     const report = await sweep(host, never, {
       provisionReconcileBatch: 2,
-      provisionReconcileOwner: { handOver: async (installs) => void handed.push(...installs.map((i) => i.scopeId)) },
+      provisionReconcileOwner: { handOver: async (installs) => (handed.push(...installs.map((i) => i.scopeId)), 0) },
     });
     expect(handed).toHaveLength(2);
     expect(report.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 0 }), deferred: 1, handedOver: 2 });
 
     const failed = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => { throw new Error('unreachable'); } } });
     expect(failed.errors).toEqual([expect.objectContaining({ kind: 'provision-reconcile', error: 'unreachable' })]);
+    expect(failed.provisionReconcile).toMatchObject({ handedOver: 0, failed: 3 });
+    // One tenant's object out of reach: the rest still count as handed over.
+    const partly = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => 1 } });
+    expect(partly.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 1 }), handedOver: 2 });
+    expect(partly.errors).toHaveLength(1);
     expect(marked).toEqual([]);
   });
 

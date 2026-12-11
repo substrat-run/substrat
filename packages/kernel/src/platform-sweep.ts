@@ -424,11 +424,11 @@ export interface PlatformSweepOptions {
   /**
    * K-69: who reconciles the installs this phase selects, when the pass does not. Handed the window the
    * phase would have reconciled, it makes each install due on its tenant's alarm, whose run judges the
-   * install again. An install whose handoff throws, or that is still open, is behind on the next pass
-   * too and is handed over again, so this is how installs behind from before the owner took over reach
-   * it. Unset, the pass reconciles the window itself, as before.
+   * install again. Answers how many it could not hand over; a throw is all of them. Those, and one that
+   * is still open, are behind on the next pass too and are handed over again, so this is how installs
+   * behind from before the owner took over reach it. Unset, the pass reconciles the window itself.
    */
-  provisionReconcileOwner?: { handOver(installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<void> };
+  provisionReconcileOwner?: { handOver(installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<number> };
   /**
    * Where the #1172 window starts, as a number in [0, 1) — `Math.random` unless given.
    *
@@ -2187,12 +2187,16 @@ async function runPlatformSweepPass(
     provisionReconcile.deferred = behind.length - window.length;
     const owner = options.provisionReconcileOwner;
     if (owner) {
-      provisionReconcile.handedOver = window.length;
+      let refused = 0;
       try {
-        if (window.length > 0) await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
+        if (window.length > 0) refused = await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
+        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over` });
       } catch (err) {
+        refused = window.length;
         report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
       }
+      provisionReconcile.handedOver = window.length - refused;
+      provisionReconcile.failed = refused;
     }
     await mapBounded(owner ? [] : window, concurrency, async (s) => {
       try {

@@ -2260,22 +2260,29 @@ export class ControlPlaneDO extends DurableObject {
    * a detached one can be lost once the caller's RPC ends. Switched off, `result` as it came.
    *
    * The alarm judges the install again with the reconcile's own rule, so a row armed for an install
-   * that is up to date by then reads one directory row and wakes nothing. `open` narrows a write that
-   * records a receipt to the ones that leave something owed, so a finished reconcile arms nothing.
+   * that is up to date by then reads one directory row and wakes nothing. `receipt` is a write that only
+   * records what a reconcile did: it arms when it leaves something owed, so a finished one arms nothing,
+   * and it leaves a standing back-off alone, where every other write is new work and ends it.
+   *
+   * A cut-over tenant's write committed in its own object, and this copy of the row may be behind it: the
+   * row then only says whose scope it is, and the alarm judges the rest.
    */
-  private armingReconcile<T>(result: T | Promise<T>, scopeId: string, when: { wrote?: (result: T) => boolean; open?: boolean } = {}): T | Promise<T> {
+  private armingReconcile<T>(result: T | Promise<T>, scopeId: string, when: { wrote?: (result: T) => boolean; receipt?: boolean } = {}): T | Promise<T> {
     if (!reconcileOwnedByTenant(this.env as ReconcileOwnerEnv)) return result;
     const arm = async (settled: T): Promise<T> => {
       if (when.wrote && !when.wrote(settled)) return settled;
-      const row = this.sql.exec<{ tenant_id: string; kind: string | null; forked_from: string | null; open: number }>(
+      const row = this.sql.exec<{ tenant_id: string; kind: string | null; forked_from: string | null; bound: number; open: number }>(
         `SELECT tenant_id, kind, forked_from,
+                (status = 'active' AND vertical IS NOT NULL AND (vertical_version_id IS NOT NULL OR serving_ref IS NOT NULL)) AS bound,
                 (provisioned_version_id IS NULL OR retirements_finished_version_id IS NOT provisioned_version_id OR bound_shapes IS NULL) AS open
-           FROM scopes WHERE scope_id = ? AND status = 'active' AND vertical IS NOT NULL
-            AND (vertical_version_id IS NOT NULL OR serving_ref IS NOT NULL)`,
+           FROM scopes WHERE scope_id = ?`,
         scopeId,
       ).toArray()[0];
-      if (row && isPrimaryScopeRow(row) && (!when.open || row.open === 1)) {
-        await this.handOverTenantDueWork(row.tenant_id, [{ kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS }]);
+      if (!row || !isPrimaryScopeRow(row)) return settled;
+      if (this.scopesCutOver(row.tenant_id) || (row.bound === 1 && (!when.receipt || row.open === 1))) {
+        await this.handOverTenantDueWork(row.tenant_id, [
+          { kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS, ...(when.receipt ? {} : { fresh: true }) },
+        ]);
       }
       return settled;
     };
@@ -7220,11 +7227,11 @@ export class ControlPlaneDO extends DurableObject {
           kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
-      }).then(() => undefined), scopeId, { open: true });
+      }).then(() => undefined), scopeId, { receipt: true });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null), audit);
-    return this.armingReconcile(undefined, scopeId, { open: true });
+    return this.armingReconcile(undefined, scopeId, { receipt: true });
   }
 
   /**
@@ -8427,9 +8434,9 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconcile(this.scopeStep(row.tenantId, async () => {
         await this.scopeFirst<null>(row.tenantId, { kind: 'clearReceipt', scopeId: row.scopeId });
         return intent(false);
-      }), row.scopeId, { open: true });
+      }), row.scopeId);
     }
-    return this.armingReconcile(intent(true), row.scopeId, { open: true });
+    return this.armingReconcile(intent(true), row.scopeId);
   }
 
   /**

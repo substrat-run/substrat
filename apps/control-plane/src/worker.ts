@@ -726,7 +726,7 @@ export const ReconcileWarmupDO = defineReconcileWarmupDO<Env>({
   wake: async (env, target) => {
     const kicked = await kickPlatformDrain(env, target);
     if (tenantOwnsDueWork(env, 'reconcile')) {
-      await ensureTenantDueWork(env, target.tenantId, [{ kind: 'reconcile', unit: target.scopeId, dueAt: Date.now() + RECONCILE_WARMUP_CHECK_MS }])
+      await ensureTenantDueWork(env, target.tenantId, [{ kind: 'reconcile', unit: target.scopeId, dueAt: Date.now() + RECONCILE_WARMUP_CHECK_MS, fresh: true }])
         .catch((err: unknown) => console.error('reconcile warm-up: no check was left on the tenant alarm', { ...target, err }));
     }
     return kicked === 'lost' || kicked === 'unwired' ? 'lost' : 'woken';
@@ -4226,9 +4226,9 @@ async function handOverHostnames(
 
 /**
  * K-69 (`RECONCILE_OWNER`): the installs the batched phase selects, made due now on their tenants' alarms.
- * A tenant whose object cannot be reached throws after the rest are handed over, which is the pass's error.
+ * Answers how many installs were not handed over, their tenant's object being out of reach.
  */
-async function handOverReconciles(env: Env, installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<void> {
+async function handOverReconciles(env: Env, installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<number> {
   const dueAt = Date.now();
   const byTenant = new Map<string, TenantDueItem[]>();
   for (const install of installs) {
@@ -4236,9 +4236,12 @@ async function handOverReconciles(env: Env, installs: readonly { tenantId: Tenan
     items.push({ kind: 'reconcile', unit: install.scopeId, dueAt });
     byTenant.set(install.tenantId, items);
   }
-  const failures = await handOverTenantDueWork(env, 'reconcile', byTenant, (tenant, err) =>
-    console.error('reconcile alarm check failed', { tenantId: tenant, err }));
-  if (failures) throw new Error(`could not arm reconcile alarms for ${failures} tenants`);
+  let refused = 0;
+  await handOverTenantDueWork(env, 'reconcile', byTenant, (tenant, err) => {
+    refused += byTenant.get(tenant)?.length ?? 0;
+    console.error('reconcile alarm check failed', { tenantId: tenant, err });
+  });
+  return refused;
 }
 
 async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
