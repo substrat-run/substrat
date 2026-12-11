@@ -915,6 +915,8 @@ export interface ControlPlaneStub {
   ): Promise<Tenant | null>;
   setTenantStatus(tenantId: string, status: TenantStatus, audit: AdminEntry): Promise<string>;
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
+  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  servingHoldOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -11465,6 +11467,14 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('setTenantName', tenantId, name,
           this.adminEntry(actor, 'setTenantName', { tenantId }, null, { name }));
       },
+      setServingHold: async (actor, tenantId, until: string | null) => {
+        // D-88: the DO decides the payer, writes the hold onto every tenant it pays for, and fills
+        // the row's subject (the payer) and `before`. Unknown tenant: not_found.
+        const held = await this.directory('setServingHold', tenantId, until,
+          this.adminEntry(actor, 'setServingHold', { tenantId }, null, { until }));
+        return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
+      },
+      servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
