@@ -7,6 +7,7 @@ export interface RawDerivedMaps {
   concurrency?: BoundOperations['concurrency'];
   idempotencyOptOuts?: BoundOperations['idempotencyOptOuts'];
   impersonationRefused?: BoundOperations['impersonationRefused'];
+  queries?: BoundOperations['queries'];
 }
 
 /**

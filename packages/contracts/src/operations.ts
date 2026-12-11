@@ -787,6 +787,17 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly impersonation?: 'refused';
   /**
+   * This operation only reads, said where its method cannot say it (D-90). Served by `GET`, an
+   * operation is a query already and needs no line; one with no `http` (a question another app
+   * asks through the peer door) or a `POST` whose body is a search declares `query: true`.
+   *
+   * Another app's synchronous call, made as that app, may reach only a query: an operation that is
+   * neither is refused at this app's door, and its caller queues the request instead. Declaring
+   * it on an operation that announces a change (`emits`), or is served by a method that makes one,
+   * is refused. A handler that writes rows and says nothing about it is not: that is the author's to keep.
+   */
+  readonly query?: true;
+  /**
    * This operation reaches an entity IN THE TRASH (#119). Absent — the default, and the right
    * answer for nearly every operation — the HOST refuses it on a trashed entity before the
    * guards and the handler run: `not_found` to a caller who holds the operation's key on the
@@ -923,6 +934,7 @@ export function defineOperations<
       assertJoinTakesNoAddress,
       assertOneIdPerCheckedEntity,
       assertMcpHintsFitTheMethod,
+      assertQueriesOnlyRead,
     ]);
     return operations;
   };
@@ -1602,6 +1614,24 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
           'run it without asking; drop it, or serve the operation with another method if it removes nothing',
       );
     }
+  }
+}
+
+/** `query: true` (D-90) beside something that says the operation changes data contradicts itself. */
+function assertQueriesOnlyRead(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { query?: unknown; emits?: unknown; http?: { method?: string } };
+    if (op.query === undefined) continue;
+    const method = op.http?.method;
+    const why =
+      op.query !== true
+        ? `declares \`query: ${JSON.stringify(op.query)}\`, and only \`true\` means anything; leave the line out`
+        : op.emits !== undefined
+          ? 'declares `query: true` and `emits`, which announces a change; drop one of the two'
+          : method !== undefined && method !== 'GET' && method !== 'POST'
+            ? `declares \`query: true\` and is served as ${method}, which makes a change; drop one of the two`
+            : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
   }
 }
 
@@ -2796,6 +2826,20 @@ export function operationImpersonationRefusalsOf(
 ): string[] {
   return Object.entries(operations)
     .filter(([, op]) => (op as { impersonation?: unknown }).impersonation === 'refused')
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
+ * The operations that only read, as declared (D-90): served by `GET`, or saying `query: true`. The
+ * host's peer door answers another app's synchronous call for these and no other.
+ */
+export function operationQueriesOf(operations: Readonly<Record<string, object>>): string[] {
+  return Object.entries(operations)
+    .filter(([, op]) => {
+      const { http, query } = op as { http?: { method?: unknown }; query?: unknown };
+      return query === true || http?.method === 'GET';
+    })
     .map(([name]) => name)
     .sort();
 }
