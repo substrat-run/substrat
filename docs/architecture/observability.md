@@ -910,7 +910,7 @@ declaration as provisioning. A confirmed mismatch stops the deploy. A credential
 the stream produces a warning with the result of the lookup.
 
 To configure a pilot stream:
-1. `node scripts/lake-provision.mjs --lake delivery` creates the stream, checks it against the
+1. `node scripts/lake-provision.mjs --lake delivery --apply` creates the stream, checks it against the
    generated schema, and prints its id and the identity. `scripts/env-provision.mjs` does not do this
    step, because it provisions only the streams the control plane's own deploy overlay binds.
 2. Publish the id as the repository variable `CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`
