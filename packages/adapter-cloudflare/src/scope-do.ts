@@ -878,6 +878,14 @@ export interface PurgeAlarmState {
    * `schedules` implies it, since only a deferring pass writes that.
    */
   readonly passDefers?: true;
+  /**
+   * K-69: a pass said it leaves this scope's executor retries to the alarm (`leavesExecutorRetries`),
+   * and the pass now asks the drain for first attempts only. From then on, where `SUBSTRAT_CADENCE_DUE`
+   * puts the scope's work on its alarm, the alarm drains the retries as they fall due, through the
+   * vertical's own host. Only a pass's word sets it: a sweeper older than the call drains every
+   * retry itself, and two runners would be one too many.
+   */
+  readonly retries?: true;
 }
 
 const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
@@ -5531,14 +5539,75 @@ function scopeClass(
      * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
      * that form (`scheduleDueAt`). Earliest wins.
      */
-    private dueAtNow(now: number, schedules: boolean): number | null {
+    private dueAtNow(now: number, schedules: boolean, retries = false): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
       // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
       // alarm runs (`runScopeDueWork`) drives them only once a pass has said its sweeper takes it.
       const jobs = schedules ? jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) : null;
-      const due = [purges, events, jobs].filter((at): at is number => at !== null);
+      // K-69: the executor retries a pass left to the alarm (`retriesOnAlarm`). Read by the alarm's
+      // own run only: a commit adds no retry, and `recordExecutorAttempt` arms the one it writes.
+      const retried = retries ? this.executorRetryDueAt() : null;
+      const due = [purges, events, jobs, retried].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
+    }
+
+    /** K-69: when this scope's earliest executor retry is due, in epoch milliseconds, or null for none. */
+    private executorRetryDueAt(): number | null {
+      const row = this.sql
+        .exec(
+          `SELECT MIN(next_attempt_at) AS at FROM _substrat_deliveries
+            WHERE consumer_module LIKE 'executor:%' AND next_attempt_at IS NOT NULL`,
+        )
+        .toArray()[0] as { at: string | null } | undefined;
+      return row?.at ? Date.parse(row.at) : null;
+    }
+
+    /**
+     * K-69: whether the alarm drains this scope's executor retries. The pass must have left them here
+     * (`retries`, which only a pass writes), and left its due work to the alarm (`passDefers`); the
+     * deployment must put that work on the alarm (`SUBSTRAT_CADENCE_DUE`), and the bundle must give
+     * the alarm the vertical's own host, since the drain runs the executors the host registers. Any
+     * one missing, the pass drains every retry, as before: turning the switch off is the rollback.
+     */
+    private retriesOnAlarm(state: PurgeAlarmState | null): boolean {
+      return (
+        runtime !== 'facet' &&
+        state?.retries === true &&
+        state.passDefers === true &&
+        this.cadenceDueByAlarm() &&
+        typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function'
+      );
+    }
+
+    /**
+     * K-69: whether a pass may leave this scope's executor retries to the scope's alarm, asked by its
+     * drain (`pendingExecutorDeliveries`), which then reads first attempts only. Yes where the alarm runs the pass's
+     * due work already (`passDefers`) with the vertical's own host, `SUBSTRAT_CADENCE_DUE` puts that
+     * work on it, and no wait is open on the alarm (`notBefore`): the pass drains everything until
+     * the wait ends, so no retry waits longer than it did. A yes is remembered (`retries`), and the
+     * alarm is armed for the earliest retry. A no changes nothing.
+     */
+    private async leavesExecutorRetries(): Promise<boolean> {
+      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return false;
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.retriesOnAlarm({ ...held, retries: true })) return false;
+      if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
+      if (!held.retries) await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
+      const at = this.executorRetryDueAt();
+      if (at !== null) await this.armAlarmBy(at);
+      return true;
+    }
+
+    /** K-69: a retry just written is the alarm's to run, where the pass left retries to it. */
+    private async armExecutorRetry(at: number): Promise<void> {
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        if (!this.retriesOnAlarm(held) || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: executor retry not armed on the scope alarm; the next pass arms it (leavesExecutorRetries)', err);
+      }
     }
 
     /**
@@ -5597,6 +5666,7 @@ function scopeClass(
           ...(notBefore !== undefined && samePair ? { notBefore, ...(held?.untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
+          ...(samePair && held?.retries ? { retries: true as const } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
@@ -5718,20 +5788,25 @@ function scopeClass(
         }
         await this.ensureMigrations();
         const schedules = state.schedules === true;
+        // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
+        let retriesKept = state.retries === true;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
           ...(notBefore !== undefined ? { notBefore, ...(untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
+          ...(retriesKept ? { retries: true as const } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
           if (schedules) await this.ctx.storage.put(PURGE_ALARM_KEY, keep());
           else await this.ctx.storage.delete(PURGE_ALARM_KEY);
         };
+        // K-69: the executor retries, where a pass left them here (`leavesExecutorRetries`).
+        const retries = this.retriesOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules);
+        const eventAt = this.dueAtNow(now, schedules, retries);
         const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
@@ -5754,9 +5829,12 @@ function scopeClass(
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
+              ...(retries ? { retries: true } : {}),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
+            // The sweeper's call drains no retry: the next pass does, once the record says so.
+            retriesKept = false;
             answer = await this.sweepVia(state.tenantId, state.scopeId, schedules);
           }
         } catch (err) {
@@ -5766,7 +5844,7 @@ function scopeClass(
           this.#alarmByCadence = false;
         }
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules);
+        const nextEvent = this.dueAtNow(after, schedules, retries);
         const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
@@ -9941,9 +10019,25 @@ function scopeClass(
      * The journal write stays on the coordinator, beside every other attempt it records —
      * this stays a read.
      */
-    pendingExecutorDeliveries(
+    async pendingExecutorDeliveries(
       deliveryId: string,
       eventType: string,
+      /**
+       * K-69: a sweeper's pass, leaving this scope's retries to its alarm where the scope agrees
+       * (`leavesExecutorRetries`). Then the answer holds first attempts only, and says so
+       * (`retriesOnAlarm`). LAST, as a positional RPC's new argument must be.
+       */
+      leaveRetries = false,
+    ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }> {
+      const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
+      return { ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly), ...(firstOnly ? { retriesOnAlarm: true as const } : {}) };
+    }
+
+    /** `pendingExecutorDeliveries`'s read: with `firstOnly`, the deliveries never attempted alone. */
+    private readExecutorDeliveries(
+      deliveryId: string,
+      eventType: string,
+      firstOnly: boolean,
     ): { events: DomainEvent[]; undecodable: { eventId: string; error: string }[] } {
       const rows = this.sql
         .exec(
@@ -9952,10 +10046,11 @@ function scopeClass(
              ON d.event_id = o.id AND d.consumer_module = ?
            WHERE o.type = ? AND ${emittedHere('o.')}
              AND (d.event_id IS NULL
-                  OR (d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
+                  OR (? = 0 AND d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
            ORDER BY o.id`,
           deliveryId,
           eventType,
+          firstOnly ? 1 : 0,
           new Date().toISOString(),
         )
         .toArray() as unknown as OutboxRow[];
@@ -10099,7 +10194,7 @@ function scopeClass(
      * dead-letters it.
      */
     pendingExecutorEvents(deliveryId: string, eventType: string): DomainEvent[] {
-      return this.pendingExecutorDeliveries(deliveryId, eventType).events;
+      return this.readExecutorDeliveries(deliveryId, eventType, false).events;
     }
 
     /**
@@ -10167,6 +10262,9 @@ function scopeClass(
         // #1525: the call this attempt ran in, as the coordinator named it.
         invocationId,
       );
+      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited: the
+      // journal row is the fact, and a retry not armed is armed by the next pass's drain (`leavesExecutorRetries`).
+      if (nextAttemptAt !== null) void this.armExecutorRetry(Date.parse(nextAttemptAt));
       return attempts;
     }
 
