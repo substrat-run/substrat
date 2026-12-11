@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * The smoke test that turns the control plane's lake query engine on (#1334, K-70). The R2 SQL
- * client (`packages/control-plane-api/src/r2-sql-engine.ts`) has never been run against the real
- * lake, so the control plane is deployed without the `LAKE_BUCKET` var that switches it on. This
- * runs the client and the SQL the control plane compiles, with the token the control plane holds,
+ * The smoke test to pass before the control plane's lake query engine is on (#1334, K-70). Prod's
+ * config names the lake's bucket (`LAKE_BUCKET`), so the query token reaching the control plane is
+ * all it takes to switch the R2 SQL client (`packages/control-plane-api/src/r2-sql-engine.ts`) on.
+ * This runs the client and the SQL the control plane compiles, with the token the control plane holds,
  * against the lake as it is, and says whether each shape works:
  *
  *   pnpm --filter @substrat-run/control-plane-api build      # the client and compilers are run from dist
@@ -17,16 +17,15 @@
  * decode path (the `row` JSON, the time columns' types, an admin-log row becoming an entry). It
  * prints only counts and types, never a value. It is a person's read with the control plane's
  * query token, outside the control plane, so it is not in the access log: run `--sample` only as
- * part of turning the engine on.
+ * part of turning the engine on or of replacing its token.
  *
  * Credentials from the secrets file, never argv: `CF_ACCOUNT_ID` and `R2_LAKE_SQL_TOKEN` (the
  * token `scripts/env-provision.mjs` mints as `substrat-<env>-lake-sql` and `scripts/secrets.mjs`
  * pushes as `R2_SQL_TOKEN`). The bucket and tables are `scripts/lake/lakes.mjs`'s.
  *
- * When every line is ✓, the next step is a reviewed PR that sets `LAKE_BUCKET` in prod's vars
- * (`apps/control-plane/wrangler.jsonc`). That switches on BOTH readers of the engine: the staff
- * events gateway (`GET /tenants/:id/lake/events`, 501 until then) and the directory history reads,
- * which stay `off` until `DIRECTORY_LAKE_READS` says otherwise.
+ * When every line is ✓, the token may be pushed (`secrets/README.md`, "Lake queries"). That switches
+ * on the events reads (`GET /tenants/:id/lake/events`, 501 until then) and the trace read's lake
+ * half; the directory history reads stay `off` until `DIRECTORY_LAKE_READS` says otherwise.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -175,12 +174,12 @@ if (sample) {
 }
 
 if (failed > 0) {
-  console.log(`\n${failed} check(s) failed. Leave LAKE_BUCKET unset: the control plane would answer these reads with the errors above.`);
+  console.log(`\n${failed} check(s) failed. Keep the query token off the control plane, or take it off: it would answer these reads with the errors above.`);
   process.exit(1);
 }
 console.log(`
 Every check passed. To switch the engine on:
-  1. A reviewed PR adds "LAKE_BUCKET": "${bucket}" to prod's vars in apps/control-plane/wrangler.jsonc.
-     Its release turns on the staff events gateway and lets DIRECTORY_LAKE_READS mean something.
+  1. The control plane needs the query token (scripts/secrets.mjs push) beside "LAKE_BUCKET": "${bucket}",
+     which prod's vars set. The events reads answer from then, and DIRECTORY_LAKE_READS means something.
   2. Then DIRECTORY_LAKE_READS=compare, once each data set read from the lake is captured and backfilled
      (node scripts/directory-lake-backfill.mjs).`);

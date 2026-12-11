@@ -1349,10 +1349,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   R2_SQL_TOKEN?: string;
   /**
-   * The lake's bucket — `bucket` in `scripts/lake/lakes.mjs`. Deliberately NOT a checked-in var
-   * yet: the R2 SQL client has not been run against the real lake, so the engine stays off (the
-   * events gateway 501s, directory history reads stay off) until a person has run
-   * `pnpm lake:smoke` and a reviewed PR sets it in prod's vars (`secrets/README.md`).
+   * The lake's bucket — `bucket` in `scripts/lake/lakes.mjs`. Set in prod's vars, so the query
+   * token above is what switches the engine on: without it, or where this is unset, the events
+   * gateway 501s and directory history reads stay off (`secrets/README.md`).
    */
   LAKE_BUCKET?: string;
   /** Shared secret a connected vertical presents (x-service-token) to register. */

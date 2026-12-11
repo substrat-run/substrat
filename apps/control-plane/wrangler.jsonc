@@ -106,8 +106,9 @@
 		// names an app and LAKE_SEALER_SERVICE names this Worker. Production only: no test twin.
 		"OUTBOX_LAKE_STREAM": "${CF_PIPELINE_OUTBOX_STREAM_ID}",
 		// #1334: the bucket of the Tier-2 lake, which lets the staff and team event reads and the trace
-		// read ask it. They also need the read-only query credential: without it, or without this line,
-		// they answer 501 as before. Production only: the lake has no test twin.
+		// read ask it. They also need the read-only query credential, and nothing else: with this line set,
+		// the credential reaching this Worker is the switch (secrets/README.md). Without it they
+		// answer 501. Production only: the lake has no test twin.
 		"LAKE_BUCKET": "substrat-lake",
 		// #3316: the daily Cloudflare cost rollup. The analytics it reads are the ACCOUNT's, so
 		// only this environment, whose directory names the account's scripts, opts in; TEST
