@@ -68,6 +68,8 @@ import { runSwitchOp, runSwitchRead, type SwitchOp, type SwitchOpResult, type Sw
 import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type RecordRead, type RecordReadResult } from './directory-tenant-records.js';
 import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
 import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
+import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type LedgerRead, type LedgerReadResult } from './directory-tenant-ledgers.js';
+import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
 
@@ -313,7 +315,11 @@ export type TupleOp =
   // The fourteenth family: an entry of a scope's script copies (`directory-tenant-copies.ts`).
   | { kind: 'copy'; op: CopyOp }
   // The fifteenth family: an app's named environment (`directory-tenant-environments.ts`).
-  | { kind: 'environment'; op: EnvironmentOp };
+  | { kind: 'environment'; op: EnvironmentOp }
+  // The sixteenth family: the tenant's failures, runs, usage, markup and findings (`directory-tenant-ledgers.ts`).
+  | { kind: 'ledger'; op: LedgerOp }
+  // The seventeenth family: what its scopes take up, and the objects they are in (`directory-tenant-storage.ts`).
+  | { kind: 'storage'; op: StorageOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -346,7 +352,9 @@ export type TupleOpResult =
   | RecordOpResult
   | SwitchOpResult
   | CopyOpResult
-  | EnvironmentOpResult;
+  | EnvironmentOpResult
+  | LedgerOpResult
+  | StorageOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -451,6 +459,10 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       return runCopyOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
     case 'environment':
       return runEnvironmentOpFor({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'ledger':
+      return runLedgerOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'storage':
+      return runStorageOp({ sql: store.sql, touched: store.touched }, tenantId, op.op);
     case 'connection':
       return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
         writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
@@ -481,7 +493,9 @@ export type TupleRead =
   | { kind: 'recordRead'; q: RecordRead }
   | { kind: 'switchRead'; q: SwitchRead }
   | { kind: 'copyRead'; q: CopyRead }
-  | { kind: 'environmentRead'; q: EnvironmentRead };
+  | { kind: 'environmentRead'; q: EnvironmentRead }
+  | { kind: 'ledgerRead'; q: LedgerRead }
+  | { kind: 'storageRead'; q: StorageRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -507,6 +521,8 @@ export function runTupleRead(
   | SwitchReadResult
   | ReturnType<typeof runCopyRead>
   | EnvironmentReadResult
+  | LedgerReadResult
+  | StorageReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -552,5 +568,9 @@ export function runTupleRead(
       return runCopyRead(sql, tenantId, q.q);
     case 'environmentRead':
       return runEnvironmentRead(sql, tenantId, q.q);
+    case 'ledgerRead':
+      return runLedgerRead(sql, tenantId, q.q);
+    case 'storageRead':
+      return runStorageRead(sql, tenantId, q.q);
   }
 }

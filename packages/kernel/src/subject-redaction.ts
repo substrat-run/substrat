@@ -762,25 +762,33 @@ export const ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL = `UPDATE _substrat_issues
  * Rows for another tenant are never touched. Free text that names the person but not their
  * id, on a row with no intent link, is not reached. Idempotent: the note names neither an
  * intent nor the subject.
+ *
+ * `part` splits it for a directory that keeps a tenant's rows in another store: `tenant` is the
+ * tenant's own failure and sweep rows, run there, `platform` the platform's rows and the issues, run
+ * beside them. `wrote` is told each failure and sweep row rewritten, by id.
  */
-export function redactSubjectDirectoryText(sql: RedactionSql, target: SubjectTextTarget): void {
+export function redactSubjectDirectoryText(
+  sql: RedactionSql,
+  target: SubjectTextTarget,
+  { part = 'all', wrote }: { part?: 'all' | 'tenant' | 'platform'; wrote?: (table: string, id: string) => void } = {},
+): void {
   const needle = subjectNeedle(target.subjectId);
-  sql(
-    `UPDATE _substrat_ops_failures SET message = ?
-      WHERE instr(message, ?) > 0 AND (tenant_id IS NULL OR tenant_id = ?)`,
-    [REDACTED_FAILURE_NOTE, needle, target.tenantId],
-  );
-  sql(
+  const [owned, owner] =
+    part === 'platform'
+      ? ['tenant_id IS NULL', []]
+      : [part === 'tenant' ? 'tenant_id = ?' : '(tenant_id IS NULL OR tenant_id = ?)', [target.tenantId]];
+  const rewrite = (table: string, text: string, where: string, params: string[]) => {
+    const rows = sql(`UPDATE ${table} SET ${text} = ? WHERE ${where}${wrote ? ' RETURNING id' : ''}`, [REDACTED_FAILURE_NOTE, ...params]) as { id: string }[];
+    if (wrote) for (const row of rows) wrote(table, row.id);
+  };
+  rewrite('_substrat_ops_failures', 'message', `instr(message, ?) > 0 AND ${owned}`, [needle, ...owner]);
+  if (part !== 'tenant') sql(
     `UPDATE _substrat_issues SET last_message = ?
       WHERE instr(last_message, ?) > 0
         AND ((last_owner_kind = 'tenant' AND last_tenant_id = ?) OR last_owner_kind = 'platform')`,
     [REDACTED_FAILURE_NOTE, needle, target.tenantId],
   );
-  sql(
-    `UPDATE _substrat_sweep_runs SET error = ?
-      WHERE instr(error, ?) > 0 AND (tenant_id IS NULL OR tenant_id = ?)`,
-    [REDACTED_FAILURE_NOTE, needle, target.tenantId],
-  );
+  rewrite('_substrat_sweep_runs', 'error', `instr(error, ?) > 0 AND ${owned}`, [needle, ...owner]);
   if (target.intentIds.length === 0) return;
   const intents = new Set(target.intentIds);
   // Rows whose text the drain wrote about one of those intents — read back by the grammar it
@@ -795,16 +803,15 @@ export function redactSubjectDirectoryText(sql: RedactionSql, target: SubjectTex
       const id = intentIdOfFailureMessage(row.text);
       if (id !== null && intents.has(id)) {
         sql(`UPDATE ${table} SET ${text} = ? WHERE ${key} = ?`, [REDACTED_FAILURE_NOTE, row.key]);
+        wrote?.(table, row.key);
       }
     }
   };
   // #2554: the drain files an intent's failure as a pair, and staff's row (no tenant, the same
   // scope) carries the error, as does the issue sample it becomes (the platform's). An intent id is
   // a ulid this scope's own erasure tombstoned, so the link reaches those as well.
-  redactLinked('_substrat_ops_failures', 'id', 'message', '(tenant_id = ? OR tenant_id IS NULL) AND scope_id = ? AND ', [
-    target.tenantId,
-    target.scopeId,
-  ]);
+  redactLinked('_substrat_ops_failures', 'id', 'message', `${owned} AND scope_id = ? AND `, [...owner, target.scopeId]);
+  if (part === 'tenant') return;
   redactLinked(
     '_substrat_issues',
     'fingerprint',

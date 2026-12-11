@@ -13,12 +13,10 @@ import {
   telemetryRetentionStatements,
   FINDINGS_DDL,
   SCOPE_STORAGE_DDL,
-  forgetScopeStorage,
   retireScopeStorage,
+  storageRetentionHorizon,
   listScopeStorageAttemptRows,
   listScopeStorageRows,
-  listScopeAttachmentStorageRows,
-  listScopeStoreStorageRows,
   pruneScopeStorageRows,
   recordScopeStorageRows,
   readBoundedTenantStorageGauge,
@@ -42,6 +40,7 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  attributeScopeObjectCost,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   type CostDayFilter,
@@ -95,13 +94,13 @@ import {
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
   type ConnectLinkKeyRow,
+  assertFindingPage,
+  assertFindingRuleExpiry,
   createFindingRule,
-  findingOfOpsFailure,
-  findingOfSweepRun,
+  FINDING_RETENTION_DAYS,
   pruneFindings,
   listFindingRules,
   listFindings,
-  observeFinding,
   revokeFindingRule,
   setFindingStatus,
   type FindingChange,
@@ -420,6 +419,44 @@ import {
   type EnvironmentRead,
 } from './directory-tenant-environments.js';
 import {
+  auditedFindings,
+  buildUsageIn,
+  daysBefore,
+  EXPIRING_LEDGERS,
+  FINDING_RULES,
+  FINDINGS,
+  insertMarkupIn,
+  insertOpsFailureRow,
+  listModelUsageIn,
+  listOpsFailuresIn,
+  listSweepRunsIn,
+  markupRowsOf,
+  modelUsageMeterIn,
+  OPS_FAILURES,
+  recordBuildUsageIn,
+  recordModelUsageIn,
+  recordOpsFailureIn,
+  recordSweepRunIn,
+  type FindingRuleChange,
+  type FindingRuleCreated,
+  type LedgerAdminEntry,
+  type LedgerOp,
+  type LedgerOpResult,
+  type LedgerRead,
+  type LedgerStore,
+} from './directory-tenant-ledgers.js';
+import {
+  forgetScopeStorageIn,
+  SCOPE_STORAGE,
+  STORAGE_DAYS,
+  storageMeterRowsIn,
+  type StorageMeterRows,
+  type StorageOp,
+  type StorageOpResult,
+  type StorageRead,
+  type TenantStorageGauge,
+} from './directory-tenant-storage.js';
+import {
   archiveScopeFamilyIn,
   childScopeIdsIn,
   claimScopeReapIn,
@@ -452,8 +489,9 @@ import {
   type ScopeSignIn,
   type ScopeStore,
   type TransitionOutcome,
+  type OwnedBeside,
 } from './directory-tenant-scopes.js';
-import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2037,6 +2075,9 @@ const DETACHED_SIGN_IN_HOLD = 'detached:';
  * no request behind it. A fixed ULID, as the sweeper's is.
  */
 export const DIRECTORY_ACTOR = '01JZ00000000000000000000DR';
+/** The cut-over tenants one retention pass asks to prune their own rows; the next pass finds the rest. */
+const PRUNE_TENANTS = 25;
+
 /** The operation a failing #1764 backfill is recorded under in `_substrat_ops_failures`. */
 export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
 
@@ -4852,7 +4893,7 @@ export class ControlPlaneDO extends DurableObject {
   ): TransitionOutcome | Promise<TransitionOutcome> {
     const at = new Date().toISOString();
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, lifecycle: this.lifecycleCutOver(tenantId), switches: this.switchesCutOver(tenantId) }));
+      return this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, own: this.besideScope(tenantId) }));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
@@ -4882,7 +4923,7 @@ export class ControlPlaneDO extends DurableObject {
       return outcome;
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, lifecycle: this.lifecycleCutOver(tenantId), switches: this.switchesCutOver(tenantId) })).then(armArchived);
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, own: this.besideScope(tenantId) })).then(armArchived);
     }
     return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
@@ -4902,9 +4943,9 @@ export class ControlPlaneDO extends DurableObject {
    * switch records (#1674), lifecycle deliveries and storage window (#2515: its measured days are kept for
    * the invoice); and the lifecycle revision (#1713), with the status it counts. `lifecycle`: the object
    * counted it and forgot the deliveries itself (the eleventh family), and those rows ride its write; `switches`
-   * likewise for the switch records (the thirteenth).
+   * likewise for the switch records (the thirteenth), and `storage` for the storage window (the seventeenth).
    */
-  private scopeTransitionSides(tenantId: string, scopeId: string, to: ScopeStatus, own: { lifecycle?: true; switches?: true }): void {
+  private scopeTransitionSides(tenantId: string, scopeId: string, to: ScopeStatus, own: OwnedBeside): void {
     if (to === 'archived' || to === 'reaped') {
       this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
     }
@@ -4915,9 +4956,18 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
       if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
       if (!own.lifecycle) forgetLifecycleDeliveriesIn(this.lifecycleStore, scopeId);
-      retireScopeStorage(doRedactionSql(this.sql), scopeId);
+      if (!own.storage) retireScopeStorage(doRedactionSql(this.sql), scopeId);
     }
     if (!own.lifecycle) bumpLifecycleRevisionIn(this.lifecycleStore, `scope:${scopeId}`);
+  }
+
+  /** The families beside a scope's row that the tenant's object moves itself (`ScopeStore`). */
+  private besideScope(tenantId: string): OwnedBeside {
+    return {
+      ...(this.lifecycleCutOver(tenantId) ? { lifecycle: true as const } : {}),
+      ...(this.switchesCutOver(tenantId) ? { switches: true as const } : {}),
+      ...(this.storageCutOver(tenantId) ? { storage: true as const } : {}),
+    };
   }
 
   // -- K-68 step 3e, the ninth family: a cut-over tenant's scopes -------------------
@@ -7247,23 +7297,23 @@ export class ControlPlaneDO extends DurableObject {
   deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): boolean | Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'deleteScopeDirectory', tenantId);
     if (cut !== null) {
-      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), lifecycle: this.lifecycleCutOver(cut), switches: this.switchesCutOver(cut) }));
+      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), own: this.besideScope(cut) }));
     }
     return this.ctx.storage.transactionSync(() => deleteScopeIn(this.scopeStore(), scopeId, onlyWhile));
   }
 
   /** What this directory holds of a removed fork (`scopeDeleted`): its peer and hostname bindings, switch records, deliveries and storage window. */
-  private scopeDeletionSides(scopeId: string, own: { lifecycle?: true; switches?: true }): void {
+  private scopeDeletionSides(scopeId: string, own: OwnedBeside): void {
     this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE target_scope_id = ?', scopeId);
     this.sql.exec('DELETE FROM hostnames WHERE scope_id = ?', scopeId);
     // These and (#1713) its deliveries and its transitions' count: the object removed them itself when they are its own.
     if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
     if (!own.lifecycle) forgetScopeLifecycleIn(this.lifecycleStore, scopeId);
-    forgetScopeStorage(doRedactionSql(this.sql), scopeId);
+    // #4128: a removed scope's object id is never read again, so its failed attempts go with its storage
+    // window. Kept, the row outlives the scope it is routed to its tenant through, and reads as extra in
+    // the tenant's object.
+    if (!own.storage) forgetScopeStorageIn({ sql: this.sql }, scopeId);
     this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
-    // #4128: a removed scope's object id is never read again, so its failed attempts go with it. Kept, the
-    // row outlives the scope it is routed to its tenant through, and reads as extra in the tenant's object.
-    this.sql.exec('DELETE FROM _substrat_scope_object_reads WHERE scope_id = ?', scopeId);
   }
 
   readChannel(verticalSlug: string, channel: string): ChannelRow | undefined {
@@ -7633,16 +7683,25 @@ export class ControlPlaneDO extends DurableObject {
    * definition shared with the SQLite adapter, never a second `GROUP BY` in a second
    * dialect.
    *
-   * One cut-over tenant's entitlements are read from its object (K-68 step 3e). The fleet's are read
+   * One cut-over tenant's entitlements and storage are read from its object (K-68 step 3e). The fleet's are read
    * here: a cut-over tenant's copy is the fallback, behind the object only by a write still owed.
    */
   meterRows(tenantId?: string): MeterRows | Promise<MeterRows> {
     const rows = this.meterRowsHere(tenantId);
     if (!tenantId || !this.entitlementsCutOver(tenantId)) return rows;
-    return this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }).then((held) => ({
+    return this.meterRowsOf(tenantId, rows);
+  }
+
+  private async meterRowsOf(tenantId: string, rows: MeterRows): Promise<MeterRows> {
+    const [held, storage] = await Promise.all([
+      this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }),
+      this.storageCutOver(tenantId) ? this.storageRead<StorageMeterRows>(tenantId, { kind: 'meter' }) : null,
+    ]);
+    return {
       ...rows,
       entitlements: held.map((e) => ({ tenant_id: tenantId, entitlement_key: e.entitlement_key, plan: e.plan, expires_at: e.expires_at })),
-    }));
+      ...storage,
+    };
   }
 
   private meterRowsHere(tenantId?: string): MeterRows {
@@ -7664,23 +7723,62 @@ export class ControlPlaneDO extends DurableObject {
         expires_at: string | null;
       }[],
       // #1524: the stored gauge's latest sample per non-reaped scope. A directory read only.
-      storage: listScopeStorageRows(doRedactionSql(this.sql), { tenantId: tenantId as TenantId | undefined, latest: true }),
-      storageAttempts: listScopeStorageAttemptRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
-      storeStorage: listScopeStoreStorageRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
-      attachmentStorage: listScopeAttachmentStorageRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
+      ...storageMeterRowsIn(this.sql, tenantId),
     };
   }
 
-  readTenantStorageGauge(tenantId: TenantId, limit: number) {
+  // -- K-68 step 3e, the seventeenth family: what its scopes take up (`directory-tenant-storage.ts`) ----
+  // A cut-over tenant's storage windows and object ids are read from and first written to its own object.
+  // The fleet's reads (which scope is due a reading, an object id) are of this directory's copy.
+
+  /** Whether the tenant's storage windows and object ids are its object's. */
+  private storageCutOver(tenantId: string | undefined): tenantId is string {
+    return tenantId !== undefined && (this.directoryCutover?.cutOverFor(tenantId, SCOPE_STORAGE) ?? false);
+  }
+
+  private storageFirst(tenantId: string, op: StorageOp, carried?: CarriedWrite[]): Promise<number> {
+    return this.directoryCutover!.tupleWrite<StorageOpResult>(tenantId, { kind: 'storage', op }, carried).then((r) => r.stored);
+  }
+
+  private storageRead<T>(tenantId: string, q: StorageRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'storageRead', q });
+  }
+
+  readTenantStorageGauge(tenantId: TenantId, limit: number): TenantStorageGauge | Promise<TenantStorageGauge> {
+    assertRowLimit('limit', limit);
+    if (this.storageCutOver(tenantId)) return this.storageRead(tenantId, { kind: 'gauge', limit });
     return readBoundedTenantStorageGauge(doRedactionSql(this.sql), tenantId, limit);
   }
 
   // -- the stored storage gauge (#1524) — kernel `storage-gauge.ts` --------------
-  recordScopeStorage(readings: readonly ScopeStorageReadingInput[]): { recorded: number } {
-    return { recorded: this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), readings)) };
+  recordScopeStorage(readings: readonly ScopeStorageReadingInput[]): { recorded: number } | Promise<{ recorded: number }> {
+    const elsewhere = new Map<string, ScopeStorageReadingInput[]>();
+    const here = readings.filter((reading) => {
+      if (!this.storageCutOver(reading.tenantId)) return true;
+      elsewhere.set(reading.tenantId, [...(elsewhere.get(reading.tenantId) ?? []), reading]);
+      return false;
+    });
+    const recorded = this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), here));
+    if (elsewhere.size === 0) return { recorded };
+    return this.recordStorageElsewhere(elsewhere).then((held) => ({ recorded: recorded + held }));
   }
 
-  listScopeStorage(filter?: ScopeStorageFilter): ScopeStorageSample[] {
+  /** Each tenant's readings, in its object. One that does not answer loses its readings alone: its scopes stay due. */
+  private async recordStorageElsewhere(byTenant: ReadonlyMap<string, ScopeStorageReadingInput[]>): Promise<number> {
+    let recorded = 0;
+    for (const [tenantId, readings] of byTenant) {
+      try {
+        recorded += await this.storageFirst(tenantId, { kind: 'readings', readings });
+      } catch (err) {
+        console.error(`storage: ${tenantId}'s directory object did not record its readings; its scopes are read again`, err);
+      }
+    }
+    return recorded;
+  }
+
+  listScopeStorage(filter?: ScopeStorageFilter): ScopeStorageSample[] | Promise<ScopeStorageSample[]> {
+    if (filter?.limit !== undefined) assertRowLimit('limit', filter.limit);
+    if (this.storageCutOver(filter?.tenantId)) return this.storageRead(filter!.tenantId!, { kind: 'samples', filter: filter! });
     return listScopeStorageRows(doRedactionSql(this.sql), filter);
   }
 
@@ -7688,8 +7786,14 @@ export class ControlPlaneDO extends DurableObject {
     return listScopeStorageAttemptRows(doRedactionSql(this.sql));
   }
 
-  pruneScopeStorage(limit: number): number {
-    return pruneScopeStorageRows(doRedactionSql(this.sql), Date.now(), limit);
+  pruneScopeStorage(limit: number): number | Promise<number> {
+    const now = Date.now();
+    let pruned = pruneScopeStorageRows(doRedactionSql(this.sql), now, limit, this.hereOnly);
+    const due = this.expiredElsewhere(STORAGE_DAYS.map((table) => ({ table, where: 'day < ?', params: [storageRetentionHorizon(now)] })));
+    if (due.length === 0) return pruned;
+    return this.pruneElsewhere(due, (tenantId) => this.storageFirst(tenantId, { kind: 'prune', limit }), (gone) => {
+      pruned += gone;
+    }).then(() => pruned);
   }
 
   // -- the daily request rollup (#2501) — kernel `request-rollup.ts` -------------
@@ -7749,7 +7853,11 @@ export class ControlPlaneDO extends DurableObject {
     return scopeObjectsDueRows(doRedactionSql(this.sql), { nowMs: Date.now(), ...input });
   }
 
-  recordScopeObject(input: ScopeObjectReadInput): void {
+  recordScopeObject(input: ScopeObjectReadInput): void | Promise<void> {
+    // The cost days the id attributes are this directory's, and ride the object's write.
+    if (this.storageCutOver(input.tenantId)) {
+      return this.storageFirst(input.tenantId, { kind: 'objectId', input }, [{ kind: 'scopeObjectRecorded', input }]).then(() => undefined);
+    }
     this.ctx.storage.transactionSync(() => recordScopeObjectRow(doRedactionSql(this.sql), input));
   }
 
@@ -8360,6 +8468,8 @@ export class ControlPlaneDO extends DurableObject {
     if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write);
     if (write.kind === 'copyMoveConfirmed') return confirmCopyMoveIn(this.copyStore(), write.tenantId, write.scopeId, write.confirm, write.at);
     if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write);
+    if (write.kind === 'opsFailureRecorded') return this.recordOpsFailureIssue(write.row);
+    if (write.kind === 'scopeObjectRecorded') return attributeScopeObjectCost(doRedactionSql(this.sql), write.input);
     if (write.kind === 'tenantStatusSet') {
       this.writeTenantStatus(write.tenantId, write.status, write.deletingAt);
       return;
@@ -9322,10 +9432,51 @@ export class ControlPlaneDO extends DurableObject {
     return ran.then((r) => r.lifecycle);
   }
 
-  recordOpsFailure(row: OpsFailureRow): void {
+  // -- K-68 step 3e, the sixteenth family: what happened to a tenant (`directory-tenant-ledgers.ts`) ----
+  // A cut-over tenant's failures, runs, usage, markup and findings are read from and first written to its
+  // own object. A row with no tenant, the grouped issues and the fleet's lists are this directory's.
+
+  /** Whether the tenant's ledgers are its object's. */
+  private ledgersCutOver(tenantId: string | null | undefined): tenantId is string {
+    return tenantId != null && (this.directoryCutover?.cutOverFor(tenantId, OPS_FAILURES) ?? false);
+  }
+
+  private ledgerFirst<T extends LedgerOpResult['ledger']>(tenantId: string, op: LedgerOp, carried?: CarriedWrite[]): Promise<T> {
+    return this.directoryCutover!.tupleWrite<LedgerOpResult>(tenantId, { kind: 'ledger', op }, carried).then((r) => r.ledger as T);
+  }
+
+  private ledgerRead<T>(tenantId: string, q: LedgerRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'ledgerRead', q });
+  }
+
+  /** This directory as a `LedgerStore`. */
+  private ledgerStore(): LedgerStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
+  }
+
+  /** What a retention here leaves alone: the copy of a cut-over tenant's rows, which its object prunes. */
+  private readonly hereOnly = (table: string): string | undefined =>
+    this.directoryCutover ? `tenant_id IS NULL OR tenant_id NOT IN (${cutOverTenantsSql(table)})` : undefined;
+
+  recordOpsFailure(row: OpsFailureRow): void | Promise<void> {
+    if (this.ledgersCutOver(row.tenant_id)) {
+      return this.opsFailureFirst(row.tenant_id, row, null).catch((err) => {
+        // The object did not answer, which may be the very failure being recorded: it is kept as the
+        // platform's, which staff read, rather than lost. Under an id of its own: an object that wrote the
+        // row and lost the reply still has its pair's id to land here with the fallback.
+        console.error(`recording a failure of ${row.tenant_id} in its directory object failed; kept as the platform's`, err);
+        this.ctx.storage.transactionSync(() =>
+          this.insertOpsFailure({ ...row, id: ulid(), tenant_id: null, message: row.detail ?? row.message, detail: null }));
+      });
+    }
     // #1748: the evidence, its issue and its finding in ONE unit — a detector that throws takes
     // the evidence with it, so the caller's retry observes it rather than losing the observation.
     this.ctx.storage.transactionSync(() => this.insertOpsFailure(row));
+  }
+
+  /** A cut-over tenant's failure, in its object; the pair's staff row and the issue land here with its fallback. */
+  private opsFailureFirst(tenantId: string, row: OpsFailureRow, audit: LedgerAdminEntry | null): Promise<void> {
+    return this.ledgerFirst<null>(tenantId, { kind: 'opsFailure', row, audit }, [{ kind: 'opsFailureRecorded', row }]).then(() => undefined);
   }
 
   /**
@@ -9333,41 +9484,51 @@ export class ControlPlaneDO extends DurableObject {
    * exists for its operation, write the `unknown` row and its ops-failure row. One unit, so two
    * racing passes settle once and the digest row cannot be lost. See the kernel's `audit-outcome.ts`.
    */
-  settleUnrecordedOutcome(input: { actor: string; intentId: string; error: string }): boolean {
-    return this.ctx.storage.transactionSync(() => {
+  settleUnrecordedOutcome(input: { actor: string; intentId: string; error: string }): boolean | Promise<boolean> {
+    const judge = () => {
       const row = this.sql.exec(SETTLE_INTENT_SQL, input.intentId).toArray()[0] as unknown as SettleIntentRow | undefined;
       const outcome = unknownOutcomeOf(row, input.intentId, input.error);
-      if (this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(outcome.operation)).toArray().length > 0) {
-        return false;
-      }
+      if (this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(outcome.operation)).toArray().length > 0) return null;
       const at = new Date().toISOString();
-      this.recordAdmin({
-        id: ulid(),
-        actor: input.actor,
-        action: outcome.action,
-        ...outcome.target,
-        before: null,
-        after: outcome.after,
-        at,
-      });
       const failure = { ...outcome.failure, actor: input.actor };
-      this.insertOpsFailure({
-        id: ulid(),
-        actor: input.actor,
-        operation: failure.operation,
-        stage: failure.stage ?? null,
-        tenant_id: failure.tenantId ?? null,
-        scope_id: failure.scopeId ?? null,
-        vertical: failure.vertical ?? null,
-        version: null,
-        status: null,
-        message: failure.message.slice(0, 2000),
-        reference: failure.reference ?? null,
-        origin: null,
-        code: null,
-        fingerprint: opsFailureFingerprint(failure),
-        at,
+      return {
+        audit: { id: ulid(), actor: input.actor, action: outcome.action, ...outcome.target, before: null, after: outcome.after, at },
+        failure: {
+          id: ulid(),
+          actor: input.actor,
+          operation: failure.operation,
+          stage: failure.stage ?? null,
+          tenant_id: failure.tenantId ?? null,
+          scope_id: failure.scopeId ?? null,
+          vertical: failure.vertical ?? null,
+          version: null,
+          status: null,
+          message: failure.message.slice(0, 2000),
+          reference: failure.reference ?? null,
+          origin: null,
+          code: null,
+          fingerprint: opsFailureFingerprint(failure),
+          at,
+        } satisfies OpsFailureRow,
+      };
+    };
+    const tenantId = judge()?.failure.tenant_id;
+    if (this.ledgersCutOver(tenantId)) {
+      // The outcome row lands with the failure's fallback, so each pass is judged after the last one's has.
+      return this.scopeStep(tenantId, async () => {
+        const settled = judge();
+        if (!settled) return false;
+        await this.directoryCutover!.scopeWrite(tenantId, {
+          kind: 'ledger', op: { kind: 'opsFailure', row: settled.failure, audit: settled.audit },
+        }, [{ kind: 'opsFailureRecorded', row: settled.failure }]);
+        return true;
       });
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const settled = judge();
+      if (!settled) return false;
+      this.recordAdmin(settled.audit as AdminEntryInput);
+      this.insertOpsFailure(settled.failure);
       return true;
     });
   }
@@ -9382,326 +9543,161 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The body of `recordOpsFailure`, for a caller already inside a transaction. */
   private insertOpsFailure(row: OpsFailureRow): void {
+    recordOpsFailureIn(this.ledgerStore(), row, this.hereOnly);
+    this.recordOpsFailureIssue(row);
+  }
+
+  /**
+   * What is the platform's of a failure: the pair's staff row, and the grouped issue. With the failure's
+   * own row here, or with its fallback for a tenant whose object holds that row (`opsFailureRecorded`).
+   */
+  private recordOpsFailureIssue(row: OpsFailureRow): void {
     // #2540: a tenant's row with a `detail` is a pair — the tenant's row says what was answered, and
     // a row with no tenant, which only staff read, carries the failure's own text. Counted once.
     const detail = row.tenant_id && row.detail_id && typeof row.detail === 'string' ? row.detail.slice(0, 2000) : null;
-    const insert = (id: string, tenantId: string | null, message: string) =>
-      this.sql.exec(
-        `INSERT INTO _substrat_ops_failures
-           (id, actor, operation, stage, tenant_id, scope_id, vertical, version, status, message, reference, origin, code, fingerprint, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        row.actor,
-        row.operation,
-        row.stage,
-        tenantId,
-        row.scope_id,
-        row.vertical,
-        row.version,
-        row.status,
-        message,
-        row.reference,
-        row.origin,
-        row.code,
-        row.fingerprint,
-        row.at,
-      );
-    if (detail !== null) insert(row.detail_id!, null, detail);
-    insert(row.id, row.tenant_id, row.message);
-    // Prune-on-write (#559): the retention lives HERE, not in a cron — every insert
-    // pays for its own housekeeping, so the table stays bounded even on a deployment
-    // whose scheduled pass is broken (the exact circumstance this table records).
-    const horizon = new Date(Date.now() - OPS_FAILURE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_ops_failures WHERE at < ?', horizon);
+    if (detail !== null) insertOpsFailureRow(this.ledgerStore(), row, row.detail_id!, null, detail);
     // The issues materialization (#1233): the group's counters live on their own
-    // row, bumped in the same call, because the evidence self-prunes above and a
+    // row, bumped in the same call, because the evidence self-prunes and a
     // count must survive its own exemplars. A fresh arrival regresses a resolved
     // issue; an ignored one stays ignored — that is what ignoring means.
-    if (row.fingerprint !== null) {
-      this.sql.exec(
-        `INSERT INTO _substrat_issues
-           (fingerprint, operation, stage, origin, code, status, seen_count, first_seen, last_seen, last_message, last_tenant_id, last_owner_kind, last_vertical, last_version, resolved_version, resolved_at)
-         VALUES (?, ?, ?, ?, ?, 'new', 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-         ON CONFLICT (fingerprint) DO UPDATE SET
-           seen_count = seen_count + 1,
-           last_seen = excluded.last_seen,
-           last_message = excluded.last_message,
-           last_tenant_id = excluded.last_tenant_id,
-           last_owner_kind = excluded.last_owner_kind,
-           last_vertical = COALESCE(excluded.last_vertical, last_vertical),
-           last_version = COALESCE(excluded.last_version, last_version),
-           origin = COALESCE(excluded.origin, origin),
-           status = CASE WHEN status = 'resolved' THEN 'regressed' ELSE status END`,
-        row.fingerprint,
-        row.operation,
-        row.stage,
-        row.origin,
-        row.code,
-        row.at,
-        row.at,
-        // The issues are staff's (#2540): a pair's exemplar is its own text, not the tenant's
-        // sentence, and it is owned as the row it is copied from is, the platform's — so erasure
-        // reaches it on an id match, as it reaches that row.
-        detail ?? row.message,
-        detail !== null ? null : row.tenant_id,
-        issueExemplarOwner(detail !== null ? null : row.tenant_id),
-        row.vertical,
-        row.version,
-      );
-      const issueHorizon = new Date(Date.now() - ISSUE_RETENTION_DAYS * 86_400_000).toISOString();
-      this.sql.exec('DELETE FROM _substrat_issues WHERE last_seen < ?', issueHorizon);
-      // #1748: the tenant's Recurring finding, over the tenant's own occurrences only.
-      const finding = findingOfOpsFailure({
-        tenantId: row.tenant_id,
-        scopeId: row.scope_id,
-        operation: row.operation,
-        stage: row.stage,
-        code: row.code as Parameters<typeof findingOfOpsFailure>[0]['code'],
-        vertical: row.vertical,
-        version: row.version,
-      });
-      if (finding) observeFinding(doRedactionSql(this.sql), finding, row.at);
-    }
+    if (row.fingerprint === null) return;
+    this.sql.exec(
+      `INSERT INTO _substrat_issues
+         (fingerprint, operation, stage, origin, code, status, seen_count, first_seen, last_seen, last_message, last_tenant_id, last_owner_kind, last_vertical, last_version, resolved_version, resolved_at)
+       VALUES (?, ?, ?, ?, ?, 'new', 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+       ON CONFLICT (fingerprint) DO UPDATE SET
+         seen_count = seen_count + 1,
+         last_seen = excluded.last_seen,
+         last_message = excluded.last_message,
+         last_tenant_id = excluded.last_tenant_id,
+         last_owner_kind = excluded.last_owner_kind,
+         last_vertical = COALESCE(excluded.last_vertical, last_vertical),
+         last_version = COALESCE(excluded.last_version, last_version),
+         origin = COALESCE(excluded.origin, origin),
+         status = CASE WHEN status = 'resolved' THEN 'regressed' ELSE status END`,
+      row.fingerprint,
+      row.operation,
+      row.stage,
+      row.origin,
+      row.code,
+      row.at,
+      row.at,
+      // The issues are staff's (#2540): a pair's exemplar is its own text, not the tenant's
+      // sentence, and it is owned as the row it is copied from is, the platform's — so erasure
+      // reaches it on an id match, as it reaches that row.
+      detail ?? row.message,
+      detail !== null ? null : row.tenant_id,
+      issueExemplarOwner(detail !== null ? null : row.tenant_id),
+      row.vertical,
+      row.version,
+    );
+    const issueHorizon = new Date(Date.now() - ISSUE_RETENTION_DAYS * 86_400_000).toISOString();
+    this.sql.exec('DELETE FROM _substrat_issues WHERE last_seen < ?', issueHorizon);
   }
 
   /**
    * #1632: subject erasure's directory half — the failure text this directory keeps about a
    * scope's subject. The kernel's walk, so the SQLite host runs the identical statements.
    */
-  redactSubjectText(target: SubjectTextTarget): void {
+  redactSubjectText(target: SubjectTextTarget): void | Promise<void> {
+    if (this.ledgersCutOver(target.tenantId)) {
+      return this.ledgerFirst<null>(target.tenantId, { kind: 'redact', target }).then(() =>
+        redactSubjectDirectoryText(doRedactionSql(this.sql), target, { part: 'platform' }));
+    }
     redactSubjectDirectoryText(doRedactionSql(this.sql), target);
   }
 
-  listOpsFailures(query: OpsFailureQuery): OpsFailureEntry[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (query.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(query.tenantId);
-    }
-    if (query.scopeId) {
-      where.push('scope_id = ?');
-      params.push(query.scopeId);
-    }
-    if (query.vertical) {
-      where.push('vertical = ?');
-      params.push(query.vertical);
-    }
-    if (query.version) {
-      where.push('version = ?');
-      params.push(query.version);
-    }
-    if (query.operation) {
-      where.push('operation = ?');
-      params.push(query.operation);
-    }
-    if (query.code) {
-      where.push('code = ?');
-      params.push(query.code);
-    }
-    if (query.fingerprint) {
-      where.push('fingerprint = ?');
-      params.push(query.fingerprint);
-    }
-    if (query.reference) {
-      const byReference = opsFailureReferenceWhere(query.reference, query.referenceInText === true);
-      where.push(byReference.sql);
-      params.push(...byReference.params);
-    }
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    // Default DESC, unlike the audit log: an operator asks "what broke lately".
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      // ULID order is chronological, so the entry id IS the cursor.
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_ops_failures' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    const rows = this.sql.exec(sql, ...params).toArray() as unknown as OpsFailureRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      actor: r.actor,
-      operation: r.operation,
-      stage: r.stage,
-      tenantId: r.tenant_id,
-      scopeId: r.scope_id,
-      vertical: r.vertical,
-      version: r.version,
-      status: r.status,
-      message: r.message,
-      reference: r.reference,
-      origin: r.origin,
-      code: r.code,
-      fingerprint: r.fingerprint,
-      at: r.at,
-    })) as OpsFailureEntry[];
+  listOpsFailures(query: OpsFailureQuery): OpsFailureEntry[] | Promise<OpsFailureEntry[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    return this.ledgersCutOver(query.tenantId)
+      ? this.ledgerRead(query.tenantId, { kind: 'opsFailures', query })
+      : listOpsFailuresIn(this.sql, query);
   }
 
-  recordSweepRun(row: SweepRunRow): void {
+  recordSweepRun(row: SweepRunRow): void | Promise<void> {
+    if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
     // #1748: the row and its finding in ONE unit, so a replayed drain the unique index ignores
     // never meets a row whose observation did not commit.
-    this.ctx.storage.transactionSync(() => {
-      const { rowsWritten } = this.sql.exec(
-        `INSERT OR IGNORE INTO _substrat_sweep_runs
-           (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,
-            connection_id, error, elapsed_ms, request_id, event_type, observed_at, platform_requests, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        row.id,
-        row.kind,
-        row.unit,
-        row.outcome,
-        row.tenant_id,
-        row.scope_id,
-        row.vertical,
-        row.version,
-        row.operation,
-        row.connection_id,
-        row.error,
-        row.elapsed_ms,
-        row.request_id,
-        row.event_type,
-        row.observed_at,
-        row.platform_requests,
-        row.at,
-      );
-      // Prune-on-write, like ops failures and for the same reason: bounded even on a
-      // deployment whose scheduled pass is broken.
-      const horizon = new Date(Date.now() - SWEEP_RUN_RETENTION_DAYS * 86_400_000).toISOString();
-      this.sql.exec('DELETE FROM _substrat_sweep_runs WHERE at < ?', horizon);
-      // #1748: a failed schedule (Invariant) or a stale freshness verdict (Drift). Only when the
-      // row was written: a replayed drain the unique index ignored is not a second occurrence.
-      const finding =
-        rowsWritten > 0
-          ? findingOfSweepRun({
-              kind: row.kind,
-              unit: row.unit,
-              outcome: row.outcome,
-              tenantId: row.tenant_id,
-              scopeId: row.scope_id,
-              vertical: row.vertical,
-              version: row.version,
-              operation: row.operation,
-              eventType: row.event_type,
-            })
-          : null;
-      if (finding) observeFinding(doRedactionSql(this.sql), finding, row.at);
-    });
+    this.ctx.storage.transactionSync(() => recordSweepRunIn(this.ledgerStore(), row, this.hereOnly));
   }
 
-  listSweepRuns(query: SweepRunQuery): SweepRunEntry[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    const eq = (col: string, v: string | undefined) => {
-      if (v !== undefined) {
-        where.push(`${col} = ?`);
-        params.push(v);
-      }
-    };
-    eq('kind', query.kind);
-    eq('unit', query.unit);
-    eq('outcome', query.outcome);
-    eq('tenant_id', query.tenantId);
-    eq('scope_id', query.scopeId);
-    eq('vertical', query.vertical);
-    eq('connection_id', query.connectionId);
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    // Default DESC: "last run" and the recent-runs strip both read newest-first.
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_sweep_runs' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    const rows = this.sql.exec(sql, ...params).toArray() as unknown as SweepRunRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      unit: r.unit,
-      outcome: r.outcome,
-      tenantId: r.tenant_id,
-      scopeId: r.scope_id,
-      vertical: r.vertical,
-      version: r.version,
-      operation: r.operation,
-      connectionId: r.connection_id,
-      error: r.error,
-      elapsedMs: r.elapsed_ms,
-      eventType: r.event_type,
-      observedAt: r.observed_at,
-      platformRequests: r.platform_requests == null ? null : (JSON.parse(r.platform_requests) as unknown),
-      at: r.at,
-    })) as SweepRunEntry[];
+  listSweepRuns(query: SweepRunQuery): SweepRunEntry[] | Promise<SweepRunEntry[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    return this.ledgersCutOver(query.tenantId)
+      ? this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query })
+      : listSweepRunsIn(this.sql, query);
   }
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
   /** #1632: the telemetry retentions, on the scheduled pass's clock — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): TelemetryPruneReport {
+  pruneTelemetry(limit: number): TelemetryPruneReport | Promise<TelemetryPruneReport> {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
-    for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit)) {
+    for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
     }
-    return pruned;
+    // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
+    // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.
+    const due = this.expiredElsewhere(EXPIRING_LEDGERS.map(({ table, days }) => ({ table, where: 'at < ?', params: [daysBefore(days)] })));
+    if (due.length === 0) return pruned;
+    return this.pruneElsewhere(due, (tenantId) => this.ledgerFirst<Record<string, number>>(tenantId, { kind: 'expire', limit }), (gone) => {
+      pruned.opsFailures += gone[OPS_FAILURES] ?? 0;
+      pruned.sweepRuns += gone._substrat_sweep_runs ?? 0;
+    }).then(() => pruned);
+  }
+
+  /** The cut-over tenants whose copied rows `sets` name some of, at most `PRUNE_TENANTS` a pass. */
+  private expiredElsewhere(sets: readonly { table: string; where: string; params: string[] }[]): string[] {
+    if (!this.directoryCutover) return [];
+    return (this.sql.exec(
+      `SELECT DISTINCT tenant_id FROM (${sets
+        .map(({ table, where }) => `SELECT tenant_id FROM ${table} WHERE tenant_id IN (${cutOverTenantsSql(table)}) AND (${where})`)
+        .join(' UNION ALL ')}) LIMIT ${PRUNE_TENANTS}`,
+      ...sets.flatMap((s) => s.params),
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+  }
+
+  /** Ask each tenant's object to prune; one that does not answer is left for the next pass, which finds it again. */
+  private async pruneElsewhere<T>(tenants: readonly string[], prune: (tenantId: string) => Promise<T>, add: (gone: T) => void): Promise<void> {
+    for (const tenantId of tenants) {
+      try {
+        add(await prune(tenantId));
+      } catch (err) {
+        console.error(`retention: ${tenantId}'s directory object did not prune; the next pass asks again`, err);
+      }
+    }
   }
 
   /** #1748: the findings retention pass, in one unit with its audit rows. */
-  pruneFindings(limit: number, audit: AdminEntryInput): FindingPruneReport {
+  pruneFindings(limit: number, audit: AdminEntryInput): FindingPruneReport | Promise<FindingPruneReport> {
     assertRowLimit('limit', limit);
-    return this.audited(audit, (sql, write) => pruneFindings(sql, Date.now(), limit, write));
+    const report = this.audited(audit, (sql, write) => pruneFindings(sql, Date.now(), limit, write, this.hereOnly));
+    const before = daysBefore(FINDING_RETENTION_DAYS);
+    const due = this.expiredElsewhere([
+      // What `pruneFindings` acts on: a quiet finding to resolve, or a closed one past both of its horizons.
+      { table: FINDINGS, where: "last_seen < ? AND (status IN ('open', 'acked') OR resolved_at IS NULL OR resolved_at < ?)", params: [before, before] },
+      { table: FINDING_RULES, where: 'expires_at < ?', params: [before] },
+    ]);
+    if (due.length === 0) return report;
+    return this.pruneElsewhere(due, (tenantId) => this.ledgerFirst<FindingPruneReport>(tenantId, { kind: 'pruneFindings', limit, audit: entryOf(audit) }), (gone) => {
+      report.deleted += gone.deleted;
+      report.staled += gone.staled;
+      report.rulesDeleted += gone.rulesDeleted;
+    }).then(() => report);
   }
 
-  /**
-   * #1748: a findings mutation and the audit rows it hands back, in ONE unit, so an audit write
-   * that fails rolls the mutation back. `audit` is the row the host minted, with its actor and
-   * attribution; each row the mutation hands back is written as a copy under its own id.
-   */
+  /** #1748: a findings mutation and the audit rows it hands back, in ONE unit (`auditedFindings`). */
   private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
-    return this.ctx.storage.transactionSync(() =>
-      run(doRedactionSql(this.sql), (a) =>
-        this.recordAdmin({
-          ...audit,
-          id: ulid(),
-          action: a.action,
-          tenantId: a.target.tenantId,
-          vertical: a.target.vertical,
-          before: a.before,
-          after: a.after,
-        }),
-      ),
-    );
+    return this.ctx.storage.transactionSync(() => auditedFindings(this.ledgerStore(), entryOf(audit), run));
   }
 
   /** #1748: findings, most recently seen first — `listFindings`. */
-  listFindings(filter: FindingFilter): FindingEntry[] {
+  listFindings(filter: FindingFilter): FindingEntry[] | Promise<FindingEntry[]> {
+    if (this.ledgersCutOver(filter.tenantId)) {
+      assertFindingPage(filter); // refused here: a code does not survive the hop from the object
+      return this.ledgerRead(filter.tenantId, { kind: 'findings', filter });
+    }
     return listFindings(doRedactionSql(this.sql), filter);
   }
 
@@ -9712,7 +9708,10 @@ export class ControlPlaneDO extends DurableObject {
     status: FindingStatusInput,
     at: string,
     audit: AdminEntryInput,
-  ): FindingChange | undefined {
+  ): FindingChange | undefined | Promise<FindingChange | undefined> {
+    if (this.ledgersCutOver(tenantId)) {
+      return this.ledgerFirst<FindingChange | null>(tenantId, { kind: 'findingStatus', id, status, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
+    }
     return this.audited(audit, (sql, write) => setFindingStatus(sql, tenantId, id, status, at, write));
   }
 
@@ -9723,7 +9722,11 @@ export class ControlPlaneDO extends DurableObject {
     createdBy: string,
     at: string,
     audit: AdminEntryInput,
-  ): { rule: FindingRuleEntry; suppressed: string[] } {
+  ): FindingRuleCreated | Promise<FindingRuleCreated> {
+    if (this.ledgersCutOver(tenantId)) {
+      assertFindingRuleExpiry(input.expiresAt, at); // refused here, with its code, as `listFindings` is
+      return this.ledgerFirst<FindingRuleCreated>(tenantId, { kind: 'findingRule', input, createdBy, at, audit: entryOf(audit) });
+    }
     return this.audited(audit, (sql, write) => createFindingRule(sql, tenantId, input, createdBy, at, write));
   }
 
@@ -9733,12 +9736,19 @@ export class ControlPlaneDO extends DurableObject {
     ruleId: string,
     at: string,
     audit: AdminEntryInput,
-  ): { before: FindingRuleEntry; after: FindingRuleEntry } | undefined {
+  ): FindingRuleChange | undefined | Promise<FindingRuleChange | undefined> {
+    if (this.ledgersCutOver(tenantId)) {
+      return this.ledgerFirst<FindingRuleChange | null>(tenantId, { kind: 'endFindingRule', ruleId, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
+    }
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
   }
 
   /** #1748: a tenant's suppress rules. */
-  listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): FindingRuleEntry[] {
+  listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): FindingRuleEntry[] | Promise<FindingRuleEntry[]> {
+    if (this.ledgersCutOver(tenantId)) {
+      if (limit !== undefined) assertRowLimit('limit', limit);
+      return this.ledgerRead(tenantId, { kind: 'findingRules', activeAt: activeAt ?? null, limit: limit ?? null });
+    }
     return listFindingRules(doRedactionSql(this.sql), tenantId, activeAt, limit);
   }
 
@@ -9803,147 +9813,55 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #1054: idempotent on request_id — a replayed intent writes nothing. */
-  recordModelUsage(row: ModelUsageRow): { recorded: boolean } {
-    const cursor = this.sql.exec(
-      `INSERT OR IGNORE INTO _substrat_model_usage
-         (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
-          reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-          unit, quantity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      row.id,
-      row.request_id,
-      row.tenant_id,
-      row.scope_id,
-      row.vertical,
-      row.version,
-      row.operation,
-      row.model,
-      row.provider,
-      row.model_id,
-      row.reported,
-      row.input_tokens,
-      row.output_tokens,
-      row.cached_input_tokens,
-      row.cache_write_tokens,
-      row.list_usd,
-      row.at,
-      row.elapsed_ms,
-      row.unit,
-      row.quantity,
-    );
-    const recorded = cursor.rowsWritten > 0;
-    const horizon = new Date(Date.now() - MODEL_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_model_usage WHERE at < ?', horizon);
-    return { recorded };
+  recordModelUsage(row: ModelUsageRow): { recorded: boolean } | Promise<{ recorded: boolean }> {
+    if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<boolean>(row.tenant_id, { kind: 'modelUsage', row }).then((recorded) => ({ recorded }));
+    return { recorded: recordModelUsageIn(this.ledgerStore(), row, this.hereOnly) };
   }
 
   /** #2946: idempotent on the build id, so a repeated report counts the build once. */
-  recordBuildUsage(input: BuildUsageInput): { recorded: boolean } {
-    const cursor = this.sql.exec(
-      'INSERT OR IGNORE INTO _substrat_build_usage (build_id, tenant_id, vertical, build_ms, at) VALUES (?, ?, ?, ?, ?)',
-      input.buildId, input.tenantId, input.vertical, input.ms, input.at,
-    );
-    const recorded = cursor.rowsWritten > 0;
-    const horizon = new Date(Date.now() - BUILD_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_build_usage WHERE at < ?', horizon);
-    return { recorded };
+  recordBuildUsage(input: BuildUsageInput): { recorded: boolean } | Promise<{ recorded: boolean }> {
+    if (this.ledgersCutOver(input.tenantId)) return this.ledgerFirst<boolean>(input.tenantId, { kind: 'buildUsage', input }).then((recorded) => ({ recorded }));
+    return { recorded: recordBuildUsageIn(this.ledgerStore(), input, this.hereOnly) };
   }
 
-  listTenantBuildUsage(query: TenantBuildUsageFilter): TenantBuildUsageRow[] {
-    return this.sql.exec(
-      `SELECT vertical, COUNT(*) AS builds, SUM(build_ms) AS ms
-         FROM _substrat_build_usage
-        WHERE tenant_id = ? AND at >= ? AND at < ?
-        GROUP BY vertical ORDER BY vertical LIMIT ?`,
-      query.tenantId, canonicalInstant(query.since), canonicalInstant(query.until), assertRowLimit('limit', query.limit),
-    ).toArray() as unknown as TenantBuildUsageRow[];
+  listTenantBuildUsage(filter: TenantBuildUsageFilter): TenantBuildUsageRow[] | Promise<TenantBuildUsageRow[]> {
+    const query = { ...filter, since: canonicalInstant(filter.since), until: canonicalInstant(filter.until), limit: assertRowLimit('limit', filter.limit) };
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'buildUsage', query }) : buildUsageIn(this.sql, query);
   }
 
-  listModelUsage(query: ModelUsageQuery): ModelUsageRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (query.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(query.tenantId);
-    }
-    if (query.scopeId) {
-      where.push('scope_id = ?');
-      params.push(query.scopeId);
-    }
-    if (query.vertical) {
-      where.push('vertical = ?');
-      params.push(query.vertical);
-    }
-    if (query.model) {
-      where.push('model = ?');
-      params.push(query.model);
-    }
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_model_usage' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    return this.sql.exec(sql, ...params).toArray() as unknown as ModelUsageRow[];
+  listModelUsage(query: ModelUsageQuery): ModelUsageRow[] | Promise<ModelUsageRow[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsage', query }) : listModelUsageIn(this.sql, query);
   }
 
   /**
    * #3316: one markup row and its `setMarkup` admin row, one unit. The host built and judged the
    * row (`newMarkupRow`); this only stores it. A name no older DO has, so an older one refuses
-   * the call rather than storing the row without its admin row.
+   * the call rather than storing the row without its admin row. A row with no tenant is the platform's.
    */
-  insertMarkupRowAndAudit(values: (string | number | null)[], audit: AdminEntryInput): void {
-    this.writeAndAudit(() => {
-      this.sql.exec(MARKUP_INSERT_SQL, ...values);
-      return true;
-    }, audit);
+  insertMarkupRowAndAudit(values: (string | number | null)[], audit: AdminEntryInput): void | Promise<void> {
+    const tenantId = values[1] as string | null;
+    if (this.ledgersCutOver(tenantId)) return this.ledgerFirst<null>(tenantId, { kind: 'markup', values, audit: entryOf(audit) }).then(() => undefined);
+    this.ctx.storage.transactionSync(() => insertMarkupIn(this.ledgerStore(), values, entryOf(audit)));
   }
 
   /** #3316: the stored markup rows, all or those that can price one tenant (its own and the platform's). */
-  listMarkupRows(tenantId?: string): MarkupScheduleRecord[] {
+  listMarkupRows(tenantId?: string): MarkupScheduleRecord[] | Promise<MarkupScheduleRecord[]> {
+    if (this.ledgersCutOver(tenantId)) {
+      const platform = markupRowsOf(this.sql, null);
+      return this.ledgerRead<MarkupScheduleRecord[]>(tenantId, { kind: 'markup' }).then((own) => [...platform, ...own]);
+    }
     return (tenantId
       ? this.sql.exec(MARKUP_SELECT_FOR_TENANT_SQL, tenantId)
       : this.sql.exec(MARKUP_SELECT_SQL)
     ).toArray() as unknown as MarkupScheduleRecord[];
   }
 
-  listTenantModelUsageMeter(query: TenantModelUsageMeterFilter): TenantModelUsageMeterRow[] {
-    const cursor = query.cursor;
-    const since = canonicalInstant(query.since);
-    const until = canonicalInstant(query.until);
-    const rows = this.sql.exec(
-      `SELECT id, at, substr(vertical, 1, 64) AS vertical, substr(model, 1, 128) AS model,
-              CASE WHEN length(vertical) > 64 OR length(model) > 128 THEN 1 ELSE 0 END AS label_truncated,
-              reported, input_tokens, output_tokens
-         FROM _substrat_model_usage
-        WHERE tenant_id = ? AND at >= ? AND at < ?
-          ${cursor ? 'AND (at < ? OR (at = ? AND id < ?))' : ''}
-        ORDER BY at DESC, id DESC LIMIT ?`,
-      query.tenantId, since, until,
-      ...(cursor ? [cursor.at, cursor.at, cursor.id] : []),
-      Math.min(assertRowLimit('limit', query.limit), 501),
-    ).toArray() as unknown as {
-      id: string; at: string; vertical: string; model: string; label_truncated: number;
-      reported: number; input_tokens: number; output_tokens: number;
-    }[];
-    return rows.map((row) => ({ id: row.id, at: row.at, vertical: row.vertical, model: row.model,
-      labelTruncated: row.label_truncated !== 0, reported: row.reported !== 0,
-      inputTokens: row.input_tokens, outputTokens: row.output_tokens }));
+  listTenantModelUsageMeter(filter: TenantModelUsageMeterFilter): TenantModelUsageMeterRow[] | Promise<TenantModelUsageMeterRow[]> {
+    const query = {
+      ...filter, since: canonicalInstant(filter.since), until: canonicalInstant(filter.until), limit: Math.min(assertRowLimit('limit', filter.limit), 501),
+    };
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsageMeter', query }) : modelUsageMeterIn(this.sql, query);
   }
 }
 

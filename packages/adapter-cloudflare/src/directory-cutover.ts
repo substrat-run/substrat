@@ -98,6 +98,18 @@
  *   versions' digests, the registry's, which the directory hands in. Routing, the peer call's target and the
  *   delivery relay join the registry's rows, so they read the copy. Both families leave the copy behind like a
  *   scope's write, since a move and a reap are judged on it.
+ * - the tenant's ledgers (`_substrat_ops_failures`, `_substrat_sweep_runs`, `_substrat_model_usage`,
+ *   `_substrat_build_usage`, `_substrat_markup_schedule`, `_substrat_findings`, `_substrat_finding_rules`,
+ *   `directory-tenant-ledgers.ts`): recorded, judged, redacted and pruned in the object, a finding with its
+ *   evidence. A failure's grouped issue and the staff half of its pair are the platform's and ride its write
+ *   (`CarriedWrite`); one the object could not be asked to record is kept as the platform's row. A row with
+ *   no tenant stays here. The fleet's lists and the issue's evidence read the copy; a retention here skips a
+ *   cut-over tenant's copy (`cutOverTenantsSql`) and asks its object when that copy shows expired rows.
+ * - what its scopes take up (`_substrat_scope_storage`, `_substrat_scope_storage_attempts`,
+ *   `_substrat_scope_store_storage`, `_substrat_scope_attachment_storage`) and the objects they are in
+ *   (`_substrat_scope_objects`, `_substrat_scope_object_reads`), `directory-tenant-storage.ts`: a pass hands each
+ *   tenant its own readings, pruned as the ledgers are. Which scope is due one is the fleet's to ask, of the copy.
+ *   The cost days an object id attributes are the directory's and ride its write (`CarriedWrite`).
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -177,7 +189,7 @@
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition, type ScopeStatus, type TenantStatus } from '@substrat-run/contracts';
-import type { ScopeCopyMoveConfirmation } from '@substrat-run/kernel';
+import type { ScopeCopyMoveConfirmation, ScopeObjectReadInput } from '@substrat-run/kernel';
 import {
   MIRRORED_TABLES,
   mirrorKeyWhereSql,
@@ -192,6 +204,7 @@ import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
 import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
+import type { OpsFailureRow } from './control-plane-do.js';
 import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 
 /**
@@ -199,7 +212,7 @@ import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type 
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions, then its switch records and owed work, then its script copies, then its environments. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions, then its switch records and owed work, then its script copies, then its environments, then its ledgers of failures, runs, usage, markup and findings, then what its scopes take up. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -233,6 +246,19 @@ export const CUTOVER_TABLES: readonly string[] = [
   'scope_script_copies',
   'app_environments',
   'environment_secrets',
+  '_substrat_ops_failures',
+  '_substrat_sweep_runs',
+  '_substrat_model_usage',
+  '_substrat_build_usage',
+  '_substrat_markup_schedule',
+  '_substrat_findings',
+  '_substrat_finding_rules',
+  '_substrat_scope_storage',
+  '_substrat_scope_storage_attempts',
+  '_substrat_scope_store_storage',
+  '_substrat_scope_attachment_storage',
+  '_substrat_scope_objects',
+  '_substrat_scope_object_reads',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -324,8 +350,9 @@ export type CarriedWrite =
   // A transition's: a peer binding to the scope invalidated, a reap's switch records, lifecycle deliveries
   // and storage window, and the lifecycle revision (#1713).
   // `lifecycle`: the object counted it and forgot its deliveries (the eleventh family), so those rows ride its write.
-  // `switches`: it forgot the scope's switch records too (the thirteenth), here and on a removal.
-  | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus; lifecycle?: true; switches?: true }
+  // `switches`: it forgot the scope's switch records too (the thirteenth), here and on a removal; `storage`: its
+  // storage window (the seventeenth).
+  | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus; lifecycle?: true; switches?: true; storage?: true }
   // The eleventh family (`directory-tenant-lifecycle.ts`): the tenant's status, whose row is still the directory's.
   | { kind: 'tenantStatusSet'; tenantId: string; status: TenantStatus; deletingAt: string | null }
   // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded;
@@ -333,7 +360,11 @@ export type CarriedWrite =
   | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
   // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window, failed
   // object-id reads and lifecycle revision, applied before the fork's row goes (#4128).
-  | { kind: 'scopeDeleted'; scopeId: string; lifecycle?: true; switches?: true };
+  | { kind: 'scopeDeleted'; scopeId: string; lifecycle?: true; switches?: true; storage?: true }
+  // The sixteenth family (`directory-tenant-ledgers.ts`): a failure's grouped issue, and the staff row of its pair.
+  | { kind: 'opsFailureRecorded'; row: OpsFailureRow }
+  // The seventeenth (`directory-tenant-storage.ts`): the cost days stored for an object before its scope was known.
+  | { kind: 'scopeObjectRecorded'; input: ScopeObjectReadInput };
 
 /** One write the object made first, owed to the directory until it confirms. */
 export interface OwedWrite {
@@ -932,10 +963,10 @@ export function hostnameTenantIn(sql: SqlStorage, hostname: string): string | nu
 /**
  * The tables whose rows name no tenant, and the expression that finds it, as the dual-write routes them: a
  * connection's credential, keys and state are its tenant's through the connection; a scope's deliveries
- * through the scope; a lifecycle revision by its subject (`directory:epoch` is no tenant's, so never frozen).
+ * and the failed reads of its object id through the scope; a lifecycle revision by its subject (`directory:epoch` is no tenant's, so never frozen).
  */
 const VIA_CONNECTION: ReadonlySet<string> = new Set(['_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state']);
-const VIA_SCOPE: ReadonlySet<string> = new Set(['scope_lifecycle_receipts', 'scope_tenant_asks', 'scope_lifecycle_failures']);
+const VIA_SCOPE: ReadonlySet<string> = new Set(['scope_lifecycle_receipts', 'scope_tenant_asks', 'scope_lifecycle_failures', '_substrat_scope_object_reads']);
 const tenantOfRow = (table: string, ref: string): string => {
   if (VIA_CONNECTION.has(table)) return `(SELECT c.tenant_id FROM _substrat_connections c WHERE c.id = ${ref}."connection_id")`;
   if (VIA_SCOPE.has(table)) return `(SELECT s.tenant_id FROM scopes s WHERE s.scope_id = ${ref}."scope_id")`;
@@ -995,11 +1026,15 @@ const DIRECTORY_DDL = [
 
 const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_${verb}_${table}`;
 
+/** The tenants whose `table` is their object's, as a subquery: what the triggers refuse, and what a retention here leaves alone. */
+export const cutOverTenantsSql = (table: string): string =>
+  `SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0`;
+
 /** The refusing triggers of one cut-over table, spelled as `sqlite_master` keeps them. */
 export function cutoverTriggerSql(table: string): { name: string; sql: string }[] {
   // Only a tenant whose flip froze this table in (`tables`; NULL is the first family alone).
   const live = (ref: string) =>
-    `${tenantOfRow(table, ref)} IN (SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0)`;
+    `${tenantOfRow(table, ref)} IN (${cutOverTenantsSql(table)})`;
   const body = `BEGIN SELECT RAISE(ABORT, 'directory cut-over (K-68 step 3e): this tenant''s ${table} is written in its own directory object first; flip it off first'); END`;
   const outside = `NOT EXISTS (SELECT 1 FROM ${APPLYING})`;
   const t = quoteIdent(table);
@@ -1883,10 +1918,10 @@ export class DirectoryCutover {
    * `ControlPlaneDO`'s exclusive step (`scopeStep`), after `catchUpScopes`. The tenant is marked behind
    * before the object is asked, and the drain that finds nothing owed clears it.
    */
-  async scopeWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp): Promise<R> {
+  async scopeWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp, carried?: CarriedWrite[]): Promise<R> {
     return this.firstWrite(
       tenantId,
-      async (owner, version) => (await this.options.sender.tupleFirst(owner, { version, tenantId, op })).result as R,
+      async (owner, version) => (await this.options.sender.tupleFirst(owner, { version, tenantId, op, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
       true,
     );
   }

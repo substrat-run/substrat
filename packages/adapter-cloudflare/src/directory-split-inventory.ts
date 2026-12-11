@@ -113,7 +113,9 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
   row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69).'),
   row('pruneMeterDays', ROLLUPS, 'tenant'),
-  row('recordOpsFailure', ROLLUPS, 'both', 'none', 'L, with a recent window in D and platform-level rows in G.'),
+  row('recordOpsFailure', ROLLUPS, 'both', 'none',
+    'L, with a recent window in D and platform-level rows in G. The second site keeps as the platform’s one a cut-over tenant’s object did not take.', 2),
+  row('insertMarkupRowAndAudit', ROLLUPS, 'both', 'none', 'The rfc counts it in G; a per-tenant markup row is D’s (§3.1), with its admin row.'),
   row('recordSweepRun', ROLLUPS, 'tenant', 'none', 'The cadence guard’s last row in D; history to L.'),
 
   row('recordStaleScopes', REPORTS, 'registry', 'none', 'Computed from the index and Analytics Engine (rfc §8.2).'),
@@ -150,7 +152,6 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
-  row('insertMarkupRowAndAudit', 'writeAndAudit → G', 'registry', 'none', 'The rfc counts it in G; a per-tenant markup row goes to D (§3.1), so a 3b caller routes by the row’s tenant.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
