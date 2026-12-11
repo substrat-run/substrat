@@ -3859,6 +3859,14 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
  * version when no `servingRef` names its script. An unknown, inactive or vertical-less scope has none.
  */
 const DEPLOYMENT_VALUE_PAGES_MAX = 20;
+/**
+ * Row 11 step 1: how often one isolate reports a held set cut at its page cap. Each version script
+ * of a named app holds values since the withdrawal reaches them, and no record is pruned, so the set
+ * grows with pushes; past the cap admission reads the named scope's script alone (`platformCallAdmissionFor`),
+ * which costs a read per unknown value, and that is worth a person's look, once.
+ */
+const HELD_TRUNCATED_REPORT_MS = 10 * 60_000;
+let heldTruncatedReportedAt = -Infinity;
 function deploymentValuesFor(env: Env): DeploymentValues {
   return {
     held: async () => {
@@ -3866,16 +3874,34 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       const digests = new Map<string, { vertical: string; deploymentRef: string }>();
       if (!admin.listWireAuth) return digests;
       let cursor: string | undefined;
+      let complete = false;
       for (let page = 0; page < DEPLOYMENT_VALUE_PAGES_MAX; page++) {
         const rows = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, perDeployment: true, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
         for (const row of rows) {
           const digest = row.record.perDeployment?.platformDigest;
           if (digest) digests.set(digest, { vertical: row.verticalSlug, deploymentRef: row.deploymentRef });
         }
-        if (rows.length < LIST_PAGE_MAX) break;
+        if (rows.length < LIST_PAGE_MAX) {
+          complete = true;
+          break;
+        }
         cursor = rows.at(-1)!.deploymentRef;
       }
-      return digests;
+      if (complete) return digests;
+      const now = Date.now();
+      if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
+        heldTruncatedReportedAt = now;
+        const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
+        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
+      }
+      return Object.assign(digests, { truncated: true as const });
+    },
+    platformDigestOf: async (script) => {
+      const admin = hostFor(env).admin;
+      if (!admin.listWireAuth) return undefined;
+      const [row] = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, verticalSlug: script.vertical, deploymentRef: script.deploymentRef, limit: 1 });
+      return row?.deploymentRef === script.deploymentRef ? row.record.perDeployment?.platformDigest : undefined;
     },
     servingScript: async (named) => {
       const t = tenantId.safeParse(named.tenantId);
