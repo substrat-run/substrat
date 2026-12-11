@@ -9,7 +9,7 @@ import { ulid } from '@substrat-run/kernel';
  * missing: the vertical a round came from gets `missing`, and the dashboard's own page says it.
  */
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

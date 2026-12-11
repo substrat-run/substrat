@@ -27909,6 +27909,29 @@
                         "until"
                       ],
                       "additionalProperties": false
+                    },
+                    "servingCeiling": {
+                      "type": "object",
+                      "properties": {
+                        "ceilingUsd": {
+                          "type": "string"
+                        },
+                        "heldUntil": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ceilingUsd",
+                        "heldUntil"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
