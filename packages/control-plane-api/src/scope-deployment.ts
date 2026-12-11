@@ -1,5 +1,6 @@
 import type { PlatformActorId, TenantId } from '@substrat-run/contracts';
 import { runningVersionOf, type ServingPointer } from '@substrat-run/kernel';
+import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -47,9 +48,9 @@ export function versionReachedAt(
  */
 export interface ScopeDeploymentLadder {
   verticals?: Record<string, VerticalClient>;
-  resolveVertical?: (slug: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>;
-  resolveVerticalVersion?: (slug: string, versionId: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>;
-  resolveVerticalRef?: (ref: string) => Promise<VerticalClient | undefined>;
+  resolveVertical?: (slug: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+  resolveVerticalVersion?: (slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+  resolveVerticalRef?: (ref: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
   /** The registry's owner of a slug, or `undefined` when no vertical is registered under it. */
   ownerOf: (actor: PlatformActorId, slug: string) => Promise<TenantId | null | undefined>;
   /** The tenant's own slug, or null when it cannot be read. */
@@ -69,19 +70,19 @@ export interface ScopeDeploymentLadder {
 export async function scopeDeployment(
   ladder: ScopeDeploymentLadder,
   actor: PlatformActorId,
-  scope: { tenantId?: TenantId; vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
+  scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
 ): Promise<ScopeDeployment | undefined> {
   if (!scope.vertical) return undefined;
   if (scope.servingRef && ladder.resolveVerticalRef) {
-    const serving = await ladder.resolveVerticalRef(scope.servingRef);
+    const serving = await ladder.resolveVerticalRef(scope.servingRef, scope);
     if (serving) return { client: serving, via: 'serving-script' };
   }
   const bySlug = async (slug: string): Promise<ScopeDeployment | undefined> => {
     if (scope.verticalVersionId && ladder.resolveVerticalVersion) {
-      const bound = await ladder.resolveVerticalVersion(slug, scope.verticalVersionId, actor);
+      const bound = await ladder.resolveVerticalVersion(slug, scope.verticalVersionId, actor, scope);
       if (bound) return { client: bound, via: 'bound-version' };
     }
-    const bySlugClient = ladder.verticals?.[slug] ?? (await ladder.resolveVertical?.(slug, actor));
+    const bySlugClient = ladder.verticals?.[slug] ?? (await ladder.resolveVertical?.(slug, actor, scope));
     return bySlugClient ? { client: bySlugClient, via: 'slug' } : undefined;
   };
   const direct = await bySlug(scope.vertical);
