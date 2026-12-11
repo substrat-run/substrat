@@ -12,7 +12,6 @@ import {
   scopeStoreObjectName,
   scopeStoreScriptName,
   storeEraseResult,
-  storeSettingSelects,
   storeDriverDumpPageBytes,
   STORE_FENCE_OPERATION,
   storeRequest,
@@ -39,11 +38,6 @@ import { storedDeployManifest } from './deploy.js';
 export interface PlatformScopeStoreDispatch {
   /** PKCS8 Ed25519 private key, base64url. Signs audience `platform`. */
   readonly platformKey: string;
-  /**
-   * K-67: the store script sent envelope v2 with the platform actor, by its exact name, or every one at
-   * `all` (`STORE_SETTING_ALL`). Absent, every store is sent version 1.
-   */
-  readonly envelopeV2Script?: string;
   fetch(scriptName: string, request: Request): Promise<Response>;
 }
 
@@ -371,7 +365,7 @@ function signedStoreSend(
         name: objectName,
         op: request.operation,
         body,
-        ...(storeSettingSelects(dispatch.envelopeV2Script, scriptName) ? { v: 2, actor: 'platform' } as const : {}),
+        actor: 'platform',
       });
     } catch (error) {
       if (!(error instanceof ScopeStoreKeyError)) throw error;
