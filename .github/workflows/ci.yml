@@ -38,19 +38,18 @@ concurrency:
 # Each artifact is signed with the key, and one that does not verify is a miss.
 #
 # Only a push to main and the nightly run may write. A pull request runs code nobody has merged,
-# in every step of every job, so it gets the read-only token: the worker refuses its upload, and an
-# unmerged branch cannot put an artifact under a hash main will compute, by accident (an input
-# turbo.json does not declare) or on purpose. TURBO_CACHE says the same, so turbo does not try.
-# Written so a pull request can never fall through to the read-write token: in `a && b || c` an
-# empty `b` is false, so a missing read-only secret would otherwise select `c`. Here it selects ''.
+# so it gets the read-only token: the worker refuses its upload, and an unmerged branch cannot put
+# an artifact under a hash main will compute, by accident (an input turbo.json does not declare) or
+# on purpose. TURBO_CACHE says the same, so turbo does not try. The token and the signing key are
+# handed to the steps that run Turborepo and to nothing else, so a test step never holds either;
+# each such step carries the same two lines. The token's expression falls to '' rather than the
+# read-write token when the read-only one is missing: in `a && b || c` an empty `b` selects `c`.
 # A pull request from a fork sees no secret, so it builds everything itself: slower, never wrong.
 # The nightly run trusts no artifact (TURBO_FORCE): it rebuilds everything, and writes what it built.
 env:
   TURBO_API: ${{ vars.TURBO_API }}
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-  TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
   TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
-  TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
   TURBO_TELEMETRY_DISABLED: '1'
   TURBO_FORCE: ${{ github.event_name == 'schedule' }}
 
@@ -171,6 +170,9 @@ jobs:
       # Through Turborepo (the root script), so a package whose inputs did not change is
       # replayed from the remote cache instead of compiled.
       - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # The layer rules run from packages/boundary-lint (published as
       # @substrat-run/boundary-lint), so they need the build above — the repo
       # lints itself with the same code a from-scratch vertical runs.
@@ -679,6 +681,8 @@ jobs:
           # (turbo.json `typecheck`), so a package whose sources and dependencies' builds are
           # unchanged since a run that passed is replayed, not checked again.
           SCOPE_FILTERS: ${{ steps.scope.outputs.filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           read -ra filters <<< "$SCOPE_FILTERS"
           pnpm exec turbo run typecheck "${filters[@]}"
@@ -740,6 +744,8 @@ jobs:
         env:
           MODE: ${{ steps.scope.outputs.mode }}
           BUILD_FILTERS: ${{ steps.scope.outputs.build_filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           if [ "$MODE" = "everything" ]; then
             pnpm build
@@ -853,7 +859,10 @@ jobs:
       # The CLI and what it imports, plus what its suites read off disk: the kernel and
       # adapter-sqlite the push links into a fixture vertical, and the engines the two
       # demos' permission entries import (tools/ci-scope.mjs READS has the same edges).
-      - run: >-
+      - env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+        run: >-
           pnpm exec turbo run build
           --filter "@substrat-run/cli..."
           --filter "@substrat-run/kernel..."
@@ -1139,6 +1148,9 @@ jobs:
       # Workers bundle the built @substrat-run/* dist, so build the workspace first. Through
       # Turborepo: the test job just built this commit, so this is mostly replayed.
       - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # control-plane owns the dispatch namespace the router/dashboard read, so it
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.

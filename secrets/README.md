@@ -503,6 +503,9 @@ pnpm turbo-cache local            # another machine: copy secrets/turbo.env ther
 pnpm turbo-cache setup --rotate   # new tokens and key, set everywhere at once
 ```
 
+`--rotate` is also how the cache is emptied of anything you no longer trust: an artifact signed
+with the old key does not verify, so it is a miss, and the bucket's expiry rule removes it.
+
 `setup` creates the R2 bucket `substrat-turbo-cache` with a 14-day expiry rule, deploys
 `scripts/turbo-cache/worker.mjs` in front of it on `turbo-cache.substrat.net`, sets the worker's
 two tokens, sets the repository's Actions secrets and variables the workflow reads, and writes `~/.config/substrat/turbo.env` for this
