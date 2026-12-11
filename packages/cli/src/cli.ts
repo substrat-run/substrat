@@ -74,7 +74,7 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, type PromoteResult } from './promote.js';
+import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardUrlFor, readDashboard } from './dashboard.js';
@@ -302,6 +302,9 @@ Usage:
   substrat promote  <slug> --version <versionId>
                     [--ack-permissions] [--ack-migrations] [--ack-export-break]  (prod is the only channel)
                     [--ack-entitlement-change]
+                    [--without-copy]             a version that changes the database is released
+                                                 after its data is copied, and refused when the
+                                                 copy fails; this releases it without one (K-79)
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -989,6 +992,7 @@ async function reportPushed(
   if (promoteTo) {
     const ch = await promote({ controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id });
     console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
+    for (const line of safetyCopyLines(ch)) console.log(line);
     reportStoreBackfill(ch);
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
@@ -1107,7 +1111,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -1122,13 +1126,15 @@ async function cmdPromote(): Promise<void> {
   console.log(`authenticating with ${as}`);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
-    argv.includes('--ack-entitlement-change')
+    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy')
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
           ...(argv.includes('--ack-export-break') ? { exportBreak: true } : {}),
           // #3721: move installs whose tenant holds only a renamed entitlement key anyway.
           ...(argv.includes('--ack-entitlement-change') ? { entitlementChange: true } : {}),
+          // K-79: release it without the safety copy of the data it migrates.
+          ...(argv.includes('--without-copy') ? { withoutCopy: true } : {}),
           ...(review ? { review } : {}),
         }
       : review
@@ -1151,6 +1157,7 @@ async function cmdPromote(): Promise<void> {
   console.log(ch.earlierMajor
     ? `✓ ${slug} → major ${ch.earlierMajor.major} now runs ${ch.earlierMajor.versionId}; ${ch.channel} still points at ${ch.versionId}`
     : `✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
+  for (const line of safetyCopyLines(ch)) console.log(line);
   if (ch.exportBreaks) {
     console.error(
       `\n⚠ acknowledged: this version drops or re-versions an export these apps import — their edges stop delivering it:\n` +

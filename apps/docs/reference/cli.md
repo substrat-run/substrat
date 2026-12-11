@@ -871,6 +871,12 @@ clears each of your workspaces, and counts the others. Grant the key, promote ag
 `substrat scope provision <scopeId>` for each install. `--ack-entitlement-change` promotes anyway,
 for a workspace whose key you cannot grant yourself.
 
+A version that changes the database of a private app is released only after the platform has copied
+each install's data, and the promote prints the copies it took. When a copy fails the promote is
+refused, nothing has changed, and the refusal prints the same command with `--without-copy`, which
+releases the version without one and is recorded with the acknowledgements. See
+[a release that changes the database](/guide/deploying#copy-before-the-release).
+
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
 channel; you run the version against a scope with data. See [`preview`](#preview),
 [`scope bind`](#scope-bind), and the [Environments & previews](/guide/environments-and-previews)

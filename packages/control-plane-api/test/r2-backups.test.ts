@@ -5,6 +5,7 @@ import {
   createR2EventSink,
   createR2BackupStore,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
 } from '../src/r2-backups.js';
 import type { ScopeBackupStore } from '../src/backups.js';
@@ -319,6 +320,57 @@ describe('stored-copy retention (#557)', () => {
     await bucket.put('access-log/old.ndjson', '{}\n');
     expect(await pruneScopeBackups(bucket, { olderThanDays: 0, now: NOW })).toBe(0);
     expect(objects.size).toBe(2);
+  });
+
+  describe('a copy born with an end (K-79)', () => {
+    /** A safety copy of two entries, ending when told; `commit: false` is one cut off half-way. */
+    const ending = async (store: ScopeBackupStore, capturedAt: string, expiresAt: string | undefined, commit = true, scopeId = 'sc1') => {
+      const { tables, ...header } = dumpAt(capturedAt, 'ten1', scopeId);
+      const writer = store.begin({ vertical: 'demo-vert', header, ...(expiresAt ? { expiresAt } : {}) });
+      await writer.put('s', 0, { kind: 'page', tables });
+      await writer.put('s', 1, { kind: 'page', tables });
+      return commit ? writer.commit({ stageId: 's', entries: 2, tables: 1, storeEntries: [] }) : undefined;
+    };
+
+    it('goes at its own end, whole, and no copy without one is ever reached', async () => {
+      const { bucket, objects } = fakeBucket(1); // page size 1: every walk must paginate
+      const store = createR2BackupStore(bucket);
+      const kept = '2026-01-01T00:00:00.000Z'; // a person's backup or a reap's, older than anything here
+      await ending(store, kept, undefined);
+      const ended = await ending(store, '2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z');
+      const fresh = await ending(store, '2026-07-10T00:00:00.000Z', '2026-08-09T00:00:00.000Z');
+      await ending(store, '2026-07-07T00:00:00.000Z', '2026-08-06T00:00:00.000Z', false);
+      expect(ended).toMatchObject({ expiresAt: '2026-08-07T00:00:00.000Z' });
+      expect((await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).map((b) => [b.capturedAt, b.expiresAt])).toEqual([
+        ['2026-07-10T00:00:00.000Z', '2026-08-09T00:00:00.000Z'],
+        ['2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z'],
+        [kept, undefined],
+      ]);
+
+      // Two ended: the finished copy and the one that never got its manifest.
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(2);
+      expect((await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).map((b) => b.capturedAt)).toEqual([fresh!.capturedAt, kept]);
+      // What is left is the two copies, whole, and the one end still to come.
+      expect(objects.size).toBe(2 * 3 + 1);
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(0);
+    });
+
+    it('a pass deletes at most its share, the oldest end first, and keeps a marker it cannot read', async () => {
+      const { bucket, objects } = fakeBucket();
+      const store = createR2BackupStore(bucket);
+      await bucket.put('scope-backup-expiry/soon/ten1/sc1/x', '');
+      for (const day of ['03', '01', '02']) await ending(store, `2026-07-${day}T00:00:00.000Z`, `2026-08-${day}T00:00:00.000Z`);
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW, limit: 2 })).toBe(2);
+      expect((await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).map((b) => b.capturedAt)).toEqual(['2026-07-03T00:00:00.000Z']);
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW, limit: 2 })).toBe(1);
+      expect([...objects.keys()]).toEqual(['scope-backup-expiry/soon/ten1/sc1/x']);
+    });
+
+    it('writes nothing when its end cannot be filed, so no part of it is kept for good', async () => {
+      const { bucket, objects } = fakeBucket(100, { failOn: (key) => key.startsWith('scope-backup-expiry/') });
+      await expect(ending(createR2BackupStore(bucket), '2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z')).rejects.toThrow('bucket unavailable');
+      expect(objects.size).toBe(0);
+    });
   });
 
   // The ULID alphabet (Crockford base32), used to mint ids whose timestamp is known.

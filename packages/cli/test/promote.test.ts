@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
-import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, waitingLine } from '../src/promote.js';
+import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
  * `substrat promote` refusing with the two diffs (#1677), not only the digests. The plane is
@@ -461,5 +461,37 @@ describe('substrat promote — the acknowledgement answers the review it printed
     for (const bad of ['', D1, `v1:${D1.slice(1)}`, `v1:${D1.toUpperCase()}`, `:${D1}`, 'v1:']) {
       expect(parseReviewToken(bad)).toBeNull();
     }
+  });
+});
+
+describe('substrat promote — a safety copy that failed (K-79)', () => {
+  const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (the copy holds no tables). Try again';
+
+  it('prints why, and the same promote without the copy; no diff is read, since none is in question', async () => {
+    const bodies: unknown[] = [];
+    const seen = plane({ refusal: REFUSED, migrations: diff(), reason: 'pre_promote_copy_failed', bodies });
+    const digest = 'a'.repeat(64);
+    const acknowledge = { migrationChange: true, exportBreak: true, review: { base: 'v1', digest } };
+    const refused = promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge });
+    await expect(refused).rejects.toThrow(REFUSED);
+    await expect(refused).rejects.toThrow(
+      `to release it without a copy:\n  substrat promote desk --version v2 --ack-migrations --ack-export-break --review v1:${digest} --without-copy`,
+    );
+    // It waits on nobody's reading of a diff, so it does not point at the pane that shows them.
+    await expect(refused).rejects.not.toThrow('waiting for a person');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a release says which copies it took and when each ends', () => {
+    expect(safetyCopyLines({
+      safetyCopies: [
+        { kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' },
+        { kind: 'snapshot', scopeId: 's2', snapshotScopeId: 'f2', expiresAt: '2027-01-10T10:00:00.000Z' },
+      ],
+    })).toEqual([
+      '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
+      '  copied install s2 before the release: snapshot f2, kept until 2027-01-10',
+    ]);
+    expect(safetyCopyLines({})).toEqual([]);
   });
 });
