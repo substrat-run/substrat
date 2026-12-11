@@ -26,6 +26,8 @@ const NOW = Date.parse(`${new Date().toISOString().slice(0, 10)}T12:00:00.000Z`)
 const dayAt = (ago: number): string => new Date(NOW - ago * DAY).toISOString().slice(0, 10);
 const OLD = dayAt(90);
 const OLD2 = dayAt(89);
+/** A day with two objects whose scopes are recorded only after it was read. */
+const LATE = dayAt(80);
 const RECENT = dayAt(2);
 
 let host: SqliteScopeHost;
@@ -51,6 +53,30 @@ async function ship(agoMs = 0): Promise<void> {
   if (rows.length > 0) await host.admin.ackDirectoryOutbox!(staff, rows[rows.length - 1]!.seq!, 'test');
 }
 
+/** `LATE` read while nobody knows whose its two objects are, then both recorded: one row was `unmapped`, one a `copy` that already named its tenant. */
+async function lateScopes(): Promise<void> {
+  const [unmapped, copy] = ['a'.repeat(64), 'b'.repeat(64)] as [string, string];
+  await host.admin.recordCostDay!(staff, {
+    day: LATE, attemptedAt: new Date().toISOString(),
+    usage: {
+      ...usage(LATE, { 'crm@acme': 6 }),
+      namespaces: [{ id: 'n1', script: 'crm@acme', class: 'ScopeDO' }],
+      doObjects: [unmapped, copy].map((objectId, i) => ({ namespaceId: 'n1', objectId, rowsRead: 100 + i, rowsWritten: 10 + i, storageWriteUnits: 3 + i, duration: 1 + i })),
+    },
+  });
+  const directory = new DatabaseSync(join(dir, '_directory.sqlite'));
+  directory.prepare(`UPDATE _substrat_cost_days SET attribution = 'copy', tenant_id = ? WHERE object_id = ?`).run(T1, copy);
+  directory.prepare(`UPDATE _substrat_cost_days SET attribution = 'unmapped' WHERE object_id = ?`).run(unmapped);
+  directory.close();
+  await ship();
+  for (const [objectId, scope] of [[unmapped, S1], [copy, S2]] as const) {
+    await host.admin.recordScopeObject!(staff, {
+      scopeId: scope, tenantId: T1, script: 'crm@acme', vertical: 'acme/crm', kind: 'live', versionId: null, previewTag: null, objectId,
+      attemptedAt: new Date().toISOString(),
+    });
+  }
+}
+
 const deps = (mode: DirectoryLakeReadsSetting, extra: Partial<DirectoryHistoryDeps> = {}): DirectoryHistoryDeps =>
   ({ admin: host.admin, actor: staff, lake, mode, nowMs: NOW, ...extra });
 
@@ -66,6 +92,9 @@ const answers = async (reads: Pick<HostAdmin, 'listRequestDays' | 'listCostDays'
     costs: await reads.listCostDays!(staff, { since, until }),
     costsByAttribution: await reads.listCostDays!(staff, { since, until, attribution: 'unmapped' }),
     sum: await reads.sumCostDays!(staff, { since, until }),
+    lateCosts: await reads.listCostDays!(staff, { since: LATE, until: LATE }),
+    lateSum: await reads.sumCostDays!(staff, { since: LATE, until: LATE }),
+    lateSumOfOneTenant: await reads.sumCostDays!(staff, { since: LATE, until: LATE, tenantId: T1 }),
     sumOfOldDays: await reads.sumCostDays!(staff, { since, until: OLD2 }),
     meters: await reads.listMeterDays!(staff, { since, until }),
     metersOfOneTenant: await reads.listMeterDays!(staff, { since, until, tenantId: T2 }),
@@ -102,6 +131,7 @@ beforeAll(async () => {
     await host.admin.recordCostDay!(staff, { day, attemptedAt, usage: usage(day, { 'crm@acme': 4, 'shop@acme': 11 }) });
     await host.admin.recordMeterDay!(staff, { at: `${day}T00:10:00.000Z` });
   }
+  await lateScopes();
   await ship();
   before = await answers(host.admin);
   for (const dataset of DATASETS) {
@@ -120,7 +150,8 @@ afterAll(async () => {
 describe('the rollups across the window (K-70)', () => {
   it('answers every question after the prune as the directory did before it, a day read twice included', async () => {
     expect((before['requests'] as unknown[]).length).toBe(9);
-    expect((before['costs'] as unknown[]).length).toBe(6);
+    expect((before['costs'] as unknown[]).length).toBe(15);
+    expect((before['lateCosts'] as { attribution: string }[]).filter((c) => c.attribution === 'scope')).toHaveLength(8);
     expect(await answers(rollupReads(deps('on'), 2))).toEqual(before);
     // Without the lake the same questions lose the old days, so the answers above are the lake's.
     expect(await answers(rollupReads(deps('off')))).not.toEqual(before);

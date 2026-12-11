@@ -80,7 +80,7 @@ describe('the directory lake query (K-70)', () => {
     const { engine } = lakeOf([entry('A1', OLD)], [
       { seq: 9, dataset: 'admin_log', row_key: 'A1', tenant_id: T1, scope_id: null, at: OLD, kind: 'x', actor, captured_at: NEW, row: '{"v":2}' },
     ]);
-    expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 }, capturedMs: Date.parse(NEW) }]);
+    expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 }, capturedMs: Date.parse(NEW), seq: 9 }]);
     const leaky = { query: async () => [{ dataset: 'admin_log', row_key: 'Z', tenant_id: 'OTHER', captured_at: NEW, row: '{}' }] };
     await expect(queryDirectoryLake(leaky, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).rejects.toThrow(/outside tenant/);
   });

@@ -19,7 +19,7 @@ import {
   type MeterDayRow,
   type RequestDayRow,
 } from '@substrat-run/kernel';
-import { directoryLakeReadsFor, queryDirectoryLake, type DirectoryHistoryDeps, type DirectoryLakeFilter } from './directory-lake-reads.js';
+import { directoryLakeReadsFor, queryDirectoryLake, type DirectoryHistoryDeps, type DirectoryLakeFilter, type DirectoryLakeRecord } from './directory-lake-reads.js';
 import type { LakeQueryEngine } from './lake-gateway.js';
 
 /**
@@ -35,6 +35,10 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * and the lake, which takes no deletes, then holds the rows of both reads. The day ledger stays in the
  * directory, one row a day for the whole platform, and says when the day was last read: only rows captured
  * since then are the day's (`READ_SLACK_MS`). A day the ledger calls unread has none.
+ *
+ * **A cost row that found its scope later.** Recording a scope's object gives the stored rows of that object
+ * their scope, which is part of their key, so the lake holds both. An object's use of one dimension is one
+ * row a day: the one captured last (`withoutReattributed`).
  *
  * **A day that came back short is refused.** The ledger also says how many rows the day has, so a read of
  * the whole platform counts them and throws on a difference: a low bill reads exactly like a right one. A
@@ -57,6 +61,24 @@ interface DayFilter { tenantId?: string | undefined; scopeId?: string | undefine
 
 const dayAfter = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const earlierDay = (a: string | undefined, b: string): string => (a !== undefined && a < b ? a : b);
+
+/**
+ * A day's cost rows without those a later version replaced under another key, in their order. The versions
+ * are not beside each other in it, so this takes the whole day.
+ */
+function withoutReattributed(day: readonly DirectoryLakeRecord[]): DirectoryLakeRecord[] {
+  const useOf = ({ row }: DirectoryLakeRecord) => (row['object_id'] === '' ? null : JSON.stringify([row['script'], row['object_class'], row['object_id'], row['dimension']]));
+  const last = new Map<string, DirectoryLakeRecord>();
+  for (const r of day) {
+    const use = useOf(r);
+    const held = use === null ? undefined : last.get(use);
+    if (use !== null && (!held || r.capturedMs > held.capturedMs || (r.capturedMs === held.capturedMs && r.seq > held.seq))) last.set(use, r);
+  }
+  return day.filter((r) => {
+    const use = useOf(r);
+    return use === null || last.get(use) === r;
+  });
+}
 
 export class DirectoryLakeShortDayError extends Error {
   constructor(dataset: RollupDataset, day: string, expected: number, got: number) {
@@ -81,6 +103,14 @@ export function rollupReads(deps: DirectoryHistoryDeps, page = PAGE): RollupRead
     const ledger = new Map(days.map((d) => [d.day, { ...d, from: Date.parse(d.readAt) - READ_SLACK_MS, got: 0 }]));
     const until = dayAfter(days[days.length - 1]!.day, 1);
     let cursor: string | undefined;
+    // A cost day is held until its last row is read; the other data sets never change a row's key.
+    let held: DirectoryLakeRecord[] = [];
+    const settled = (): Record<string, unknown>[] => {
+      const rows = withoutReattributed(held).map((r) => r.row);
+      if (rows.length > 0) ledger.get(String(rows[0]!['day']))!.got += rows.length;
+      held = [];
+      return rows;
+    };
     for (;;) {
       const { records, more } = await queryDirectoryLake(lake, dataset, {
         ...envelope, since: days[0]!.day, until, order: 'asc', limit: page, ...(cursor !== undefined ? { cursor } : {}),
@@ -88,12 +118,18 @@ export function rollupReads(deps: DirectoryHistoryDeps, page = PAGE): RollupRead
       for (const r of records) {
         const day = ledger.get(String(r.row['day']));
         if (!day || r.capturedMs < day.from) continue;
+        if (dataset === 'cost_days') {
+          if (held.length > 0 && held[0]!.row['day'] !== r.row['day']) yield* settled();
+          held.push(r);
+          continue;
+        }
         day.got += 1;
         yield r.row;
       }
       if (!more || records.length === 0) break;
       cursor = records[records.length - 1]!.rowKey;
     }
+    yield* settled();
     if (Object.keys(envelope).length > 0) return;
     for (const d of ledger.values()) if (d.rows !== null && d.rows !== d.got) throw new DirectoryLakeShortDayError(dataset, d.day, d.rows, d.got);
   }

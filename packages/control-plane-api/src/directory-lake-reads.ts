@@ -192,8 +192,9 @@ export class DirectoryLakeMismatchError extends Error {
 /** One lake row, reduced to what a reader needs: its key, its capture time, and the source row as stored. */
 export interface DirectoryLakeRecord {
   rowKey: string;
-  /** When the directory queued this version of the row. */
+  /** When the directory queued this version of the row, and its place in that queue. */
   capturedMs: number;
+  seq: number;
   row: Record<string, unknown>;
 }
 
@@ -227,9 +228,9 @@ export async function queryDirectoryLake(
   const full = answered.length > filter.limit * 2;
   const usable = full ? keys.slice(0, -1) : keys;
   const records = usable.slice(0, filter.limit).map((key) => {
-    const { raw, at: capturedMs } = latest.get(key)!;
+    const { raw, at: capturedMs, seq } = latest.get(key)!;
     const row = typeof raw['row'] === 'string' ? (JSON.parse(raw['row']) as Record<string, unknown>) : (raw['row'] as Record<string, unknown>);
-    return { rowKey: key, capturedMs, row };
+    return { rowKey: key, capturedMs, seq, row };
   });
   return { records, more: full || usable.length > filter.limit };
 }
