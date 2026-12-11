@@ -436,6 +436,7 @@ import {
   SCOPE_TRANSITION_KEY,
   SCOPE_TRANSITION_LEASE_MS,
   type ScopeTransitionClaim,
+  type ServedCall,
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
@@ -5172,8 +5173,11 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
+      // A caller that remembered this facet as the scope's (`servingScopeStub`): a seal or a load since
+      // the route moved here was admitted under a later token, whether or not the route came back.
+      if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -12256,6 +12260,21 @@ function scopeClass(
     }
 
     /**
+     * One call, run only if this object serves the scope (`servingScopeStub`): the record is read and
+     * the method run in one request, so a scope the object form serves costs what it costs an app that
+     * runs no other class. Listed RPC methods only.
+     */
+    async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+      this.assertObjectForm('serveCall');
+      if (!SCOPE_RPC.has(method) || method === 'serveCall') throw new Error(`scope: no method '${String(method)}' to serve`);
+      if ((await this.scopeClassHere()) === 'supervised') {
+        const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
+        return { moved: true, ...(under !== undefined ? { under } : {}) };
+      }
+      return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
+    }
+
+    /**
      * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
      * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
      * scope (a rollback's load landed here), never over a tombstone, so it never routes to one.
@@ -12319,7 +12338,11 @@ function scopeClass(
     private async recordSupervised(): Promise<void> {
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class !== 'supervised') {
-        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, {
+          class: 'supervised',
+          since: new Date().toISOString(),
+          under: this.admittedTransitionFence(),
+        } satisfies ScopeClassRecord);
         await this.ctx.storage.delete(FACET_MOVE_KEY);
       }
       for (const ws of this.ctx.getWebSockets()) {
@@ -12442,13 +12465,18 @@ function scopeClass(
      */
     private admitTransitionFence(fence: number): void {
       const kv = this.ctx.storage.kv;
-      const seen = kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
+      const seen = this.admittedTransitionFence();
       if (fence < Math.max(seen, kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
         const superseded = substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
         fenceRefusals.add(superseded);
         throw superseded;
       }
       if (fence > seen) kv.put(SCOPE_TRANSITION_FENCE_KEY, fence);
+    }
+
+    /** The highest token a move's load or seal was admitted under in this store; 0 where none was. */
+    private admittedTransitionFence(): number {
+      return this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
     }
 
     /** Release the transition claim `id`, once its route is written or it gave up. Another's stays. */
