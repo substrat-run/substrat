@@ -429,7 +429,7 @@ export async function importCursorSourceOf(
       producer.outcome === 'not-installed' ? 'not_found' : 'precondition_failed',
       producer.outcome === 'not-installed'
         ? `'${from}' is not installed in this tenant`
-        : `'${from}' has no active home scope in this tenant — the edge waits until it has one`,
+        : `'${from}' has several installs and no active home scope in this tenant — the edge waits until it has one`,
     );
   }
   return { vertical: from, scopeId: producer.instance.scopeId };

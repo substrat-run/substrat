@@ -1578,7 +1578,7 @@ export const CROSS_VERTICAL_CONSUMERS_PER_PASS = 100;
  * - `paused`: one side refused the other. The producer's principal check or the consumer's
  *   door answered no, so nothing moved and the backlog waits in the producer's outbox.
  * - `unresolved`: the platform could not name both ends. The producer is not installed in
- *   the tenant, the consumer is not its app's home scope there, or either app's home scope is not active.
+ *   the tenant, the consumer is not its app's home scope there, or an app has several installs there and its home scope is not active.
  * - `stale`: the consumer's watermark moved under this pass, and the batch was refused.
  * - `failed`: a transport or host error. Also in `errors`.
  */
@@ -2950,8 +2950,8 @@ const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
 /**
  * The scope statuses an edge's ends are judged over: every live one (all but `archived` and `reaped`,
- * as `isHomeScopeCandidate` reads it). A suspended home scope keeps the role, and one the list left
- * out would hand its events to a later install (K-64, #3625). A peer call's directory read holds them too.
+ * as `isHomeScopeCandidate` reads it). A suspended home scope is what makes several others
+ * `ambiguous`: left out of the list, the next install would take its events (K-64, #3625). A peer call's directory read holds them too.
  */
 const EDGE_SCOPE_STATUSES: readonly ScopeStatus[] = scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped');
 
@@ -2967,7 +2967,7 @@ function edgeScopes(listed: readonly Scope[]): Record<'scopes' | 'judged', (Scop
 /**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
  * (`resolveVerticalInstanceFrom`: same tenant, active, primary, and of several the app's home scope,
- * as a peer call's target is, K-64). Several with a home scope that is not active are `ambiguous`,
+ * as a peer call's target is, K-64). Several without an active home scope are `ambiguous`,
  * refused rather than guessed. The producer is who is read. The consumer is who the producer's grant
  * names: a grant naming a slug means that app's home scope. Shared by the sweep and the health read,
  * so the view cannot disagree with the next pass about where an edge points, or why it points
@@ -2989,7 +2989,7 @@ function edgeEnds(
     return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
   }
   if (self.outcome !== 'resolved') {
-    return { reason: `'${vertical}' has no active home scope in this tenant — delivery waits until it has one` };
+    return { reason: `'${vertical}' has several installs and no active home scope in this tenant — delivery waits until it has one` };
   }
   const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
@@ -2997,7 +2997,7 @@ function edgeEnds(
       reason:
         producer.outcome === 'not-installed'
           ? `'${from}' is not installed in this tenant`
-          : `'${from}' has no active home scope in this tenant — delivery waits until it has one`,
+          : `'${from}' has several installs and no active home scope in this tenant — delivery waits until it has one`,
     };
   }
   return { source: { vertical: from, scopeId: producer.instance.scopeId } };

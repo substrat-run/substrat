@@ -1933,10 +1933,21 @@ export function verticalEventsContractSuite(
       expect((await board(t, secondBoard)).associations).toEqual([]);
     });
 
+    it('with the home scope suspended, the one other active install is the end, as a peer call answers it (K-64)', async () => {
+      const t = await newTenant();
+      const home = await install(t, CRM_VERTICAL);
+      const other = await install(t, CRM_VERTICAL);
+      const b = await install(t, BOARD_VERTICAL);
+      await create(t, other, 'From the other crm');
+      await hostFor(CRM_VERTICAL).admin.suspendScope(staff, t, home);
+      const { report } = await sweep();
+      expect(into(report, b)).toMatchObject({ state: 'delivered', producer: { scopeId: other } });
+    });
+
     it.each([
       ['producer', CRM_VERTICAL],
       ['consumer', BOARD_VERTICAL],
-    ])('a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
+    ])('a suspended home scope of the %s is not stood in for where several others are active (K-64, #3625)', async (_end, app) => {
       const t = await newTenant();
       const home = await install(t, app);
       const later = [await install(t, app), await install(t, app)];
@@ -1946,7 +1957,7 @@ export function verticalEventsContractSuite(
       await hostFor(app).admin.suspendScope(staff, t, home);
 
       // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
-      const waits = { state: 'unresolved', reason: expect.stringContaining(`'${app}' has no active home scope`) };
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`'${app}' has several installs and no active home scope`) };
       const { report } = await sweep();
       const seen = await health(t);
       for (const b of boards) {

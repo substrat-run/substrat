@@ -468,9 +468,9 @@ per module. It then moves the watermark, last, in its own database. As a result:
 - Restoring the consumer re-delivers whatever the restore undid.
 
 - **Same tenant only.** The platform resolves each end as the app's home scope in the tenant, which
-  is its earliest live install. It never resolves by hostname or across tenants. A preview, a
-  fork or a later install is never either end. While a home scope is suspended, its events wait.
-  Another install does not take its place.
+  is its earliest live install. It never resolves by hostname or across tenants. A preview or a
+  fork is never either end. If the home scope is suspended and several other installs are active,
+  the edge waits: the platform does not choose between them.
 - **Identity is the [peer door](/concepts/permissions#another-app-of-the-same-tenant-peers).**
   The receiver must hold the export's key, as `vertical:<slug>`, in the producer's scope. The
   producer enters the consumer's scope as itself, `{ vertical, scope }`, and its handlers' checks
