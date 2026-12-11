@@ -206,13 +206,15 @@ Usage:
   substrat review <id> [--wait]                print your review in the checklist's report
                                                shape; --wait polls until it has run (10 min)
   substrat review list                         list your reviews (a builder: its workspace's)
-  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>] [--connectors live|record|replay]
+  substrat dev      [dir] [--no-trace] [--no-models] [--any-outbound] [--tenant <slug>] [--connectors live|record|replay]
                                                run the project's dev script with local request traces;
                                                a project with substrat.usesModels reaches Workers AI
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
-                                               answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--tenant <slug>]
+                                               answers them from the recording; the app's own calls
+                                               are refused a host package.json substrat.outbound
+                                               does not declare, as hosted: --any-outbound sends them
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -222,7 +224,8 @@ Usage:
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
-                                               peers, each signs in as the OIDC client named by its slug
+                                               peers, each signs in as the OIDC client named by its slug;
+                                               outbound calls are held as with dev
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -2318,9 +2321,10 @@ async function main(): Promise<void> {
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
-        dir: positional(0, ['no-trace', 'no-models']),
+        dir: positional(0, ['no-trace', 'no-models', 'any-outbound']),
         trace: !argv.includes('--no-trace'),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
@@ -2329,11 +2333,12 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models']),
+        dir: positional(0, ['no-models', 'any-outbound']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;

@@ -26,7 +26,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -94,7 +94,8 @@ import {
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
-import { DurableObject } from 'cloudflare:workers';
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
@@ -745,6 +746,18 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
  * sweeper is supplied to it — it wires the same `defineScopeSweeperDO` a pushed vertical
  * gets, by hand. Its modules declare no schedules, so a pass is a drain.
  */
+/**
+ * D-88's serving notices (#3186): the control plane binds this entrypoint as a service and calls
+ * `notify` with a team's warning or stop. The dashboard holds the owners' addresses (its roster), so
+ * they are read and mailed here and never enter the control plane or the directory. Reachable only
+ * through a service binding: a named entrypoint has no route.
+ */
+export class BillingNotices extends WorkerEntrypoint<Env> {
+  async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
+    return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+  }
+}
+
 export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
 
 /**
@@ -1273,7 +1286,8 @@ async function createTeamRoute({ c, user }: SessionContext, { name }: { name: st
   const host = hostFor(c.env);
   if (c.env.BILLING_TEAM_LIMIT === 'on') {
     const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
-    const refused = await teamLimitRefusal(host, STAFF, memberships, new Date().toISOString());
+    const grantsOf = (m: IdentityMembership) => controlPlaneFor(c.env, m.tenant.id, m.principal).listEntitlements();
+    const refused = await teamLimitRefusal(host, STAFF, memberships, grantsOf, new Date().toISOString());
     if (refused) throw refused;
   }
   const node = await createTeam(host, c.env, user, name);
@@ -4657,12 +4671,21 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<
  * Retry re-tries instead of showing a placeholder. Only a `failed` app is retryable;
  * the app must be one of the team's own (list-apps is tenant-scoped).
  */
-async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string): Promise<DashboardAppRow> {
+async function retryAppIn(
+  { c, host, node }: TeamContext,
+  failedScopeId: string,
+  peopleMaster?: string,
+  contracts?: ContractBindingChoice,
+): Promise<DashboardAppRow> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, failedScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
+  // failed app there to retry with another choice.
+  const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+  if (choice.refused) throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
   const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, appRow.vertical_slug, cp);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return retryApp(host, {
@@ -4679,6 +4702,8 @@ async function retryAppIn({ c, host, node }: TeamContext, failedScopeId: string)
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
+    ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
+    ...(choice.contracts ? { contracts: choice.contracts } : {}),
   });
 }
 
@@ -6633,7 +6658,8 @@ const routeHandlers = {
     await thenSyncDelegations(ctx, removeAppIn(ctx, id));
     return { removed: true as const };
   },
-  'dashboard/retry-app': async (ctx, { scopeId: failed }) => thenSyncDelegations(ctx, retryAppIn(ctx, failed)),
+  'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
+    thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
   'dashboard/resume-app': async (ctx, { scopeId: stuck, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, resumeAppIn(ctx, stuck, peopleMaster, contracts)),
   'dashboard/update-installed-app': async (ctx, { scopeId: app, ...body }) =>
@@ -6842,7 +6868,7 @@ app.get('/api/github/callback', async (c) => {
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id);
+    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),

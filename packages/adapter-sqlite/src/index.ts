@@ -1557,12 +1557,6 @@ interface DeclaredGuard {
 
 export interface SqliteScopeHostOptions {
   /**
-   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the
-   * app's home scope stands for several live installs. Give it with the sweep's setting, so a move is
-   * never recorded on an edge no pass runs. Default off.
-   */
-  eventEdgeHomeScope?: boolean;
-  /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
    * reaches. Omitted, a container-placed job is run by the handler `registerJob` gave it, if any.
@@ -2956,7 +2950,6 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly streamIdleMs: number | undefined;
   private readonly connectorCalls: ConnectorCallRecorder;
   private readonly clock: Clock;
-  private readonly eventEdgeHomeScope: boolean;
   /** K-63: `SqliteScopeHostOptions.personProfiles`, the read behind `ctx.personProfile`. */
   private readonly personProfiles: PersonProfileReader | undefined;
   /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
@@ -3010,7 +3003,6 @@ export class SqliteScopeHost implements ScopeHost {
     this.streamIdleMs = options.streamIdleTimeoutMs;
     this.connectorCalls = options.connectorCalls ?? noopConnectorCallRecorder;
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
-    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
@@ -13757,7 +13749,6 @@ export class SqliteScopeHost implements ScopeHost {
           (t, v) => this.admin.resolveVerticalInstance(t, v),
           { tenantId, scopeId, vertical: rec.vertical },
           move.from,
-          { homeScope: this.eventEdgeHomeScope },
         );
         // #2114: the replay's id is also its audit `operationId`, so the scheduled settle pairs
         // and closes the lever's rows exactly as it does the kill switches'.
@@ -14210,6 +14201,29 @@ export class SqliteScopeHost implements ScopeHost {
       },
       servingHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      claimServingCheck: async (_actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string) => {
+        // D-88's serving ceiling: one statement claims the payer's check, so two writers of the same
+        // team's usage in one window run one check between them.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const claimed = this.directory
+          .prepare('UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)')
+          .run(at, payer, notBefore).changes > 0;
+        if (!claimed) return null;
+        const row = this.directory.prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?')
+          .get(payer) as { notice: string | null; heldUntil: string | null };
+        return { payer, notice: row.notice, heldUntil: row.heldUntil };
+      },
+      servingPayersDue: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        // D-88's serving ceiling: SQLite sorts a NULL, a payer never checked, before any date.
+        (this.directory.prepare(
+          `SELECT tenant_id FROM tenants
+            WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
+              AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
+            ORDER BY serving_checked_at, tenant_id`,
+        ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
+      recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
+        this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -17125,6 +17139,8 @@ export class SqliteScopeHost implements ScopeHost {
     );
     // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving).
     this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_checked_at', 'serving_checked_at TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

@@ -3,8 +3,16 @@ export {
   tenantCredentialPin,
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
+  servingCeilingOf,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor } from './api.js';
+export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export {
+  SERVING_CEILING_USD_DEFAULT,
+  SERVING_CEILING_WARN_SHARE,
+  SERVING_CHECK_INTERVAL_MS,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
 export {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,

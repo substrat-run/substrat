@@ -10,6 +10,7 @@ const usd = (amount: string) => new Intl.NumberFormat('en-US', { style: 'currenc
 const monthName = (month: string) => new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`));
 /** The current UTC month, `YYYY-MM`: the default month the plane answers for. */
 const utcMonth = () => new Date().toISOString().slice(0, 7);
+const dateName = (instant: string) => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(instant));
 const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 
 /**
@@ -49,8 +50,23 @@ export function Allowance({ teamId }: { teamId: string }) {
   const over = allowance !== null && reading.overUsd !== null && Number(reading.overUsd) > 0;
   const share = allowance === null || Number(allowance) === 0 ? 0 : Math.min(1, Number(reading.usedUsd) / Number(allowance));
   const through = reading.platform.through;
+  // D-88's serving ceiling: a team with no card stops serving at it, until a card or the month's turn.
+  const ceiling = reading.servingCeiling;
+  const nearCeiling = ceiling !== undefined && ceiling.heldUntil === null && Number(reading.usedUsd) >= 0.8 * Number(ceiling.ceilingUsd);
   return (
     <section aria-label="Free allowance" style={section}>
+      {ceiling?.heldUntil && (
+        <div role="alert" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-danger-fg)' }}>
+          <strong>Your apps are paused.</strong> This month reached the {usd(ceiling.ceilingUsd)} limit for teams with no card
+          on file. Add a card to resume serving now, or they resume on {dateName(ceiling.heldUntil)}.
+        </div>
+      )}
+      {nearCeiling && (
+        <div role="status" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-warning-fg)' }}>
+          This month has used {atLeast}{usd(reading.usedUsd)} of the {usd(ceiling.ceilingUsd)} limit for teams with no card on file.
+          At the limit your apps stop serving until a card is added or the month turns.
+        </div>
+      )}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0 }}>{monthName(reading.month)}</h3>
         {allowance !== null && (over
