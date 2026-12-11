@@ -9,8 +9,8 @@ const NEWEST_NUMBERED = `${OF_ENTITY} AND entity_seq IS NOT NULL ORDER BY id DES
  * are not: what an entity contract delivers has to settle that. On the envelope, never in the payload, so an
  * erasure keeps it.
  *
- * Read off the entity's newest row rather than counted, because the prune (#1334) removes old rows and
- * never an entity's newest one: the number goes on from where it stood, whatever is left behind it. The
+ * Read off the entity's newest row rather than counted, because the prune (#1334) removes old rows. It
+ * keeps the newest numbered one and every row after it, so the number goes on from where it stood. The
  * count is for an entity whose newest row has no number: one last written before the column, or by a
  * build from before it that a rollback put back. It adds the rows since the newest numbered one, and
  * only those: the rows before that one are in its number already. So the next event never reads as the
