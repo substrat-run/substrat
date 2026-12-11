@@ -274,11 +274,19 @@ and no version is recorded, and the refusal names the file, its first differing 
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
 
+**When your lockfile moves zod**, run `substrat surface` and commit what it changes. Zod decides how a
+schema is written out. Where a newer version only spells the same thing differently (a nullable
+string as `"type": ["string", "null"]` instead of an `anyOf`, from zod 4.5), the build accepts either
+spelling and you need do nothing. Where it changes what your app accepts, the file changes with it
+and the release is refused until you commit it: from zod 4.5 an ISO date-time without seconds is no
+longer valid, for one, so an `openapi.json` with a `z.iso.datetime()` in it changes.
+
 What is judged, and what is not:
 
 | Your source and your files | What the build does |
 |---|---|
 | The file is there, and re-emitting gives the same bytes | Holds it |
+| The file is there, and only the way a union of plain types is spelled differs | Holds it |
 | The file is there, and re-emitting gives other bytes | Refuses the release |
 | The file is there, and nothing in the source emits it (an `openapi.json` with no `src/api.ts`) | Refuses the release |
 | The file is not there, and your source declares what it describes (a model, `src/api.ts`, `substrat.permissions`) | Refuses the release, naming the missing file |

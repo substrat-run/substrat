@@ -493,6 +493,11 @@ import {
   unconfiguredSecretBox,
   createSubjectKeys,
   guardSecretBox,
+  assertEnvironmentSetting,
+  openEnvironmentSecretRows,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
@@ -1211,7 +1216,13 @@ export interface ControlPlaneStub {
   /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
   setEnvironmentSettingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's own secret for a declared setting, already sealed; called through `reply`. */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, sealed: SealedSecret, at: string, audit: AdminEntry,
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's secrets, sealed as they are held. */
+  environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   recordedConnector(tenantId: string, scopeId: string, provider: string): Promise<RecordedConnector | null>;
@@ -3482,12 +3493,6 @@ export interface CloudflareScopeHostOptions {
    * #1705 PR 3: route the replay lever (`moveImportCursor`) to the deployment actually serving
    * the consumer scope. Set only on the shared control plane's host, like the switches.
    */
-  /**
-   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the app's
-   * home scope stands for several live installs. Set with the same control-plane setting
-   * (`EVENT_EDGE_HOME_SCOPE`), so a move is never recorded on an edge no pass runs. Default off.
-   */
-  eventEdgeHomeScope?: boolean;
   importCursorDelegation?: ImportCursorDelegation;
   /**
    * #1686: route the operator's capability revoke (`HostAdmin.revokeCapability`) to the
@@ -4124,7 +4129,6 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly peerSwitchDelegation?: PeerSwitchDelegation;
   /** #1705 PR 3: the replay lever's reach into the deployment serving a consumer scope. */
   private readonly importCursorDelegation?: ImportCursorDelegation;
-  private readonly eventEdgeHomeScope: boolean;
   private readonly capabilityDelegation?: CapabilityDelegation;
   /**
    * #1819: the last read of the rewind hold, and when it was taken (before the read went out).
@@ -4206,7 +4210,6 @@ export class CloudflareScopeHost implements ScopeHost {
     this.lifecycleRetryOwner = options.lifecycleRetryOwner;
     this.peerSwitchDelegation = options.peerSwitchDelegation;
     this.importCursorDelegation = options.importCursorDelegation;
-    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.capabilityDelegation = options.capabilityDelegation;
     this.admin = this.buildAdmin();
   }
@@ -10623,9 +10626,25 @@ export class CloudflareScopeHost implements ScopeHost {
         key: string, value: string | null) => {
         const vertical = verticalSlug.parse(input.vertical);
         // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
-        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+        return this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
           this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
-        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
+      },
+      // D-83 (#3530): an environment's own secret: sealed here, so the directory only ever holds ciphertext.
+      setEnvironmentSecret: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        assertEnvironmentSetting(key, value);
+        const sealed = await this.secretBox.seal(value);
+        return this.directory('setEnvironmentSecretAndAudit', { ...input, vertical }, key, sealed, new Date().toISOString(),
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      openEnvironmentSecrets: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        keys: readonly string[]) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const out = await openEnvironmentSecretRows(this.secretBox, input.name, await this.cp.environmentSecrets({ ...input, vertical }), keys);
+        // The K-24 receipt: the app and the keys opened, never a value.
+        await this.recordAccess(actor, 'openEnvironmentSecrets', { tenantId: input.tenantId }, { vertical, keys: Object.keys(out) }, Object.keys(out).length);
+        return out;
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
@@ -16302,7 +16321,6 @@ export class CloudflareScopeHost implements ScopeHost {
       (t, v) => this.admin.resolveVerticalInstance(t, v),
       { tenantId, scopeId, vertical: rec.vertical },
       move.from,
-      { homeScope: this.eventEdgeHomeScope },
     );
     // Where the write lands is the peer switch's rule: a scope bound to a vertical is served by
     // that vertical's deployment, and its watermark lives there. Without a delegation that

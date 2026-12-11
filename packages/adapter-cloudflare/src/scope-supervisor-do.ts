@@ -86,6 +86,7 @@ import {
   type SupervisedReply,
 } from './scope-facets.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -133,6 +134,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_PROCESS_RESUME?: string;
   SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
+  SUBSTRAT_SCOPE_PROMPTS?: ScopePromptEnv['SUBSTRAT_SCOPE_PROMPTS'];
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
   /**
@@ -470,10 +472,10 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
 
   async kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null> {
     this.#pinned('a drain kick', body?.tenantId, body?.scopeId);
-    const { CONTROL_PLANE_URL: controlPlaneUrl, PLATFORM_SECRET: secret } = this.#pins.env;
-    if (!controlPlaneUrl || !secret) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
+    const ask = scopePromptOf(this.#pins.env);
+    if (!ask) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
     const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    const answer = await kickControlPlane({ controlPlaneUrl, secret }, body, signal);
+    const answer = await kickControlPlane(ask, body, signal);
     // The environment pin (#3466): the scope's broker environment comes from the control plane's own
     // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
@@ -629,7 +631,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
-    wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+    wake: scopePromptOf(env) !== null,
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
     ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
   };

@@ -421,7 +421,9 @@ it to that environment's broker; off, it is refused as before. A scope superviso
 an environment, and the local relay router reaches none. Cross-app events go per environment behind
 the same switch: the directory answers a named environment's broker which apps subscribe to a type it
 exports, with the apps whose pair of that environment runs a version that imports it, never a production
-install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. The
+install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. An
+environment's scope hands an event to the relay only where the control plane's switch of the same name is on too,
+beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
 sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
 broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
@@ -639,7 +641,7 @@ what §6 already gates.
 | auto-snapshot on migration-bind | same, before the pointer flip | **no** |
 | `deleteSnapshot` / GC reap | one app call to the fork's deployment | **no** |
 | **cross-version preview** (fork bound to a **new** version) | export in source's deployment → dump via control plane → import in the new version's deployment | **yes** — gated (§6) |
-| `scope pull` to a laptop (§8) | export → out of the platform | **yes** — break-glass (§6) |
+| `scope pull` to a laptop (§8) | export, read a page at a time and held to 32 MiB of data per file (a larger app is backed up instead) → out of the platform | **yes** — break-glass (§6) |
 
 The first three are the safe common core: they add only "do this locally" verbs to the app
 harness, and the platform orchestrates without seeing data. The **cross-version preview** — the
@@ -707,14 +709,31 @@ A control plane from before the choice reads the row as `none`, so a rollback le
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
 person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment
-set`), refused unless the version the environment serves declares the key and declares it neither
-secret nor a model choice (`environmentSettingRefusal`), since the row holds the value in the clear
-and a model choice is priced. The admin row names the key, never the value. The value is delivered
+set`), refused unless the version the environment serves declares the key and declares it no model
+choice (`environmentSettingKind`), which is priced. The admin row names the key, never the value. The value is delivered
 at once through `/internal/configure` to the environment's scope, and again on every serve, after
 the carry above, so the environment's own value wins over production's for a carried key. A key the
 version being served does not declare is held and not delivered. `DELETE` on the same path stops the
 delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
-replaces it (production's, for a carried key). An environment's own secrets are not built.
+replaces it (production's, for a carried key).
+
+A key the served version declares **secret** goes through the same door and is held apart, in
+`environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
+seals the value with its `SecretBox` before it reaches the directory, as it does a connection's
+credential (`HostAdmin.setEnvironmentSecret`). No read answers a value: a list names the keys
+(`secrets`), and the admin row says `secret: true`. A host with no seal key refuses (`unavailable`)
+and stores nothing. A key is held one way, so setting it as one kind removes the other, and the cap
+(`ENVIRONMENT_SETTINGS_MAX`) counts both. The rows go with the environment and with the tenant.
+
+Only a delivery opens one (`HostAdmin.openEnvironmentSecrets`, which leaves an access receipt naming
+the keys; no route answers it). Secrets are delivered where the settings above are, at once and on
+every serve; production's are never carried. One that does not open under the host's key fails the
+delivery by name. The version being served decides by its own declaration: a sealed value whose key it
+declares plain is delivered, and a plain value whose key it declares secret is held back until it is
+set again. Taking a secret away stops the delivery and leaves the running app its last value, so the
+answer says to revoke it at its provider. `substrat environment set <name> <KEY>` with no value asks
+for it without echo or reads stdin; with `KEY=value` the command says the value was typed
+(`secret: false` on the body), and the plane refuses it for a secret key before storing anything.
 
 The delete-scope hook clears a preview's delivered settings from the deployment being
 deleted. After a push moves the preview to another deployment, `/internal/wipe-carried`
@@ -722,8 +741,11 @@ wipes the earlier deployment's scope data but does not clear its per-scope confi
 that call carries no tenant ID for the tenant identity store. The earlier copy is then
 settled as done, so a later reap does not visit it. Carry-specific rows left there hold
 only values declared non-secret and opted in by both versions, in the tenant's own store
-under the preview's scope ID. After reap, that ID no longer routes. A later retention
-need, or an app carrying sensitive but non-secret values, would justify either
+under the preview's scope ID. A named environment's own settings were delivered there too, so
+its secrets stay there as well, as the preview's own login does: an environment served from its
+own script moves once, and one served through its preview moves on each push. Nothing routes to
+that copy, and revoking the credential at its provider is what ends it. After reap, that ID no
+longer routes. Clearing those rows with the wipe would take either
 carrying the tenant ID on the wipe call or reading the scope's provision receipt through
 the host; those changes extend the wire or adapter surface respectively.
 
@@ -814,7 +836,9 @@ refuses them. Linking the two is a follow-up.
    (`PRE_PROMOTE_SNAPSHOT_TTL_MS`) and the same sweep reaps it. Without one they never went:
    a fleet with frequent migrating promotes had a full copy of each tenant's data for every
    promote it ever made. Staff pin one worth keeping with `PUT …/scopes/:s/expires-at`
-   `{ "expiresAt": null }`.
+   `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
+   it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
+   manual snapshot asked for without an expiry has it cleared once the copy is whole.
 2. Masking: declarative per-app redaction rules, or a generic PII-column sweep?
    **Partly answered (#1034):** the sweep stays generic and name-based, but it now
    *pseudonymizes* rather than blanks — a PII cell gets a deterministic fake value of
