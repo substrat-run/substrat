@@ -530,10 +530,6 @@
 				"BILLING_SERVING_CEILING": "on", // differs
 				"BILLING_SERVING_CEILING_USD": "6", // differs
 				"BILLING_OVERAGE": "on", // differs
-				// D-80 (#3439), TEST only: a manager lists the tenants it provisioned
-				// (GET /tenants/:tenantId/managed-tenants), read only, rows it named itself. Production leaves it
-				// unset until TEST has proven it. Off again: remove the line.
-				"MANAGED_TENANT_LIST": "on", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once

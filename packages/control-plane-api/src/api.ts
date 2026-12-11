@@ -1122,9 +1122,8 @@ export interface ControlPlaneApiOptions {
   billingCard?: BillingCardOptions;
   /**
    * D-80 (#3439): a manager's list of the tenants it provisioned
-   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
-   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
-   * route answers 501.
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. The
+   * hosted control plane always has it on. Unset, the route answers 501.
    */
   managedTenantList?: 'on';
   /**
