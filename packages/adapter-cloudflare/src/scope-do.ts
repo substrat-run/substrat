@@ -1001,6 +1001,8 @@ type UnitJudgement = { judge: RoleJudge; loaded?: boolean };
 type ProjectedRoleRow = { role_key: string; permissions: string; source: string; holder?: 'person' | 'system' | null };
 /** One projected entitlement as `_substrat_entitlements` holds it (#304). */
 export type ProjectedEntitlementRow = { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null };
+/** One connection's public sealing key as the scope's `_substrat_connection_keys` holds it (#687). */
+export type ProjectedConnectionKeyRow = { connection_id: string; provider: string; key_id: string; public_key: string };
 
 /**
  * #2555: the directory's current permission state for one scope, as a fan-out projects it
@@ -1014,7 +1016,7 @@ export type LoadProjection = {
   tuples: { subject: string; relation: string; object: string; expires_at: string | null; revoked_at: string | null }[];
   entitlements: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[];
   identities: { provider: string; external_id: string; principal_id: string; scope_id: string | null }[];
-  connectionKeys: { connection_id: string; provider: string; key_id: string; public_key: string }[];
+  connectionKeys: ProjectedConnectionKeyRow[];
   judge: RoleJudge;
 };
 
@@ -3815,6 +3817,8 @@ function scopeClass(
        * switches enforcement on. Absent ⇒ untouched, as before.
        */
       entitlements?: ProjectedEntitlementRow[],
+      /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
+      connectionKeys?: ProjectedConnectionKeyRow[],
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
@@ -3823,6 +3827,7 @@ function scopeClass(
           if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
           const switchedOff = this.seatIn(tuples, switchOff);
           if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
+          if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
           this.sql.exec(`INSERT OR IGNORE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
           return { switchedOff };
         });
@@ -3853,6 +3858,27 @@ function scopeClass(
           });
         });
       });
+    }
+
+    /**
+     * The scope's connection sealing keys (#687), fully replaced, in the caller's unit: a revoked
+     * connection's key stops being projected and `sealToConnection` starts refusing, the same
+     * fail-closed direction an unlinked identity takes.
+     */
+    private replaceConnectionKeysIn(tenantId: string, connectionKeys: readonly ProjectedConnectionKeyRow[]): void {
+      this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
+      for (const k of connectionKeys) {
+        this.sql.exec(
+          `INSERT OR REPLACE INTO _substrat_connection_keys
+             (tenant_id, connection_id, provider, key_id, public_key)
+           VALUES (?, ?, ?, ?, ?)`,
+          tenantId,
+          k.connection_id,
+          k.provider,
+          k.key_id,
+          k.public_key,
+        );
+      }
     }
 
     /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
@@ -13763,7 +13789,7 @@ function scopeClass(
        *  (a role-only re-projection like the restore repair) leaves projected keys
        *  untouched; passing a list — even `[]` — full-replaces them, which is how a
        *  revoked connection stops being sealable to. */
-      connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
+      connectionKeys?: ProjectedConnectionKeyRow[],
       /** The directory's recorded-off modules (#1742), switched off in THIS unit right after the
        *  seat, so no sweep can run the grants the seat just re-created. `scopeId` is the scope
        *  this projection provisions (the object of `scopeTuples`), never another. */
@@ -13882,24 +13908,8 @@ function scopeClass(
           );
         }
       }
-      // #687: connection sealing keys ride the same snapshot. Full replace, so a
-      // revoked connection's key stops being projected and `sealToConnection` starts
-      // refusing — the same fail-closed direction an unlinked identity takes.
-      if (connectionKeys !== undefined) {
-        this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
-        for (const k of connectionKeys) {
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_connection_keys
-               (tenant_id, connection_id, provider, key_id, public_key)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId,
-            k.connection_id,
-            k.provider,
-            k.key_id,
-            k.public_key,
-          );
-        }
-      }
+      // #687: connection sealing keys ride the same snapshot.
+      if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
       // #332: scope-level grants (the owner's role tuple at provision) are written in the
       // SAME enqueued unit as the projection and the enforcement flip below. Additive upsert
       // — NOT a full replace — so existing scope tuples are preserved. This is what keeps a
