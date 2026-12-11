@@ -1100,6 +1100,10 @@ export const INDEX_VALUE_EXPORTS = [
   'planDumpSample',
   'planExportBatch',
   'planMigrations',
+  // D-94: the keys a platform-called offer seats for its module's system principal, and which module
+  // answers the platform's ask; both adapters apply them.
+  'platformCalledOfferKeysOf',
+  'platformCalledOffererOf',
   'platformIntentFailureMessage',
   'platformRequestHistoryQuery',
   'platformRequestOf',

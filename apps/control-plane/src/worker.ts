@@ -47,6 +47,9 @@ import {
   platformActorId,
   tenantId,
   scopeId,
+  STUDIO_BUILDER_CONTRACT,
+  STUDIO_BUILDER_MEMBER,
+  studioBuilderInput,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
   socialRelaySelfRequest,
@@ -370,6 +373,7 @@ import {
   type StoreMoveJobRecord,
   removeManagedSignIn,
   studioSignInFor,
+  studioBuilderAnswerFor,
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
@@ -6580,6 +6584,48 @@ export default {
           { admin: hostFor(c.env).admin, actor: SERVICE_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(c.env), studioHostname },
           id.data,
           scope.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
+    // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
+    // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
+    // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
+    // the app is asked through the operation its running version offers, as its own system principal.
+    app.post('/internal/builder/studio-builder', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      if (!c.env.STUDIO_TENANT_SIGN_IN) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio lets no tenant\u2019s people build');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      const login = studioBuilderInput.safeParse(body);
+      if (!id.success || !login.success) return refuse('validation_failed', 'tenantId, scopeId, issuer, sub and verifiedEmail are required');
+      const resolve = resolveVerticalForScopeFor(c.env);
+      try {
+        return c.json(await studioBuilderAnswerFor(
+          {
+            admin: hostFor(c.env).admin,
+            actor: SERVICE_ACTOR,
+            ask: async (scope, operation, input) => {
+              const client = await resolve(scope);
+              if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
+              return client.answerPlatformContract({
+                tenantId: scope.tenantId,
+                scopeId: scope.id,
+                contract: STUDIO_BUILDER_CONTRACT,
+                member: STUDIO_BUILDER_MEMBER,
+                operation,
+                input,
+              });
+            },
+          },
+          id.data,
+          login.data,
         ));
       } catch (e) {
         if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);

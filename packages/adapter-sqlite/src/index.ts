@@ -1208,7 +1208,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -1528,8 +1528,12 @@ interface RegisteredModule {
   offers: OfferSpec[];
   /** Keys its system principal holds only for its purge schedules (#119) — `purgeOnlyKeysOf`. */
   purgeOnlyKeys: ReadonlySet<string> | undefined;
-  /** #3752: keys its declared jobs' passes hold as its system principal — `jobSystemKeysOf`. */
-  jobKeys: readonly string[];
+  /**
+   * Keys its system principal holds on every scope that runs it, besides its schedules': #3752, its
+   * declared jobs' passes (`jobSystemKeysOf`); D-94, its offers of a contract the platform itself
+   * calls (`platformCalledOfferKeysOf`).
+   */
+  systemKeys: readonly string[];
 }
 
 /** A manifest guard, bound to the module whose manifest declared it (K-17). */
@@ -4211,7 +4215,7 @@ export class SqliteScopeHost implements ScopeHost {
       peers: manifest.peers ?? [],
       offers: manifest.offers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
-      jobKeys: jobSystemKeysOf(registration.jobs),
+      systemKeys: [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])],
     });
     for (const [operation, schedule] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, schedule);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
@@ -4487,8 +4491,8 @@ export class SqliteScopeHost implements ScopeHost {
       for (const mod of this.modulesOf(input.scopeId)) {
         const perms = new Set<string>();
         for (const s of mod.schedules) for (const p of s.permissions) perms.add(p);
-        // #3752: and the keys its declared jobs' passes hold, seated the same way.
-        for (const p of mod.jobKeys) perms.add(p);
+        // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+        for (const p of mod.systemKeys) perms.add(p);
         for (const perm of perms) {
           // A module switched off (#1666) gets nothing seated — see `seatScopeTuple`.
           const seat = seatScopeTuple(`system:${mod.id}`, `granted:${perm}`, `scope:${input.scopeId}`, null);
@@ -6983,6 +6987,29 @@ export class SqliteScopeHost implements ScopeHost {
   /** #3488: the registered manifests' sender declarations by type, which every handoff reads. */
   private senders: SenderDeliveryIndex = new Map();
   private readonly senderManifests: ModuleManifest[] = [];
+
+  /**
+   * D-94: answer one operation of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`), as the
+   * system principal of the module that offers it, through the system door (`openSystemScope`): the
+   * module registered, the scope this tenant's and live. Authority is the module's own grants, the
+   * keys its offer seated (`platformCalledOfferKeysOf`); the operation still checks them. A contract
+   * or operation no registered module offers is refused as a conflict, and nothing runs. The pure
+   * host's twin of the Durable-Object host's method of the same name.
+   */
+  async answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown> {
+    const offerer = platformCalledOffererOf(this.modules.values(), contract, operation);
+    if (offerer === null) {
+      throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
+    }
+    return (await this.openSystemScope(offerer as ModuleId, tenantId, scopeId, false)).invoke(operation, input, options);
+  }
 
   /**
    * The peer door (#1706) — mirror of the connection, system and capability doors. The caller is
