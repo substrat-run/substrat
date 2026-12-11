@@ -92,6 +92,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
   setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
   // D-83 (#3530): the declared key and whether a value is held; never the value, which a person typed.
+  // D-93 Q3: the provider's slug and whether a recording is held; never the recording.
+  setEnvironmentConnectorRecording: both(['recorded'], ['vertical', 'scopeId', 'provider', 'recorded']),
   setEnvironmentSetting: both(['set'], ['vertical', 'scopeId', 'key', 'set']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),

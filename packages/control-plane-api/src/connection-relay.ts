@@ -318,8 +318,12 @@ export async function relayConnectionUpsert(
     grants = found.declaration.grants;
   }
 
+  // D-93 Q4: an environment whose connector calls are answered from recordings sends nothing to the
+  // provider, the check of a new credential included, so the credential is stored as it was given,
+  // unchecked and with no part the provider would have added. No call is ever made with it.
+  const recorded = owner !== null && reach === 'own' && (await host.admin.recordedConnector(actor, input.tenantId, owner, input.provider)) !== null;
   const probeOf = (candidate: Record<string, string>) =>
-    options.probeCandidate?.(input.provider, candidate, { tenantId: input.tenantId, vertical, scopeId: input.scopeId });
+    recorded ? undefined : options.probeCandidate?.(input.provider, candidate, { tenantId: input.tenantId, vertical, scopeId: input.scopeId });
   const refuseRefused = (probe: ConnectionProbe | undefined) => {
     if (probe && !probe.ok && probe.refused) {
       throw new ConnectionRelayError(probe.error ?? `${input.provider} refused these credentials`, 422, probe);
@@ -333,7 +337,7 @@ export async function relayConnectionUpsert(
   // provider's word, never the caller's: one the caller names must agree with it. A probe that cannot
   // say whose account this is stores nothing, unreachable included (#605's "store it unverified"
   // does not apply): without the account there is no telling a rotation from a new connection.
-  const keyed = options.accountFromProbe?.(input.provider) === true;
+  const keyed = !recorded && options.accountFromProbe?.(input.provider) === true;
   let probe: ConnectionProbe | undefined;
   let accountRef = input.externalAccountRef;
   if (keyed) {
@@ -395,7 +399,7 @@ export async function relayConnectionUpsert(
   // probed is exactly what is stored.
   let secret = input.secret;
   let expiresAt: string | null | undefined = input.expiresAt;
-  const prepare = options.prepareCandidate?.(input.provider);
+  const prepare = recorded ? undefined : options.prepareCandidate?.(input.provider);
   if (prepare) {
     const previous =
       live.length === 1

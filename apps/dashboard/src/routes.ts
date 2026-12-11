@@ -441,7 +441,7 @@ export const appEnvironmentRow = z.object({
   versionId: z.string().nullable(),
   hostname: z.string().nullable(),
   url: z.string().nullable(),
-  /** What a named environment may cause outside: `none` or `own-connections`; null for production, which causes everything. */
+  /** What a named environment may cause outside: `none`, `own-connections` or `recorded-connections`; null for production, which causes everything. */
   effects: z.string().nullable(),
   /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
   ownScript: z.boolean(),

@@ -137,10 +137,12 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentPeerPairIn,
   setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
+  environmentRecordedConnectorIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
@@ -499,6 +501,8 @@ import type {
   EnvironmentServeAcknowledgement,
   EnvironmentServeChange,
   EnvironmentEffects,
+  ConnectorRecording,
+  RecordedConnector,
   PeerRecording,
   ConnectionReach,
   TenantStatus,
@@ -2089,6 +2093,8 @@ export const REPLIED_METHODS = [
   'setEnvironmentEffectsAndAudit',
   // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
   'setEnvironmentPeerRecordingAndAudit',
+  // D-93 Q3: a connector recording an environment holds, with its admin row.
+  'setEnvironmentConnectorRecordingAndAudit',
   'setEnvironmentPeerPairAndAudit',
   // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
   'setEnvironmentSettingAndAudit',
@@ -3215,6 +3221,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
     // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
     this.addColumn('app_environments', 'peer_recordings TEXT');
+    // D-93 Q3: the connector recordings an environment holds (`APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS`);
+    // NULL reads as none.
+    this.addColumn('app_environments', 'connector_recordings TEXT');
     // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
     // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
     this.addColumn('app_environments', 'peer_pairs TEXT');
@@ -5442,6 +5451,30 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * D-93 Q3: give a named environment a recording of the connector `provider`, or take it away (kernel
+   * `setEnvironmentConnectorRecordingIn`, which scrubs it whatever its mark says), with its admin row in
+   * the same transaction. The row names the provider, never the recording. No row when nothing changed.
+   */
+  setEnvironmentConnectorRecordingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    provider: string,
+    recording: ConnectorRecording | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; had: boolean } {
+    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentConnectorRecordingIn(this.kernelSql, input, provider, recording);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      before: { recorded: out!.had },
+      after: { vertical: input.vertical, scopeId: out!.scopeId, provider, recorded: recording !== null },
+    }));
+    return { changed: out!.changed, had: out!.had };
+  }
+
+  /**
    * D-83 (#3530): pair a named environment with `target`'s environment `pair`, or by name again (kernel
    * `setEnvironmentPeerPairIn`), with its admin row in the same transaction. No row when nothing changed.
    */
@@ -5491,6 +5524,11 @@ export class ControlPlaneDO extends DurableObject {
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
   connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach {
     return connectionReachIn(this.kernelSql, tenantId, scopeId);
+  }
+
+  /** D-93 Q4: what answers the scope's own connections' calls to `provider` (kernel `environmentRecordedConnectorIn`). */
+  recordedConnector(tenantId: TenantId, scopeId: string, provider: string): RecordedConnector | null {
+    return environmentRecordedConnectorIn(this.kernelSql, tenantId, scopeId, provider);
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */

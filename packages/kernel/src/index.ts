@@ -1183,6 +1183,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
@@ -1207,11 +1208,15 @@ export {
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
+  environmentRecordedConnectorIn,
   environmentServedVersionIn,
   environmentsOf,
+  openedRecorded,
   previewScopeSlug,
+  recordedConnectorFetch,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,

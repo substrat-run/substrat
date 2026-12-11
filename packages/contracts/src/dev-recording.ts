@@ -56,6 +56,70 @@ export const connectorRecording = z
   .strict();
 export type ConnectorRecording = z.infer<typeof connectorRecording>;
 
+/** The most bytes one recording an app's environment holds may have, as compact JSON: it is a value in the directory's row. */
+export const CONNECTOR_RECORDING_BYTES_MAX = 128 * 1024;
+/** The most connectors one environment holds a recording for. */
+export const CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX = 8;
+
+/** A connector's provider slug, as a recording is kept by it: `planima`, or `acme.docbox` for one an app defines. */
+export const connectorRecordingProvider = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/, 'a provider is lower case, e.g. planima or acme.docbox');
+
+/** A recording an app's environment may hold: a connector recording within {@link CONNECTOR_RECORDING_BYTES_MAX}. */
+export const environmentConnectorRecording = connectorRecording.refine(
+  (r) => new TextEncoder().encode(JSON.stringify(r)).byteLength <= CONNECTOR_RECORDING_BYTES_MAX,
+  { message: `an environment holds a connector recording of at most ${CONNECTOR_RECORDING_BYTES_MAX} bytes as JSON: record a smaller account, or fewer calls` },
+);
+
+/** What answers a named environment's calls to one provider instead of the provider (D-93 Q4). */
+export const recordedConnector = z
+  .object({
+    environment: z.string().min(1),
+    /** Null when the environment holds no recording for the provider: every request is then refused. */
+    recording: connectorRecording.nullable(),
+  })
+  .strict();
+export type RecordedConnector = z.infer<typeof recordedConnector>;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/connector-recordings/:provider`: keep `recording` for the
+ * environment's calls to that connector (D-93 Q3). `DELETE` on the same path takes it away.
+ */
+export const setEnvironmentConnectorRecordingBody = z.object({ recording: environmentConnectorRecording });
+export type SetEnvironmentConnectorRecordingBody = z.infer<typeof setEnvironmentConnectorRecordingBody>;
+
+/**
+ * A recording answering instead of the provider: one function per run of calls. It answers a request by
+ * its method and URL (a scrubbed recording's URL, scrubbed the same way), the calls for one request in
+ * the order they were recorded, the last again once they run out, and throws for a request it has no
+ * call for. Nothing is sent. `label` names the recording and `advice` says how to record more.
+ */
+export function replayRecording(recording: ConnectorRecording, label: string, advice: string): (method: string, url: string) => Response {
+  const byKey = new Map<string, RecordedCall[]>();
+  for (const call of recording.calls) {
+    const key = `${call.request.method.toUpperCase()} ${call.request.url}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), call]);
+  }
+  const served = new Map<string, number>();
+  return (method, url) => {
+    const key = `${method.toUpperCase()} ${recording.scrubbed ? scrubUrl(url) : url}`;
+    const calls = byKey.get(key);
+    if (!calls) throw new Error(`${label} has no recorded answer for ${key}. ${advice}`);
+    const n = served.get(key) ?? 0;
+    served.set(key, n + 1);
+    return recordedResponse(calls[Math.min(n, calls.length - 1)]!.response);
+  };
+}
+
+/** Statuses whose response has no body. */
+const NULL_BODY = new Set([101, 204, 205, 304]);
+
+/** One recorded answer, as the provider's response read. */
+export function recordedResponse({ status, headers, body }: RecordedCall['response']): Response {
+  const bytes =
+    body === null || NULL_BODY.has(status) ? null : body.encoding === 'utf8' ? body.data : Uint8Array.from(atob(body.data), (c) => c.charCodeAt(0));
+  return new Response(bytes, { status, headers });
+}
+
 /** What stands in for a value the scrub removed. */
 export const REDACTED = '<redacted>';
 /** What stands in for an e-mail address the scrub removed. */

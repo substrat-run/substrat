@@ -196,6 +196,42 @@ describe('runConnectorCall', () => {
     ]);
   });
 
+  it('D-93 Q4: answers the connector from the recording the call carries, sends nothing, and refuses what it has no answer for', async () => {
+    const sent: string[] = [];
+    let seen: unknown;
+    const { run } = harness(
+      def({
+        probe: async (ctx) => {
+          seen = ctx.connection;
+          const res = await ctx.fetch('https://docbox.example/me?token=hunter2');
+          const label = (await res.json()) as { name: string };
+          if (label.name === 'twice') await ctx.fetch('https://docbox.example/files', { method: 'POST' });
+          return { ok: true, accountLabel: label.name };
+        },
+      }),
+      async (url) => {
+        sent.push(url);
+        return { ok: true, status: 200 } as unknown as ConnectorResponse;
+      },
+    );
+    const answeredBy = (name: string) => ({
+      environment: 'sandbox',
+      recording: {
+        version: 1, scrubbed: true,
+        calls: [{
+          request: { method: 'GET', url: 'https://docbox.example/me?token=%3Credacted%3E', headers: {}, body: null },
+          response: { status: 200, headers: { 'content-type': 'application/json' }, body: { encoding: 'base64', data: btoa(JSON.stringify({ name })) } },
+        }],
+      },
+    });
+    const probe = (recorded: unknown) => run({ role: 'probe', provider: P, connection: { ...connection, recorded }, state: [] });
+    expect(await probe(answeredBy('Acme'))).toMatchObject({ ok: true, result: { accountLabel: 'Acme' }, uses: [{ ok: true, status: 200 }] });
+    expect(seen).not.toHaveProperty('recorded');
+    expect(await probe(answeredBy('twice'))).toMatchObject({ ok: false, refused: true, error: expect.stringContaining('has no recorded answer for POST https://docbox.example/files') });
+    expect(await probe({ environment: 'sandbox', recording: null })).toMatchObject({ ok: false, refused: true, error: expect.stringContaining(`holds no recording for ${P}`) });
+    expect(sent).toEqual([]);
+  });
+
   it('D-81: refuses a secret on its way to a host its field does not name, and records the refusal as a use', async () => {
     const PASSWORD = 'correct-horse-battery';
     const sent: string[] = [];

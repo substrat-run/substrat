@@ -681,6 +681,28 @@ through `/internal/configure`. The app implements `onReadPreviewConfig` beside
 cannot opt in. Other settings remain absent from the preview and use the new deployment's
 defaults. A clean-room preview has no parent settings to carry.
 
+A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
+calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
+environment. The app's builders give one (`substrat environment connector-recording`, `PUT
+/verticals/:slug/environments/:name/connector-recordings/:provider`), the directory scrubs it again
+whatever its mark says (kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider,
+never the recording. Production holds none.
+
+A person who chooses `recorded-connections` as the environment's effects has its connector calls
+answered from those recordings, and none sent (D-93 Q4). Everything else is as with `own-connections`:
+the reach is `own`, so the same doors store, bind and dispatch. What differs is decided where a
+connection is opened. `openConnection` refuses a connection of such an environment unless the caller
+says it answers from a recording, and then hands it on with the recording (`recorded`), so a path that
+was never taught this fails instead of reaching the provider. A platform connector's `fetch` is then
+the kernel's `recordedConnectorFetch`; an app's own connector is sent the recording in the call, with no
+egress host admitted, and the app's host answers from it. An app deployed with a host from before this
+refuses the call, unread. Each call replays its recording from the start: a request is matched by method
+and scrubbed URL, answered in recorded order, and refused when the recording has no answer for it. A
+credential given there is stored as it is, since asking the provider about it would be a call, and no
+consent round is started. The choice is refused unless the control plane has
+`ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
+A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
+
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
 person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment

@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-93 Q3: the connector recordings an environment holds, a column both adapters' directories carry.
+  'APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS',
   // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
   'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
@@ -790,6 +792,8 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
+  'environmentRecordedConnectorIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
@@ -1064,6 +1068,8 @@ export const INDEX_VALUE_EXPORTS = [
   'openCrossingsIn',
   'openSealed',
   'openVerticalOwnerRow',
+  // D-93 Q4: a recorded connection opens only for a caller that can answer from the recording.
+  'openedRecorded',
   'operationKeyOf',
   'operationNotInScopeType',
   'operationSeriesQuery',
@@ -1236,6 +1242,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2351: both directories' read and write of the digest of the migrations read from a bundle.
   'recordVersionMigrationsExtracted',
   'recordWriteSuperseded',
+  // D-93 Q4: the network a recorded connection's connector is handed, the one place a recording answers.
+  'recordedConnectorFetch',
   'recordedOffFromWire',
   'redactSecretText',
   'redactSecrets',
@@ -1414,6 +1422,8 @@ export const INDEX_VALUE_EXPORTS = [
   'servesNowParams',
   'servingRaceRefusal',
   'setDirectoryLakeCapture',
+  // D-93 Q3: a connector recording an environment holds, recorded by both adapters' directories.
+  'setEnvironmentConnectorRecordingIn',
   // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
   'setEnvironmentEffectsIn',
   'setEnvironmentPeerPairIn',

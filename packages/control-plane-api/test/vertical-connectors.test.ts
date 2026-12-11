@@ -806,6 +806,17 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'done' })]);
       expect(calls.map((c) => (c.request as { connection: { id: string; secret: unknown } }).connection)).toEqual([expect.objectContaining({ id: ofB, secret: { token: 'sandbox' } })]);
 
+      // D-93 Q4: answered from a recording, the call carries it and is admitted no egress host.
+      const recorded = { environment: 'sandbox', recording: { version: 1 as const, scrubbed: true, calls: [] } };
+      const openConnection = host.admin.openConnection;
+      vi.spyOn(host.admin, 'openConnection').mockImplementation(async (tenant, vertical, provider, account, owner, options) => {
+        const open = await openConnection(tenant, vertical, provider, account, owner, options);
+        return open && options?.recorded ? { ...open, recorded } : open;
+      });
+      expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'done' })]);
+      expect(calls[1]).toMatchObject({ target: { hosts: [] }, request: { role: 'dispatch', connection: { id: ofB, recorded } } });
+      expect((calls[0] as { target: { hosts: string[] } }).target.hosts).toEqual(['box.example']);
+
       // Every other kind it raises stays inert, a first-party connector's dispatch included.
       expect(await fromB('own', ['connector:scrive', 'send-email'])).toEqual([
         expect.objectContaining({ status: 'failed', lastError: INERT_SCOPE_REASON }),

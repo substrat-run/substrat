@@ -692,10 +692,14 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentPeerPairIn,
   setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
+  environmentRecordedConnectorIn,
+  openedRecorded,
+  recordedConnectorFetch,
   sealingKeysForReach,
   deliveryEnvironmentIn,
   environmentOfScopeIn,
@@ -4018,7 +4022,7 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
         const open = options?.own
-          ? await admin.openConnection(rt.tenantId, vertical, provider, undefined, rt.scopeId)
+          ? await admin.openConnection(rt.tenantId, vertical, provider, undefined, rt.scopeId, { recorded: true })
           : await admin.openConnection(rt.tenantId, vertical, provider);
         if (!open) {
           throw new Error(
@@ -4027,6 +4031,7 @@ export class SqliteScopeHost implements ScopeHost {
               : `no live '${provider}' connection for tenant ${rt.tenantId} / app '${vertical}'`,
           );
         }
+        const network = open.recorded ? recordedConnectorFetch(open.recorded, provider) : fetchImpl;
         const readSurface = () =>
           this.buildAttachments(rt, { kind: 'connection', id: open.id }, this.attachmentStore(rt.tenantId, vertical), {
             reentrant: holdsActor,
@@ -4067,7 +4072,7 @@ export class SqliteScopeHost implements ScopeHost {
             // records beside the health line carries a duration.
             const started = Date.now();
             try {
-              const res = await fetchImpl(input, init);
+              const res = await network(input, init);
               // A 5xx is the provider failing; a 4xx is usually us. Both are
               // worth recording, because "the connection stopped working" is the
               // question a health view answers.
@@ -12318,6 +12323,19 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed: out.changed, before: out.before };
         })(),
       connectionReach: async (_actor, tenantId, scopeId) => connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId),
+
+      recordedConnector: async (_actor, tenantId, scopeId, provider) =>
+        environmentRecordedConnectorIn(switchSqlOf(this.directory), tenantId, scopeId, provider),
+      // D-93 Q3: a recording of a connector an environment holds.
+      setEnvironmentConnectorRecording: async (actor, input, provider, recording) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentConnectorRecordingIn(switchSqlOf(this.directory), input, provider, recording);
+          if (out.changed) {
+            this.recordAdmin(actor, 'setEnvironmentConnectorRecording', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { recorded: out.had }, { vertical: input.vertical, scopeId: out.scopeId, provider, recorded: recording !== null });
+          }
+          return { changed: out.changed, had: out.had };
+        })(),
       // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
       setEnvironmentPeerRecording: async (actor, input, target, raw) => {
         // Scrubbed here, whatever the recording's mark says (`scrubbedPeerRecordingOf`), before the transaction.
@@ -15703,6 +15721,7 @@ export class SqliteScopeHost implements ScopeHost {
         provider: string,
         externalAccountRef?: string,
         ownerScopeId?: ScopeId,
+        options?: { recorded?: true },
       ) => {
         // #2732: a scope's own connection only when its owner is named; a tenant-level read
         // never counts one (scope-host.ts).
@@ -15738,14 +15757,17 @@ export class SqliteScopeHost implements ScopeHost {
         const secret = connectionSecret.parse(
           JSON.parse(await this.secretBox.open({ keyId: sealed.key_id, ciphertext: sealed.ciphertext })),
         );
-        return {
+        // D-93 Q4: read after the credential, so a choice made meanwhile is the one that holds.
+        const recorded =
+          ownerScopeId === undefined ? null : environmentRecordedConnectorIn(switchSqlOf(this.directory), tenantId, ownerScopeId, provider);
+        return openedRecorded({
           id: row.id as ConnectionId,
           tenantId: row.tenant_id,
           vertical: row.vertical,
           provider: row.provider,
           secret,
           expiresAt: row.expires_at,
-        };
+        }, recorded, options);
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
@@ -17100,6 +17122,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'earlier_majors', 'earlier_majors TEXT');
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'peer_recordings', 'peer_recordings TEXT');
+    // D-93 Q3: the connector recordings an environment holds; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'connector_recordings', 'connector_recordings TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');

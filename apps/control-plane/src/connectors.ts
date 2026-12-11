@@ -1599,6 +1599,8 @@ const openLoopback = async (h: ScopeHost, row: Connection): Promise<Readonly<Rec
       account: row.externalAccountRef,
       owner: row.ownerScopeId,
       expected: connectionId.parse(row.id),
+      // Nothing is sent with it here.
+      recorded: true,
     })
   ).secret as Readonly<Record<string, unknown>>;
 
@@ -1689,6 +1691,8 @@ function credentialHostsOf(env: ConnectorEnv, c: ConnectorRegistration): NonNull
       account: row.externalAccountRef,
       owner: row.ownerScopeId,
       expected: connectionId.parse(row.id),
+      // Nothing is sent with it here.
+      recorded: true,
     });
     const secret = Object.fromEntries(Object.entries(open.secret as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
     return {

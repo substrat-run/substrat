@@ -12,7 +12,7 @@ import {
   type ConnectionBinder,
   type ConnectorSweeper,
 } from '@substrat-run/kernel';
-import { connectionId, permissionKey, platformActorId, principalId, scopeId, tenantId, type ConnectionId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { connectionId, permissionKey, platformActorId, principalId, scopeId, tenantId, type ConnectionId, type EnvironmentEffects, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { bindPlanimaScope, listPlanimaBindings, unbindPlanimaScope } from '@substrat-run/connector-planima';
 import {
   ConnectionRelayError,
@@ -115,7 +115,7 @@ describe("an environment's own connections, and never production's (#3530 step 6
       () => [200, ''],
       (e: unknown) => (e instanceof ConnectionRelayError || e instanceof ConnectUrlRelayError ? [e.status, e.message] : [0, String(e)]),
     );
-  const choose = (value: 'none' | 'own-connections') => host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name: ENV }, value);
+  const choose = (value: EnvironmentEffects) => host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name: ENV }, value);
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'environment-connections-'));
@@ -259,5 +259,25 @@ describe("an environment's own connections, and never production's (#3530 step 6
     swept.length = 0;
     await sweep();
     expect(swept).toEqual([production]);
+  });
+
+  it('answering from recordings, stores a credential without asking the provider about it, and starts no consent round (D-93 Q4)', async () => {
+    await choose('recorded-connections');
+    // The provider's own check, its account and its half of the credential: none of them is asked here.
+    const asks = () => {
+      throw new Error('the provider was asked');
+    };
+    const options = { ...upsertOptions(), probeCandidate: asks, prepareCandidate: () => asks, accountFromProbe: () => true };
+    const to = (s: ScopeId) => relayConnectionUpsert(host, actor, { tenantId: t, scopeId: s, provider: 'planima', secret: { token: 'any' }, grants: [], createdBy: person, owner: 'scope' }, options);
+    const made = await to(env);
+    expect(made.created).toBe(true);
+    expect((await host.admin.openConnection(t, SLUG, 'planima', undefined, env, { recorded: true }))?.secret).toEqual({ token: 'any' });
+    // Given again, the same connection is rotated, and the install's own is still checked.
+    expect(await to(env)).toMatchObject({ connectionId: made.connectionId, created: false });
+    await expect(to(install)).rejects.toThrow('the provider was asked');
+
+    expect(await refusal(connectUrl(env, 'scope'))).toEqual([409, expect.stringContaining('starts no consent round')]);
+    expect(await refusal(connectUrl(install))).toEqual([200, '']);
+    expect(await refusal(upsert(env))).toEqual([403, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL]);
   });
 });

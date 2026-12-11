@@ -57,6 +57,7 @@
  * peer calls to its pair stays inert.
  */
 import {
+  CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX,
   ENVIRONMENT_CHECKPOINT_REASON,
   ENVIRONMENT_SETTINGS_MAX,
   ENVIRONMENT_SETTING_VALUE_MAX,
@@ -64,24 +65,34 @@ import {
   PEER_RECORDINGS_PER_ENVIRONMENT_MAX,
   PRODUCTION_ENVIRONMENT,
   canonicalJson,
+  connectorRecordingProvider,
+  environmentConnectorRecording,
   environmentName,
   peerRecording,
+  replayRecording,
   scrubPeerRecording,
+  scrubRecording,
+  scrubUrl,
   verticalSlug,
   substratError,
   type AppEnvironment,
   type ConnectionReach,
+  type ConnectorRecording,
   type EnvironmentEarlierMajor,
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
   type EnvironmentServeChange,
   type EnvironmentServing,
+  type OpenConnection,
   type PeerInstanceResolution,
   type PeerRecording,
+  type RecordedConnector,
   type Scope,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
+import { ConnectorRefusal } from './connection-context.js';
+import type { ConnectorResponse, FetchLike } from './connector-transport.js';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
 import { peerVerticalSpellings, samePeerVertical, type PeerTenant } from './peer.js';
 import type { SwitchSql } from './system-switch.js';
@@ -144,6 +155,13 @@ const peerRecordingsOfColumn = (v: string | null | undefined): Record<string, Pe
   v ? (JSON.parse(v) as Record<string, PeerRecording>) : {};
 
 /**
+ * D-93 Q3: the connector recordings a named environment holds, a JSON object from the provider's slug to
+ * a scrubbed `ConnectorRecording`, ALTERed onto `app_environments` by both adapters (and copied into the
+ * K-68 objects' column list). NULL on every row from before it, which reads as none.
+ */
+export const APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS = ['connector_recordings TEXT'] as const;
+
+/**
  * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
  * one of its own name, a JSON object from the target app's name to that environment's name, ALTERed onto
  * `app_environments` by both adapters (and copied into the K-68 objects' column list). NULL on every row
@@ -178,7 +196,8 @@ function byPeerName<T>(all: Record<string, T>, vertical: string, tenantSlug: str
 const earlierMajorsOfColumn = (v: string | null | undefined): EnvironmentEarlierMajor[] =>
   v ? (JSON.parse(v) as EnvironmentEarlierMajor[]) : [];
 
-const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' ? 'own-connections' : 'none');
+/** A value this build does not know reads `none`, so a choice a later one added is inert here. */
+const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' || v === 'recorded-connections' ? v : 'none');
 
 /**
  * SQL: joins `ae`, the environment whose own script the scope `s` is served from, to a read over
@@ -253,12 +272,13 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
   };
   const rows = sql.all(
     `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors,
-            peer_recordings, peer_pairs, settings
+            peer_recordings, peer_pairs, settings,
+            (SELECT json_group_array(key) FROM json_each(connector_recordings)) AS connector_providers
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
   ) as unknown as ({
     name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null; peer_recordings: string | null;
-    peer_pairs: string | null; settings: string | null;
+    peer_pairs: string | null; settings: string | null; connector_providers: string | null;
   } & ServingRow)[];
   return [
     production,
@@ -266,6 +286,8 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
       const preview = previewOf(scopes, vertical, r.name);
       // Only when there is one, so an environment given none reads as it did before.
       const recorded = Object.keys(peerRecordingsOfColumn(r.peer_recordings)).sort();
+      // Named in SQL: a recording may be 128 KiB, and listing an environment needs none of it.
+      const connectors = (r.connector_providers ? (JSON.parse(r.connector_providers) as string[]) : []).sort();
       const pairs = peerPairsOfColumn(r.peer_pairs);
       const paired = Object.keys(pairs).sort();
       const settings = settingsOfColumn(r.settings);
@@ -278,6 +300,7 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
         effects: effectsOfColumn(r.effects),
         earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
         ...(recorded.length > 0 ? { peerRecordings: recorded } : {}),
+        ...(connectors.length > 0 ? { connectorRecordings: connectors } : {}),
         ...(paired.length > 0 ? { peerPairs: Object.fromEntries(paired.map((k) => [k, pairs[k]!])) } : {}),
         ...(set.length > 0 ? { settings: Object.fromEntries(set.map((k) => [k, settings[k]!])) } : {}),
       };
@@ -752,7 +775,70 @@ function environmentReachIn(
   const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, named.vertical, named.name)[0] as
     | { effects: string | null }
     | undefined;
-  return env && effectsOfColumn(env.effects) === 'own-connections' ? { reach: 'own', environment: named.name } : none;
+  return env && effectsOfColumn(env.effects) !== 'none' ? { reach: 'own', environment: named.name } : none;
+}
+
+/**
+ * What answers calls to `provider` made through `ownerScopeId`'s own connections, when that scope is a
+ * named environment's whose calls are answered from its recordings (`recorded-connections`, D-93 Q4), or
+ * null when they go to the provider. Asked as the connection is opened. Unlike `connectionReachIn` it
+ * does not ask whether the environment may act now: an archived one's connection must not go live.
+ */
+export function environmentRecordedConnectorIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  ownerScopeId: ScopeId | string,
+  provider: string,
+): RecordedConnector | null {
+  const scope = sql.all('SELECT tenant_id, vertical, kind, slug FROM scopes WHERE scope_id = ?', ownerScopeId)[0] as unknown as
+    | { tenant_id: string; vertical: string | null; kind: string | null; slug: string | null }
+    | undefined;
+  if (!scope || scope.tenant_id !== tenantId || scope.kind !== 'preview' || !scope.vertical) return null;
+  const name = environmentOfPreviewSlug(scope.vertical, scope.slug);
+  if (name === null) return null;
+  const row = sql.all('SELECT effects, connector_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, scope.vertical, name)[0] as
+    | { effects: string | null; connector_recordings: string | null }
+    | undefined;
+  if (effectsOfColumn(row?.effects) !== 'recorded-connections') return null;
+  const all = row?.connector_recordings ? (JSON.parse(row.connector_recordings) as Record<string, ConnectorRecording>) : {};
+  return { environment: name, recording: Object.hasOwn(all, provider) ? all[provider]! : null };
+}
+
+/**
+ * `open` as a host hands it on (D-93 Q4). A connection whose calls are answered from a recording is
+ * refused unless the caller said it answers from one (`options.recorded`): a path that would send the
+ * credential to the provider fails here rather than reach it.
+ */
+export function openedRecorded(open: OpenConnection, recorded: RecordedConnector | null, options?: { recorded?: true }): OpenConnection {
+  if (recorded === null) return open;
+  if (options?.recorded !== true) {
+    throw new ConnectorRefusal(
+      `connection ${open.id} is the environment '${recorded.environment}'s, whose connector calls are answered from its recordings, ` +
+        'and what asked for it cannot answer from one: nothing was opened',
+    );
+  }
+  return { ...open, recorded };
+}
+
+/**
+ * The network of a connection whose calls are answered from a recording (D-93 Q4): the recording's
+ * answers, each call's run from the start, and a refusal for a request it has none for. Nothing is sent.
+ */
+export function recordedConnectorFetch(recorded: RecordedConnector, provider: string): FetchLike {
+  const { environment, recording } = recorded;
+  const advice = `Give it a recording that has one (\`substrat environment connector-recording ${environment} ${provider} <file>\`).`;
+  const answer = recording && replayRecording(recording, `the environment '${environment}'s recording for ${provider}`, advice);
+  return async (input, init) => {
+    const method = init?.method ?? 'GET';
+    if (!answer) {
+      throw new ConnectorRefusal(`the environment '${environment}' holds no recording for ${provider}, so ${method.toUpperCase()} ${scrubUrl(input)} is not sent anywhere. ${advice}`);
+    }
+    try {
+      return answer(method, input) as unknown as ConnectorResponse;
+    } catch (e) {
+      throw new ConnectorRefusal(e instanceof Error ? e.message : String(e));
+    }
+  };
 }
 
 /**
@@ -894,6 +980,77 @@ export function setEnvironmentPeerRecordingIn(
   }
   sql.run(
     'UPDATE app_environments SET peer_recordings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, had, scopeId };
+}
+
+/**
+ * The connector recording a host stores for an environment (D-93 Q3): `recording` parsed, refused
+ * (`validation_failed`) unless it is a connector recording marked `scrubbed` and no larger than
+ * `CONNECTOR_RECORDING_BYTES_MAX`, and then scrubbed here whatever its mark says, as
+ * {@link scrubbedPeerRecordingOf} does. The scrub changes nothing it already scrubbed. It is told no
+ * secret, so a credential kept under a name that does not say so is the uploader's to have removed
+ * (`substrat recording scrub --secret-env`).
+ */
+export function scrubbedConnectorRecordingOf(recording: ConnectorRecording | null): ConnectorRecording | null {
+  if (recording === null) return null;
+  // Read again once scrubbed: what stands in for a removed value may be longer than the value was.
+  const accept = (value: unknown): ConnectorRecording => {
+    const parsed = environmentConnectorRecording.safeParse(value);
+    if (parsed.success) return parsed.data;
+    throw substratError('validation_failed', `not a connector recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  };
+  const given = accept(recording);
+  if (!given.scrubbed) {
+    throw substratError('validation_failed',
+      'the recording was not scrubbed: it holds the credential and what the provider answered, so an environment takes only a ' +
+      'scrubbed one (`substrat recording scrub`). Read it before giving it.');
+  }
+  return accept(scrubRecording(given));
+}
+
+/**
+ * Give a named environment a recording for the connector `provider`, or take it away (`recording: null`),
+ * in the caller's one directory transaction with its admin row (D-93 Q3). A choice a person makes per
+ * environment. Production holds none, ever: naming it is `not_found`, as is a name that is no
+ * environment. `recording` is what {@link scrubbedConnectorRecordingOf} returned. A provider past
+ * `CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX` is `conflict`. `changed: false`, with nothing written, when
+ * the row already holds the same recording for `provider`, or none is there to take away.
+ */
+export function setEnvironmentConnectorRecordingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  provider: string,
+  recording: ConnectorRecording | null,
+): { changed: boolean; had: boolean; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsed = connectorRecordingProvider.safeParse(provider);
+  if (!parsed.success) {
+    throw substratError('validation_failed', `'${provider}' is not a connector's provider: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  const next = scrubbedConnectorRecordingOf(recording);
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT connector_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { connector_recordings: string | null }
+    | undefined;
+  const all = row?.connector_recordings ? (JSON.parse(row.connector_recordings) as Record<string, ConnectorRecording>) : {};
+  const before = Object.hasOwn(all, provider) ? all[provider]! : null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  const had = before !== null;
+  if ((before === null && next === null) || (before !== null && next !== null && canonicalJson(before) === canonicalJson(next))) {
+    return { changed: false, had, scopeId };
+  }
+  if (next === null) delete all[provider];
+  else {
+    if (!had && Object.keys(all).length >= CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' already holds recordings for ${CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX} connectors, the most it may: take one away first`);
+    }
+    all[provider] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET connector_recordings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
     Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
   );
   return { changed: true, had, scopeId };

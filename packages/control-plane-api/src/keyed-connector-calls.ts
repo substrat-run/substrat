@@ -18,6 +18,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   ConnectorRefusal,
+  recordedConnectorFetch,
   settleConnectionUse,
   type ConnectionContext,
   type ConnectionOfTenant,
@@ -237,7 +238,16 @@ export interface KeyedSelect {
   account?: string | null;
   owner?: string | null;
   expected?: ConnectionId;
+  /**
+   * D-93 Q4: the caller sends nothing, or sends through {@link egressOfConnection}, so a connection
+   * answered from a recording may be handed to it. Absent, such a connection is refused.
+   */
+  recorded?: true;
 }
+
+/** The network a connection's calls reach: its environment's recording when it is answered from one (D-93 Q4), else `fetch`. */
+export const egressOfConnection = (open: OpenConnection, fetch: FetchLike): FetchLike =>
+  open.recorded ? recordedConnectorFetch(open.recorded, open.provider) : fetch;
 
 /**
  * Open one keyed connection's credential.
@@ -253,11 +263,12 @@ export interface KeyedSelect {
  * `expected` is the connection the caller acts for: whatever the store found, another is refused.
  */
 export async function openKeyedConnection(admin: HostAdmin, provider: string, tenant: string, vertical: string, select: KeyedSelect): Promise<OpenConnection> {
+  const as = select.recorded ? { recorded: true as const } : undefined;
   const t = tenantIdSchema.parse(tenant);
   const owner = select.owner ? scopeIdSchema.parse(select.owner) : undefined;
   const open =
-    (select.account ? await admin.openConnection(t, vertical, provider, select.account, owner) : undefined) ??
-    (await admin.openConnection(t, vertical, provider, undefined, owner));
+    (select.account ? await admin.openConnection(t, vertical, provider, select.account, owner, as) : undefined) ??
+    (await admin.openConnection(t, vertical, provider, undefined, owner, as));
   if (!open) throw new Error(`no live '${provider}' connection for tenant ${tenant} / app '${vertical}'`);
   if (select.expected !== undefined && open.id !== select.expected) {
     throw new Error(
@@ -416,6 +427,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           account: binding.externalAccountRef,
           owner: binding.ownerScopeId,
           expected: connectionId,
+          recorded: true,
         });
         const response = await spec.serve(
           {
@@ -426,7 +438,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
             state: [],
           },
           {
-            fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+            fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, egressOfConnection(open, opts.fetch), connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
             // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
@@ -509,6 +521,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
       account: binding.externalAccountRef,
       owner: binding.ownerScopeId,
       expected: connectionId,
+      recorded: true,
     });
     const response = await spec.serve(
       {
@@ -521,7 +534,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
         state: [],
       },
       {
-        fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, deps.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+        fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, egressOfConnection(open, deps.fetch), connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
         scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
         rethrow: true,
       },
@@ -547,14 +560,14 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
     return response.state;
   };
   const openRow = (host: ScopeHost, row: KeyedConnectionRow) =>
-    openKeyedConnection(host.admin, spec.provider, row.tenantId, row.vertical, { account: row.externalAccountRef, owner: row.ownerScopeId, expected: row.id });
+    openKeyedConnection(host.admin, spec.provider, row.tenantId, row.vertical, { account: row.externalAccountRef, owner: row.ownerScopeId, expected: row.id, recorded: true });
   return {
     /** The stored connection's probe, of the credential the row is keyed on. Verifying is itself a use. */
     probe: async (host: ScopeHost, row: KeyedConnectionRow): Promise<ConnectionProbe> => {
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);
@@ -588,7 +601,7 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
           scopeId: scopeIdSchema.parse(target.scopeId),
           options,
         },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
       );
       if (!response.ok) throw new ConnectorCallFailed(response);
       if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);

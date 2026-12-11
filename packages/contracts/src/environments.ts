@@ -15,8 +15,9 @@ import { promotionAcknowledgement } from './registry.js';
  *
  * A named environment causes no outside effects unless a person gives it connections of its own
  * (#3530 step 6, `effects: 'own-connections'`): then it may make, bind and use connections owned by
- * its own scope, and never the tenant's, which are production's. Without that choice it is inert, as
- * every preview is, whatever it serves from.
+ * its own scope, and never the tenant's, which are production's. With `recorded-connections` (D-93 Q4)
+ * the same holds and every call is answered from a recording the environment was given, never sent.
+ * Without either choice it is inert, as every preview is, whatever it serves from.
  *
  * A serve into a named environment is judged by the two checkpoints against what THAT environment
  * serves (#3638, D-83's third position): a permission or migration change is refused until it is
@@ -93,8 +94,11 @@ export interface EnvironmentServeChange {
  * - `own-connections`: its outside effects go through connections owned by its own scope, and only
  *   those. It never reaches the tenant's connections, which are production's, and it is still never
  *   an end of an edge, never sends mail through the platform and runs no schedule.
+ * - `recorded-connections`: as `own-connections`, with every call to a provider answered from the
+ *   connector recording the environment holds for it and none sent (D-93 Q4). A call its recording has
+ *   no answer for is refused, and so is every call to a provider it holds no recording for.
  */
-export const environmentEffects = z.enum(['none', 'own-connections']);
+export const environmentEffects = z.enum(['none', 'own-connections', 'recorded-connections']);
 export type EnvironmentEffects = z.infer<typeof environmentEffects>;
 
 /**
@@ -140,6 +144,11 @@ export const appEnvironment = z.object({
    * is never answered from one.
    */
   peerRecordings: z.array(z.string()).optional(),
+  /**
+   * D-93 Q3: the connectors a named environment holds a recording for (`setEnvironmentConnectorRecording`),
+   * by provider. Absent on production, which is never answered from one.
+   */
+  connectorRecordings: z.array(z.string()).optional(),
   /**
    * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
    * one of its own name (`setEnvironmentPeerPair`), by target app. Absent on production, which is
