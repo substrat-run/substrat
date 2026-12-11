@@ -4600,10 +4600,11 @@ function scopeClass(
      * #4361 row 6 (RFC live-client §4 and §5): run watched reads as the person, roll them back, and say
      * for each whether its answer is still the one the page holds (`have`), what it read and the mark
      * it earned. `clock` holds `ctx.now()` where it stood at the answer the page holds; `stopOutside`
-     * stops a run before it reaches outside the scope, as a pass on a commit does. Nothing calls this
-     * over a socket yet (PR 2). It records no denial and no refusal: the scope runs these on its own,
-     * and those records are about a person asking. Private: the object's own pass is its only caller,
-     * so it is no RPC method, and the revision in `checkedAt` stays in the object.
+     * stops a run before it reaches outside the scope, as a pass on a commit does. It records no denial
+     * and no refusal: the scope runs these on its own, and those records are about a person asking.
+     * Its callers are the object's own socket and passes, and no message to a page carries `checkedAt`.
+     * `private` is the compiler's only: on a class served without `rpc: 'listed'` (#3466) a stub holder
+     * can still call it, as it can every other method here, and that holder already names the person.
      */
     private async checkWatched(
       principal: PrincipalId,
