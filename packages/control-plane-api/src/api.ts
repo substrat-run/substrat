@@ -19463,13 +19463,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const app = (await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
         const builtFor = app ? await builtForScopeOf(c.var.admin, actor, app) : null;
         if (builtFor !== null && targetScopeId !== builtFor) {
-          // The app the row is for: the one its new target runs, or, for a clear, the one it points at now.
+          // The app the row is for: the one its new target runs. A clear removes the row the name REACHES
+          // (`peerBindingFor`), which may stand under the app's other spelling, so a clear is held when it
+          // names any spelling of that app, as well as when the row of exactly that name points at it.
           const appOf = async (id: ScopeId | null | undefined) => (id ? (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical : undefined);
-          const rowApp = targetScopeId !== null
-            ? await appOf(targetScopeId)
-            : await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId);
           const hostApp = await appOf(builtFor);
-          if (rowApp !== undefined && rowApp === hostApp) {
+          const held = targetScopeId !== null
+            ? (await appOf(targetScopeId)) === hostApp
+            : samePeerVertical(hostApp, vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null) ||
+              (await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId)) === hostApp;
+          if (hostApp !== undefined && held) {
             throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
           }
         }
