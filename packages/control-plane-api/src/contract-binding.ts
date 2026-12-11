@@ -11,6 +11,10 @@
  * by one row, so they are refused (`two_installs_of_one_app`) rather than one overwriting the other.
  * A row already held for another install is never replaced. The retire guard reads the same row (`installsBoundTo`).
  *
+ * **A child scope of an app (K-64) is a host for a plugin alone** (D-84 as D-94 amends it: a plugin is
+ * installed for the app's home scope or one of its children). An app's uses bind to no child, so
+ * adding a child, a store say, never leaves an app's use with two installs to choose between.
+ *
  * A use names a contract, never an app. Its candidates are every active install in the tenant whose
  * running version OFFERS that contract (guard 1: only a declared offer can match), and a candidate
  * fits when the offer's shape fits the use's, by the one comparison push and install share
@@ -45,6 +49,8 @@ export interface OfferingInstall {
   readonly scopeId: string;
   readonly app: string;
   readonly plugin: boolean;
+  /** The install is a child scope of another (K-64): a candidate for a plugin only. */
+  readonly child: boolean;
   readonly offers: Readonly<Record<string, EmittedContractOffer>>;
 }
 
@@ -112,7 +118,7 @@ function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
 /** The plan for an install of an app declaring `declared`, among the tenant's live `installs`. */
 export function contractBindingPlan(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
   const plugin = declared.plugin === true;
-  const sorted = [...installs].sort((a, b) => a.scopeId.localeCompare(b.scopeId));
+  const sorted = installs.filter((i) => plugin || !i.child).sort((a, b) => a.scopeId.localeCompare(b.scopeId));
   const uses: PlannedUse[] = Object.keys(declared.uses ?? {})
     .sort()
     .map((contract) => {

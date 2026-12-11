@@ -19,10 +19,11 @@ const use = (fields: Record<string, string>) => ({ operations: { resolve: { inpu
 const offer = (fields: Record<string, string>): EmittedContractOffer => ({
   operations: { resolve: { operation: 'x/resolve', input: obj({ sub: 'string' }), output: obj(fields) } },
 });
-const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false): OfferingInstall => ({
+const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false, child = false): OfferingInstall => ({
   scopeId,
   app,
   plugin,
+  child,
   offers,
 });
 
@@ -90,15 +91,22 @@ describe('contractBindingPlan — what an install would bind, and what it would 
     expect(plan(declared, [todoA, todoC]).hosts).toEqual(['s-todo-a', 's-todo-c']);
   });
 
+  it("lets a plugin choose a child scope of the app as its host, and binds an app's use to none (D-94)", () => {
+    const store = install('s-store', 'todo', todoB.offers, false, true);
+    const uses = { [PERSON]: use({ id: 'string' }) };
+    expect(plan({ plugin: true, uses }, [todoB, store]).hosts).toEqual(['s-store', 's-todo-b']);
+    expect(plan({ uses }, [todoB, store]).uses[0]!.candidates.map((c) => c.scopeId)).toEqual(['s-todo-b']);
+  });
+
   it("lets an app use a plugin's offer, as a host calls its plugin", () => {
     expect(plan({ uses: { [PERSON]: use({ id: 'string' }) } }, [board]).refusals).toEqual([]);
   });
 });
 
-it('offers no child scope, which no call reaches (K-64)', () => {
+it('marks a child scope as one, which the plan gives to a plugin alone (K-64, D-94)', () => {
   const held = (id: string, parentScopeId: string | null) =>
     ({ scope: { id, parentScopeId }, app: 'todo', declared: { offers: todoA.offers } }) as unknown as ContractInstall;
-  expect(offeringInstallsIn([held('s-home', null), held('s-child', 's-home')]).map((i) => i.scopeId)).toEqual(['s-home']);
+  expect(offeringInstallsIn([held('s-home', null), held('s-child', 's-home')]).map((i) => [i.scopeId, i.child])).toEqual([['s-home', false], ['s-child', true]]);
 });
 
 describe('contractBindingTargets — the rows an install writes, from its plan and the admin\'s choice', () => {

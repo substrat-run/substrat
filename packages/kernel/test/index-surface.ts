@@ -900,6 +900,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isActiveContentType',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
+  'isBoundPeerTarget',
   'isCheckedWithin',
   'isConnectorRefusal',
   'isCopyLoad',

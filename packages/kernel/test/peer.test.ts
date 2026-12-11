@@ -420,9 +420,11 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
       outcome: 'resolved', instance: { tenantId: T, scopeId: chosen.id, vertical: 'acme/crm' },
     });
     expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', null)).toMatchObject({ instance: { scopeId: other.id } });
-    // A child is never a binding's target: it is reached through its parent's door.
+    // A child is the target of a binding made for a contract alone (D-94), and never without its live parent.
     const child = row({ parentScopeId: other.id, scopeType: 'project' });
-    expect(resolvePeerInstanceFrom([other, child], exact, 'acme/crm', child.id).outcome).toBe('bound-unavailable');
+    const bound = (scopes: ReturnType<typeof row>[], contractBound: boolean) => resolvePeerInstanceFrom(scopes, exact, 'acme/crm', child.id, false, contractBound).outcome;
+    expect([bound([other, child], false), bound([other, child], true), bound([child], true), bound([{ ...other, status: 'suspended' }, child], true)])
+      .toEqual(['bound-unavailable', 'resolved', 'bound-unavailable', 'bound-unavailable']);
   });
 
   it('a stale binding never falls back to a remaining live instance', () => {
