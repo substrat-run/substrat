@@ -496,8 +496,9 @@ export function mountOperations(
     const at = `${base}/reads`;
     if (options.respond) throw new Error('mountOperations: `reads` answers in the platform\'s shape, so it cannot be asked for together with `respond`');
     for (const [name, op] of declared) {
-      if (op.http.method === 'POST' && `${base}${op.http.path}` === at) {
-        throw new Error(`mountOperations: '${name}' is bound to POST ${op.http.path}, which is where \`reads\` answers — move the operation, or mount without it`);
+      // POST is the batch; GET is its signal socket, which would answer the read's every GET with 426.
+      if ((op.http.method === 'POST' || op.http.method === 'GET') && `${base}${op.http.path}` === at) {
+        throw new Error(`mountOperations: '${name}' is bound to ${op.http.method} ${op.http.path}, which is where \`reads\` answers — move the operation, or mount without it`);
       }
     }
     mountReads(
