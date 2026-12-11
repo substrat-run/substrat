@@ -310,7 +310,7 @@ export interface HostnameReconcileAdmin {
    */
   listScopesReadable?(
     actor: PlatformActorId,
-    filter?: { status?: ScopeStatus | ScopeStatus[] },
+    filter?: { tenantId?: TenantId; status?: ScopeStatus | ScopeStatus[] },
   ): Promise<{ scopes: Array<{ id: ScopeId }>; unreadable: Array<{ scopeId: string; tenantId: string; fields: string[] }> }>;
   unbindHostname(actor: PlatformActorId, hostname: string): Promise<void>;
 }
@@ -418,18 +418,49 @@ export async function stepHostnameIssuance(
   return status;
 }
 
+/** Unbind a hostname whose scope is dead: its Cloudflare object first (best-effort), then the row. */
+async function unbindOrphanHostname(
+  deps: { admin: Pick<HostnameReconcileAdmin, 'unbindHostname'>; actor: PlatformActorId; provisioner: Pick<CustomHostnameProvisioner, 'remove'> },
+  h: Pick<HostnameBinding, 'hostname' | 'customHostnameId'>,
+): Promise<void> {
+  if (h.customHostnameId) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
+  await deps.admin.unbindHostname(deps.actor, h.hostname);
+}
+
+type HostnameScopeRead = Pick<HostnameReconcileAdmin, 'listScopesReadable'> & {
+  getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
+};
+
+/**
+ * Whether a hostname's scope is dead, for one run of a tenant's alarm, or null when there is no such
+ * scope. A row that does not read as a scope is judged by its status alone, as the pass judges it
+ * (`listScopesReadable`): thrown on, its hostnames would be retried for good and never unbound.
+ */
+async function hostnameScopeDead(
+  admin: HostnameScopeRead,
+  actor: PlatformActorId,
+  h: Pick<HostnameBinding, 'tenantId' | 'scopeId'>,
+): Promise<boolean | null> {
+  try {
+    const scope = await admin.getScopeRecord(actor, h.tenantId, h.scopeId);
+    return scope ? DEAD_SCOPE_STATUSES.includes(scope.status) : null;
+  } catch (err) {
+    if (!admin.listScopesReadable) throw err;
+    const dead = await admin.listScopesReadable(actor, { tenantId: h.tenantId, status: DEAD_SCOPE_STATUSES });
+    return dead.unreadable.some((u) => u.scopeId === h.scopeId) || dead.scopes.some((x) => x.id === h.scopeId);
+  }
+}
+
 /**
  * K-69 (#3540): one run of a tenant's alarm for one hostname. Re-reads the row and its scope and
  * judges them as the pass would, so a row armed for work that is no longer owed (activated, unbound,
  * rebound to a platform name, its app deleted) does nothing. Answers `done`, or when to look again:
  * a domain still in flight is looked at every {@link HOSTNAME_ISSUANCE_POLL_MS}. A throw is the
- * caller's retry. A row whose scope is dead is left to the pass's orphan half, which unbinds it.
+ * caller's retry. A row whose scope is dead is an orphan, custom or platform alike, and is unbound.
  */
 export async function runHostnameIssuance(
   deps: HostnameIssuanceDeps & {
-    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & {
-      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
-    };
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames' | 'unbindHostname'> & HostnameScopeRead;
     isCustom: (hostname: string) => boolean;
     now?: () => number;
   },
@@ -439,10 +470,14 @@ export async function runHostnameIssuance(
   const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
   const h = rows.find((r) => r.hostname === hostname);
   if (!h) return 'done';
+  const dead = await hostnameScopeDead(deps.admin, deps.actor, h);
+  if (dead === null) return 'done';
+  if (dead) {
+    await unbindOrphanHostname(deps, h);
+    return 'done';
+  }
   const step = hostnameIssuanceStep(h, deps.isCustom);
   if (step === null) return 'done';
-  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
-  if (!scope || DEAD_SCOPE_STATUSES.includes(scope.status)) return 'done';
   const status = await stepHostnameIssuance(deps, h, step);
   const now = (deps.now ?? Date.now)();
   // The row as it stands now decides whether more is owed: a create that landed is `verifying`
@@ -495,14 +530,12 @@ export async function healPlatformHostname(
  * K-69 (#3540): one run of a tenant's alarm for one platform mint's heal. Re-reads the row and its
  * scope and judges them as the pass would, so a row armed for a heal that is no longer owed (already
  * `active`, unbound, a custom domain after a base-domain change) does nothing. A row whose scope is
- * dead is left to the pass's orphan unbind, as the pass leaves it. Always `done`: a heal is one
+ * dead is left to the orphan unbind, as the pass leaves it. Always `done`: a heal is one
  * write, and a throw is the caller's retry.
  */
 export async function runPlatformHostnameHeal(
   deps: PlatformHostnameHealDeps & {
-    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & {
-      getScopeRecord(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<{ status: ScopeStatus } | undefined>;
-    };
+    admin: Pick<HostnameReconcileAdmin, 'setHostnameIssuance' | 'listHostnames'> & HostnameScopeRead;
     isCustom: (hostname: string) => boolean;
   },
   tenantId: TenantId,
@@ -511,8 +544,7 @@ export async function runPlatformHostnameHeal(
   const rows = await deps.admin.listHostnames(deps.actor, { tenantId });
   const h = rows.find((r) => r.hostname === hostname);
   if (!h || !platformHostnameHealOwed(h, deps.isCustom)) return 'done';
-  const scope = await deps.admin.getScopeRecord(deps.actor, h.tenantId, h.scopeId);
-  if (!scope || DEAD_SCOPE_STATUSES.includes(scope.status)) return 'done';
+  if ((await hostnameScopeDead(deps.admin, deps.actor, h)) !== false) return 'done';
   await healPlatformHostname(deps, h);
   return 'done';
 }
@@ -533,8 +565,8 @@ export async function runPlatformHostnameHeal(
  *     or hit a misconfigured credential and was recorded `failed`). Retry the create so
  *     the row self-heals once the cause is fixed, instead of waiting on a human click.
  *
- * With `handOver` (K-69, #3540) the two steps are the tenant's alarm's, and this pass only hands
- * the rows owed one over. With `handOverHeals` the platform-mint heal is too, on its own switch.
+ * With `handOver` (K-69, #3540) the two steps and the orphan unbind are the tenant's alarm's, and
+ * this pass only hands the rows owed one over. With `handOverHeals` the platform-mint heal is too, on its own switch.
  *
  * `isCustom` splits the rows: custom domains walk the issuance machinery above, while a
  * platform hostname (rides the wildcard, no CF object) found in ANY in-flight state is
@@ -554,9 +586,9 @@ export async function reconcilePendingHostnames(deps: {
    */
   onActivated?: (row: { hostname: string; tenantId: string; scopeId: string; verticalSlug: string | null }) => Promise<void>;
   /**
-   * K-69 (#3540): the tenant's alarm owns the issuance steps. With it, this pass polls and creates
-   * nothing: it hands every row owed a step to `handOver` (grouped by tenant there), and the orphan
-   * unbind and the platform-mint heal still run here. A throw is one error of the pass.
+   * K-69 (#3540): the tenant's alarm owns the issuance steps and the orphan unbind. With it, this pass
+   * polls, creates and unbinds nothing: it hands every row owed one to `handOver` (grouped by tenant
+   * there), and only the platform-mint heal still runs here. A throw is one error of the pass.
    */
   handOver?: (rows: HostnameBinding[]) => Promise<void>;
   /**
@@ -595,11 +627,10 @@ export async function reconcilePendingHostnames(deps: {
   }
   const rows = await deps.admin.listHostnames(deps.actor);
 
-  for (const h of rows) {
-    if (!deadScopes.has(h.scopeId)) continue;
+  const orphans = rows.filter((h) => deadScopes.has(h.scopeId));
+  for (const h of deps.handOver ? [] : orphans) {
     try {
-      if (h.customHostnameId) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
-      await deps.admin.unbindHostname(deps.actor, h.hostname);
+      await unbindOrphanHostname(deps, h);
       out.orphaned++;
     } catch (err) {
       out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
@@ -650,13 +681,15 @@ export async function reconcilePendingHostnames(deps: {
     if (step) owed.push({ h, step });
   }
   if (deps.handOver) {
-    // K-69 (#3540): the tenant's alarm takes each step. This pass only checks that every row owed
-    // one is held there, which also picks up rows from before the switch and a handoff the write lost.
+    // K-69 (#3540): the tenant's alarm takes each step, and each orphan's unbind. This pass only checks
+    // that every row owed one is held there, which also picks up rows from before the switch and a
+    // handoff the write lost.
+    const handed = [...orphans, ...owed.map((o) => o.h)];
     try {
-      await deps.handOver(owed.map((o) => o.h));
-      out.handedOver = owed.length;
+      await deps.handOver(handed);
+      out.handedOver = handed.length;
     } catch (err) {
-      out.errors.push({ hostname: '*', error: `could not hand ${owed.length} hostname(s) to their tenant's alarm: ${err instanceof Error ? err.message : String(err)}` });
+      out.errors.push({ hostname: '*', error: `could not hand ${handed.length} hostname(s) to their tenant's alarm: ${err instanceof Error ? err.message : String(err)}` });
     }
     return out;
   }

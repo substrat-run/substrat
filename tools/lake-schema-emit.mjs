@@ -86,8 +86,12 @@ const OUTBOX_STREAM_TYPE = {
  * Outbox columns that are drain bookkeeping, not history. `drained_at` records that the
  * shipper took the row; the lake is what it took the row TO, so the column would be a
  * fact about the copy, not the event.
+ *
+ * `entity_seq` (K-75) is the event's place in its entity's stream, there for a consumer that has
+ * to notice a missing event. The lake keeps every event and no row is pruned from it, so a reader
+ * numbers them there, and shipping the column would mean provisioning the stream again.
  */
-const OUTBOX_NOT_SHIPPED = new Set(['drained_at']);
+const OUTBOX_NOT_SHIPPED = new Set(['drained_at', 'entity_seq']);
 
 /**
  * Columns the SINK computes, which exist in no DDL and so cannot be derived.

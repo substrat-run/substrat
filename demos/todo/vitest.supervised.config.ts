@@ -17,7 +17,9 @@
  * it changes nothing the scope class does.
  *
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
- * whose storage the fence test fills before it constructs the generated scope class over it.
+ * whose storage the fence test fills before it constructs the generated scope class over it. Beside it
+ * runs the same declaration with `scopes: "new-supervised"`, the entry of an app that runs both scope
+ * classes: its own two classes under bindings of their own, reached as `https://both.test`.
  *
  * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
  * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
@@ -89,6 +91,8 @@ if (envSpec === undefined) {
 
 const entry = join(out, 'worker.generated.ts');
 writeFileSync(entry, renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
+// The entry of an app that runs both classes, under the names a push binds (`SCOPE`, `SCOPE_SUPERVISED`).
+writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug, newScopesOnly: true } }));
 // The packaged facet, as a push would carry it; the probe below is bundled on top of it.
 writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
 writeFileSync(
@@ -113,11 +117,19 @@ export class ScopeFacet extends Derived {
 
 writeFileSync(
   join(out, 'test-worker.ts'),
-  `// The generated entry, unchanged, and a plain object for the fence test. Never part of an upload.
+  `// The generated entries, unchanged, and a plain object for the fence test. Never part of an upload.
 import { DurableObject } from 'cloudflare:workers';
+import supervised from './worker.generated.js';
+import both from './both.generated.js';
 export * from './worker.generated.js';
-export { default } from './worker.generated.js';
+export { ScopeDO as BothScopeDO, SupervisedScopeDO } from './both.generated.js';
 export class ScratchDO extends DurableObject {}
+export default {
+  fetch: (request: Request, env: any, ctx: ExecutionContext) =>
+    new URL(request.url).hostname === 'both.test'
+      ? both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx)
+      : supervised.fetch(request, env, ctx),
+};
 `,
 );
 
@@ -131,8 +143,15 @@ writeFileSync(
   JSON.stringify({
     ...derived,
     main: join(out, 'test-worker.ts'),
-    durable_objects: { bindings: [...bindings, { name: 'SCRATCH', class_name: 'ScratchDO' }] },
-    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO'] }],
+    durable_objects: {
+      bindings: [
+        ...bindings,
+        { name: 'SCRATCH', class_name: 'ScratchDO' },
+        { name: 'BOTH_SCOPE', class_name: 'BothScopeDO' },
+        { name: 'BOTH_SUPERVISED', class_name: 'SupervisedScopeDO' },
+      ],
+    },
+    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO', 'BothScopeDO', 'SupervisedScopeDO'] }],
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],

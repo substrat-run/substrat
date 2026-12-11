@@ -41,6 +41,7 @@ import {
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
   PLATFORM_SCOPE_FACET_MODULE,
+  SUPERVISED_SCOPE_CLASS,
   PNPM_LOCKFILE_REQUIRED,
   type AssetEntry,
   type AssetsNeed,
@@ -1603,15 +1604,48 @@ export async function assertPlaneSuppliesSweeper(
   );
 }
 
-/**
- * Whether the project at `dir` declares supervised scopes (#3466): `substrat.entry.scopes` is
- * `"supervised"`. Read here rather than through `entry.ts`, which imports this module.
- */
-export function declaresSupervisedScopes(dir: string): boolean {
+/** The two spellings of `substrat.entry.scopes` whose release carries a scope facet (#3466, Track B). */
+export const SUPERVISED_SCOPES: ReadonlySet<string> = new Set(['supervised', 'new-supervised']);
+/** The name the generated entry's host reads the supervisor class by, beside `SCOPE`. */
+const SUPERVISED_SCOPE_BINDING = 'SCOPE_SUPERVISED';
+/** The migration step that creates it: a step of its own, so a local run's existing storage takes it too. */
+const SUPERVISED_SCOPE_MIGRATION = 'substrat-supervised-scopes';
+
+/** `substrat.entry.scopes` as package.json spells it. Read here rather than through `entry.ts`, which imports this module. */
+function declaredScopes(dir: string): unknown {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return false;
-  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat;
-  return s?.entry?.scopes === 'supervised';
+  if (!existsSync(pkgPath)) return undefined;
+  return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat?.entry?.scopes;
+}
+
+/**
+ * Track B: an app that declares `substrat.entry.scopes: "new-supervised"` runs a second scope class its
+ * generated entry exports. Its binding and its class are added here, to the one config the bundler, the
+ * manifest and a local run all read, so the declaration is the only place an app says so. It is the
+ * app's own class, as its `ScopeDO` is. Any other app's config comes back as it was.
+ */
+export function withSupervisedScopeClass(dir: string, cfg: Record<string, unknown>): Record<string, unknown> {
+  if (declaredScopes(dir) !== 'new-supervised') return cfg;
+  const objects = (cfg.durable_objects ?? {}) as { bindings?: { name: string; class_name: string }[] };
+  const bindings = objects.bindings ?? [];
+  const migrations = (cfg.migrations ?? []) as { tag: string; new_sqlite_classes?: string[] }[];
+  if (bindings.some((b) => b.name === SUPERVISED_SCOPE_BINDING || b.class_name === SUPERVISED_SCOPE_CLASS)) {
+    throw new Error(
+      `the deploy config binds '${SUPERVISED_SCOPE_BINDING}' or '${SUPERVISED_SCOPE_CLASS}', which substrat.entry.scopes: "new-supervised" ` +
+        'declares by itself. Remove the store from substrat.runtimeNeeds (or wrangler.jsonc).',
+    );
+  }
+  return {
+    ...cfg,
+    durable_objects: { ...objects, bindings: [...bindings, { name: SUPERVISED_SCOPE_BINDING, class_name: SUPERVISED_SCOPE_CLASS }] },
+    migrations: [...migrations, { tag: SUPERVISED_SCOPE_MIGRATION, new_sqlite_classes: [SUPERVISED_SCOPE_CLASS] }],
+  };
+}
+
+/** Whether the project at `dir` declares supervised scopes (#3466), all of them or the new ones. */
+export function declaresSupervisedScopes(dir: string): boolean {
+  const scopes = declaredScopes(dir);
+  return typeof scopes === 'string' && SUPERVISED_SCOPES.has(scopes);
 }
 
 /**
@@ -1650,7 +1684,7 @@ export async function assertPlaneShipsScopeFacets(
   await res.body?.cancel();
   if (planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)) return;
   throw new Error(
-    `substrat.entry.scopes is "supervised", and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+    `substrat.entry.scopes asks for supervised scopes, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
       `supervised scope's facet (no '${PLATFORM_FEATURE_SCOPE_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every call on a scope would fail (scope-facets.md §7).\n\n' +
       '  Remove substrat.entry.scopes, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
@@ -1904,8 +1938,8 @@ export function resolveWranglerConfig(
     );
   }
   return needs
-    ? { cfg: wranglerConfigFor(needs), needs }
-    : { cfg: readJsonc(join(dir, 'wrangler.jsonc')), needs: undefined };
+    ? { cfg: withSupervisedScopeClass(dir, wranglerConfigFor(needs)), needs }
+    : { cfg: withSupervisedScopeClass(dir, readJsonc(join(dir, 'wrangler.jsonc'))), needs: undefined };
 }
 
 /**
@@ -1916,9 +1950,9 @@ export function resolveWranglerConfig(
  */
 export function deployConfigIfAny(dir: string): Record<string, unknown> | undefined {
   const needs = readRuntimeNeeds(dir);
-  if (needs) return wranglerConfigFor(needs);
+  if (needs) return withSupervisedScopeClass(dir, wranglerConfigFor(needs));
   const path = join(dir, 'wrangler.jsonc');
-  return existsSync(path) ? readJsonc(path) : undefined;
+  return existsSync(path) ? withSupervisedScopeClass(dir, readJsonc(path)) : undefined;
 }
 
 /** The same Worker import check for push, preview, and push --check. */

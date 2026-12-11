@@ -187,6 +187,7 @@ export const INDEX_VALUE_EXPORTS = [
   'EMITTED_REPORT_CAP',
   // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
   'ENTITY_HELD',
+  'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
@@ -705,6 +706,9 @@ export const INDEX_VALUE_EXPORTS = [
   'copyMoveRenewParams',
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
+  // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
+  'costDayOfRow',
+  'costDayTotaller',
   'countChecks',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'countDumpRows',
@@ -760,6 +764,8 @@ export const INDEX_VALUE_EXPORTS = [
   'derivedMigrationDigest',
   'derivesAnything',
   'directAccessRefusal',
+  // K-70: where the directory's window starts; the history readers split there.
+  'directoryLakeWindowStart',
   'domainEventOf',
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
@@ -785,6 +791,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -1028,6 +1035,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a handoff read's rows as the messages they become; both adapters.
   'messagesOf',
   'metaValueIn',
+  'meterDayOfRow',
   'migratesFrom',
   'migrationChangeRefusal',
   'migrationDigest',
@@ -1319,6 +1327,7 @@ export const INDEX_VALUE_EXPORTS = [
   'requestConnectLinkRevoke',
   'requestConnectionBind',
   'requestConnectionUnbind',
+  'requestDayOfRow',
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
@@ -1522,6 +1531,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',
+  // K-70: the lowest id of an instant, so a history page knows when it is past the seam.
+  'ulidFloor',
   'ulidTime',
   'unbindEntityHolderBounded',
   'uncheckedView',
