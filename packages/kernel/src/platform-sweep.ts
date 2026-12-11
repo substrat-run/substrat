@@ -73,7 +73,7 @@ import {
 } from './cost-rollup.js';
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
-import { budgetedFetch, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
@@ -170,10 +170,26 @@ interface SweepFailure {
   landing?: boolean;
 }
 
+/** #3324: a connection's share of the pass ran out. Not a failure of what it was landing, so never said as one. */
+const spentSentence = (spent: 'time' | 'size'): string => `this connection's ${spent} limit for one pass ran out`;
+
+/** What became of the bindings a poll did not finish: those that failed, then those the pass's share ran out on. */
+function pollSaid(failed: readonly { error: string; said?: string }[], found: number): string[] {
+  const spent = failed.map((f) => budgetSpentIn(f.error)).find((s) => s !== null);
+  const refused = failed.filter((f) => budgetSpentIn(f.error) === null);
+  const of = counted(found, 'binding');
+  return [
+    ...(refused.length > 0 ? [`${refused.length} of ${of} did not land${saidOf(refused)}`] : []),
+    ...(spent ? [`${spentSentence(spent)} before ${failed.length - refused.length} of ${of} finished; what was landed is kept`] : []),
+  ];
+}
+
 /** #3235: what a failed binding's tenant row says, in the platform's words. */
 function tenantSentence(provider: string, f: SweepFailure): string {
   if (f.landing) return `the ${provider} connection's declared landing could not be granted or bound for this app`;
   const said = f.said ? `: ${f.said.slice(0, SAID_LIMIT)}` : '';
+  const spent = budgetSpentIn(f.error);
+  if (spent) return `${spentSentence(spent)} before the ${provider} sweep finished in this app; what it landed is kept`;
   return `the ${provider} sweep did not land in this app${said}`;
 }
 
@@ -4690,7 +4706,11 @@ async function sweepConnections(
       });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
-      fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);
+      const spent = budgetSpentIn(message(err));
+      fail(
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingFailures, { error: message(err) }],
+      );
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -4709,7 +4729,7 @@ async function sweepConnections(
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       fail(
-        [...landingSaid, ...(pollFailed.length > 0 ? [`${pollFailed.length} of ${counted(answer!.found, 'binding')} did not land${saidOf(pollFailed)}`] : [])],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );
