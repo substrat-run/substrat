@@ -121,13 +121,13 @@ function specifierFor(out: string, file: string): string {
  * The vertical's own `@substrat-run/model-emit`, imported where the vertical resolves it (see the
  * header), and its version. Throws `CannotRun`, naming the remedy, when it does not resolve.
  */
-export async function pinnedModelEmit(dir: string): Promise<{ emit: EntryEmitter; version: string | undefined }> {
+export async function pinnedModelEmit<T = EntryEmitter>(dir: string, renders = 'entry'): Promise<{ emit: T; version: string | undefined }> {
   // The specifier is spelled through `q` so `lint:deps`, which reads text, does not count it as
   // this CLI's dependency: it is the vertical's.
   const q = JSON.stringify;
-  const emitter = await importBundledAsData<{ emit: EntryEmitter | null; url: string | null; error: string | null }>(
+  const emitter = await importBundledAsData<{ emit: T | null; url: string | null; error: string | null }>(
     dir,
-    'entry-emitter',
+    `${renders}-emitter`,
     `let emit = null, error = null;\n` +
       `try { emit = await import(${q(MODEL_EMIT)}); } catch (e) { error = String(e && e.message || e); }\n` +
       `export { emit, error };\n` +
@@ -137,7 +137,7 @@ export async function pinnedModelEmit(dir: string): Promise<{ emit: EntryEmitter
   if (!emitter.emit) {
     throw new CannotRun(
       `${MODEL_EMIT} does not resolve from ${dir}${emitter.error ? ` (${emitter.error.split('\n')[0]})` : ''}.\n` +
-        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the entry is rendered by the version the app pins.`,
+        `  Remedy: add it as a devDependency (npm i -D ${MODEL_EMIT}); the ${renders} is rendered by the version the app pins.`,
     );
   }
   return { emit: emitter.emit, version };

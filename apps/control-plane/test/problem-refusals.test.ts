@@ -134,6 +134,34 @@ describe('POST /internal/builder/identity-tenants refusals', () => {
   });
 });
 
+describe('POST /internal/builder/studio-sign-in refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-sign-in', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio signs in no tenant at its own issuer',
+    );
+  });
+});
+
+describe('POST /internal/builder/studio-builder refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-builder', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio lets no tenant\u2019s people build',
+    );
+  });
+});
+
 /**
  * The relay routes (#113 remainder, PR A): a refusal the route decided carries its code; one a
  * relay's error class threw is `about:blank` by its status, since those classes name no code

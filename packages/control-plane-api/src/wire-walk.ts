@@ -24,6 +24,8 @@
  * - **Only a script that verifies is given lists by it.** A script with no record is read back first, on
  *   every pass that reaches it (no verdict is kept between passes: pushing it again gives it a record);
  *   one that runs without the platform's entry is skipped (`no-entry`), never recorded as verifying.
+ *   So is one whose version holds no stored manifest to read it by (`no-manifest`): it was uploaded
+ *   before manifests were kept, and only pushing it again can change that.
  * - **One script's failure is that script's.** It is reported, recorded as an operational failure by
  *   reason, and the pass goes on.
  * - **Never written from a read it cannot recognise.** A settings read that is empty, or carries neither
@@ -98,7 +100,7 @@ export type WireWalkAction =
   | 'unrecorded'
   /** Held by an earlier pass and not released: not read. */
   | 'held'
-  /** Not given lists, for `reason`: `no-entry`, a script with no record that runs without the platform's entry. */
+  /** Not given lists, for `reason`: `no-entry` or `no-manifest`, a script with no record that runs without the platform's entry, or whose version has no stored manifest to tell. */
   | 'skipped'
   /** Read: it already carries what the settings give now. Applied, its record is refreshed. */
   | 'unchanged'
@@ -119,7 +121,7 @@ export interface WireWalkScript {
   readonly changes?: readonly string[];
   /**
    * Why it failed (`concurrent-change`, `serve-in-flight`, `verify`, `entry-unknown`, `settings`,
-   * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`).
+   * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`, `no-manifest`).
    */
   readonly reason?: string;
   /** For `verify`: the binding names that differed. Never a value. */
@@ -312,10 +314,11 @@ export async function runWireWalk(
   /**
    * Whether the script carries the platform's entry, which holds the verifier, read back from the
    * script itself: its modules must hold the entry module, and its own bundle must be one the entry
-   * wraps. `no-manifest` when it cannot be told; `no-entry` when the script runs without one.
+   * wraps. `no-entry` when the script runs without one; `no-manifest` when its version holds no stored
+   * manifest to tell by; `unreadable` when this control plane has nothing to read it with.
    */
-  const entryOf = async (script: InventoryScript): Promise<WireEntry | 'no-manifest' | 'no-entry'> => {
-    if (!deps.fetchModules || script.versionId === null) return 'no-manifest';
+  const entryOf = async (script: InventoryScript): Promise<WireEntry | 'no-manifest' | 'no-entry' | 'unreadable'> => {
+    if (!deps.fetchModules || script.versionId === null) return 'unreadable';
     const manifestJson = await admin.versionManifest(actor, script.vertical, script.versionId);
     if (!manifestJson) return 'no-manifest';
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
@@ -409,10 +412,11 @@ export async function runWireWalk(
         const probe = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry: { envelope: 1, entrySkipped: null } });
         if (probe.bindings.length === 0) return { ...base, action: 'unrecorded' };
         const read = await entryOf(script);
-        if (read === 'no-manifest') return failed('entry-unknown', 'no record, and no stored manifest to read its entry from: upload it again');
+        if (read === 'unreadable') return failed('entry-unknown', 'no record, and nothing to read its entry with');
         // It runs without the platform's entry, so nothing in it verifies: it is not given lists, nor
-        // recorded as verifying. Pushing it again wraps it.
-        if (read === 'no-entry') return { ...base, action: 'skipped', reason: 'no-entry' };
+        // recorded as verifying. Pushing it again wraps it. One with no stored manifest is left alone the
+        // same way: every pass would answer the same for it, so it is named and not filed as a failure.
+        if (read === 'no-entry' || read === 'no-manifest') return { ...base, action: 'skipped', reason: read };
         entry = read;
       }
       const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry }, deps.downChannel);

@@ -81,7 +81,19 @@ below, and is admitted only while this app is admitted here and switched on (#31
 | --- | --- | --- | --- |
 | `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
 
-## 7. Operations — which key each checks
+## 7. Offered to bound installs — what an app using a contract may do here
+
+Each is a contract this app offers. Which app calls is not decided here: a tenant binds an
+install of an app that USES the contract to an instance of this one, and that install, calling
+as `vertical:<slug>`, then holds the permissions shown on that instance alone and may
+invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant
+switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
+
+| Contract | Declared by | May invoke | Holds |
+| --- | --- | --- | --- |
+| `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
+
+## 8. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -122,7 +134,7 @@ shapes.
 | `todo/unarchive-list` | `list:archive` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/vouch-access` | `people:vouch` | the scope | `@substrat-run/demo-todo` |
 
-## 8. Not covered by this artifact
+## 9. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

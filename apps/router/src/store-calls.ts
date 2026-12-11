@@ -22,6 +22,7 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { recordedIssuerOf, verifiedPersonActor, type FetchLike } from './store-person.js';
+import { sendRouterCall } from './wire-version.js';
 
 /**
  * A scope-store call, after the egress worker has named the caller from the
@@ -250,10 +251,9 @@ async function confirmProof(
     });
   let response: Response;
   try {
-    const ask = env.signCall
-      ? await env.signCall(unsigned, { aud: deploymentRef, tenantId: caller.tenantId, scopeId: request.scopeId, vertical: caller.vertical })
-      : unsigned();
-    response = await dispatch.get(deploymentRef).fetch(ask);
+    const { signCall } = env;
+    const claims = { aud: deploymentRef, tenantId: caller.tenantId, scopeId: request.scopeId, vertical: caller.vertical };
+    response = await sendRouterCall(deploymentRef, dispatch.get(deploymentRef), () => (signCall ? signCall(unsigned, claims) : unsigned()));
   } catch (error) {
     console.warn(`scope store proof confirm at ${deploymentRef} failed: ${dispatchFailure(error)}`);
     return unavailable("the scope could not be asked whether this store call's proof is live");

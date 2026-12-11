@@ -73,11 +73,6 @@ export async function keepSource(storage: KeptSourceStorage, buildId: string, sn
 	return index;
 }
 
-/** Whether a whole snapshot is kept for `buildId`. */
-export async function hasKeptSource(storage: KeptSourceStorage, buildId: string): Promise<boolean> {
-	return (await storage.get<KeptSourceIndex>(indexKey(buildId))) !== undefined;
-}
-
 /**
  * Writes the kept snapshot to `path` in the sandbox, in parts of at most `partChars` joined there.
  * False when no whole snapshot is kept: nothing is written to `path` then.

@@ -52,6 +52,9 @@ import type {
   PreviewClientRetire,
   ManagedClientEnsure,
   ManagedClientRemove,
+  RemovedStudioClient,
+  StudioClientEnsure,
+  StudioClientRemove,
   EnsuredManagedClient,
   RemovedManagedClient,
   PrincipalId,
@@ -109,6 +112,8 @@ import {
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
   removedManagedClient,
+  STUDIO_CLIENT_PATH,
+  removedStudioClient,
   attachmentRecord,
   projectedConnectionGrant,
   denialFilterParams,
@@ -1969,6 +1974,20 @@ export class VerticalClient {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
   }
 
+  /**
+   * The STUDIO'S sign-in client for one tenant at the issuer its people sign in at (D-94,
+   * `@substrat-run/contracts`' `managed-client.ts`): ensure it (every answer carries a secret), or
+   * remove it. Addressed to the issuer's deployment under the same skew rule as the managed client's
+   * verbs: a deployment built before them is a 501 saying to redeploy the auth server.
+   */
+  async ensureStudioClient(input: StudioClientEnsure): Promise<EnsuredManagedClient> {
+    return this.previewClientCall('POST', STUDIO_CLIENT_PATH, input, ensuredManagedClient, 'studio-client ensure', input.scopeId, 'studio clients (D-94)');
+  }
+
+  async removeStudioClient(input: StudioClientRemove): Promise<RemovedStudioClient> {
+    return this.previewClientCall('DELETE', STUDIO_CLIENT_PATH, input, removedStudioClient, 'studio-client remove', input.scopeId, 'studio clients (D-94)');
+  }
+
   private async previewClientCall<T>(
     method: 'POST' | 'DELETE',
     path: string,
@@ -2179,6 +2198,35 @@ export class VerticalClient {
       throw err;
     });
     return personLogins.parse(answer).subs;
+  }
+
+  /**
+   * D-94: ask this deployment to answer a PLATFORM contract it offers (`@substrat/…`), in one scope.
+   * The door runs the operation the module's offer names for `member`, as that module's system
+   * principal, which holds the operation's keys because the offer seated them at provision. The
+   * platform is the caller, so nothing is bound. A deployment pushed before the door answers 404,
+   * said as what it is and what fixes it.
+   */
+  async answerPlatformContract(input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    contract: string;
+    member: string;
+    operation: string;
+    input: unknown;
+  }): Promise<unknown> {
+    const answer = await this.postInternal<{ result: unknown }>(
+      '/internal/platform-contract',
+      input,
+      'platform-contract',
+      AUDITED_CALL_DEADLINE_MS,
+    ).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates answering a platform contract — push the app again and retry`);
+      }
+      throw err;
+    });
+    return answer.result;
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */

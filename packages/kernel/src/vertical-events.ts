@@ -409,6 +409,8 @@ export async function importCursorSourceOf(
   resolve: (tenantId: TenantId, vertical: string) => Promise<VerticalResolution>,
   consumer: { tenantId: TenantId; scopeId: ScopeId; vertical: string | null },
   from: string,
+  /** K-64 (#3625): the home scope stands for an app with several installs, as the sweep's `homeScopeEnds` reads it. */
+  opts?: { homeScope?: boolean },
 ): Promise<{ vertical: string; scopeId: ScopeId }> {
   if (consumer.vertical === null) {
     throw substratError('precondition_failed', `scope ${consumer.scopeId} runs no app, so it imports nothing`);
@@ -419,8 +421,8 @@ export async function importCursorSourceOf(
   // `soleInstance`: the sweep's own reading, so a home scope chosen among several installs (#3625)
   // is no end here either, and a move is never recorded on an edge no pass runs.
   const [selfAnswer, producerAnswer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
-  const self = soleInstance(selfAnswer);
-  const producer = soleInstance(producerAnswer);
+  const self = soleInstance(selfAnswer, opts);
+  const producer = soleInstance(producerAnswer, opts);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.scopeId) {
     throw substratError(
       'precondition_failed',

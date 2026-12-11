@@ -203,6 +203,7 @@ export {
   type ProvisionSiblingResult,
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
+export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   removeManagedSignIn,
@@ -211,6 +212,8 @@ export {
   type ManagedSignInDeps,
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
+export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
+export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
@@ -241,6 +244,7 @@ export {
   type TenantDueEvidenceReading,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
 export {
   sendEmailHandler,
   sendFailureStatus,
@@ -322,6 +326,7 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,

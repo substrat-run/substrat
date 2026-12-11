@@ -144,15 +144,7 @@
 		// Production only: the environments share one Cloudflare account, so the account-wide
 		// Workers AI figure would be filed twice, and only one directory should own it. The staff read
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
-		"MODEL_RECONCILIATION": "on",
-		// #3540 (K-69): the uploader binds SUBSTRAT_PURGE_DUE=event on every pushed script, so a
-		// scope whose vertical has a sweeper runs its purge schedules and its `due: 'event'` schedules
-		// from its own alarm, and its declared jobs too once a pass has reached one of its `due: 'event'`
-		// schedules. A scope with none keeps its jobs on the sweeper's pass (`runJobs`). The pass only
-		// re-arms the alarm for the work it left there; it still runs cadence schedules, executor
-		// retries and, with `runJobs`, job runs (`defineScopeSweeperDO`). Applies to a script at its
-		// next upload or serve, never to one already running. Roll back: remove it, deploy, re-push.
-		"VERTICAL_PURGE_DUE": "event",
+		"MODEL_RECONCILIATION": "on"
 		// Off until set (D-88, #3186): BILLING_ALLOWANCE=on answers a team's month against its free
 		// allowance (GET /tenants/:tenantId/billing/allowance) and Billing shows it. Unset, that route
 		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
@@ -172,15 +164,6 @@
 		// Off until set (D-88, #3186): BILLING_OVERAGE=on, with BILLING_CARD, lets staff charge a closed
 		// month's overage (POST /billing/overage/:month, a page of teams at a time) to each card-holding
 		// team, once per team-month. Unset, that route answers 501 and nothing is charged.
-		// D-80: a manager reads the metered usage of a tenant it provisioned, amounts only, and gets
-		// 404 for any other (GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage). Unset,
-		// that route answers 501. Checked on TEST first (#4197).
-		"MANAGED_TENANT_USAGE": "on",
-		// D-85, #4107: a preview bound to a version by naming it remakes that script's pass-box
-		// container application if the operator's cleanup reaped it. Needs Account → Containers → Edit
-		// on this environment's Cloudflare token, which every push of a container-placed job already
-		// needs (secrets/README.md). Checked on TEST first (#4197). Roll back: remove it and deploy.
-		"PASS_APPLICATION_RESTORE": "on"
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -514,26 +497,36 @@
 				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
-				// #3540: see the prod entry.
-				"VERTICAL_PURGE_DUE": "event",
 				// K-68, TEST plan step 1 (#3627): the directory's dual-write, the backfill of what it held before,
 				// and the comparison, for every TEST tenant. No tenant reads from its object yet: DIRECTORY_CUTOVER
 				// stays unset. Never take the mirror off while a tenant is on or draining.
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
-				// D-80, D-85: see the prod entries.
-				"MANAGED_TENANT_USAGE": "on",
-				"PASS_APPLICATION_RESTORE": "on",
+				// K-68, TEST only: a tenant's object projects its summary into the registry, the staff team list, at most
+				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
+				// has proven it. Off again: remove the line.
+				"DIRECTORY_TENANT_SUMMARY": "on", // differs
 				// D-88 rollout step 1 (#3186), TEST only: a team's month against its free allowance, read only.
 				// Production leaves it unset until TEST has proven it. Off again: remove the line.
 				"BILLING_ALLOWANCE": "on", // differs
+				// D-80 (#3439), TEST only: a manager lists the tenants it provisioned
+				// (GET /tenants/:tenantId/managed-tenants), read only, rows it named itself. Production leaves it
+				// unset until TEST has proven it. Off again: remove the line.
+				"MANAGED_TENANT_LIST": "on", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
 				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
 				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
-				"CONNECTOR_DELIVERY_IN_CALL": "scrive" // differs
+				"CONNECTOR_DELIVERY_IN_CALL": "scrive", // differs
+				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
+				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
+				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
+				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
+				// remove BOTH lines (the hop probe alone still calls the script).
+				"REMOTE_CONNECTORS": "bolagsverket", // differs
+				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {

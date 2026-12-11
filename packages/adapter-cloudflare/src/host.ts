@@ -336,6 +336,7 @@ import {
   type Coverage,
   type PeerCoverage,
   type PeerSpec,
+  type OfferSpec,
   type PeerSwitch,
   type PeerSwitchOutcome,
   type PeerSwitchResult,
@@ -356,6 +357,8 @@ import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
+  platformCalledOfferKeysOf,
+  platformCalledOffererOf,
   containerPassRegistration,
   registeredContainerPasses,
   serveContainerPassDoor,
@@ -407,7 +410,9 @@ import {
   // #2995: the parent link a provision-child writes, and the doors it decides.
   childCallerActor,
   childDoorRefusal,
+  appStoreProofMinter,
   childStoreCallerActor,
+  isAppStoreProofMinter,
   type ChildDoorActor,
   childScopeRefusal,
   claimsHome,
@@ -499,6 +504,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type ConnectionOfTenant,
   type ReconcileOutcome,
   type ModuleRegistration,
   type OperationHandler,
@@ -912,6 +918,8 @@ export interface ControlPlaneStub {
   ): Promise<Tenant | null>;
   setTenantStatus(tenantId: string, status: TenantStatus, audit: AdminEntry): Promise<string>;
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
+  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  servingHoldOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1051,6 +1059,7 @@ export interface ControlPlaneStub {
     scopeId: string,
     schemaVersion: string,
     failure: { version: string; error: string } | null,
+    tenantId?: string,
   ): Promise<void>;
   listScopes(
     filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string } & ListPage,
@@ -1291,7 +1300,7 @@ export interface ControlPlaneStub {
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
-  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning'): Promise<boolean | void>;
+  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): Promise<boolean | void>;
   readChannel(verticalSlug: string, channel: string): Promise<ChannelRow | undefined>;
   promoteChannel(
     from: string | null, history: ChannelHistoryRow, unlistedOnly: boolean, audit: AdminEntry,
@@ -1518,17 +1527,18 @@ export interface ControlPlaneStub {
     error: string | null,
     at: string,
   ): Promise<{ tenantId: string; vertical: string; provider: string } | null | void>;
-  putConnectorState(id: string, key: string, value: string, at: string): Promise<void>;
-  getConnectorState(id: string, key: string): Promise<string | undefined>;
-  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string): Promise<boolean>;
+  putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): Promise<void>;
+  getConnectorState(id: string, key: string, tenantId?: string): Promise<string | undefined>;
+  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string, tenantId?: string): Promise<boolean>;
   putConnectorStateFenced(
     id: string,
     fenceKey: string,
     expected: string | null,
     writes: readonly { key: string; value: string }[],
     at: string,
+    tenantId?: string,
   ): Promise<boolean>;
-  listConnectorState(id: string, prefix?: string): Promise<{ key: string; value: string }[]>;
+  listConnectorState(id: string, prefix?: string, tenantId?: string): Promise<{ key: string; value: string }[]>;
   linkIdentity(
     provider: string,
     externalId: string,
@@ -1554,7 +1564,7 @@ export interface ControlPlaneStub {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
   ): Promise<{ topology: string | null; memberships: unknown[] }>;
   resolveIdentity(
     tenantId: string,
@@ -3236,6 +3246,12 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * K-68: this host reads a login's teams from the routing read model's KV entry first
+   * (`readLoginTeams`), so each `listIdentityMemberships` it makes asks the directory to publish
+   * that login (`identityMemberships(…, { publish: true })`). Off by default: nothing is published.
+   */
+  publishLoginTeams?: boolean;
+  /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container. Omitted, the launcher
    * the platform entry published in this script (`registeredContainerPasses`) — the supplied pass box —
    * and with none published, a container-placed job runs by the handler `registerJob` gave it, if any.
@@ -3431,6 +3447,12 @@ export interface CloudflareScopeHostOptions {
    * #1705 PR 3: route the replay lever (`moveImportCursor`) to the deployment actually serving
    * the consumer scope. Set only on the shared control plane's host, like the switches.
    */
+  /**
+   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the app's
+   * home scope stands for several live installs. Set with the same control-plane setting
+   * (`EVENT_EDGE_HOME_SCOPE`), so a move is never recorded on an edge no pass runs. Default off.
+   */
+  eventEdgeHomeScope?: boolean;
   importCursorDelegation?: ImportCursorDelegation;
   /**
    * #1686: route the operator's capability revoke (`HostAdmin.revokeCapability`) to the
@@ -3990,7 +4012,9 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Module id → its declared recurring schedules (#383), for `registeredSchedules`/`runDueSchedules`. */
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
-  private readonly moduleJobKeys = new Map<string, readonly string[]>();
+  private readonly moduleSystemKeys = new Map<string, readonly string[]>();
+  /** D-94: each registered module's `offers`, as declared, for `answerPlatformContractLocal`. */
+  private readonly moduleOffers: { id: string; offers: readonly OfferSpec[] }[] = [];
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
   private readonly peerSources: { moduleId: string; peers?: readonly PeerSpec[] }[] = [];
   /** #1232: declared freshness per module. Registered UNCONDITIONALLY — the schedule
@@ -4044,6 +4068,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * `attributed(…)` view answers it, so it cannot leak between requests.
    */
   private readonly onBehalfOf: OnBehalfOf | null = null;
+  /** `CloudflareScopeHostOptions.publishLoginTeams`. */
+  private readonly publishLoginTeams: boolean;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
   private readonly accessSummary: { current: AccessSummary | null } = { current: null };
   private readonly withdrawn = new Map<string, string>(); // operation → module
@@ -4063,6 +4089,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly peerSwitchDelegation?: PeerSwitchDelegation;
   /** #1705 PR 3: the replay lever's reach into the deployment serving a consumer scope. */
   private readonly importCursorDelegation?: ImportCursorDelegation;
+  private readonly eventEdgeHomeScope: boolean;
   private readonly capabilityDelegation?: CapabilityDelegation;
   /**
    * #1819: the last read of the rewind hold, and when it was taken (before the read went out).
@@ -4092,6 +4119,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   constructor(options: CloudflareScopeHostOptions) {
     this.servicePrincipals = options.servicePrincipals;
+    this.publishLoginTeams = options.publishLoginTeams === true;
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
@@ -4143,6 +4171,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.lifecycleRetryOwner = options.lifecycleRetryOwner;
     this.peerSwitchDelegation = options.peerSwitchDelegation;
     this.importCursorDelegation = options.importCursorDelegation;
+    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.capabilityDelegation = options.capabilityDelegation;
     this.admin = this.buildAdmin();
   }
@@ -4508,7 +4537,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // Same lifecycle gate `getScope` applies (K-3): a suspended or archived scope
     // does not get its effects driven either.
     await this.assertLive(tenantId, scopeId, 'drainDue');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     // #1525: null, and honestly so — a sweep is not a call. An attempt this pass makes
     // records no invocation, which is what distinguishes it from the first attempt the
     // emitting operation's own tail made.
@@ -4593,7 +4622,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: StartJobRunInput,
   ): Promise<JobRun> {
     await this.assertLive(tenantId, scopeId, 'startJobRun');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return jobRunOf(
       await startJobRun(this.jobStore(tenantId, scopeId), input, ulid, () => new Date().toISOString()),
     );
@@ -4653,7 +4682,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // Same lifecycle gate as `drainDue`: a suspended scope's runs wait rather than
     // advance, and an archived one's never move again.
     await this.assertLive(tenantId, scopeId, 'runDueJobs');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     // #1575: the kernel's extraction jobs are this host's own, bound to this scope — no
     // deployment registers them, and none can shadow them. The backfill starts here, on
     // the drive, so a scope's first request never pays for attachments that predate it.
@@ -4770,13 +4799,13 @@ export class CloudflareScopeHost implements ScopeHost {
 
   async jobRuns(tenantId: TenantId, scopeId: ScopeId, filter?: JobRunFilter): Promise<JobRun[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'jobRuns');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return (await this.jobStore(tenantId, scopeId).list(filter ?? {})).map(jobRunOf);
   }
 
   async jobPasses(tenantId: TenantId, scopeId: ScopeId, page?: JobPassPage): Promise<JobPass[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'jobPasses');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return (await this.jobStore(tenantId, scopeId).listPasses!(page ?? {})).map(jobPassOf);
   }
 
@@ -4803,7 +4832,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   async executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'executorDeadLetters');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return this.scopeStub(scopeId).executorDeadLetters();
   }
 
@@ -4821,21 +4850,21 @@ export class CloudflareScopeHost implements ScopeHost {
 
   async listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     // Tolerant (#1588, #1637): an undecodable row comes back naming why, never throws for the list.
     return (await this.scopeStub(scopeId).pendingPlatformRequests()).map(platformRequestOf);
   }
 
   async listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage> {
     await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const page = await this.scopeStub(scopeId).pendingPlatformRequestPage(after);
     return { requests: page.rows.map(platformRequestOf), next: page.next, pending: page.pending };
   }
 
   async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
     await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequests');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const row = await this.scopeStub(scopeId).pendingPlatformRequestById(id);
     return row ? platformRequestOf(row) : null;
   }
@@ -4854,14 +4883,14 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #3365: re-drive one `failed` connector intent (`retryPlatformRequest`). Whether a row moved. */
   async retryPlatformRequestLocal(tenantId: TenantId, scopeId: ScopeId, id: PlatformRequestId): Promise<boolean> {
     await this.validateScopeAccess(tenantId, scopeId, 'retryPlatformRequest');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return this.scopeStub(scopeId).retryPlatformRequest(id);
   }
 
   /** #3365: re-drive one dead-lettered executor delivery (`retryExecutorDelivery`). Whether a row moved. */
   async retryExecutorDeliveryLocal(tenantId: TenantId, scopeId: ScopeId, eventId: string, executorId: string): Promise<boolean> {
     await this.validateScopeAccess(tenantId, scopeId, 'retryExecutorDelivery');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return this.scopeStub(scopeId).retryExecutorDelivery(eventId, `executor:${executorId}`);
   }
 
@@ -4871,7 +4900,7 @@ export class CloudflareScopeHost implements ScopeHost {
     filter?: PlatformRequestFilter,
   ): Promise<PlatformRequestEntry[]> {
     await this.validateScopeAccess(tenantId, scopeId, 'listPlatformRequestHistory');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return (await this.scopeStub(scopeId).platformRequestHistory(filter)).map(platformRequestOf);
   }
 
@@ -4882,7 +4911,7 @@ export class CloudflareScopeHost implements ScopeHost {
     outcome: PlatformRequestSettle,
   ): Promise<void> {
     await this.validateScopeAccess(tenantId, scopeId, 'settlePlatformRequest');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     // #2102: an outcome event travels by the verb that writes it; every other settle keeps the
     // positional one, so it still reaches a DO class that predates the event.
     if (outcome.event) {
@@ -4932,7 +4961,7 @@ export class CloudflareScopeHost implements ScopeHost {
     try {
       const applied = await stub.retryMigrations();
       if (applied === null) return { status: 'noop' };
-      await this.cp.setMigrationState(scopeId, String(applied), null);
+      await this.cp.setMigrationState(scopeId, String(applied), null, tenantId);
       return { status: 'migrated', schemaVersion: String(applied) };
     } catch (err) {
       // Best-effort read-back, as in migrateAndRecord: a scope broken enough to
@@ -4948,7 +4977,7 @@ export class CloudflareScopeHost implements ScopeHost {
       await this.cp.setMigrationState(scopeId, String(failure.applied), {
         version: failure.version,
         error: failure.error,
-      });
+      }, tenantId);
       return { status: 'failed', failure: { version: failure.version, error: failure.error } };
     }
   }
@@ -5036,7 +5065,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // across the RPC arrives as a bare message.
     checkBecomeInput(input, new Date().toISOString() as Instant);
     await this.assertLive(tenantId, scopeId, 'mintCapabilityLocal');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return mintedCapability.parse(await this.scopeStub(scopeId).mintBecomeCapability(input, actor));
   }
 
@@ -6050,8 +6079,11 @@ export class CloudflareScopeHost implements ScopeHost {
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
-    const jobKeys = jobSystemKeysOf(registration.jobs);
-    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
+    // #3752: the keys its declared jobs' passes hold, and D-94: the keys its offers of a contract the
+    // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
+    const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
+    if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
+    if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -6220,7 +6252,7 @@ export class CloudflareScopeHost implements ScopeHost {
       unwrapReply(await this.scopeStub(input.scopeId).fixScopeParentReply(parentScopeId, input.scopeId));
     }
     // Instantiate the scope DO and trigger its lazy migration.
-    await this.migrateAndRecord(input.scopeId);
+    await this.migrateAndRecord(input.tenantId, input.scopeId);
     // Scope-local permissions: a freshly-provisioned scope evaluates from its own
     // storage, so project the tenant's current roles/tuples into it (no-op when off,
     // or if migration threw above — a failed scope stays closed, never projected).
@@ -6235,13 +6267,13 @@ export class CloudflareScopeHost implements ScopeHost {
     // not a grant, so no reconcile can seat it away; `restoreToSystem` is the only way back.
     // (`grantToSystem` still clears a tuple's tombstone, but it does not move the switch.)
     const seats: { subject: string; relation: string; object: string; expires_at: string | null }[] = [];
-    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])) {
+    for (const moduleId of new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])) {
       // #2993 part 3: only the modules this scope's type runs seat their schedules' grants.
       if (!scopeTypeRuns(this.scopeTypePlan, scopeType, moduleId)) continue;
       const perms = new Set<string>();
       for (const s of this.moduleSchedules.get(moduleId) ?? []) for (const p of s.permissions) perms.add(p);
-      // #3752: and the keys its declared jobs' passes hold, seated the same way.
-      for (const p of this.moduleJobKeys.get(moduleId) ?? []) perms.add(p);
+      // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+      for (const p of this.moduleSystemKeys.get(moduleId) ?? []) perms.add(p);
       for (const perm of perms) {
         seats.push({ subject: `system:${moduleId}`, relation: `granted:${perm}`, object: `scope:${input.scopeId}`, expires_at: null });
       }
@@ -6485,7 +6517,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // in the same transaction); bytes go straight to the per-tenant R2 bucket through the
     // binding the vertical's worker resolved — never through the DO.
     await this.assertLive(tenantId, scopeId, 'attachments');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const store = await this.resolveAttachmentStore(tenantId);
     return this.buildAttachmentSurface({ principal }, tenantId, scopeId, store);
   }
@@ -6498,7 +6530,7 @@ export class CloudflareScopeHost implements ScopeHost {
     options?: AttachmentOpenOptions,
   ): Promise<OpenedAttachmentStream | null> {
     await this.assertLive(tenantId, scopeId, 'openDownloadLink');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const minter = unwrapReply(await this.scopeStub(scopeId).downloadLinkResolveReply(secret, attachmentId, tenantId, scopeId));
     // The file as the minter, through the read gate any open takes: their key is asked again now.
     return (await this.attachments(minter, tenantId, scopeId)).openStream(attachmentId, options);
@@ -6512,7 +6544,7 @@ export class CloudflareScopeHost implements ScopeHost {
     idempotencyKey?: string,
   ): Promise<UploadLinkView> {
     await this.assertLive(tenantId, scopeId, 'inspectUploadLink');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return unwrapReply(
       await this.scopeStub(scopeId).uploadLinkInspectReply(secret, tenantId, scopeId, target, idempotencyKey),
     ).view;
@@ -6525,7 +6557,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: UploadLinkRedeemInput,
   ): Promise<RedeemedUploadLink> {
     await this.assertLive(tenantId, scopeId, 'redeemUploadLink');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const stub = this.scopeStub(scopeId);
     // The target first (the kernel judges it before the state), so a wrong path never reads as
     // gone; a replay (#2315) is answered from the inspection and never reaches the write.
@@ -6693,7 +6725,7 @@ export class CloudflareScopeHost implements ScopeHost {
         search: notDelegated('search'),
       };
     }
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(conn.tenant_id as TenantId, scopeId);
     const store = await this.resolveAttachmentStore(conn.tenant_id as TenantId);
     return this.buildAttachmentSurface(
       { connectionId },
@@ -7121,7 +7153,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // with no record (the §9 hazard). Hostname rows go with the directory delete.
     await this.wipeScopeStores(tenantId, scopeId);
     await this.scopeStub(scopeId).destroyStorage();
-    await this.cp.deleteScopeDirectory(scopeId);
+    await this.cp.deleteScopeDirectory(scopeId, undefined, tenantId);
     await this.recordAdmin(actor, 'deleteSnapshot', { tenantId, scopeId }, null, {
       forkedFrom: rec.forkedFrom,
       forkedAt: rec.forkedAt,
@@ -7140,11 +7172,11 @@ export class CloudflareScopeHost implements ScopeHost {
    * but the directory learns which `module@version` broke and how many attempts it
    * has taken, instead of keeping a stale `schema_version` that renders as healthy.
    */
-  private async migrateAndRecord(scopeId: ScopeId): Promise<void> {
+  private async migrateAndRecord(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     const stub = this.scopeStub(scopeId);
     try {
       const applied = await stub.migrate();
-      if (applied !== null) await this.cp.setMigrationState(scopeId, String(applied), null);
+      if (applied !== null) await this.cp.setMigrationState(scopeId, String(applied), null, tenantId);
     } catch (err) {
       // Best-effort: a scope that failed to migrate may also fail to answer, and a
       // broken recorder must not replace the migration error with its own — that
@@ -7155,7 +7187,7 @@ export class CloudflareScopeHost implements ScopeHost {
           await this.cp.setMigrationState(scopeId, String(failure.applied), {
             version: failure.version,
             error: failure.error,
-          });
+          }, tenantId);
         }
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
@@ -7214,7 +7246,8 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * `ScopeHost.getChildScopeStore` (#2995, K-64): a child's store, for host code of its parent. The
    * link, the child's type, the parent's state and the child's lifecycle are judged as `getChildScope`
-   * judges them; then the store door, spending a proof minted in the child as the caller's person.
+   * judges them; then the store door, spending a proof minted in the child as the caller's person, or,
+   * for the app as itself where the child's type accepts `app`, one its module's system door minted.
    */
   async getChildScopeStore(
     caller: ChildScopeCaller,
@@ -7223,9 +7256,14 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
-    const actor = childStoreCallerActor(caller);
+    const actor = childStoreCallerActor(caller, options);
+    if (actor.kind === 'app' && !this.moduleIds.has(actor.moduleId)) {
+      throw substratError('not_found', `module not registered on this host: ${actor.moduleId}`);
+    }
     await this.childDoor(caller, tenantId, scopeId, 'getChildScopeStore', actor);
-    return this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
+    return actor.kind === 'app'
+      ? this.storeDoor(appStoreProofMinter(actor.moduleId) as PrincipalId, tenantId, scopeId, binding, options, 'system')
+      : this.storeDoor(actor.principal, tenantId, scopeId, binding, options);
   }
 
   /**
@@ -7269,7 +7307,7 @@ export class CloudflareScopeHost implements ScopeHost {
     options: PersonScopeOptions | undefined,
     parsedDelegation: ScopeDelegation | undefined,
   ): Promise<ScopeStub> {
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     // #3161: a person's call arriving through a peer goes through that peer's door, as
     // `getVerticalScope` opens it (the name `peers` uses, the rewind hold, the pin), and the
     // ScopeDO admits the peer inside its queue on every invoke.
@@ -7289,6 +7327,10 @@ export class CloudflareScopeHost implements ScopeHost {
     binding: string,
     options?: ScopeStoreStubOptions,
   ): Promise<StoreStub> {
+    // K-64: a proof the app minted as itself is spent only at the child door, where the child's type accepts `app`.
+    if (isAppStoreProofMinter(principal)) {
+      throw substratError('validation_failed', "a store is reached directly for a person: the app reaches a child's store as itself through getChildScopeStore");
+    }
     // #2995: a direct request, so a child whose type accepts its parent only refuses it, as `getScope`
     // does. Its store is reached through `getChildScopeStore`.
     if (this.scopeTypePlan.declared) {
@@ -7306,6 +7348,8 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     binding: string,
     options?: ScopeStoreStubOptions,
+    /** Who the call is for: a person, or the app as itself through a module (`system`, K-64). */
+    subjectKind: 'principal' | 'system' = 'principal',
   ): Promise<StoreStub> {
     // #2996 (K-64): every path spends the proof on the scope's own queue before it sends the call,
     // whatever the transport. The scope object is in this worker's own namespace on each of them.
@@ -7316,7 +7360,7 @@ export class CloudflareScopeHost implements ScopeHost {
       return {
         tenantId,
         scopeId,
-        subjectKind: 'principal',
+        subjectKind,
         invoke: proofCheckedStoreInvoke({
           binding,
           redeem,
@@ -7365,7 +7409,7 @@ export class CloudflareScopeHost implements ScopeHost {
       return {
         tenantId,
         scopeId,
-        subjectKind: 'principal',
+        subjectKind,
         invoke: proofCheckedStoreInvoke({
           binding,
           redeem,
@@ -7380,7 +7424,7 @@ export class CloudflareScopeHost implements ScopeHost {
     return {
       tenantId,
       scopeId,
-      subjectKind: 'principal',
+      subjectKind,
       invoke: proofCheckedStoreInvoke({ binding, redeem, send: storeObjectSend(object, 'app'), onStoreCall: options?.onStoreCall }),
     };
   }
@@ -7725,7 +7769,7 @@ export class CloudflareScopeHost implements ScopeHost {
           })) as O,
       };
     }
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(conn.tenant_id as TenantId, scopeId);
     return this.buildStub(conn.tenant_id as TenantId, scopeId, undefined, connectionId);
   }
 
@@ -7762,7 +7806,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // The same lifecycle gate the principal door applies: a suspended tenant
     // refuses a support session exactly as it refuses a user.
     await this.assertLive(tenantId, scopeId, 'getImpersonatedScope');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return this.buildStub(
       tenantId,
       scopeId,
@@ -7829,7 +7873,7 @@ export class CloudflareScopeHost implements ScopeHost {
       throw substratError('not_found', `module not registered on this host: ${moduleId}`);
     }
     await this.assertLive(tenantId, scopeId, 'openSystemDoor');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return this.openDoor('system', moduleId, scopeId, gated, pass);
   }
 
@@ -8056,7 +8100,7 @@ export class CloudflareScopeHost implements ScopeHost {
     options?: CapabilityExchangeOptions,
   ): Promise<CapabilityExchange | null> {
     await this.assertLive(tenantId, scopeId, 'exchangeCapability');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const outcome = await this.scopeStub(scopeId).exchangeCapability(
       secret,
       tenantId,
@@ -8077,7 +8121,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId, scopeId: ScopeId, capabilityId: CapabilityId, label: string,
   ): Promise<CapabilityExchange | null> {
     await this.assertLive(tenantId, scopeId, 'exchangeBecomeLinkById');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const outcome = await this.scopeStub(scopeId).exchangeBecomeLinkById(capabilityId, tenantId, scopeId, label);
     return capabilityExchange.nullable().parse(outcome);
   }
@@ -8097,7 +8141,7 @@ export class CloudflareScopeHost implements ScopeHost {
       throw substratError('unauthenticated', 'not a capability session token');
     }
     await this.assertLive(tenantId, scopeId, 'getCapabilityScope');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const hash = await capabilityTokenHash(sessionToken);
     return this.buildStub(tenantId, scopeId, undefined, undefined, undefined, options, undefined, hash);
   }
@@ -8333,7 +8377,7 @@ export class CloudflareScopeHost implements ScopeHost {
       this.assertServedHere(record, scopeId, verb);
     }
     await this.assertLive(tenantId, scopeId, 'peerScopeGate');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     return record;
   }
 
@@ -8367,7 +8411,7 @@ export class CloudflareScopeHost implements ScopeHost {
       throw substratError('unauthenticated', 'not a capability session token');
     }
     await this.assertLive(tenantId, scopeId, 'getCapabilityAttachments');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const store = await this.resolveAttachmentStore(tenantId);
     const capabilitySession = await capabilityTokenHash(sessionToken);
     return this.buildAttachmentSurface({ capabilitySession }, tenantId, scopeId, store);
@@ -8437,7 +8481,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   private async capabilityScopeStub(rec: ScopeRow, scopeId: ScopeId, verb: string) {
     this.assertCapabilityScopeReach(rec, scopeId, verb);
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(rec.tenant_id as TenantId, scopeId);
     return this.scopeStub(scopeId);
   }
 
@@ -11432,6 +11476,14 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('setTenantName', tenantId, name,
           this.adminEntry(actor, 'setTenantName', { tenantId }, null, { name }));
       },
+      setServingHold: async (actor, tenantId, until: string | null) => {
+        // D-88: the DO decides the payer, writes the hold onto every tenant it pays for, and fills
+        // the row's subject (the payer) and `before`. Unknown tenant: not_found.
+        const held = await this.directory('setServingHold', tenantId, until,
+          this.adminEntry(actor, 'setServingHold', { tenantId }, null, { until }));
+        return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
+      },
+      servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -12576,6 +12628,7 @@ export class CloudflareScopeHost implements ScopeHost {
           actor,
           onBehalfOf: this.onBehalfOf,
           at: new Date().toISOString(),
+          ...(this.publishLoginTeams ? { publish: true } : {}),
         });
         if (topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
         if (topology !== 'central') {
@@ -12824,38 +12877,39 @@ export class CloudflareScopeHost implements ScopeHost {
         if (row) recordConnectorCall(this.connectorCalls, connectorCallRecord(row, outcome));
       },
 
-      putConnectorState: async (id: ConnectionId, key: string, value: unknown) => {
+      putConnectorState: async (id: ConnectionId, key: string, value: unknown, of?: ConnectionOfTenant) => {
         // JSON on the coordinator; the DO stores an opaque string, the same
         // division that keeps the SecretBox off the DO.
-        await this.cp.putConnectorState(id, key, JSON.stringify(value ?? null), new Date().toISOString());
+        await this.cp.putConnectorState(id, key, JSON.stringify(value ?? null), new Date().toISOString(), of?.tenantId);
       },
 
-      swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown) => {
+      swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown, of?: ConnectionOfTenant) => {
         // The DO compares the stored string; `null` stands for "no row yet".
         const prior = expected === undefined ? null : JSON.stringify(expected);
-        return this.cp.swapConnectorState(id, key, prior, JSON.stringify(value ?? null), new Date().toISOString());
+        return this.cp.swapConnectorState(id, key, prior, JSON.stringify(value ?? null), new Date().toISOString(), of?.tenantId);
       },
 
       putConnectorStateFenced: async (
         id: ConnectionId,
         fence: { key: string; expected: unknown },
         writes: readonly { key: string; value: unknown }[],
+        of?: ConnectionOfTenant,
       ) => {
         // JSON here, the fence compared and the batch written in ONE DO call, as swap compares.
         const expected = fence.expected === undefined ? null : JSON.stringify(fence.expected);
         const encoded = writes.map((w) => ({ key: w.key, value: JSON.stringify(w.value ?? null) }));
-        return this.cp.putConnectorStateFenced(id, fence.key, expected, encoded, new Date().toISOString());
+        return this.cp.putConnectorStateFenced(id, fence.key, expected, encoded, new Date().toISOString(), of?.tenantId);
       },
 
-      getConnectorState: async (id: ConnectionId, key: string) => {
-        const raw = await this.cp.getConnectorState(id, key);
+      getConnectorState: async (id: ConnectionId, key: string, of?: ConnectionOfTenant) => {
+        const raw = await this.cp.getConnectorState(id, key, of?.tenantId);
         return raw === undefined ? undefined : (JSON.parse(raw) as unknown);
       },
 
-      listConnectorState: async (id: ConnectionId, prefix?: string) => {
+      listConnectorState: async (id: ConnectionId, prefix?: string, of?: ConnectionOfTenant) => {
         // The DO stores opaque strings; JSON lives on the coordinator, the same
         // division get/put keep. Prefix filtering happened DO-side.
-        const rows = await this.cp.listConnectorState(id, prefix);
+        const rows = await this.cp.listConnectorState(id, prefix, of?.tenantId);
         return rows.map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown }));
       },
 
@@ -13990,7 +14044,7 @@ export class CloudflareScopeHost implements ScopeHost {
       if (!this.connectorDelegation.grants) throw new Error('connector grant inspection is not configured for the serving deployment');
       return this.connectorDelegation.grants({ tenantId, scopeId });
     }
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const now = new Date().toISOString();
     // Both stores again, but the CF split is not the pure adapter's. The DO holds the
     // scope's own tuples plus whatever tenant-level ones were PROJECTED into it (the
@@ -14643,7 +14697,7 @@ export class CloudflareScopeHost implements ScopeHost {
        * subscription does not go dark in the migration fleet view.
        */
       await this.assertLive(tenantId, scopeId, 'subscribe');
-      await this.migrateAndRecord(scopeId);
+      await this.migrateAndRecord(tenantId, scopeId);
       // Asserted, not carried through from the client: the principal is the
       // vertical's own resolution of its session, and the tenant and scope are the
       // node the router resolved. Every inbound copy is replaced, for the reason the
@@ -14974,7 +15028,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
     const services = await this.servicePrincipals?.(input.tenantId, input.scopeId);
-    await this.migrateAndRecord(input.scopeId); // create the module tables (setMigrationState no-ops on a null CP)
+    await this.migrateAndRecord(input.tenantId, input.scopeId); // create the module tables (setMigrationState no-ops on a null CP)
     // #2531: judged again in the projection's own unit, on the roles and seats the scope holds as it
     // writes, so a seat made since the pre-check above is seen. The module migrations above have
     // already run when that refuses; they are this host's own setup, and the projection writes nothing.
@@ -15238,7 +15292,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // Judged again in the directory's own unit, so a concurrent call that activated it keeps it; the
       // read before it is what an older directory, which ignores the condition, is held to.
       if ((await this.cp.getScopeRecord(tenantId, scopeId))?.status !== 'provisioning') return;
-      await this.cp.deleteScopeDirectory(scopeId, 'provisioning');
+      await this.cp.deleteScopeDirectory(scopeId, 'provisioning', tenantId);
     } catch (teardown) {
       await this.admin
         .recordOpsFailure({
@@ -15372,11 +15426,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeType: string,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
-      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleJobKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
+      ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
         const perms = new Set<string>();
         for (const s of this.moduleSchedules.get(modId) ?? []) for (const p of s.permissions) perms.add(p);
-        // #3752: and the keys its declared jobs' passes hold.
-        for (const p of this.moduleJobKeys.get(modId) ?? []) perms.add(p);
+        // #3752, D-94: and the keys its declared jobs' passes and its platform-called offers hold.
+        for (const p of this.moduleSystemKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
       ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),
@@ -15428,7 +15482,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const carry = recordedOffFromWire(input);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants); // #2430
-    await this.migrateAndRecord(input.scopeId);
+    await this.migrateAndRecord(input.tenantId, input.scopeId);
     const seated = await stub.seatTuplesFor(
       input.tenantId,
       // #2993 part 3: the type the scope holds; this seat never names one.
@@ -15753,7 +15807,7 @@ export class CloudflareScopeHost implements ScopeHost {
     });
     try {
       await this.assertLive(tenantId, scopeId, 'connectorInvokeLocal'); // #1713: a held scope runs no connector work either
-      await this.migrateAndRecord(scopeId);
+      await this.migrateAndRecord(tenantId, scopeId);
       const result = await this.buildStub(tenantId, scopeId, undefined, connectionId).invoke(operation, input, {
         invocationId,
         onEmitted: (report) => {
@@ -15780,7 +15834,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // The lifecycle gate every attachments door takes (#1713), ahead of the bucket: a held
     // scope's provider bytes wait for the delivery's retry rather than land (#1995).
     await this.assertLive(tenantId, scopeId, 'connectorAttachmentUploadLocal');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const store = await this.resolveAttachmentStore(tenantId);
     return this.buildAttachmentSurface({ connectionId }, tenantId, scopeId, store).upload(upload);
   }
@@ -15830,7 +15884,7 @@ export class CloudflareScopeHost implements ScopeHost {
     attachmentId: string,
   ): Promise<AttachmentRecord | null> {
     await this.assertLive(tenantId, scopeId, 'connectorAttachmentRemoveLocal');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const store = await this.resolveAttachmentStore(tenantId);
     return this.buildAttachmentSurface({ connectionId }, tenantId, scopeId, store).remove(attachmentId);
   }
@@ -15844,7 +15898,7 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<ScopeAttachments> {
     // Same gate as the upload leg: a held scope's bytes are not read out of its bucket.
     await this.assertLive(tenantId, scopeId, 'connectorReadSurface');
-    await this.migrateAndRecord(scopeId);
+    await this.migrateAndRecord(tenantId, scopeId);
     const store = await this.resolveAttachmentStore(tenantId);
     return this.buildAttachmentSurface(
       { connectionId },
@@ -15965,6 +16019,31 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-94: answer one operation of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`) in a
+   * scope served here, as the system principal of the module that offers it, through the system
+   * door every platform pass takes (`openSystemDoor`): the module registered, the scope live, its
+   * switch on. Authority is the module's own grants, the keys its offer seated
+   * (`platformCalledOfferKeysOf`); the operation still checks them. A contract or operation no
+   * registered module offers is refused as a conflict: the deployment does not serve what its model
+   * says, which a redeploy settles, and nothing ran.
+   */
+  async answerPlatformContractLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown> {
+    const offerer = platformCalledOffererOf(this.moduleOffers, contract, operation);
+    if (offerer === null) {
+      throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
+    }
+    const door = await this.openSystemDoor(offerer as ModuleId, tenantId, scopeId);
+    return this.buildStub(tenantId, scopeId, undefined, undefined, door).invoke(operation, input, options);
   }
 
   /**
@@ -16090,6 +16169,7 @@ export class CloudflareScopeHost implements ScopeHost {
       (t, v) => this.admin.resolveVerticalInstance(t, v),
       { tenantId, scopeId, vertical: rec.vertical },
       move.from,
+      { homeScope: this.eventEdgeHomeScope },
     );
     // Where the write lands is the peer switch's rule: a scope bound to a vertical is served by
     // that vertical's deployment, and its watermark lives there. Without a delegation that

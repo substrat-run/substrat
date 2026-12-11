@@ -40,8 +40,16 @@ import {
   type ServingPolicyEntry,
 } from './route-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow, type PeerCallTargetSource } from './peer-call-target.js';
+import {
+  computeLoginTeamsEntry,
+  loginOfEntryKey,
+  loginTeamsEntryKey,
+  loginTeamsEntryKeySql,
+  loginTeamsKvKey,
+  type LoginTeamsEntry,
+} from './login-teams-read-model.js';
 
-type Entry = RouteEntry | RefusedRouteEntry | ServingPolicyEntry | PeerCallEntry;
+type Entry = RouteEntry | RefusedRouteEntry | ServingPolicyEntry | PeerCallEntry | LoginTeamsEntry;
 
 /** The tables this owns. Excluded from a directory dump, and from a restore's drop. */
 export const ROUTE_READ_MODEL_TABLE_GLOB = 'route_read_model_*';
@@ -205,6 +213,16 @@ const SIGN_IN_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_scopes_sign_in_au', `AFTER UPDATE OF sign_in_issuer, sign_in_client_id ON scopes BEGIN ${hostnamesOfScope('NEW.scope_id')} END`],
 ];
 
+/**
+ * D-88: a tenant's serving hold is in each of its routes and its peer answers, so writing or clearing
+ * it re-marks them. `setServingHold` writes every tenant the payer pays for, so each one's own row
+ * fires. New names, as above.
+ */
+const SERVING_HOLD_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${hostnamesOfTenant('NEW.tenant_id')} END`],
+  ['rrm_peer_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -234,12 +252,61 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
+/** Every published or queued login key (`login-teams-read-model.ts`). */
+const ALL_LOGIN_KEYS = `key >= 'm:' AND key < 'm;'`;
 
-export const ROUTE_READ_MODEL_TRIGGERS = [...TRIGGERS, ...PEER_TRIGGERS, ...MAJOR_TRIGGERS, ...ENVIRONMENT_TRIGGERS, ...SIGN_IN_TRIGGERS].map(([name]) => name);
+/**
+ * K-68 (owner, 2026-12-10): which teams a login is in (`m:` keys, `login-teams-read-model.ts`). Like a
+ * peer-call answer, a login is published only once asked for, so these re-mark only the logins that
+ * are published or queued: with nobody asking, they find nothing and append nothing. The inputs of an
+ * entry are the login's links, each linked team's row, the team's scopes (the linked scope, and any
+ * pinned one, which keeps the entry out of KV) and the pool's topology.
+ */
+const knownLogins = (select: string) =>
+  append(
+    `SELECT k FROM (${select}) WHERE EXISTS (SELECT 1 FROM route_read_model_published WHERE key = k)
+        OR EXISTS (SELECT 1 FROM route_read_model_outbox WHERE key = k)`,
+  );
+const loginOf = (row: 'NEW' | 'OLD') => knownLogins(`SELECT ${loginTeamsEntryKeySql(row)} AS k`);
+const loginsOfTenant = (tenant: string) =>
+  knownLogins(`SELECT ${loginTeamsEntryKeySql('i')} AS k FROM _substrat_identities i WHERE i.tenant_id = ${tenant}`);
+const LOGIN_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_login_identities_ai', `AFTER INSERT ON _substrat_identities BEGIN ${loginOf('NEW')} END`],
+  ['rrm_login_identities_au', `AFTER UPDATE ON _substrat_identities BEGIN ${loginOf('OLD')} ${loginOf('NEW')} END`],
+  ['rrm_login_identities_ad', `AFTER DELETE ON _substrat_identities BEGIN ${loginOf('OLD')} END`],
+  // An insert too: a tenant row replaced whole (a restore, an `INSERT OR REPLACE`) is no UPDATE.
+  ['rrm_login_tenants_ai', `AFTER INSERT ON tenants BEGIN ${loginsOfTenant('NEW.tenant_id')} END`],
+  [
+    'rrm_login_tenants_au',
+    `AFTER UPDATE OF slug, name, status, created_at, deleting_at, provisioned_by_tenant ON tenants
+     BEGIN ${loginsOfTenant('NEW.tenant_id')} END`,
+  ],
+  ['rrm_login_tenants_ad', `AFTER DELETE ON tenants BEGIN ${loginsOfTenant('OLD.tenant_id')} END`],
+  ['rrm_login_scopes_ai', `AFTER INSERT ON scopes BEGIN ${loginsOfTenant('NEW.tenant_id')} END`],
+  [
+    'rrm_login_scopes_au',
+    `AFTER UPDATE OF tenant_id, status, vertical, jurisdiction ON scopes
+     BEGIN ${loginsOfTenant('OLD.tenant_id')} ${loginsOfTenant('NEW.tenant_id')} END`,
+  ],
+  ['rrm_login_scopes_ad', `AFTER DELETE ON scopes BEGIN ${loginsOfTenant('OLD.tenant_id')} END`],
+  // A pool's topology moves rarely and decides every login of it: re-mark them all.
+  ['rrm_login_pools_au', `AFTER UPDATE ON _substrat_identity_pools BEGIN ${append(`SELECT key FROM route_read_model_published WHERE ${ALL_LOGIN_KEYS}`)} END`],
+  ['rrm_login_pools_ad', `AFTER DELETE ON _substrat_identity_pools BEGIN ${append(`SELECT key FROM route_read_model_published WHERE ${ALL_LOGIN_KEYS}`)} END`],
+];
+
+export const ROUTE_READ_MODEL_TRIGGERS = [
+  ...TRIGGERS,
+  ...PEER_TRIGGERS,
+  ...MAJOR_TRIGGERS,
+  ...ENVIRONMENT_TRIGGERS,
+  ...SIGN_IN_TRIGGERS,
+  ...LOGIN_TRIGGERS,
+  ...SERVING_HOLD_TRIGGERS,
+].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        vv.id AS version_id, vv.deployment_ref AS version_ref,
        json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
@@ -267,7 +334,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
  * two to the same entries, so a drift between them reads as a difference there.
  */
 export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
                 WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
@@ -329,9 +396,10 @@ const REFUSED_ROUTE_SQL = `SELECT h.region, s.jurisdiction FROM hostnames h
 
 /**
  * The read model's own key for an entry: `h:<hostname>` for a route, `v:<slug>` for a policy,
- * `c:<tenant>/<caller scope>/<caller vertical>/<target>` for a peer-call answer.
+ * `c:<tenant>/<caller scope>/<caller vertical>/<target>` for a peer-call answer, `m:…` for the teams
+ * of a login (`loginTeamsEntryKey`).
  */
-export type RouteReadModelKey = `h:${string}` | `v:${string}` | `c:${string}`;
+export type RouteReadModelKey = `h:${string}` | `v:${string}` | `c:${string}` | `m:${string}`;
 export const peerCallEntryKey = (k: PeerCallKey): RouteReadModelKey => `c:${peerCallKeyPart(k)}`;
 
 /** A `c:` key back into what it is keyed by; undefined for one this code did not write. */
@@ -383,6 +451,8 @@ export interface RouteSourceFields {
   /** K-67: the sign-in recorded for the scope. Optional: a source read from before it records none. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-88: the tenant's serving hold. Optional: a source read from before it holds nobody. */
+  serving_held_until?: string | null;
 }
 
 type PolicyFields = Pick<ServingPolicyEntry, 'outbound_json' | 'calls_json' | 'scope_stores_json' | 'public_read_json'>;
@@ -432,6 +502,8 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
     scope_hostnames: f.scope_hostnames,
     // K-67: only when one is recorded, so a route with none keeps the entry (and digest) it had.
     ...(f.sign_in_issuer && f.sign_in_client_id ? { sign_in: { issuer: f.sign_in_issuer, client_id: f.sign_in_client_id } } : {}),
+    // D-88: only while a hold is written, so a route that is not held keeps the entry (and digest) it had.
+    ...(f.serving_held_until ? { held_until: f.serving_held_until } : {}),
     dispatch,
   };
 }
@@ -480,6 +552,7 @@ export function peerCallEntryOf(
     v: ROUTE_READ_MODEL_VERSION,
     peer: true,
     caller_tenant_slug: row.caller.tenantSlug,
+    ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -530,7 +603,7 @@ export async function writeRouteReadModelEntry(
   const published = to.ledger.digest(key);
   if (value === null) {
     if (published === undefined) return 'unchanged';
-    await to.kv.delete(kvKeyOf(key));
+    await to.kv.delete(await kvKeyOf(key));
     to.ledger.delete(key);
     return 'deleted';
   }
@@ -538,7 +611,7 @@ export async function writeRouteReadModelEntry(
   const digest = await digestOf(text);
   if (published === digest) return 'unchanged';
   to.ledger.set(key, UNCERTAIN_DIGEST);
-  await to.kv.put(kvKeyOf(key), text);
+  await to.kv.put(await kvKeyOf(key), text);
   to.ledger.set(key, digest);
   return 'written';
 }
@@ -618,6 +691,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
     scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
     sign_in_issuer: (r['sign_in_issuer'] as Text | undefined) ?? null,
     sign_in_client_id: (r['sign_in_client_id'] as Text | undefined) ?? null,
+    serving_held_until: (r['serving_held_until'] as Text | undefined) ?? null,
   });
 }
 
@@ -629,6 +703,10 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
     if (r) return routeEntryOfRead({ row: r, refused: null }, routeVersionOfRow(r));
     const refused = (sql.exec(REFUSED_ROUTE_SQL, hostname).toArray()[0] as { region: Text; jurisdiction: Text } | undefined) ?? null;
     return routeEntryOfRead({ row: null, refused }, null);
+  }
+  if (key.startsWith('m:')) {
+    const login = loginOfEntryKey(key);
+    return login ? computeLoginTeamsEntry(sql, login.provider, login.externalId) : null;
   }
   if (key.startsWith('c:')) {
     const peer = peerCallKeyOf(key);
@@ -660,12 +738,18 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
   return null;
 }
 
-const kvKeyOf = (key: string): string =>
-  key.startsWith('h:')
+async function kvKeyOf(key: string): Promise<string> {
+  if (key.startsWith('m:')) {
+    const login = loginOfEntryKey(key);
+    if (!login) throw new Error(`route read model: ${key} is no login key`);
+    return loginTeamsKvKey(login.provider, login.externalId);
+  }
+  return key.startsWith('h:')
     ? routeKvKey(key.slice(2))
     : key.startsWith('c:')
       ? `route/v${ROUTE_READ_MODEL_VERSION}/c/${key.slice(2)}`
       : servingPolicyKvKey(key.slice(2));
+}
 
 async function digestOf(text: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
@@ -698,6 +782,8 @@ export interface RouteReadModelStatus {
   verticals: number;
   /** Peer-call answers published (published only on a router's request). */
   peerCalls: number;
+  /** K-68: logins whose teams are published (published only on a reader's request). */
+  logins: number;
 }
 
 const FLUSH_BATCH = 100;
@@ -753,6 +839,14 @@ export class RouteReadModelPublisher {
     for (const [name, ddl] of SIGN_IN_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
+    // K-68: no login was published before these existed, so their arrival re-marks nothing either.
+    for (const [name, ddl] of LOGIN_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // D-88: no tenant was held before this trigger existed, so its arrival re-marks nothing.
+    for (const [name, ddl] of SERVING_HOLD_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
     return fresh;
   }
 
@@ -802,6 +896,18 @@ export class RouteReadModelPublisher {
       const known = this.sql.exec('SELECT 1 FROM route_read_model_published WHERE key = ?', k).toArray().length > 0;
       if (!known) this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', k);
     }
+  }
+
+  /**
+   * K-68: a login's teams were read from the directory by a caller that reads them from KV next time
+   * (`identityMemberships(…, { publish: true })`): queue the login, unless it has no entry to publish
+   * (no team, not a central pool, a pinned team) or is published already.
+   */
+  requestLoginPublish(provider: string, externalId: string): void {
+    const key = loginTeamsEntryKey(provider, externalId);
+    if (this.sql.exec('SELECT 1 FROM route_read_model_published WHERE key = ?', key).toArray().length > 0) return;
+    if (!computeLoginTeamsEntry(this.sql, provider, externalId)) return;
+    this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', key);
   }
 
   pending(): boolean {
@@ -971,6 +1077,7 @@ export class RouteReadModelPublisher {
       pinned: n(`SELECT COUNT(*) AS n FROM hostnames WHERE status = 'active'`) - routable - refused,
       verticals: n('SELECT COUNT(*) AS n FROM verticals'),
       peerCalls: n(`SELECT COUNT(*) AS n FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`),
+      logins: n(`SELECT COUNT(*) AS n FROM route_read_model_published WHERE ${ALL_LOGIN_KEYS}`),
     };
   }
 }

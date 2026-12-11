@@ -61,6 +61,11 @@
  * on the routed scope as the same caller, which spends the proof, and the call is the store-call line
  * on the request (#2245). What the vertical records about the answer is a second operation of its own.
  *
+ * A child scope (#2995) is reached from host code of its parent, never from an operation. `child(c, id)`
+ * is the caller's stub on a child of the routed scope, and `storeCall`'s `child` makes the store call
+ * there. Both go through the host's own child doors, which judge the link, so a route hands on the id
+ * a request names and a scope that is not the routed scope's child is `not_found`.
+ *
  * A vertical may take its people from another app of the tenant, its MASTER (#3161,
  * docs/rfc/dependent-people.md): it names `people`, and a person signed in here is let in as the
  * master says, through the person contract's door (`admitPerson`), never through the owner seat,
@@ -104,6 +109,7 @@ import {
   samePeerVertical,
   seatWorldWith,
   ulid,
+  type ChildScopeCaller,
   type LiveReadSurface,
   type ScopeAttachments,
   type ScopeHost,
@@ -162,7 +168,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -587,6 +593,16 @@ export interface DoorStoreCall {
    * `onBehalf` the person's: work no person is behind, or a store session several people share.
    */
   onBehalf?: { token: string } | 'session' | 'app';
+  /**
+   * Make the call in this child of the routed scope rather than in the routed scope (#2995, K-64):
+   * `mint` runs on the caller's stub in the child, under the child's own checks, and the store is the
+   * child's. Unlike the fields above it may come from the request: the host refuses a scope that is
+   * not the routed scope's child (`not_found`) before anything is minted.
+   *
+   * A child's call naming no `onBehalf` is the app's, whatever the door's `storeCalls` says: the
+   * router refuses a person in a child's store, where an erasure could not find them yet.
+   */
+  child?: string;
 }
 
 export interface WorkerDoor<E extends object> {
@@ -597,6 +613,19 @@ export interface WorkerDoor<E extends object> {
   mount(app: Hono<{ Bindings: E }>): void;
   /** The caller's scope stub, with their verified address. 401 for nobody. */
   scope(c: Context<{ Bindings: E }>, options?: ScopeStubOptions): Promise<ScopeStub>;
+  /**
+   * The caller's stub on a child of the routed scope (#2995, K-64), with their verified address: the
+   * host's child door (`getChildScope`) opened as the signed-in person. The host judges the link, so
+   * `childScopeId` may come from the request. A scope that is not the routed scope's child is
+   * `not_found`, and a child type that does not accept its parent is `forbidden`.
+   *
+   * It grants nothing: every check is the person's own grants in the child, and one who holds a role
+   * in the parent alone is refused there. The door seats nobody in a child, neither by `join` nor by a
+   * declared `self` shape: the vertical gives its people their place there. An ordered exchange is two
+   * invocations with no transaction between them: the parent's operation commits what it intends, the
+   * route calls the child, and a second operation in the parent records the outcome. 401 for nobody.
+   */
+  child(c: Context<{ Bindings: E }>, childScopeId: string, options?: ScopeStubOptions): Promise<ScopeStub>;
   /**
    * The caller's files on this scope (#3139): read, upload and remove as them, each gated by the
    * file's target as `ctx.check` would gate it. The id comes from the session, as the stub's does,
@@ -611,15 +640,17 @@ export interface WorkerDoor<E extends object> {
    * opens the host's store door (`getScopeStore`) on the routed scope as the same caller, which spends
    * the proof before the store is reached, and answers what the store answered. The call is the
    * store-call line on this request (#2245); what the vertical records about the answer is a second
-   * operation of its own. The routed scope only: a child's store is its parent's to reach. 401 for
+   * operation of its own. With `child`, all of it is in that child of the routed scope, through the
+   * host's child doors (`getChildScope`, `getChildScopeStore`). 401 for
    * nobody; a mint that answers anything but a proof for this binding and operation is refused before
    * the door. That check only catches a mis-wired mint early: the store door is the authority, and it
    * spends the proof once, for this binding, operation, principal and scope, or refuses.
    *
    * Who the store is told the call is for (K-67) is the route's `onBehalf`, else the door's
-   * `storeCalls`: the app, or the signed-in person, whom the router verifies.
+   * `storeCalls`: the app, or the signed-in person, whom the router verifies. A call with `child`
+   * that names nobody is the app's.
    *
-   * The mint and the call are made as the same resolved principal, on the same routed scope. Neither
+   * The mint and the call are made as the same resolved principal, on the same scope. Neither
    * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
    * carries the store call's binding, operation and outcome alone.
    */
@@ -975,6 +1006,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return tokenFailure(err);
     }
   };
+  /** Who a child door is asked for: the routed scope, which the host holds to be the parent, and the caller. */
+  const childCaller = (node: DoorNode, principal: PrincipalId): ChildScopeCaller => ({ parentScopeId: node.scopeId, actor: { kind: 'person', principal } });
+  /** The caller's stub on a child of `node`'s scope, through the host's child door (#2995). */
+  const childStub = (env: E, node: DoorNode, principal: PrincipalId, subject: AuthSubject, child: ScopeId, options?: ScopeStubOptions) => {
+    const host = deps.hostFor(env);
+    if (!host.getChildScope) throw substratError('unavailable', 'this scope host reaches no child scope (ScopeHost.getChildScope)');
+    return host.getChildScope(childCaller(node, principal), node.tenantId, child, { ...options, verifiedEmail: verifiedEmailOf(subject) });
+  };
   /** K-64's common store call as the caller, once they have arrived as `scope` has them arrive (#3378). */
   const storeCallOf = async (c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown> => {
     // One resolution: the mint and the call are made as this principal, on this scope.
@@ -983,20 +1022,29 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
     // A request with no session here (a bearer, or a session from before) or an instance with no issuer
     // of its own has no person the door can name, so its call stays the app's, as before.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) && subject.sid ? 'session' : 'app');
+    // Nor has a child's: the router takes no person into a child's store.
+    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && call.child === undefined && clientOf(instance) && subject.sid ? 'session' : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
+    // #2995: in a child of the routed scope when the route names one. The host judges the link, before the mint.
+    const child = call.child === undefined ? undefined : scopeId.parse(call.child);
+    const target = child ? await childStub(c.env, node, principal, subject, child) : scope;
     // Check and mint: the vertical's operation, in a transaction of its own that commits first.
-    const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
+    const minted = (await target.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
     if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {
       throw substratError(
         'internal',
         `'${call.mint}' did not answer a store proof for '${call.operation}' on ${call.binding}: a mint operation returns what ctx.storeProof('${call.binding}', '${call.operation}') returned`,
       );
     }
-    // Call: the host's store door, on the routed scope, as the same caller. It is the authority: it
+    // Call: the host's store door, on the same scope, as the same caller. It is the authority: it
     // spends the proof once, or refuses. The proof is handed to it and to nothing else.
     const host = deps.hostFor(c.env);
+    if (child) {
+      if (!host.getChildScopeStore) throw substratError('unavailable', "this scope host reaches no child's store (ScopeHost.getChildScopeStore)");
+      const store = await host.getChildScopeStore(childCaller(node, principal), node.tenantId, child, call.binding, onBehalf ? { onBehalf } : undefined);
+      return store.invoke(call.operation, call.input, minted.proof);
+    }
     if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
     // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
     const store = onBehalf
@@ -1270,6 +1318,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       // Before the operation, so a client that never asks `/api/me` (MCP, a script) has arrived too.
       await arrive(c.env, node, principal, subject, scope);
       return scope;
+    },
+
+    async child(c, childScopeId, options) {
+      const { node, subject, principal, scope } = await signedIn(c);
+      // They arrive in the parent, as at `scope`; nothing seats them in the child.
+      await arrive(c.env, node, principal, subject, scope);
+      return childStub(c.env, node, principal, subject, scopeId.parse(childScopeId), options);
     },
 
     attachments: attachmentsOf,

@@ -5,7 +5,7 @@ import {
   type ConnectionId,
   type VerticalConnectorBinding,
 } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeHost } from '@substrat-run/kernel';
+import type { ConnectionOfTenant, HostAdmin, ScopeHost } from '@substrat-run/kernel';
 
 /**
  * A first-party connection's bindings, held by the platform (#3377).
@@ -42,8 +42,8 @@ export interface PlatformBindings {
   list(host: ScopeHost, connectionId: ConnectionId): Promise<PlatformBinding[]>;
   /** Stop landing in one scope. A tombstone, since `putConnectorState` is the only write verb. */
   unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
-  /** The binding to one scope, or null. */
-  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string): Promise<PlatformBinding | null>;
+  /** The binding to one scope, or null. `of`: the connection's tenant, for a caller that opened it (K-68). */
+  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<PlatformBinding | null>;
 }
 
 const isBinding = (v: unknown): v is PlatformBinding =>
@@ -83,8 +83,8 @@ export function platformBindings(provider: string): PlatformBindings {
     async unbind(host, connectionId, scopeId) {
       await host.admin.putConnectorState(connectionId, key(scopeId), null);
     },
-    async read(admin, connectionId, scopeId) {
-      const stored = await admin.getConnectorState(connectionId, key(scopeId));
+    async read(admin, connectionId, scopeId, of) {
+      const stored = await admin.getConnectorState(connectionId, key(scopeId), of);
       return isBinding(stored) ? stored : null;
     },
   };

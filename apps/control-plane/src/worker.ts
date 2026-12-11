@@ -47,6 +47,9 @@ import {
   platformActorId,
   tenantId,
   scopeId,
+  STUDIO_BUILDER_CONTRACT,
+  STUDIO_BUILDER_MEMBER,
+  studioBuilderInput,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
   socialRelaySelfRequest,
@@ -88,11 +91,12 @@ import {
   errorCodeOf,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
+  type PlatformSweepOptions,
   OWNED_REAP_HORIZON_MS,
   retentionReapDueAt,
   retentionCutoff,
@@ -188,6 +192,7 @@ import {
 import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
+  gateAllowanceCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   type ScopeCopyObserver,
@@ -322,6 +327,9 @@ import {
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
   sendEmailHandler,
+  oncePerIntent,
+  type ClaimIntent,
+  type PlatformRequestOutcome,
   type ManagedTenantDeps,
   type PlatformDrainContext,
   type PlatformDrainReport,
@@ -364,6 +372,8 @@ import {
   type CopyJobRecord,
   type StoreMoveJobRecord,
   removeManagedSignIn,
+  studioSignInFor,
+  studioBuilderAnswerFor,
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
@@ -377,6 +387,16 @@ import type { SendEmailBinding } from '@substrat-run/adapter-email';
 import { mountOidcRoutes, sessionFromHeaders, signVisitorIdentity } from '@substrat-run/oidc-rp';
 import { transportFor, senderFor } from './email.js';
 import { sendEmailDepsOf } from './email-intent.js';
+import {
+  INTENT_CLAIM_PREFIX,
+  INTENT_CLAIM_PRUNE,
+  INTENT_DONE_KEPT_MS,
+  claimIntentAt,
+  decideIntentClaim,
+  type IntentClaimAnswer,
+  type IntentClaimState,
+  type IntentClaims,
+} from './intent-claim.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
@@ -426,6 +446,9 @@ import {
   type ConnectorSweepOwner,
 } from './connection-sweep.js';
 import {
+  LAKE_BACKLOG_AT_KEY,
+  LAKE_BACKLOG_KICK,
+  LAKE_BACKLOG_LEASE_MS,
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
   intentCheckTally,
@@ -435,6 +458,14 @@ import {
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
+import {
+  SCHEDULED_PASS_OBJECT,
+  claimScheduledPass,
+  decideScheduledPass,
+  type ScheduledPassClaim,
+  type ScheduledPassClaims,
+  type ScheduledPassState,
+} from './scheduled-pass.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
@@ -443,6 +474,7 @@ import {
   BROKER_LAKE_KICK,
   brokerAskedFor,
   brokerHoldFrom,
+  lakeHoldOf,
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
@@ -512,12 +544,13 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
-      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events') }).catch((err) => {
+      const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
+      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return 0;
       });
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
-      if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events');
+      if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     return { more };
   },
@@ -533,7 +566,11 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  * wake ever asked, and no alarm of its own.
  */
 export class PlatformDrainKickDO extends PlatformDrainKickBase {
+  /** #4364: a run is under way in this instance, however long it takes. */
+  #inRun = false;
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
+    if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
       return super.kick(tenantId, scopeId, wants.filter((w) => w !== SCOPE_WAKE_KICK));
@@ -541,10 +578,97 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     return super.kick(tenantId, scopeId, wants);
   }
 
+  /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
+  override async alarm(): Promise<void> {
+    const renew = async () => {
+      if (await this.ctx.storage.get(LAKE_BACKLOG_AT_KEY)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
+    };
+    const asked = (await this.ctx.storage.get<{ wants?: string[] | null }>('state'))?.wants?.includes(LAKE_BACKLOG_KICK) === true;
+    if (!asked) return super.alarm?.();
+    await renew();
+    this.#inRun = true;
+    try {
+      await super.alarm?.();
+    } finally {
+      this.#inRun = false;
+      await renew();
+    }
+  }
+
+  /**
+   * #4364: whether this object ships the scope's lake, asked by a pass holding a batch it has read and
+   * not shipped. True while a run is under way and for {@link LAKE_BACKLOG_LEASE_MS} after the last one,
+   * and then the object is asked again, so the pass leaves nothing behind it. One that died, or finished
+   * long ago, answers false and forgets: the scope is the pass's.
+   */
+  async resumeLakeBacklog(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+    const at = await this.ctx.storage.get<string>(LAKE_BACKLOG_AT_KEY);
+    if (!at) return false;
+    if (!this.#inRun && Date.now() - Date.parse(at) >= LAKE_BACKLOG_LEASE_MS) {
+      await this.ctx.storage.delete(LAKE_BACKLOG_AT_KEY);
+      return false;
+    }
+    await this.kick(tenantId, scopeId, ['events', LAKE_BACKLOG_KICK]);
+    return true;
+  }
+
+  /**
+   * One drain at a time per intent whose effect cannot be taken back (`intent-claim.ts`). No other call
+   * is delivered between the read and the write.
+   */
+  async claimIntent(id: PlatformRequestId, holder: string): Promise<IntentClaimAnswer> {
+    const key = INTENT_CLAIM_PREFIX + id;
+    const now = Date.now();
+    const answer = decideIntentClaim(await this.ctx.storage.get<IntentClaimState>(key), now);
+    if (answer.state === 'claimed') await this.ctx.storage.put<IntentClaimState>(key, { at: now, holder });
+    const oldest = await this.ctx.storage.list<IntentClaimState>({ prefix: INTENT_CLAIM_PREFIX, limit: INTENT_CLAIM_PRUNE });
+    const old = [...oldest].filter(([, claim]) => claim.at < now - INTENT_DONE_KEPT_MS).map(([k]) => k);
+    if (old.length > 0) await this.ctx.storage.delete(old);
+    return answer;
+  }
+
+  /** Ends a claim its holder still has: with the outcome kept when it is done, else free to run again. */
+  async endIntent(id: PlatformRequestId, holder: string, done: PlatformRequestOutcome | null): Promise<void> {
+    const key = INTENT_CLAIM_PREFIX + id;
+    const held = await this.ctx.storage.get<IntentClaimState>(key);
+    if (held?.holder !== holder) return;
+    if (done) await this.ctx.storage.put<IntentClaimState>(key, { ...held, done });
+    else await this.ctx.storage.delete(key);
+  }
+
   /** When the scope's own wake last asked for its intents, or null when it never has. */
   async scopeWokeAt(): Promise<string | null> {
     return (await this.ctx.storage.get<string>(SCOPE_WOKE_AT_KEY)) ?? null;
   }
+
+  /**
+   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
+   * drains nothing. No other call is delivered between the read and the write.
+   */
+  async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
+    const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
+    const { claim, state } = decideScheduledPass(held, { holder, slot, now: Date.now() });
+    if (claim === 'claimed') await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, state);
+    return claim;
+  }
+
+  /** Ends the claim, if `holder` still has it: one that ran past its claim must not end the next pass's. */
+  async releaseScheduledPass(holder: string): Promise<void> {
+    const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
+    if (held?.running?.holder === holder) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, { ...held, running: null });
+  }
+}
+
+/** Where the scheduled pass is claimed, or undefined where the object is not bound. */
+export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
+}
+
+/** The claim a mail is sent under, at the scope's drain object; none where it is not bound. */
+export function claimIntentFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ClaimIntent {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return claimIntentAt((t, s) => (ns ? (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as IntentClaims) : undefined));
 }
 
 /**
@@ -650,6 +774,11 @@ function scopeWakeAnswerFor(env: Env) {
  * owns the phase, since the pass hands it here too (`eventDrainDelegate`): this object, one pass at a
  * time, is then the scope's one shipper. A kick that is not the broker's leaves its young events to
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
+ * #4364: a `backlog` the pass handed over is shipped here whoever owns the phase too: the pass asks
+ * this object before it ships a scope again (`resumeLakeBacklog`), so there is still one shipper.
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
+ * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
+ * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
@@ -661,17 +790,55 @@ function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape 
   return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean }): Promise<number> {
-  const owned = await brokerOwnsLakeFor(env, t, s);
-  if (!owned && scopeWakeAnswerFor(env).events !== 'scope') return 0;
-  const holdFrom = owned ? brokerHoldFrom('live', opts.byBroker, Date.now()) : undefined;
-  const { shipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+/**
+ * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
+ * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ */
+export async function lakeDrainOf(
+  env: Env,
+  rec: Scope,
+  byBroker: boolean,
+  now: number,
+): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+  const owner = await brokerLakeOwnerOf(env, rec);
+  if (!owner) return undefined;
+  const retired = owner.drainRetired === true;
+  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+}
+
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<number> {
+  const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
+  const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
+  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  const retired = owner?.retired === true;
+  const hold = owner?.hold ?? {};
+  const { shipped, stamped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
-    ...(holdFrom ? { brokerHoldFrom: holdFrom } : {}),
+    ...hold,
   });
-  return shipped;
+  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
+  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
+  return stamped === 0 ? 0 : shipped;
+}
+
+/**
+ * #4364: the pass's side of a backlog: hand a scope's drain object the rest of it, and ask before
+ * shipping whether the object still has it. Undefined where the object is not bound, and the rest then
+ * waits for the next pass, as it always has.
+ */
+export function eventDrainBacklogFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): PlatformSweepOptions['eventDrainBacklog'] {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  if (!ns) return undefined;
+  return {
+    // A lost kick is logged there; the next pass finds the batch full again and kicks again.
+    handOver: async (scope) => void (await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events', LAKE_BACKLOG_KICK])),
+    resume: (scope) =>
+      (ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.id))) as unknown as Pick<PlatformDrainKickDO, 'resumeLakeBacklog'>)
+        .resumeLakeBacklog(scope.tenantId, scope.id),
+  };
 }
 
 /**
@@ -695,7 +862,7 @@ export async function kickPlatformDrain(
   env: Pick<Env, 'PLATFORM_DRAIN_KICK'>,
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // K-74: each marker lifts only the broker hold of the phase it names.
-  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK)[] = ['intents'],
+  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK | typeof LAKE_BACKLOG_KICK)[] = ['intents'],
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
@@ -874,6 +1041,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
+   * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
+   * accepts it, and it keeps the drain. Set in no environment.
+   */
+  BROKER_HANDOFF_REQUIRED?: string;
   /**
    * D-83 (#3530): `on` lets a person pair a named environment with an environment of another name of a
    * target app (`environmentPeerPairs`). Unset, or anything else, refuses making one, so every environment
@@ -1619,12 +1792,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONTAINER_PASS_LEDGER?: string;
   /**
-   * #4107 (D-85): `on` has a preview create make sure the script it binds has its pass-box container
-   * application, making it again if the operator's cleanup reaped it. Unset in every environment: a
-   * create checks nothing, as before.
-   */
-  PASS_APPLICATION_RESTORE?: string;
-  /**
    * D-69 (#2854): the exact `<tenant id>:<vertical slug>` pairs whose snapshots past one request's
    * store budget may start in a store job. Unset in every environment; a malformed value is refused
    * whole and starts none. Starts only: a job a pair started is continued, finished and read after
@@ -1666,10 +1833,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CHILD_SCOPES_FOLLOW?: string;
   /**
-   * D-80: `on` lets a manager read the usage of a tenant it provisioned, amounts only
-   * (`managedTenantUsage` in control-plane-api). Unset, that route answers 501.
+   * K-64 (#3625): `on` makes an event edge's ends the app's home scope where a tenant has several live
+   * installs of it, as a peer call's target already is: the sweep, the kick, the edge health read and
+   * the replay lever all read it. Unset, an end with several installs is ambiguous and its edge runs
+   * nothing, as before.
    */
-  MANAGED_TENANT_USAGE?: string;
+  EVENT_EDGE_HOME_SCOPE?: string;
   /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
@@ -1687,6 +1856,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   MANAGED_TENANT_LIST?: string;
   /**
+   * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
+   * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
+   * in control-plane-api). Unset, that route answers 501. The hostname is the setting's, never the
+   * caller's: the issuer derives the client's redirect and logout URIs from it.
+   */
+  STUDIO_TENANT_SIGN_IN?: string;
+  /**
    * #3374 decision (c): `on` lets staff set a version's retirement date (`versionRetirement` in
    * control-plane-api). Unset, the route answers 501; a date already set is still shown.
    */
@@ -1696,6 +1872,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * control-plane-api). Unset, only its dry run answers.
    */
   VERSION_REWRAP?: string;
+  /**
+   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' serving uploads values of their own
+   * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
+   * `off`, every upload carries the shared ones.
+   */
+  WIRE_CREDENTIAL_WITHDRAW?: string;
   /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
@@ -1717,12 +1899,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * origin. Unset ⇒ the uploader binds none and no scope object counts anything.
    */
   SCOPE_WORK_DATASET?: string;
-  /**
-   * #3540: `event` makes every pushed vertical's purge schedules due by their trashed rows, run from
-   * each scope's own alarm (`SUBSTRAT_PURGE_DUE`, bound at upload). Unset ⇒ the sweeper's pass runs
-   * them on their cadence, as before. Takes effect for a script at its next upload or serve.
-   */
-  VERTICAL_PURGE_DUE?: string;
   /**
    * D-85: `on` makes every pushed vertical's scopes record each container pass
    * (`SUBSTRAT_PASS_RECORDS`, bound at upload), read back per scope with `jobPasses`. Unset ⇒ no pass
@@ -2004,7 +2180,10 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     brokerTelemetryDataset: brokerDatasetOf(env),
     // #3472: the delivery-events stream, only when its schema identity is this build's.
     ...brokerDeliveryLakeUploadOptions(env),
-    ...(env.VERTICAL_PURGE_DUE?.trim() === PURGE_DUE_BY_EVENT ? { purgeDue: PURGE_DUE_BY_EVENT } : {}),
+    // #3540 (K-69): every pushed vertical's purge and `due: 'event'` schedules run from its scope's own
+    // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
+    // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
+    purgeDue: PURGE_DUE_BY_EVENT,
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
@@ -2361,9 +2540,8 @@ function fetchVerticalModulesFor(env: Env) {
   });
 }
 
-/** #4107: the preview create's pass-box application restore, when `PASS_APPLICATION_RESTORE` is on. */
+/** #4107: the preview create's pass-box application restore, wherever the platform's CF credential is held. */
 function restorePassApplicationFor(env: Env): ((script: string) => Promise<'created' | 'present' | 'none'>) | undefined {
-  if (env.PASS_APPLICATION_RESTORE?.trim() !== 'on') return undefined;
   const options = wfpUploaderOptionsFor(env);
   return options ? (script) => restorePassBoxApplication(options, script) : undefined;
 }
@@ -3460,6 +3638,14 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
 const VERSION_IMPORTS = new Map<string, ManifestImports>();
 
 /**
+ * D-88's gate (#3186): each team's month, kept by this isolate for `GATE_ALLOWANCE_TTL_MS` so a team's
+ * changes do not each read it. Settled figures only, never a read in flight and no I/O object, so it is
+ * safe across requests as `VERSION_IMPORTS` is. A stale month is a lower one, so it can only let a change
+ * through; the card is read on every change.
+ */
+const BILLING_GATE_CACHE = gateAllowanceCache();
+
+/**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
  * router kick (`/internal/drain-scope` with `exports`). Every edge's two scopes live in vertical
  * deployments, so the reach goes over their `/internal` surface, resolved by the same ladder
@@ -3484,6 +3670,7 @@ function crossVerticalFor(env: Env, host: CloudflareScopeHost): CrossVerticalOpt
       importsCache: VERSION_IMPORTS,
     }),
     ...(maxConsumers !== undefined ? { maxConsumers } : {}),
+    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { homeScopeEnds: true } : {}),
   };
 }
 
@@ -3619,6 +3806,7 @@ function hostFor(env: Env): CloudflareScopeHost {
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
     // The replay lever (#1705 PR 3): a hosted consumer's watermark moves where it lives.
     importCursorDelegation: importCursorDelegationFor(env),
+    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { eventEdgeHomeScope: true } : {}),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
     capabilityDelegation: capabilityDelegationFor(env),
     // #1691: one data point per connector call, beside the health line. Absent binding ⇒
@@ -4829,9 +5017,9 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
 /**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
- * connection, of a vertical-defined connector its running version declares, and answers the value
- * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
- * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ * connection, or the one a connection-level connector call is made for, of a vertical-defined
+ * connector its running version declares, and answers the value with the field's D-81 binding and the
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -4843,6 +5031,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
         open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
+        connection: async (tenantId, vertical, provider, id) =>
+          (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -4902,11 +5093,12 @@ function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTR
  * A6: whether the broker owns this scope's lake, read from the directory only where the switch names
  * anyone: off (the default) costs no read. A failed read is not owned, so the drain keeps the lake.
  */
-async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+/** `lakeDrainOf` for a scope by id; a switch that names nobody costs no directory read. */
+async function brokerLakeOwnerFor(env: Env, t: TenantId, s: ScopeId, byBroker: boolean): Promise<Awaited<ReturnType<typeof lakeDrainOf>>> {
   const text = env.DELIVERY_BROKER_LAKE?.trim();
-  if (!text || text === 'off') return false;
+  if (!text || text === 'off') return undefined;
   const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
-  return rec ? brokerOwnsLakeOf(env, rec) : false;
+  return rec ? lakeDrainOf(env, rec, byBroker, Date.now()) : undefined;
 }
 
 /**
@@ -4918,11 +5110,16 @@ async function brokerOwnsLakeFor(env: Env, t: TenantId, s: ScopeId): Promise<boo
  * broker's ask, so the pass and the ask never disagree about who ships a scope.
  */
 async function brokerOwnsLakeOf(env: Env, rec: Scope): Promise<boolean> {
+  return (await brokerLakeOwnerOf(env, rec)) !== undefined;
+}
+
+async function brokerLakeOwnerOf(env: Env, rec: Scope): Promise<Awaited<ReturnType<typeof effectiveDeliveryOfScope>> | undefined> {
   const reach =
     !isPrimaryScope(rec) && lakeShipsFromDrainObject(env) && deliveryBrokerSwitchesOf(env).lakeEnvironmentsFor(rec.tenantId, rec.vertical)
       ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, rec.tenantId, rec.id).catch(() => 'none' as const)
       : undefined;
-  return (await effectiveDeliveryOfScope(env, rec, reach)).lake === true;
+  const delivery = await effectiveDeliveryOfScope(env, rec, reach);
+  return delivery.lake === true ? delivery : undefined;
 }
 
 /**
@@ -5243,14 +5440,18 @@ async function drainOneScope(
       }),
       // #2102: a vertical's mail, requested inside an operation and sent once it committed —
       // through the platform's sender, or the tenant connection that covers the `from`.
-      [SEND_EMAIL_KIND]: sendEmailHandler(
-        sendEmailDepsOf({
-          host,
-          actor: SWEEP_ACTOR,
-          transport: transportFor(env),
-          platformFrom: (name) => senderFor(env, name),
-          senders: mailSendersFor(env),
-        }),
+      // Claimed first, since another drain of the scope can hold the same pending row.
+      [SEND_EMAIL_KIND]: oncePerIntent(
+        claimIntentFor(env),
+        sendEmailHandler(
+          sendEmailDepsOf({
+            host,
+            actor: SWEEP_ACTOR,
+            transport: transportFor(env),
+            platformFrom: (name) => senderFor(env, name),
+            senders: mailSendersFor(env),
+          }),
+        ),
       ),
       // #3374 (K-58 step 6): a consent round a vertical asked for by writing. Redeemed by the
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
@@ -5258,7 +5459,7 @@ async function drainOneScope(
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
       // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
-      [CONNECT_LINK_SEND_KIND]: connectLinkSendHandler(connectLinkSendDepsFor(env, host)),
+      [CONNECT_LINK_SEND_KIND]: oncePerIntent(claimIntentFor(env), connectLinkSendHandler(connectLinkSendDepsFor(env, host))),
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
       // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
       // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
@@ -5395,6 +5596,7 @@ const directoryRouteReadModel = (env: Env): RouteReadModelDirectory =>
 interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
+  requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
@@ -5529,6 +5731,9 @@ export default {
    * never outlives the bytes either way.
    */
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
+    const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
+    if (!pass) return;
     // #3395: the routing read model's drift repair, FIRST: it is a few hundred directory reads, and
     // a pass that exhausts the isolate later on must not take it down with it. A failure is logged
     // and left to the next pass; the directory's own publishing does not depend on this.
@@ -5643,6 +5848,7 @@ export default {
       // one exhausted it, the reset took every phase after it, on every pass, for three days.
       const connectorOwner = connectorSweepOwnerFor(env);
       const connectorSweep = connectorSweepOptionsFor(env, host, writes, connectorOwner, 'pass');
+      const lakeBacklog = eventDrainBacklogFor(env);
       const report = await runPlatformSweep(host, {
         actor: SWEEP_ACTOR,
         // #1343 phase 2: a dashboard scope's object lives in the dashboard's own namespace, which
@@ -5723,6 +5929,8 @@ export default {
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
         ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
+        // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
+        ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
         // K-69, step 4: the scopes ship their own events; the phase checks and ships only what they left.
         ...(wakePhases.events === 'scope' ? { eventDrainCheck: { graceMs: SCOPE_WAKE_CHECK_GRACE_MS } } : {}),
         // K-70: the directory's own logs and meters, shipped through its outbox. Bound ⇒ the phase
@@ -5798,6 +6006,13 @@ export default {
       // while it lasts and filed as an ops-failure once, when it appears; never an `errors` entry.
       const notHeld = report.eventDrain?.notHeld;
       await fileNotHeld({ admin: host.admin, actor: SWEEP_ACTOR, recorded: eventDrainNotHeldRecorded, notHeld });
+      // #4364: scopes with more events than a pass ships, and how far behind the worst is. Counts and a
+      // time only: one scope was three days behind before anybody could see it here.
+      const behind = report.eventDrain?.behindSince === undefined ? undefined : {
+        full: report.eventDrain.incomplete,
+        running: report.eventDrain.backlogRunning ?? 0,
+        behindSince: report.eventDrain.behindSince,
+      };
       // #1637: pending intents nothing can settle, and where — the sweep row counts them, this says
       // which scope's journal to open. Standing, like `skipped`, so said on every pass while it lasts.
       const unsettleable = report.platformRequestUnsettleable;
@@ -5832,6 +6047,7 @@ export default {
         (al !== null && (al.shipped > 0 || al.pruned > 0)) ||
         skipped !== undefined ||
         notHeld !== undefined ||
+        behind !== undefined ||
         unsettleable !== undefined ||
         cvActive ||
         orphansActive ||
@@ -5850,6 +6066,7 @@ export default {
           // object the rows landed in, so a question about a pruned row has an address.
           ...(al ? { accessLog: al } : {}),
           ...(skipped ? { eventDrainSkipped: skipped } : {}),
+          ...(behind ? { eventDrainBehind: behind } : {}),
           ...(notHeld ? { eventDrainNotHeld: { count: notHeld.length, scopeIds: notHeld.slice(0, 20).map((n) => n.scopeId) } } : {}),
           ...(unsettleable ? { platformRequestUnsettleable: unsettleable } : {}),
           ...(cvActive
@@ -6117,6 +6334,7 @@ export default {
       } catch (err) {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
+      await pass.release();
     }
   },
 
@@ -6331,6 +6549,76 @@ export default {
         return refuse('validation_failed', 'externalId (the OIDC subject) is required');
       }
       return c.json({ tenants: await studioTenantsFor(hostFor(c.env), { id: body.externalId }) });
+    });
+
+    // D-94: the studio's sign-in for one scope at the issuer it signs in at, so a person with only a
+    // sign-in at an app can build with it. The same credential as the membership read above. The
+    // issuer is only one the platform recorded delivering to the scope or its nearest ancestor, at an
+    // auth-server of the tenant or its manager (`studioSignInFor`); each answer
+    // carries a new secret, so the studio asks only when it holds none or the issuer refused it.
+    app.post('/internal/builder/studio-sign-in', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const studioHostname = c.env.STUDIO_TENANT_SIGN_IN;
+      if (!studioHostname) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio signs in no tenant at its own issuer');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown; scopeId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      const scope = scopeId.safeParse(body.scopeId);
+      if (!id.success || !scope.success) return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+      try {
+        return c.json(await studioSignInFor(
+          { admin: hostFor(c.env).admin, actor: SERVICE_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(c.env), studioHostname },
+          id.data,
+          scope.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
+    // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
+    // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
+    // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
+    // the app is asked through the operation its running version offers, as its own system principal.
+    app.post('/internal/builder/studio-builder', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      if (!c.env.STUDIO_TENANT_SIGN_IN) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio lets no tenant\u2019s people build');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      const login = studioBuilderInput.safeParse(body);
+      if (!id.success || !login.success) return refuse('validation_failed', 'tenantId, scopeId, issuer, sub and verifiedEmail are required');
+      const resolve = resolveVerticalForScopeFor(c.env);
+      try {
+        return c.json(await studioBuilderAnswerFor(
+          {
+            admin: hostFor(c.env).admin,
+            actor: SERVICE_ACTOR,
+            ask: async (scope, operation, input) => {
+              const client = await resolve(scope);
+              if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
+              return client.answerPlatformContract({
+                tenantId: scope.tenantId,
+                scopeId: scope.id,
+                contract: STUDIO_BUILDER_CONTRACT,
+                member: STUDIO_BUILDER_MEMBER,
+                operation,
+                input,
+              });
+            },
+          },
+          id.data,
+          login.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
     });
 
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
@@ -7096,6 +7384,19 @@ export default {
       });
     });
 
+    // K-68: the staff team list's backfill. A page of the tenants the backfill filled, each object asked
+    // to project its summary into the registry if the registry has never had it, so a tenant at rest
+    // enters the list. Run by staff page by page (`after` = the answer's `next`), never on a schedule
+    // (K-69); asking twice changes nothing. Staff only: the answer pages by tenant.
+    app.post('/api/directory-split/summary/backfill', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '50');
+      return c.json(await directorySplit(c.env).requestTenantSummaries({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
+    });
+
     // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last
     // compared, what differs and how, and whether its routes built from its object agree). Staff only,
     // like the backfill's: it lists tenant ids and the keys that differ.
@@ -7285,6 +7586,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
@@ -7323,19 +7625,20 @@ export default {
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
-        // #4107: off unless the environment turns it on, and only with the platform's CF credential.
+        // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
-        ...(env.MANAGED_TENANT_USAGE === 'on' ? { managedTenantUsage: 'on' as const } : {}),
+        managedTenantUsage: 'on' as const,
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
-        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const } : {}),
+        ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
         ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
+        ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),
         ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
