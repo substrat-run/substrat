@@ -96,34 +96,8 @@ who may send, replaces it, or turns it off, and sees what it has received: deliv
 refused and failed counts, and why the last message was refused. The address is shown only to those
 who may manage integrations, since whoever has it can send mail into the app.
 
-**From the app itself**, when it offers its own settings screen — from the app's own worker — the act checked by your own operation first, as with
-[`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request):
-
-```ts
-import { mailInAddress } from '@substrat-run/vertical-host';
-
-const { principal } = await scope.invoke('docs/manage-mail-in', {});   // your ctx.check
-const address = await mailInAddress({
-  controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
-  tenantId, scopeId,
-  action: 'request',          // or 'get', 'rotate', 'revoke'
-  createdBy: principal,
-  allowlist: ['me@example.com', '@supplier.example'],
-});
-```
-
-`request` gives the scope an address, or answers the one it has. `rotate` replaces it — the old
-address is refused from then on, and mail it had accepted but not yet delivered moves to the new
-one. `revoke` gives it up. The answer carries counts (received, delivered, refused, waiting) for
-a settings screen to show; it never names who the mail came from.
-
-The call must come from the app's worker, not from inside a Durable Object: an address delivers
-into the scope it names, so the platform only mints one for a caller it can prove is that scope.
-
-**By writing, with no credential.** The relay above is deprecated, with every up-call that presents
-the platform credential. Request, rotate or give up the address from your operation instead, after
-its own check:
+**From the app itself**, when it offers its own settings screen. Request, rotate or give up the address
+from your operation, after its own check:
 
 ```ts
 import { assertAllowed, requestMailInAddressChange } from '@substrat-run/kernel';
@@ -132,10 +106,26 @@ assertAllowed(await ctx.check(PERM.manageMailIn));
 const requestId = requestMailInAddressChange(ctx, { action: 'request', allowlist: ['@supplier.example'] });
 ```
 
+`request` gives the scope an address, or answers the one it has. `rotate` replaces it — the old
+address is refused from then on, and mail it had accepted but not yet delivered moves to the new
+one. `revoke` gives it up.
+
 The platform runs it once the operation commits, and tells the app with a `mail-in.address-applied`
 event (or `mail-in.address-refused`, with the code) naming `requestId`. The event says whether the
-app holds an address afterwards, never the address: show it by reading it (`action: 'get'`) from the
-worker, which needs no credential on the request path.
+app holds an address afterwards, never the address. Show it by reading it with
+[`mailInAddress`](/reference/vertical-host#mailinaddress-request) from the app's worker, after your own
+operation has checked who asks:
+
+```ts
+import { mailInAddress } from '@substrat-run/vertical-host';
+
+await scope.invoke('docs/manage-mail-in', {});   // your ctx.check
+const address = await mailInAddress({ controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId });
+```
+
+The answer carries counts (received, delivered, refused, waiting) for a settings screen to show; it
+never names who the mail came from. The call must come from the app's worker, not from inside a Durable
+Object, where nothing shows which scope is asking.
 
 The allowlist is kept with the address, on the platform's side. Your app's record of the request
 (`ctx.platformRequests`) holds it only until the platform has acted on it; after that the record says

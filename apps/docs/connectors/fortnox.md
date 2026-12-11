@@ -444,10 +444,9 @@ typed:
 
 **From the app itself.** A bookkeeping bureau whose staff work in its own app does
 not need the dashboard for either door: the app starts the round for the person in front
-of it by writing a request and redirecting to [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids), or mints
-the copy-able link itself with
-[`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request)
-and mails it to the client company's Fortnox administrator — the same single-use, revocable,
+of it by writing a request and redirecting to [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids), or asks the
+platform to [mail the link](/reference/vertical-host#listconnectlinks-request) to the client company's
+Fortnox administrator — the same single-use, revocable,
 seven-day link, listed on the dashboard card beside the ones minted there.
 
 Either way the closing page names **which company** was attached — name, organisation number,

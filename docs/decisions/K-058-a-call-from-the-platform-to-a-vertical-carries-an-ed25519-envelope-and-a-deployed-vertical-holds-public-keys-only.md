@@ -18,6 +18,8 @@ tracking: []
 > **Owner decision 2026-12-08 ([#3374](https://github.com/substrat-run/substrat/issues/3374)).** The next major of `@substrat-run/vertical-host`, which removes the deprecated up-call exports, is released with rollout step 7, not on its own.
 >
 > **Owner decisions 2026-12-11 ([#3374](https://github.com/substrat-run/substrat/issues/3374)); the decision stands.** Code that starts in a Durable Object (a scope's wake, the sweeper, the delivery broker) asks the control plane for a drain over a service binding whose props name the app, set by the upload, instead of on the shared credential. It proves which app asks and not which install: the control plane refuses a scope the directory does not hold as that app's, so a hostile app can at most hurry its own installs' work. The major of `@substrat-run/vertical-host` named above may be released once that is live, without waiting for step 7.
+>
+> **Amended 2026-12-11 by the owner ([#3374](https://github.com/substrat-run/substrat/issues/3374)); the decision stands.** Five of those exports stay, because a page waits for each one's answer and no written request replaces them: opening a checkout (`requestCheckout`), polling a connection now (`syncConnections`), listing the bindings (`listBindings`), listing the connect links (`listConnectLinks`), and reading the mail-in address (`mailInAddress`). They no longer take or send the shared credential: the platform accepts the caller the dispatch proves. The rest go.
 
 **Every call the router or the control plane makes to a deployed vertical is to carry one Ed25519 envelope, and a deployed vertical is to hold public keys only.** The envelope is fifteen lines of UTF-8 joined by `\n`, with no trailing newline:
 

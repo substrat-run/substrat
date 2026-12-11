@@ -63,17 +63,9 @@ bound scope, so a payment always has somewhere to land.
 
 ## Opening a checkout
 
-::: warning Deprecated
-`requestCheckout()` goes up to the control plane with the platform credential, which the platform is
-retiring. Nothing replaces it, and it is removed in the next major of
-`@substrat-run/vertical-host`.
-
-Until then, it needs no `platformSecret`: you call it from your worker, on the request it is
-serving, and the platform accepts the caller the dispatch proves instead.
-:::
-
 Your operation decides what to charge: it is the permission-checked act. Your worker then asks the
-platform for the checkout, inside the same request, and sends the buyer to the page it answers:
+platform for the checkout, inside the same request, and sends the buyer to the page it answers. Call it
+from the worker, never from inside a Durable Object, where nothing shows which app is asking:
 
 ```ts
 import { requestCheckout } from '@substrat-run/vertical-host';
@@ -81,7 +73,6 @@ import { requestCheckout } from '@substrat-run/vertical-host';
 const order = await scope.invoke('shop/checkout', { cartId });
 const { url } = await requestCheckout({
   controlPlaneUrl: env.CONTROL_PLANE_URL,
-  platformSecret: env.PLATFORM_SECRET,
   tenantId,
   scopeId,
   provider: 'stripe',

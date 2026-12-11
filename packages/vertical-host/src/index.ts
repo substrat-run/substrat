@@ -4034,31 +4034,16 @@ export * from './operations-routes.js';
 export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';
-export { requestConnectUrl, ConnectUrlRequestError } from './connect-url.js';
 // K-58 step 6 (#3374): the platform's page for a consent round the operation asked for by writing.
 export { connectRequestUrl } from '@substrat-run/contracts';
 // #3374 (b), #3476: and the platform's form for a pasted credential, the write-only door.
 export { connectCredentialUrl } from '@substrat-run/contracts';
-export type { ConnectUrlRequest } from './connect-url.js';
 export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
-export { mintConnectLink, listConnectLinks, revokeConnectLink, ConnectLinkRequestError } from './connect-link.js';
-export type {
-  ConnectLinkRelayAccess,
-  ConnectLinkRequest,
-  ConnectLinkListRequest,
-  ConnectLinkRevokeRequest,
-} from './connect-link.js';
-export { upsertConnection, bindConnection, unbindConnection, listBindings, syncConnections, requestCheckout, ConnectionRequestError } from './connections.js';
-export type {
-  ConnectionRelayAccess,
-  UpsertConnectionRequest,
-  BindConnectionRequest,
-  UnbindConnectionRequest,
-  ListBindingsRequest,
-  SyncConnectionsRequest,
-  CheckoutRequest,
-} from './connections.js';
+export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
+export type { ConnectLinkListRequest } from './connect-link.js';
+export { listBindings, syncConnections, requestCheckout, ConnectionRequestError } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, SyncConnectionsRequest, CheckoutRequest } from './connections.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';
