@@ -3986,6 +3986,7 @@ export function mountPlatformSurface<Env extends object>(
 }
 
 export * from './operations-routes.js';
+export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';
 export { requestConnectUrl, ConnectUrlRequestError } from './connect-url.js';
