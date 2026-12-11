@@ -1,5 +1,19 @@
 # @substrat-run/model-view
 
+## 0.13.0
+
+### Minor Changes
+
+- cc5ea32: The bump classifier reads an app's contracts in `model.json`: an offered contract or member added is minor, and one removed or narrowed, or sending an enum value it did not before, is major. A use added or the plugin marker set is major, a use dropped is minor, and a definition changed is minor. They were judged unread, and so major, before.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+
 ## 0.12.0
 
 ### Minor Changes

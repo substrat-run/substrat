@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ScopeStub } from '../src/scope-host.js';
-import { PROCESS_WAIT_RECHECK_MS, processDueBy } from '../src/process.js';
+import { PROCESS_WAIT_RECHECK_MS, assertProcessDeclaration, processDueBy } from '../src/process.js';
 import { runDueJobRuns, type JobRunRow } from '../src/job-run.js';
 import { memoryJobStore } from './job-store-memory.js';
 
@@ -92,4 +92,10 @@ describe('process v1: a parked run is due by its deadline only under the resume 
     expect(await parkedAt(held, true)).toEqual({ next: iso(T0 + 5_000), asked: 0 });
     expect(await parkedAt(holdless({ hold_terms: null }), true)).toEqual({ next: iso(T0 + PROCESS_WAIT_RECHECK_MS), asked: 0 });
   });
+});
+
+it('a process may declare a hold of 14 days, and not a millisecond more (K-77 Q3)', () => {
+  const days14 = 14 * 24 * 60 * 60_000;
+  expect(() => assertProcessDeclaration('proc', { holdMs: days14 })).not.toThrow();
+  expect(() => assertProcessDeclaration('proc', { holdMs: days14 + 1 })).toThrow(`at most ${days14}`);
 });

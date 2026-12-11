@@ -63,6 +63,7 @@ import {
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
 import { teamsFor, type Team } from './teams.js';
+import { studioAgentName } from './scope-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -78,7 +79,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -91,6 +92,9 @@ import {
 	TENANT_PERSON_COOKIE,
 	TENANT_PERSON_MAXAGE,
 	verifyTenantPerson,
+	verifiedEmailOf,
+	type BuilderAnswer,
+	type TenantPerson,
 	type HeldSignIn,
 	type SignInScope,
 } from './tenant-sign-in.js';
@@ -254,10 +258,15 @@ app.all('/internal/*', async (c) => {
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
+	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
+	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
+	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
 	const request = new Request(url, c.req.raw);
-	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant));
+	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
 		const acceptId = ulid();
 		request.headers.set(BUILD_ID_HEADER, acceptId);
@@ -284,7 +293,7 @@ app.all('/internal/*', async (c) => {
 		// A new stub, since the one that threw stays broken. The answer does not wait on it: the
 		// caller's failure row carries the same text if the agent is still down (#2931).
 		c.executionCtx.waitUntil(
-			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant))
+			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName))
 				.fetch(new Request('https://builder/internal/build-interrupted', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json', 'x-substrat-tenant': tenant },
@@ -309,6 +318,24 @@ async function heldSignInOf(env: Env, { tenantId, scopeId }: SignInScope): Promi
 	if (!res.ok) throw new Error(`the studio holds no sign-in for this scope (${res.status})`);
 	return (await res.json()) as HeldSignIn;
 }
+
+// D-94: the app's answer to whether a person may build for the scope they signed in for, asked and
+// kept by their tenant's own BuilderAgent (tenant-sign-in.ts). Null when it could not be had: the
+// caller lets nobody in on it.
+async function builderAnswerOf(env: Env, person: TenantPerson): Promise<BuilderAnswer | null> {
+	const res = await env.BUILDER_AGENT.get(env.BUILDER_AGENT.idFromName(person.tenantId)).fetch(
+		new Request('https://agent/internal/studio-builder', {
+			method: 'POST',
+			headers: { [TENANT_HEADER]: person.tenantId, 'content-type': 'application/json' },
+			body: JSON.stringify({ scopeId: person.scopeId, issuer: person.issuer, sub: person.sub, verifiedEmail: verifiedEmailOf(person) }),
+		}),
+	);
+	if (!res.ok) return null;
+	return (await res.json()) as BuilderAnswer;
+}
+
+/** The one path a person signed in at a scope's issuer reaches today: their own answer. */
+const SCOPE_ACCESS_PATH = '/api/studio/scope-access';
 
 const flowCookie = (origin: string, maxAge: number) => ({ httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'Lax' as const, path: '/', maxAge });
 
@@ -411,15 +438,26 @@ app.use('*', async (c, next) => {
 	const user: SessionUser | null = await verifySession(c.env, token);
 	if (!user) {
 		// D-94: a person signed in at a scope's issuer is no platform login. Whether they may build for
-		// the scope is the app's answer to `@substrat/studio.builder@1`, which the studio does not ask
-		// yet, so nobody is let in.
+		// the scope is the app's answer to `@substrat/studio.builder@1`, asked here and kept at most 300
+		// seconds; no answer lets nobody in. They reach their own answer (`SCOPE_ACCESS_PATH`) and
+		// nothing else yet: the studio has no workspace for one scope until a push can be bound to it.
 		const person = c.env.STUDIO_TENANT_SIGN_IN === 'on'
 			? await verifyTenantPerson(c.env, readCookie(c.req.header('cookie') ?? null, TENANT_PERSON_COOKIE))
 			: null;
 		if (person) {
-			const detail = 'You are signed in with your team’s own sign-in. Building in the studio with it is not open yet.';
-			if (c.req.header('accept')?.includes('text/html')) return c.html(deniedPage(detail), 403);
-			return refuse(403, detail);
+			const answer = await builderAnswerOf(c.env, person);
+			if (new URL(c.req.url).pathname === SCOPE_ACCESS_PATH && c.req.method === 'GET') {
+				if (!answer) return refuse(503, 'the app could not say whether you may build here; try again in a moment');
+				// Named field by field: the answer also carries the studio's push credential, which stays here.
+				return c.json({ tenantId: person.tenantId, scopeId: person.scopeId, allowed: answer.allowed, ...(answer.reason ? { reason: answer.reason } : {}) });
+			}
+			const detail = !answer
+				? 'The app could not say whether you may build here. Try again in a moment.'
+				: answer.allowed
+					? 'Your app lets you build for this place. Building for it in the studio is not open yet.'
+					: 'Your app does not let you build for this place.';
+			if (c.req.header('accept')?.includes('text/html')) return c.html(deniedPage(detail), answer ? 403 : 503);
+			return refuse(answer ? 403 : 503, detail);
 		}
 		// Browsers get sent to login; API callers get the 401 they can parse.
 		if (c.req.header('accept')?.includes('text/html')) {

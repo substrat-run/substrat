@@ -458,6 +458,7 @@ substrat dev                      # the project's `dev` script, with local reque
 substrat dev --tenant acme-co     # model calls for this workspace instead
 substrat dev --no-models          # leave model access out
 substrat dev --no-trace           # leave the trace preload out
+substrat dev --any-outbound       # let the app call a host it does not declare, in this run
 substrat dev --connectors record  # keep every exchange a local connector run makes
 substrat dev --connectors replay  # answer a local connector run from that recording
 ```
@@ -509,6 +510,19 @@ connector you run locally is held to it the way the platform holds it hosted; se
 [Running it locally](/connectors/your-own#running-it-locally). If the list is one a push would
 refuse, `dev` hands over none and prints one warning, and every host is refused.
 
+Your app's own `fetch` is held to the same list. A call to a host it does not name is not sent: it
+gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, and the first one per
+host prints a line naming the host to add. These are always sent: `localhost` and the other names of
+your own machine, the platform's own hosts, and the host in `OIDC_ISSUER`.
+
+`--any-outbound` lets every call leave for that run, and a `substrat serve` your dev script starts
+follows it. Your declaration, and a connector's hold, stay as they are.
+
+The hold covers the global `fetch` of a process that runs one of your project's own files. An app that
+a tool runs inside its own process (a Vite plugin, `wrangler dev`) is not held, nor is a call made with
+another HTTP client; [`serve`](#serve) holds every call the worker makes. A redirect is followed
+before its target is judged, so a call that ends at an undeclared host is refused after it was sent.
+
 `--connectors record` and `--connectors replay` are handed to the dev script as
 `SUBSTRAT_DEV_CONNECTORS`. Your dev server's connector network reads them; see
 [Recorded calls](/connectors/your-own#recorded-calls).
@@ -522,6 +536,7 @@ substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
 substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer calls between them
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
+substrat serve --any-outbound     # let the app call a host it does not declare, in this run
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -579,6 +594,12 @@ the reasons `dev` gives: not signed in, a service token, or a workspace you do n
 shell's environment and the project's `.env` never reach a served worker, so a key there neither
 reaches it nor stops the relay. In every case the worker still starts, without models if it has none.
 
+**Your declared outbound hosts.** Any other request your worker makes is held to `substrat.outbound`,
+as the platform holds it and with the exceptions [`dev`](#dev) makes: a call to a host it does not
+name gets the platform's 403 and prints one line per host, and each hop of a redirect is judged before
+it is sent. A call from inside a Durable Object is held too, which the platform does not do today.
+`--any-outbound` turns it off for the run, for the peers as well.
+
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
@@ -596,8 +617,7 @@ contract is bound to nothing. Restart `serve` after you emit a new `model.json`.
 
 What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
-nothing but mail and peer calls, any other request your worker makes leaves as it is (your
-`substrat.outbound` is not enforced), and as a clean room the scope runs no connector deliveries. `substrat dev`'s
+nothing but mail and peer calls, and as a clean room the scope runs no connector deliveries. `substrat dev`'s
 request traces reach a node process; the worker does not read them.
 
 ### `recording scrub`

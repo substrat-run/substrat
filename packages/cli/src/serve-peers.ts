@@ -25,9 +25,12 @@
  * What is local, and said so: there is one tenant and every entry sits on its own dev node (the same
  * ids, in its own storage), so the instance is the served one, with no binding, no ambiguity and no
  * preview to refuse; the depth is the trace's (below) rather than a dispatch parameter; and a fetch
- * from inside a Durable Object passes the hook too, where hosted it fails at the socket. Any other
- * outbound fetch goes out unchanged, as a `wrangler dev` run always did: the declared outbound
- * surface (`substrat.outbound`) is not enforced locally.
+ * from inside a Durable Object passes the hook too, where hosted it fails at the socket.
+ *
+ * Any other outbound fetch is held to the app's declared `substrat.outbound`, refused in the egress
+ * worker's words (D-93 Q1, `local-egress.ts`), unless the run says `--any-outbound`. A redirect is
+ * handed back for the worker to follow, as egress hands it back, so every hop passes here and is
+ * judged. A fetch from inside a Durable Object is judged too, where hosted egress never sees one.
  */
 import {
   PARENT_REQUEST_ID_HEADER,
@@ -54,6 +57,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
+import { judgeLocalEgress, refusalNotice, type LocalOutbound } from './local-egress.js';
 
 /** One entry `substrat serve` runs, as the router knows a dispatched deployment. */
 export interface LocalVertical {
@@ -65,11 +69,15 @@ export interface LocalVertical {
   origin: string;
   /** The `PLATFORM_SECRET` it was started with. */
   secret: string;
+  /** What its fetches are held to: its declared outbound hosts. Absent, they leave unheld (`--any-outbound`). */
+  outbound?: LocalOutbound;
 }
 
 export interface LocalPeerRouterDeps {
   /** The dev node every served entry answers from: the caller's tenant and scope, and the target's. */
   node: { tenantId: TenantId; scopeId: ScopeId };
+  /** The issuer the run signs in at: it stands in for the platform's, so a call to it is always sent. */
+  issuer?: string;
   /** The transport to the targets and to the outside. Defaults to the runtime's `fetch`. */
   fetch?: typeof fetch;
   log?: (line: string) => void;
@@ -192,10 +200,20 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     outboundFor(slug) {
       const caller = served.get(slug);
       if (!caller) throw new Error(`substrat serve: no served app '${slug}' to route outbound calls for`);
+      const refused = refusalNotice((line) => log(`${slug}: ${line}`));
       return async (request) => {
         if (isPeerCallHost(new URL(request.url).hostname)) return peerCall(caller, request);
-        // Anything else leaves as it would from `wrangler dev`: the outbound surface is not enforced here.
-        return doFetch(request.url, request);
+        const { method, url, body } = request;
+        const headers = new Headers(request.headers);
+        if (caller.outbound) {
+          const verdict = judgeLocalEgress({ method, url, hasBody: body !== null }, caller.outbound, deps.issuer);
+          if (!verdict.send) {
+            refused(url);
+            return verdict.refusal;
+          }
+          for (const name of verdict.dropHeaders) headers.delete(name);
+        }
+        return doFetch(url, { method, headers, redirect: 'manual', ...(body === null ? {} : { body, duplex: 'half' }) });
       };
     },
   };

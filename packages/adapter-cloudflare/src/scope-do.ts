@@ -577,6 +577,13 @@ import {
   checkHeldOperationsOf,
   countChecks,
   noteUncheckedCompletion,
+  assertReadsTogether,
+  READ_TOGETHER_LIMITS,
+  runReadsTogether,
+  type HeldCursors,
+  type ReadTogetherOptions,
+  type TogetherAnswer,
+  type TogetherRead,
   type CheckTally,
   registerTrashTargets,
   withheldKeysFor,
@@ -1697,6 +1704,8 @@ class WriteRevision {
   private written = 0;
   /** Inside `untracked`: a capture's own bookkeeping, which nothing here counts. */
   private bypass = false;
+  /** The cursors a batched read opened, for the rows they read (`rowsRead` grows as one is drained); null outside one. */
+  private cursors: { readonly rowsRead: number }[] | null = null;
   readonly sql: SqlStorage;
   /** The handle every statement runs on: the runtime's, under the scope-work meter when there is one (#3316). */
   private readonly raw: SqlStorage;
@@ -1717,7 +1726,7 @@ class WriteRevision {
   ) {
     const raw = counted ? counted(runtime) : runtime;
     this.raw = raw;
-    const exec = (query: string, ...bindings: unknown[]) => {
+    const run = (query: string, ...bindings: unknown[]) => {
       if (this.bypass) {
         // Enforced, not trusted, as `bookkeeping` is: a write here that is not the capture's own
         // would be one the revision never saw.
@@ -1746,6 +1755,11 @@ class WriteRevision {
         if (!this.covered) this.bump();
       }
       return raw.exec(query, ...bindings);
+    };
+    const exec = (query: string, ...bindings: unknown[]) => {
+      const cursor = run(query, ...bindings);
+      this.cursors?.push(cursor);
+      return cursor;
     };
     this.sql = new Proxy(raw, {
       get(target, prop) {
@@ -1826,6 +1840,17 @@ class WriteRevision {
     });
   }
 
+  /** Run `fn`, giving it the rows read through this handle since it began. One at a time. */
+  async countingRows<T>(fn: (rowsRead: () => number) => Promise<T>): Promise<T> {
+    const cursors: { readonly rowsRead: number }[] = [];
+    this.cursors = cursors;
+    try {
+      return await fn(() => cursors.reduce((sum, c) => sum + c.rowsRead, 0));
+    } finally {
+      this.cursors = null;
+    }
+  }
+
   /** How many write statements this handle has run (see `written`). */
   get statementsWritten(): number {
     return this.written;
@@ -1841,6 +1866,9 @@ class WriteRevision {
     return known;
   }
 }
+
+/** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
+export type TogetherAnswerWire = Exclude<TogetherAnswer, { error: unknown }> | { readonly id: string; readonly failure: WireFailure };
 
 /** What a write into a wiped copy answers (#1722): the scope's data lives in another script now. */
 const CARRIED_AWAY_WRITE_REFUSAL =
@@ -3989,6 +4017,165 @@ function scopeClass(
       return this.revokeTuple(subject, relation, object, at);
     }
 
+    /** The scope-local entitlement gate (#304): what `invoke` and `readTogether` ask before an operation runs. */
+    private assertEntitled(
+      operation: string,
+      requiredEntitlement: string | undefined,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      requestId: string | undefined,
+    ): void {
+      if (!requiredEntitlement || this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
+      const held = this.sql
+        .exec(
+          `SELECT 1 FROM _substrat_entitlements
+           WHERE tenant_id = ? AND entitlement_key = ? AND (expires_at IS NULL OR expires_at > ?)`,
+          tenantId,
+          requiredEntitlement,
+          new Date().toISOString(),
+        )
+        .toArray()[0];
+      if (!held) {
+        // The whole projected set, so the operator's line names required AND held (#691);
+        // the caller reads the operation and the key only (#3105). Only read on the failure
+        // path — the hot path stays the single lookup above.
+        const now = new Date().toISOString();
+        const all = this.sql
+          .exec(
+            `SELECT entitlement_key, expires_at FROM _substrat_entitlements
+             WHERE tenant_id = ? ORDER BY entitlement_key`,
+            tenantId,
+          )
+          .toArray() as { entitlement_key: string; expires_at: string | null }[];
+        throw refuseEntitlement({
+          operation,
+          requiredKey: requiredEntitlement,
+          held: all.map((r) => ({
+            key: r.entitlement_key,
+            expired: r.expires_at !== null && r.expires_at <= now,
+          })),
+          tenantId,
+          scopeId,
+          requestId,
+        });
+      }
+    }
+
+    /**
+     * `ScopeStub.readTogether` on this object: the kernel's `runReadsTogether` in one queued body and one
+     * storage transaction that never commits. A run here is `invoke`'s run without what only a write
+     * needs: no idempotency, no `If-Match`, no drain. A method of its own, so an object running older
+     * code refuses the call and never runs a read without the session or the ceiling it was sent with.
+     */
+    async readTogether(
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      reads: TogetherRead[],
+      /** The entitlement each operation needs, where it needs one — `invoke`'s `requiredEntitlement`. */
+      entitlements: Record<string, string>,
+      options: ReadTogetherOptions | undefined,
+      impersonation: ImpersonationSession | undefined,
+      verifiedEmail: string | null,
+      delegation: ScopeDelegation | undefined,
+      /** #2029: the instance the peer door's gate read, for a person acting through another app. */
+      doorInstance: string | undefined,
+    ): Promise<{ answers: TogetherAnswerWire[] } | { failure: WireFailure } | typeof SYSTEM_DOOR_MOVED> {
+      try {
+        const limits = { ...READ_TOGETHER_LIMITS, ...options?.limits };
+        assertReadsTogether(reads, limits);
+        const delegated = parseScopeDelegation(delegation);
+        await this.ensureMigrations();
+        return await this.queue.enqueue(async () => {
+          this.invocationId = options?.invocationId ?? null;
+          this.traceId = callTraceIdOf(options?.traceId);
+          try {
+            if (delegated?.via !== undefined) {
+              this.assertPeerDoor(delegated.via.vertical, doorInstance);
+              admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+            }
+            const at = instant.parse(new Date().toISOString());
+            const run = async (operation: string, input: unknown, cursors: HeldCursors): Promise<unknown> => {
+              const handler = this.operations.get(operation);
+              if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
+              const declaredBy = this.operationModule.get(operation);
+              if (declaredBy !== undefined && !this.runs(declaredBy)) throw operationNotInScopeType(operation, this.scopeType());
+              assertImpersonationAdmitted(impersonation, operation, this.operationImpersonationRefused);
+              this.assertEntitled(operation, entitlements[operation], tenantId, scopeId, options?.invocationId);
+              const schema = this.operationInput.get(operation);
+              const parsed = schema ? schema.parse(input) : input;
+              const checks: CheckTally = { calls: 0 };
+              const ctx = this.operationContext(
+                principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
+                operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
+                delegationCeilingOf(delegated), delegated,
+              );
+              ctx.pageContinuation = () => cursors;
+              await refuseTrashedTarget(
+                { sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check, now: ctx.now() },
+                operation, this.operationTarget.get(operation), parsed,
+              );
+              await this.runGuards(operation, ctx, parsed);
+              checks.calls = 0;
+              const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+              noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
+              return result;
+            };
+
+            let done: Awaited<ReturnType<typeof runReadsTogether>> | undefined;
+            const rollback = new Error('batched read rollback');
+            try {
+              await this.revision.transaction(() =>
+                this.revision.countingRows(async (rowsRead) => {
+                  done = await runReadsTogether(
+                    {
+                      discard: async <T>(fn: () => Promise<T>) => {
+                        // Thrown on success too: the runtime offers no other way to throw a transaction away.
+                        let found: { value: T } | undefined;
+                        try {
+                          await this.revision.transaction(async () => {
+                            found = { value: await fn() };
+                            throw rollback;
+                          });
+                        } catch (err) {
+                          if (err !== rollback) throw err;
+                        }
+                        return found!.value;
+                      },
+                      run,
+                      rowsRead,
+                      rowsChanged: () => totalChanges(doSpineSql(this.sql)),
+                    },
+                    reads,
+                    limits,
+                  );
+                  throw rollback;
+                }),
+              );
+            } catch (err) {
+              if (err !== rollback) throw err;
+            }
+            const { answers, failures } = done!;
+            // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
+            const subject: CheckSubject = { kind: 'principal', id: principal };
+            for (const { operation, error } of failures) {
+              if (error instanceof PermissionDenied) {
+                this.recordDenial(subject, tenantId, operation, error, this.invocationId, impersonation, delegated);
+              }
+              this.recordRefusal(subject, tenantId, scopeId, operation, error, this.invocationId, impersonation);
+            }
+            return { answers: answers.map((a) => ('error' in a ? { id: a.id, failure: toWireFailure(a.error) } : a)) };
+          } finally {
+            this.invocationId = null;
+            this.traceId = null;
+          }
+        });
+      } catch (err) {
+        if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
+        return { failure: toWireFailure(err) };
+      }
+    }
+
     /** The coordinator uses this name so an older deployment refuses before running the operation. */
     async invokeApprovedProcess(
       operation: string,
@@ -4298,41 +4485,7 @@ function scopeClass(
       // the coordinator fails closed against the CP. Only active once entitlements have been
       // projected (the `entitlements_enforced` marker) — before that the scope trusts upstream,
       // exactly as it did pre-#304, so a not-yet-back-filled scope is never wrongly denied.
-      if (requiredEntitlement && this.permissionSource() === 'local' && this.entitlementsEnforced()) {
-        const held = this.sql
-          .exec(
-            `SELECT 1 FROM _substrat_entitlements
-             WHERE tenant_id = ? AND entitlement_key = ? AND (expires_at IS NULL OR expires_at > ?)`,
-            tenantId,
-            requiredEntitlement,
-            new Date().toISOString(),
-          )
-          .toArray()[0];
-        if (!held) {
-          // The whole projected set, so the operator's line names required AND held (#691);
-          // the caller reads the operation and the key only (#3105). Only read on the failure
-          // path — the hot path stays the single lookup above.
-          const now = new Date().toISOString();
-          const all = this.sql
-            .exec(
-              `SELECT entitlement_key, expires_at FROM _substrat_entitlements
-               WHERE tenant_id = ? ORDER BY entitlement_key`,
-              tenantId,
-            )
-            .toArray() as { entitlement_key: string; expires_at: string | null }[];
-          throw refuseEntitlement({
-            operation,
-            requiredKey: requiredEntitlement,
-            held: all.map((r) => ({
-              key: r.entitlement_key,
-              expired: r.expires_at !== null && r.expires_at <= now,
-            })),
-            tenantId,
-            scopeId,
-            requestId: invokeOptions?.invocationId,
-          });
-        }
-      }
+      this.assertEntitled(operation, requiredEntitlement, tenantId, scopeId, invokeOptions?.invocationId);
       // #893: parse, don't trust — at the scope door, from the operation's own
       // declaration. Outside the queue and outside the transaction: a malformed
       // call takes no turn and opens nothing. Guards read the parsed input too,

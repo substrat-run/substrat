@@ -275,7 +275,7 @@ the operation, so a rolled-back operation sends nothing. The control plane's han
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
-Four additions to the general mechanism, each usable by later kinds:
+Five additions to the general mechanism, each usable by later kinds:
 
 - **A settle can write one event.** `settlePlatformRequestIn` (kernel, shared by both
   adapters) writes a kernel-authored outcome event (`email.sent`, `email.refused`,
@@ -293,6 +293,14 @@ Four additions to the general mechanism, each usable by later kinds:
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
   than leaving the give-up to the generic ceiling, which writes no event.
+- **A spent daily quota is waited out (#4374).** The platform's sender has one quota a day for the
+  whole account. Ten attempts last about three hours and the quota is back within a day, so a mail it
+  refuses waits up to `EMAIL_QUOTA_WAIT_MS` (48 hours from the request) and counts only the first
+  refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
+  One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
+  quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
+  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
+  from a tenant's own address keep the ten attempts.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
@@ -572,6 +580,20 @@ run out, trying each intent at most once. After each round that settled somethin
 the connector deliveries a full room left due (`/internal/platform-requests/route-due`). A drain that
 stops with more to do runs again at the end of the object's two-second window. Kicks within one
 window cost one drain and a trailing one.
+
+**What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
+`Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
+that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and
+then every fifteen, until the scope has nothing pending or the app is no longer live. Another kick
+does not start these over, and while the scheduled pass still runs the app's old intents
+(`DELIVERY_DRAIN_RETIRED` does not name it) the fifteen-minute ones only look whether any is left:
+an intent has 100 attempts, counted for one run every fifteen minutes. The wait is
+stored before the drain runs, so one cut off is come back for too. The kick's answer says so
+(`brokerKept`), and the broker then counts the intent as handed over. One built before that answer
+counts it as failed: five in a row pause the app's other intents, and after eight it gives up, which
+loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
+running an intent older than the hold, the pass hands it to the same object. That covers one no broker
+was told of: raised before the app was live, or by a new install before it first heard that it is.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
