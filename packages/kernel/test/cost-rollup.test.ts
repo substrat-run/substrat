@@ -257,6 +257,31 @@ describe('the Cloudflare cost rollup', () => {
     expect(preview()).toEqual([`scope ${OWNER} ${PREVIEW}`, `scope ${OWNER} ${PREVIEW}`]);
   });
 
+  it('records both objects of a scope in an app that runs both scope classes, one recorded before it did included (#3466)', async () => {
+    const { sql, host } = directory();
+    const supervised: CloudflareUsageDay = {
+      ...USAGE,
+      doObjects: [...USAGE.doObjects, { namespaceId: 'ns-both', objectId: hex('e'), rowsRead: 0, rowsWritten: 9, storageWriteUnits: 0, duration: 0 }],
+      namespaces: [...USAGE.namespaces, { id: 'ns-both', script: STABLE, class: 'SupervisedScopeDO' }],
+    };
+    const due = (retryMs: number) => scopeObjectsDueRows(sql, { nowMs: Date.now(), retryMs, limit: 10 }).map((t) => t.scopeId);
+    const moved = () => listCostDayRows(sql).filter((r) => r.objectId === hex('e')).map((r) => `${r.attribution} ${r.tenantId} ${r.scopeId} ${r.quantity}`);
+    // Recorded while the app ran one class. Nothing is asked again before a bill names an object of the second.
+    await sweep(host, { scopeObjects: { read: objectIdOf }, cloudflareCosts: costs(async () => USAGE) });
+    expect(due(0)).toEqual([]);
+    recordCostDayRows(sql, { day: DAY, attemptedAt: NOW, usage: supervised });
+    expect(moved()).toEqual(['unmapped null null 9']);
+    // Then the scopes in that script are, and only past the retry: an app that still names one is asked daily at most.
+    expect([due(86_400_000), due(0)]).toEqual([[], [LIVE]]);
+
+    const asked = await sweep(host, { scopeObjects: { read: async () => [hex('a'), hex('e')], retryMs: 0 } });
+    expect(asked.scopeObjects).toMatchObject({ asked: 1, recorded: 2, failed: 0 });
+    expect(moved()).toEqual([`scope ${INSTALLER} ${LIVE} 9`]);
+    // With both recorded it is not due, though the script still bills one the ledger cannot name.
+    recordCostDayRows(sql, { day: DAY, attemptedAt: NOW, usage: { ...supervised, doObjects: supervised.doObjects.map((o) => (o.objectId === hex('e') ? { ...o, objectId: hex('f') } : o)) } });
+    expect(due(0)).toEqual([]);
+  });
+
   it('keeps a failed day unread and its rows untouched, and asks a failed scope again only after the retry', async () => {
     const { sql, host, db } = directory();
     const failing = await sweep(host, {

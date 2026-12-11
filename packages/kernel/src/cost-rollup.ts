@@ -2,6 +2,7 @@ import {
   CONNECTOR_SCRIPT_PREFIX,
   PLATFORM_SCRIPT_NAMES,
   SCOPE_STORE_SCRIPT_PREFIX,
+  SUPERVISED_SCOPE_CLASS,
   ULID_PATTERN,
   addDecimal,
   cloudflareUsageDay,
@@ -51,7 +52,8 @@ import { assertUtcDay, pruneBillingDays, pushDayWindow } from './billing-retenti
  * it. Rows stored `unmapped` before the ledger could be read are attributed by the same rule with
  * every day the rollup records, so history since the rollup began reaches the tenant too.
  *
- * `_substrat_scope_objects` is the directory's record of each scope's Durable Object id: the hex id
+ * `_substrat_scope_objects` is the directory's record of each scope's Durable Object ids (one, or
+ * two in an app that runs both scope classes, #3466, both billed to the scope): the hex id
  * Cloudflare reports, which is `SCOPE.idFromName(scopeId)` inside the script that holds the scope's
  * data and cannot be computed anywhere else. It keeps the scope's tenant, vertical and kind beside
  * the id, so an object stays attributable after its scope is reaped. `_substrat_scope_object_reads`
@@ -800,6 +802,10 @@ const OBJECT_ID = /^[0-9a-f]{64}$/;
  * thing to lose): every scope with a vertical and a data script that has no object recorded for
  * that script, and no failed attempt within `retryMs`. A scope whose data moved to another script
  * is due again, because the new script holds a new object.
+ *
+ * An app that runs both scope classes (#3466) has two objects per scope in one script. A scope asked
+ * before its app ran the second was recorded with one, so it is due again, once per `retryMs`, while
+ * the newest day read bills an object of that class in its script to nobody.
  */
 export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; retryMs: number; limit: number }): ScopeObjectTarget[] {
   const retryBefore = new Date(input.nowMs - input.retryMs).toISOString();
@@ -810,11 +816,16 @@ export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; r
          FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
         WHERE s.vertical IS NOT NULL) t
       WHERE t.script IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM _substrat_scope_objects o WHERE o.scope_id = t.scope_id AND o.script = t.script)
+        AND (NOT EXISTS (SELECT 1 FROM _substrat_scope_objects o WHERE o.scope_id = t.scope_id AND o.script = t.script)
+          OR (t.script IN (SELECT script FROM _substrat_cost_days
+                            WHERE day = (SELECT MAX(day) FROM _substrat_cost_day_reads WHERE read_at IS NOT NULL)
+                              AND object_class = ? AND attribution = 'unmapped')
+            AND (SELECT COUNT(*) FROM _substrat_scope_objects o
+                  WHERE o.scope_id = t.scope_id AND o.script = t.script AND o.recorded_at <= ?) = 1))
         AND NOT EXISTS (SELECT 1 FROM _substrat_scope_object_reads r
                          WHERE r.scope_id = t.scope_id AND r.script = t.script AND r.attempted_at > ?)
       ORDER BY t.created_at DESC, t.scope_id LIMIT ?`,
-    [retryBefore, assertRowLimit('limit', input.limit)],
+    [SUPERVISED_SCOPE_CLASS, retryBefore, retryBefore, assertRowLimit('limit', input.limit)],
   ) as {
     scope_id: string;
     tenant_id: string;

@@ -802,6 +802,9 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const host = fakeHost({ scopeObjectIdLocal: (s) => (s === SCOPE ? 'a'.repeat(64) : '') });
     const ok = await appWith(host).request(url, { headers: authed() }, ENV);
     expect(await ok.json()).toEqual({ objectId: 'a'.repeat(64) });
+    // Where both scope classes run (#3466), the scope's object in each.
+    const both = fakeHost({ scopeObjectIdLocal: () => 'a'.repeat(64), supervisedScopeObjectIdLocal: () => 'b'.repeat(64) });
+    expect(await (await appWith(both).request(url, { headers: authed() }, ENV)).json()).toEqual({ objectId: 'a'.repeat(64), supervisedObjectId: 'b'.repeat(64) });
     expect((await appWith(host).request(url, {}, ENV)).status).toBe(403);
     expect((await appWith(fakeHost()).request(url, { headers: authed() }, ENV)).status).toBe(501);
   });

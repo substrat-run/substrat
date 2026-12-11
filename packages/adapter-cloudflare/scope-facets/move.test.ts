@@ -305,22 +305,29 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(typed, t, room)).toBe(2);
   });
 
-  it("closes the old object's live reads when the platform moves the scope", async () => {
+  it("closes the live reads held on the side the scope leaves, on a move and on a rollback", async () => {
     const { t, s } = await existingScope();
-    const response = await objectOnly.liveReads.subscribe({
-      tenantId: t,
-      scopeId: s,
-      principal: owner,
-      request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
-    });
-    expect(response.status).toBe(101);
-    const ws = response.webSocket!;
-    const closes: number[] = [];
-    ws.accept();
-    ws.addEventListener('close', (event) => closes.push((event as CloseEvent).code));
-
+    const watch = async () => {
+      const response = await routed.liveReads.subscribe({
+        tenantId: t,
+        scopeId: s,
+        principal: owner,
+        request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
+      });
+      expect(response.status).toBe(101);
+      const ws = response.webSocket!;
+      const closes: number[] = [];
+      ws.accept();
+      ws.addEventListener('close', (event) => closes.push((event as CloseEvent).code));
+      return closes;
+    };
+    const onObject = await watch();
     await routed.moveScopeIntoFacetLocal(s);
-    await vi.waitFor(() => expect(closes).toEqual([1012]));
+    await vi.waitFor(() => expect(onObject).toEqual([1012]));
+
+    const onFacet = await watch();
+    await routed.rollbackScopeFromFacetLocal(s);
+    await vi.waitFor(() => expect(onFacet).toEqual([1012]));
   });
 
   it('moves the route only past a sealed source, and back only onto rows', async () => {
@@ -527,7 +534,7 @@ describe('a new scope in an app that runs both classes starts in a facet', () =>
  * broker's reads, so a message would be retried until it was a dead letter, and holds no events to ship.
  */
 describe('the delivery broker and the lake writer follow a moved scope', () => {
-  const both = { SCOPE: e.OBJECT_SCOPE, SUBSTRAT_SCOPE_SUPERVISED: e.SCOPE };
+  const both = { SCOPE: e.OBJECT_SCOPE, SCOPE_SUPERVISED: e.SCOPE };
   const movedScope = async () => {
     const { t, s } = await existingScope();
     await routed.moveScopeIntoFacetLocal(s);

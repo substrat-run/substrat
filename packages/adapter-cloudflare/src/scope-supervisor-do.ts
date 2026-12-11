@@ -990,6 +990,8 @@ export function defineScopeSupervisorDO(
         const platform = this.#platformCall(callTenantOf(method, args));
         reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform));
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
+        // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
+        if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();
         return reply.value;
       } finally {
         this.#inflight -= 1;
@@ -1239,6 +1241,17 @@ export function defineScopeSupervisorDO(
         live.push(held);
       }
       return live;
+    }
+
+    /** Close every socket of a scope that is no longer served here, so each client reconnects through the route. */
+    #closeMoved(): void {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1012, 'the scope moved; reconnect');
+        } catch {
+          // Already closing.
+        }
+      }
     }
 
     /** Run catch-up passes after a call, one chain at a time. Never throws: a push is a hint. */

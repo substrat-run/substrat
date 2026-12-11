@@ -263,7 +263,7 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     }
     const ns = this.#env.SCOPE;
     if (!ns) throw new Error(`broker supervisor: ${what} refused: no scope namespace is bound`);
-    return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, this.#env.SUBSTRAT_SCOPE_SUPERVISED);
+    return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, this.#env.SCOPE_SUPERVISED);
   }
 
   #message(what: string, m: { tenantId?: unknown; scopeId?: unknown } | undefined): { tenantId: string; scopeId: string } {

@@ -5751,6 +5751,14 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeNs.idFromName(scopeId).toString();
   }
 
+  /**
+   * The same id in the supervisor's class (#3466), where this deployment runs both scope classes; null
+   * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
+   */
+  supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
+    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
+  }
+
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */
   async attachmentSizeLocal(scopeId: ScopeId): Promise<number> {
     return heldOrRefused(scopeId, await this.scopeStub(scopeId).attachmentBytesIfHeld());

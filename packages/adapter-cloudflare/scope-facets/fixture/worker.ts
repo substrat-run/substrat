@@ -81,7 +81,7 @@ export class ScratchDO extends DurableObject {}
 const ObjectFormBase = defineScopeDO(MODULES, {}, { permissions });
 export class ObjectScopeDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
-    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
 }
 /**
@@ -93,7 +93,7 @@ export class TwoClassBrokerDO extends definePlatformDeliveryBrokerDO() {
     super(ctx, {
       ...env,
       SCOPE: env.OBJECT_SCOPE,
-      SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE,
+      SCOPE_SUPERVISED: env.SCOPE,
       CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
       PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
     });
@@ -112,14 +112,14 @@ export const TypedScopeDO = defineScopeSupervisorDO({
 });
 export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions: typedPermissions }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
-    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
   }
 }
 
 /** The same object form with the supervisor class bound and the move switch off, as it ships. */
 export class ObjectScopeOffDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
-    super(ctx, { ...env, SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+    super(ctx, { ...env, SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
 }
 

@@ -28,7 +28,7 @@ export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   BROKER: DurableObjectNamespace;
   OBSERVED_BROKER: DurableObjectNamespace;
   FAKE_SCOPE: DurableObjectNamespace;
-  /** The supervisor class of an app that runs both (`SUBSTRAT_SCOPE_SUPERVISED`): where a moved scope's rows are. */
+  /** The supervisor class of an app that runs both (`SCOPE_SUPERVISED`): where a moved scope's rows are. */
   FAKE_SUPERVISED_SCOPE: DurableObjectNamespace;
   SCRATCH: DurableObjectNamespace;
 }
@@ -51,7 +51,7 @@ export class BrokerDO extends Supervisor {
     super(ctx, {
       ...env,
       SCOPE: env.FAKE_SCOPE,
-      SUBSTRAT_SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
+      SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
       CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
       PLATFORM_SECRET: FIXTURE_SECRET,
     } as FixtureEnv);

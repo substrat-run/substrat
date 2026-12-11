@@ -38,7 +38,7 @@
  *
  * Off by default, twice: a host routes and moves only when given the supervised namespace
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
- * with `SUBSTRAT_SCOPE_SUPERVISED` bound. No environment sets either.
+ * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
 import type {
   ScopeDumpChange,
@@ -57,7 +57,7 @@ export type ScopeClass = 'object' | 'supervised';
 /** The switch a scope's own wake reads before it moves itself: `on`, or nothing moves. */
 export const SCOPE_FACET_MOVE_SWITCH = 'SUBSTRAT_SCOPE_FACET_MOVE';
 /** The binding naming the supervisor class a scope moves into, in an app that runs both. */
-export const SCOPE_SUPERVISED_BINDING = 'SUBSTRAT_SCOPE_SUPERVISED';
+export const SCOPE_SUPERVISED_BINDING = 'SCOPE_SUPERVISED';
 
 /** The object form's key-value key holding the record of the class. */
 export const SCOPE_CLASS_KEY = 'substrat:scope-class';

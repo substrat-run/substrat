@@ -802,7 +802,7 @@ export interface ScopeDoEnv {
    * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
    * supervisor exported under a class name of its own beside the object form. Bound by no upload.
    */
-  SUBSTRAT_SCOPE_SUPERVISED?: DurableObjectNamespace;
+  SCOPE_SUPERVISED?: DurableObjectNamespace;
 }
 
 /**
@@ -4917,7 +4917,7 @@ function scopeClass(
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
-      if (runtime === 'object' && this.env.SUBSTRAT_SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
+      if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       await this.armLiveExpiry();
       await this.runScopeWake();
       await this.retryHandoff();
@@ -12157,7 +12157,7 @@ function scopeClass(
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */
     private facetMoveTarget(): DurableObjectNamespace | null {
-      const target = this.env.SUBSTRAT_SCOPE_SUPERVISED;
+      const target = this.env.SCOPE_SUPERVISED;
       return this.env.SUBSTRAT_SCOPE_FACET_MOVE === 'on' && target ? target : null;
     }
 

@@ -558,6 +558,11 @@ export interface VerticalScopeHost {
    */
   scopeObjectIdLocal?(scopeId: ScopeId): string | Promise<string>;
   /**
+   * The id of the scope's object in the supervisor's class (#3466), where this deployment runs both
+   * scope classes, or null where it runs one. A scope served from either is billed for both.
+   */
+  supervisedScopeObjectIdLocal?(scopeId: ScopeId): string | null;
+  /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
    * `databaseSizeLocal` is: a host built before it satisfies this interface without it, and the
    * route answers 501, which the platform counts as a deployment to redeploy, not as a clean pass.
@@ -2368,7 +2373,8 @@ export function mountPlatformSurface<Env extends object>(
     if (!host.scopeObjectIdLocal) {
       return refuseStatus(c, 501, "this deployment cannot name a scope's object (#3316). Redeploy it");
     }
-    return c.json({ objectId: await host.scopeObjectIdLocal(scope) });
+    const supervisedObjectId = host.supervisedScopeObjectIdLocal?.(scope) ?? null;
+    return c.json({ objectId: await host.scopeObjectIdLocal(scope), ...(supervisedObjectId !== null ? { supervisedObjectId } : {}) });
   });
 
   // #2501: what one scope's attachment rows sum to, for the storage gauge. Metadata only, like the

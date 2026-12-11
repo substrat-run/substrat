@@ -95,7 +95,7 @@ export function platformBrokerRelay(
   if (!binding || !host || !env.SCOPE) return null;
   const scopes = new CloudflareScopeHost({
     scope: env.SCOPE,
-    ...(env.SUBSTRAT_SCOPE_SUPERVISED ? { supervisedScope: env.SUBSTRAT_SCOPE_SUPERVISED } : {}),
+    ...(env.SCOPE_SUPERVISED ? { supervisedScope: env.SCOPE_SUPERVISED } : {}),
     ...(host.permissions ? { permissions: host.permissions } : {}),
   });
   for (const registration of host.modules) scopes.registerModule(registration);
@@ -113,7 +113,7 @@ export interface ScopeDeliveryRpc {
 function scopeOf(env: PlatformBrokerEnv, scopeId: string): ScopeDeliveryRpc {
   const ns = env.SCOPE;
   if (!ns) throw new Error('the platform delivery broker reaches scopes through the SCOPE namespace, and this script binds none');
-  return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, env.SUBSTRAT_SCOPE_SUPERVISED);
+  return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, env.SCOPE_SUPERVISED);
 }
 
 /**
