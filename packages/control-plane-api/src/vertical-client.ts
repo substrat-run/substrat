@@ -2241,6 +2241,35 @@ export class VerticalClient {
     return personLogins.parse(answer).subs;
   }
 
+  /**
+   * D-94: ask this deployment to answer a PLATFORM contract it offers (`@substrat/…`), in one scope.
+   * The door runs the operation the module's offer names for `member`, as that module's system
+   * principal, which holds the operation's keys because the offer seated them at provision. The
+   * platform is the caller, so nothing is bound. A deployment pushed before the door answers 404,
+   * said as what it is and what fixes it.
+   */
+  async answerPlatformContract(input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    contract: string;
+    member: string;
+    operation: string;
+    input: unknown;
+  }): Promise<unknown> {
+    const answer = await this.postInternal<{ result: unknown }>(
+      '/internal/platform-contract',
+      input,
+      'platform-contract',
+      AUDITED_CALL_DEADLINE_MS,
+    ).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates answering a platform contract — push the app again and retry`);
+      }
+      throw err;
+    });
+    return answer.result;
+  }
+
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */
   async redactSubject(scopeId: ScopeId, subjectId: string): Promise<SubjectRedactionCounts> {
     const answer = await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject');

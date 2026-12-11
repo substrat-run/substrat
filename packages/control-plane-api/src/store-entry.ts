@@ -9,7 +9,6 @@ import {
   STORE_ENTRY_PYTHON_VERIFIER_SOURCE,
   STORE_ENTRY_SOURCE,
   STORE_DRIVER_PLACEHOLDER,
-  STORE_ENVELOPE_MIN_VAR,
   STORE_OBJECT_BINDING,
   STORE_OBJECT_CLASS,
   STORE_PLATFORM_KEYS_VAR,
@@ -48,12 +47,6 @@ export interface StoreEntryOptions {
   readonly callerPublicKeys: readonly string[];
   /** Raw Ed25519 public keys, base64url, audience `platform`. Never one of the caller's. */
   readonly platformPublicKeys: readonly string[];
-  /**
-   * K-67: `2` binds `STORE_ENVELOPE_MIN_VAR` and uploads the entry with its minimum check
-   * (`withEnvelopeMinimum`), which refuses a validly signed version 1 envelope. Absent, nothing is
-   * bound and the script is built from the generated entry byte for byte, exactly as before.
-   */
-  readonly envelopeMin?: 2;
 }
 
 /** A module name the uploader can write and the entry can import: relative, no `..`, JavaScript. */
@@ -83,37 +76,6 @@ const plainText = (name: string, text: string) => ({ type: 'plain_text', name, t
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
-/**
- * K-67: the bundled verifier's last line, the verdict it answers, as `store-entry/verify.ts` builds
- * to in both entries (`STORE_ENTRY_SOURCE` and `STORE_ENTRY_PYTHON_VERIFIER_SOURCE`).
- */
-const VERDICT_LINE = 'return verdict.ok ? verdict : { ok: false, status: 401, message: `unauthorized: ${verdict.refusal}` };';
-/**
- * The same verdict with the envelope minimum: a validly signed version 1 envelope is refused with
- * 401 `unauthorized: version` before any driver code runs, when the upload bound
- * `STORE_ENVELOPE_MIN_VAR` at exactly `2`.
- */
-const VERDICT_LINE_AT_LEAST_V2 = [
-  'if (!verdict.ok) return { ok: false, status: 401, message: `unauthorized: ${verdict.refusal}` };',
-  `  if (env[${JSON.stringify(STORE_ENVELOPE_MIN_VAR)}] === "2" && verdict.envelope.v < 2) return { ok: false, status: 401, message: "unauthorized: version" };`,
-  '  return verdict;',
-].join('\n');
-
-/**
- * K-67: `source` with the envelope minimum in its verifier. Only the one script the control plane
- * names gets it. Every other upload sends the generated entry byte for byte, so the platform's
- * fingerprint and every existing script's build digest stay what they were, and the setting's
- * release rebuilds no store. Throws unless the verdict line occurs exactly once, so a verifier that
- * changed shape fails the named script's upload rather than shipping it without the check.
- */
-function withEnvelopeMinimum(source: string): string {
-  const parts = source.split(VERDICT_LINE);
-  if (parts.length !== 2) {
-    throw new Error("the store entry's verifier no longer ends in the verdict the envelope minimum replaces");
-  }
-  return parts.join(VERDICT_LINE_AT_LEAST_V2);
-}
-
 /** A driver class name the entry can import: an identifier, and not the entry's own class. */
 function assertDriverClass(className: string, identifier: RegExp): void {
   if (!identifier.test(className)) throw new Error(`store driver class '${className}' is not an identifier`);
@@ -124,8 +86,8 @@ function assertDriverClass(className: string, identifier: RegExp): void {
 
 /**
  * The bindings every store entry, JavaScript or Python, is uploaded with: the object namespace,
- * the script's own name and both audiences' public keys, and the envelope minimum when one is asked for. Throws on an empty script name and on
- * keys `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
+ * the script's own name and both audiences' public keys. Throws on an empty script name and on keys
+ * `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
  */
 function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
   if (options.script.length === 0 || options.script.includes('\n')) {
@@ -140,7 +102,6 @@ function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
     plainText(STORE_SCRIPT_VAR, options.script),
     plainText(STORE_CALLER_KEYS_VAR, keys.caller.join(',')),
     plainText(STORE_PLATFORM_KEYS_VAR, keys.platform.join(',')),
-    ...(options.envelopeMin === 2 ? [plainText(STORE_ENVELOPE_MIN_VAR, '2')] : []),
   ];
 }
 
@@ -185,8 +146,7 @@ export function withStoreEntry<
     throw new Error(`a store driver release may not set '${refusedFlag}'`);
   }
   const entryBindings = storeEntryBindings(options);
-  const entry = options.envelopeMin === 2 ? withEnvelopeMinimum(STORE_ENTRY_SOURCE) : STORE_ENTRY_SOURCE;
-  const source = entry.split(STORE_DRIVER_PLACEHOLDER)
+  const source = STORE_ENTRY_SOURCE.split(STORE_DRIVER_PLACEHOLDER)
     .join(`./${bundle.entry}`)
     .split(STORE_CLASS_PLACEHOLDER)
     .join(options.className);
@@ -258,7 +218,7 @@ export function withPythonStoreEntry(release: PythonStoreDriverRelease, options:
       { name: STORE_ENTRY_PYTHON_MODULE, content: encode(source), contentType: 'text/x-python' },
       {
         name: STORE_VERIFIER_MODULE,
-        content: encode(options.envelopeMin === 2 ? withEnvelopeMinimum(STORE_ENTRY_PYTHON_VERIFIER_SOURCE) : STORE_ENTRY_PYTHON_VERIFIER_SOURCE),
+        content: encode(STORE_ENTRY_PYTHON_VERIFIER_SOURCE),
         contentType: 'application/javascript+module',
       },
       // The canary fixture is the canary's input (#2814), not something the script loads.

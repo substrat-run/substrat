@@ -342,6 +342,10 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
   // Names the app, the preview's scope and the key; never the value, which a person typed.
   'setEnvironmentSetting',
+  // D-94 — the platform let a login build in the studio for a scope, because the app holding it
+  // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
+  // names the scope, the app, the version that answered, and the login's issuer and subject.
+  'admitStudioBuilder',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,

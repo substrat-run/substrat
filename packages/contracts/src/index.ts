@@ -32,7 +32,6 @@ export * from './script-names.js';
 export {
   SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
-  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -46,10 +45,8 @@ export {
   scopeStoreBodyDigest,
   scopeStoreEnvelopeAdmits,
   scopeStoreEnvelopeFresh,
-  STORE_SETTING_ALL,
   STORE_STAGE_MAX_AGE_MS,
   STORE_CALL_MAX_BYTES,
-  storeSettingSelects,
   STORE_DUMP_PAGE_MAX_BYTES,
   STORE_FENCE_DRAINING_CODE,
   STORE_FENCED_CODE,
@@ -62,7 +59,6 @@ export {
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
-  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
@@ -103,6 +99,7 @@ export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
 export * from './egress-deny.js';
+export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
@@ -194,5 +191,6 @@ export * from './source-build.js';
 export * from './changes.js';
 export * from './builder-turns.js';
 export * from './people.js';
+export * from './studio-builder.js';
 export * from './dependencies.js';
 export * from './provision-reconcile.js';

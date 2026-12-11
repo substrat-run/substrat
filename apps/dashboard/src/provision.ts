@@ -864,6 +864,10 @@ export async function retryApp(
     modelKeys?: string[];
     /** The installer's issuer-verified address, as `createApp` takes it (#3723). */
     ownerEmail?: string;
+    /** The master install the person retrying chose (K-63), as `createApp` takes it. */
+    peopleMaster?: ScopeId;
+    /** The contract choice of the person retrying, as `createApp` takes it. */
+    contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
   await deprovisionApp(host, {
@@ -884,6 +888,8 @@ export async function retryApp(
     tenantName: input.tenantName,
     ...(input.modelKeys ? { modelKeys: input.modelKeys } : {}),
     ...(input.ownerEmail ? { ownerEmail: input.ownerEmail } : {}),
+    ...(input.peopleMaster ? { peopleMaster: input.peopleMaster } : {}),
+    ...(input.contracts ? { contracts: input.contracts } : {}),
   });
 }
 

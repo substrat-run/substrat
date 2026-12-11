@@ -167,11 +167,11 @@ export interface KeyedBindTarget {
 
 export interface KeyedBindings {
   /** Land this connection's records in one scope. Refuses another scope for a scope's own, and a missing key. */
-  bind(host: ScopeHost, row: Pick<Connection, 'id' | 'externalAccountRef' | 'ownerScopeId'>, target: KeyedBindTarget): Promise<KeyedBinding>;
+  bind(host: ScopeHost, row: Pick<Connection, 'id' | 'tenantId' | 'externalAccountRef' | 'ownerScopeId'>, target: KeyedBindTarget): Promise<KeyedBinding>;
   /** Every scope this connection lands in. Tombstones are left out. */
-  list(host: ScopeHost, connectionId: ConnectionId): Promise<KeyedBinding[]>;
+  list(host: ScopeHost, connectionId: ConnectionId, of?: ConnectionOfTenant): Promise<KeyedBinding[]>;
   /** Stop landing in one scope: a tombstone, as for every connector-state row. */
-  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
+  unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<void>;
   /** The binding to one scope, or null. `of`: the connection's tenant, for a caller that opened it (K-68). */
   read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<KeyedBinding | null>;
 }
@@ -215,15 +215,15 @@ export function keyedBindings(provider: string): KeyedBindings {
         ...(row.ownerScopeId ? { ownerScopeId: row.ownerScopeId } : {}),
         boundAt: new Date(input.now?.() ?? Date.now()).toISOString(),
       };
-      await host.admin.putConnectorState(row.id, bindingKey(provider, input.scopeId), binding);
+      await host.admin.putConnectorState(row.id, bindingKey(provider, input.scopeId), binding, { tenantId: row.tenantId });
       return binding;
     },
-    async list(host, connectionId) {
-      const rows = await host.admin.listConnectorState(connectionId, bindingPrefix(provider));
+    async list(host, connectionId, of) {
+      const rows = await host.admin.listConnectorState(connectionId, bindingPrefix(provider), of);
       return rows.map((r) => r.value).filter(isBinding);
     },
-    async unbind(host, connectionId, scopeId) {
-      await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null);
+    async unbind(host, connectionId, scopeId, of) {
+      await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null, of);
     },
     async read(admin, connectionId, scopeId, of) {
       const stored = await admin.getConnectorState(connectionId, bindingKey(provider, scopeId), of);
@@ -273,16 +273,16 @@ function guardedFor(spec: Pick<KeyedConnectorSpec, 'provider' | 'guard'>, fetch:
   return spec.guard ? spec.guard(fetch, { provider: spec.provider, connectionId, secret }) : fetch;
 }
 
-/** A `fetch` that records every call against the connection as it is made: its health (§3.7). */
-export function recordingFetch(admin: HostAdmin, provider: string, connectionId: ConnectionId, fetch: FetchLike): FetchLike {
+/** A `fetch` that records every call against the connection as it is made: its health (§3.7). `of`: its tenant (K-68). */
+export function recordingFetch(admin: HostAdmin, provider: string, connectionId: ConnectionId, fetch: FetchLike, of?: ConnectionOfTenant): FetchLike {
   return async (input, init) => {
     const started = Date.now();
     try {
       const res = await fetch(input, init);
-      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { response: res }));
+      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { response: res }), of);
       return res;
     } catch (err) {
-      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { error: err }));
+      await admin.recordConnectionUse(connectionId, settleConnectionUse(provider, Date.now() - started, { error: err }), of);
       throw err;
     }
   };
@@ -398,14 +398,37 @@ export interface KeyedSweepResult {
 }
 
 /**
- * Poll every scope a connection is bound to: one contract `sweep` call per binding, each handed the
- * connection the binding records, its scope and its state. A binding that cannot be swept fails alone.
+ * `bound`, starting after the binding the last pass started with. The bindings of one connection are
+ * polled one after another inside the one time limit a pass gives it (`budgetedFetch`), so in a fixed
+ * order a first binding with a long catch-up spends it all and those after it are never read. Taking
+ * turns rather than parts of the limit gives each one a whole pass, which a large shop's reconcile
+ * needs. Recorded before anything is read, so a pass that dies still moves the turn on.
+ */
+async function inTurn(
+  host: ScopeHost,
+  provider: string,
+  connectionId: ConnectionId,
+  bound: KeyedBinding[],
+  of?: ConnectionOfTenant,
+): Promise<KeyedBinding[]> {
+  if (bound.length < 2) return bound;
+  const key = `${provider}:turn`;
+  const last = await host.admin.getConnectorState(connectionId, key, of);
+  const at = (bound.findIndex((b) => b.scopeId === last) + 1) % bound.length;
+  await host.admin.putConnectorState(connectionId, key, bound[at]!.scopeId, of);
+  return [...bound.slice(at), ...bound.slice(0, at)];
+}
+
+/**
+ * Poll every scope a connection is bound to, in turn ({@link inTurn}): one contract `sweep` call per
+ * binding, each handed the connection the binding records, its scope and its state. A binding that
+ * cannot be swept fails alone.
  */
 export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
   const bindings = keyedBindings(spec.provider);
   return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
     const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-    for (const binding of await bindings.list(host, connectionId)) {
+    for (const binding of await inTurn(host, spec.provider, connectionId, await bindings.list(host, connectionId, opts.of), opts.of)) {
       result.found += 1;
       try {
         // A scope's own connection lands in that scope alone, whatever wrote the binding (#3201).
@@ -426,7 +449,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
             state: [],
           },
           {
-            fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret)),
+            fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
             // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
@@ -521,7 +544,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
         state: [],
       },
       {
-        fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, deps.fetch, connectionId, open.secret)),
+        fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, deps.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
         scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
         rethrow: true,
       },
@@ -554,7 +577,7 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);
@@ -588,7 +611,7 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
           scopeId: scopeIdSchema.parse(target.scopeId),
           options,
         },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret)), rethrow: true },
+        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, deps.fetch, open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
       );
       if (!response.ok) throw new ConnectorCallFailed(response);
       if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a bind never does`);

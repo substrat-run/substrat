@@ -22,7 +22,7 @@ def session_actor_verdict(bound, actor):
 
     "bind": the session is bound to no actor and the call names one. "admit": the call's actor is the
     bound one, or neither is set. "refuse": the session is bound and the call names another actor or
-    none, which is what a version 1 call carries. An empty string counts as none on both sides.
+    none. An empty string counts as none on both sides.
     """
     owner = bound or None
     caller = actor or None
@@ -79,7 +79,7 @@ class CounterStore(DurableObject):
         if operation == "body":
             return _json(body)
         if operation == "actor":
-            # The actor header the entry handed it, or None: a version 1 call carries none (K-67).
+            # The actor header the entry handed it (K-67), or None when no entry built the request.
             actor = request.headers.get("x-substrat-store-actor")
             return _json(str(actor) if actor else None)
         if operation == "session":

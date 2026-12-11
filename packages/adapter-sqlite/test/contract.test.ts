@@ -52,6 +52,7 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
   processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
@@ -82,6 +83,7 @@ import {
   listContractSuite,
   migrationDigestContractSuite,
   inputParseContractSuite,
+  readTogetherContractSuite,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
   entityTrashContractSuite,
@@ -1378,6 +1380,19 @@ inputParseContractSuite('adapter-sqlite', async () => {
   };
 });
 
+// #4361: many reads over one moment. The DEFAULT checker, for the refusal among them.
+readTogetherContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-together-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #954: the spine guard on ctx.sql. Allow-all checker — the module's forge
 // operations check nothing, because what is being pinned is the connection, not
 // the permission in front of it.
@@ -1640,6 +1655,19 @@ jobStartContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-platform-contract-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {

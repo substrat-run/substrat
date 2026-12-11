@@ -1,4 +1,5 @@
 import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -47,6 +48,10 @@ import {
   platformActorId,
   tenantId,
   scopeId,
+  STUDIO_BUILDER_CONTRACT,
+  STUDIO_BUILDER_MEMBER,
+  STUDIO_BUILDER_ANSWER_TTL_MS,
+  studioBuilderInput,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
   socialRelaySelfRequest,
@@ -265,6 +270,9 @@ import {
   isCustomHostname,
   type SocialRelayOptions,
   firstBuilderAuth,
+  mintScopeBuilderToken,
+  scopeBuilderTokenAuth,
+  type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
   tenantTokenAuth,
@@ -370,6 +378,7 @@ import {
   type StoreMoveJobRecord,
   removeManagedSignIn,
   studioSignInFor,
+  studioBuilderAnswerFor,
   createCfModelCostReader,
   runModelReconciliationPass,
   type ModelCostReader,
@@ -480,6 +489,7 @@ import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './de
 import {
   GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
+  BROKER_INTENT_RETURNS_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -523,19 +533,31 @@ export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
 const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
   windowMs: PLATFORM_DRAIN_KICK_WINDOW_MS,
   passesFromAlarm: true,
-  run: async (env, { tenantId: t, scopeId: s }, wants) => {
+  // K-74: a broker asks once and hands the intent over, and a retired pass never runs it. So this
+  // object comes back for what its drain left pending, until the scope has none or its app is not live.
+  later: {
+    waitsMs: BROKER_INTENT_RETURNS_MS,
+    of: (wants) => (brokerAskedFor(wants, 'intents') ? ['intents', BROKER_KICK] : null),
+  },
+  run: async (env, { tenantId: t, scopeId: s }, wants, returns) => {
     // K-69: only what the kicks asked for. Each intent run spends one of its attempts, whose ceiling
     // is set for the pass's cadence, so a kick that asked for the lake alone must not run them too.
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
+    let intentsLeft = true;
     if (asked('intents')) {
+      const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
-        byBroker: brokerAskedFor(wants, 'intents'),
+        byBroker,
+        onlyIfRetired: returns >= BROKER_INTENT_RETURNS_MS.length,
       });
-      if (report.more === true) more.push('intents');
+      // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
+      if (report.more === true) more.push('intents', ...(byBroker ? [BROKER_KICK] : []));
+      // A deployment out of reach was not asked, so nothing says its intents are settled.
+      intentsLeft = report.unreachable === true || (report.brokerOwned === true && (report.pending > 0 || report.more === true));
     }
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
@@ -548,7 +570,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
       if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    return { more };
+    return { more, ...(intentsLeft ? {} : { later: false as const }) };
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });
@@ -609,6 +631,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
+   * K-74: a retired scope holds an intent its broker should have had run by now, and the drain that
+   * found it must leave it alone. Nothing would run one no broker asked for while the app was live
+   * (raised before, or given up on), so this object takes it, unless it already comes back for this scope.
+   */
+  async keepIntents(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+    if ((await this.ctx.storage.get<{ later?: unknown }>('state'))?.later) return false;
+    await this.kick(tenantId, scopeId, ['intents', BROKER_KICK]);
+    return true;
+  }
+
+  /**
    * One drain at a time per intent whose effect cannot be taken back (`intent-claim.ts`). No other call
    * is delivered between the read and the write.
    */
@@ -660,6 +693,9 @@ export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): S
   const ns = env.PLATFORM_DRAIN_KICK;
   return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
 }
+
+/** The answers of a drain object that has the kick stored, as against one out of reach or not asked. */
+const KICK_TAKEN: readonly KickOutcome[] = ['ran', 'coalesced', 'deferred'];
 
 /** The claim a mail is sent under, at the scope's drain object; none where it is not bound. */
 export function claimIntentFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ClaimIntent {
@@ -1847,10 +1883,19 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_GATE?: string;
   /**
-   * D-80: `on` lets a manager list the tenants it provisioned (`managedTenantList` in
-   * control-plane-api). Unset, that route answers 501.
+   * D-88 (#3186): `on` holds a team with no card on file from serving once its month reaches the
+   * serving ceiling, until a card is added, staff clear it or the month turns, and tells its owners
+   * at 80% and at the stop (`servingCeilingOf` in control-plane-api). Unset, no team is held.
    */
-  MANAGED_TENANT_LIST?: string;
+  BILLING_SERVING_CEILING?: string;
+  /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
+  BILLING_SERVING_CEILING_USD?: string;
+  /**
+   * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
+   * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
+   * Absent, a notice is recorded and logged as unsent.
+   */
+  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> };
   /**
    * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
    * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
@@ -1911,8 +1956,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
-   * its routes reach takes a person (the router signs version 2 for `STORE_CALLER_ENVELOPE_V2_SCRIPT`
-   * alone) and every scope it serves has a recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
+   * its routes reach takes a person (a store built since W9 does) and every scope it serves has a
+   * recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
    * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
    * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
    * calls stay the app's.
@@ -2024,15 +2069,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset ⇒ a reserved store call is refused.
    */
   STORE_PLATFORM_KEY?: string;
-  /** K-67: use envelope v2 for this exact rebuilt store script, or for every one at `all`. Unset sends v1 to every store. */
-  STORE_PLATFORM_ENVELOPE_V2_SCRIPT?: string;
-  /**
-   * K-67: the exact store script whose upload refuses a version 1 envelope, or every one at `all`.
-   * Setting it moves the store rebuild's fingerprint, so the walk re-uploads that script (at `all`,
-   * every script). Unset (the default), every store admits both versions. Set only once both
-   * signers have sent it only version 2 for a week.
-   */
-  STORE_ENVELOPE_MIN_SCRIPT?: string;
   /**
    * K-67: the store actor keys, base64url, comma-separated, newest first: the router's key, and every
    * older one a session may still be bound under. A subject erasure that names the person's sign-ins
@@ -2369,14 +2405,12 @@ function storeEnsurerOptionsOf(env: Env) {
     } catch (e) {
       throw new ControlPlaneError(503, `a scope store is declared and the store public keys are not usable: ${(e as Error).message}`);
     }
-    const envelopeMinScript = env.STORE_ENVELOPE_MIN_SCRIPT?.trim() || undefined;
     return {
       accountId,
       namespace: dispatchNamespaceOf(env),
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
-      ...(envelopeMinScript ? { envelopeMinScript } : {}),
     };
   };
 }
@@ -2664,6 +2698,25 @@ export function requestRollupFor(
 export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_ID'>): ModelCostReader | undefined {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createCfModelCostReader({ accountId: env.CF_ACCOUNT_ID, apiToken: env.CF_API_TOKEN, fetch: globalFetch });
+}
+
+/**
+ * D-88's serving ceiling (#3186), as every writer of a team's usage runs it: the API's own routes,
+ * the drain's model-usage lines, the dev model relay and the cost rollup. The month is read as the
+ * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
+ */
+export function servingCeilingOptionsFor(
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
+): ServingCeilingApiOptions {
+  const usd = env.BILLING_SERVING_CEILING_USD?.trim();
+  const notices = env.BILLING_NOTICES;
+  return {
+    ...(notices ? { servingNotify: async (notice: ServingNotice) => { await notices.notify(notice); } } : {}),
+    ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
+    reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
+    ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
+    ...(usd && /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd) > 0 ? { billingServingCeilingUsd: usd } : {}),
+  };
 }
 
 /**
@@ -4015,14 +4068,13 @@ export function storeStorageReaderFor(
   };
 }
 
-type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY' | 'STORE_PLATFORM_ENVELOPE_V2_SCRIPT'>;
+type PlatformStoreEnv = Pick<Env, 'DISPATCH' | 'STORE_PLATFORM_KEY'>;
 
 function platformStoreDispatchFor(env: PlatformStoreEnv): PlatformScopeStoreDispatch | undefined {
   const { DISPATCH: namespace, STORE_PLATFORM_KEY: platformKey } = env;
   if (!namespace || !platformKey) return undefined;
   return {
     platformKey,
-    envelopeV2Script: env.STORE_PLATFORM_ENVELOPE_V2_SCRIPT?.trim() || undefined,
     fetch: (scriptName, request) => namespace.get(scriptName).fetch(request),
   };
 }
@@ -5343,6 +5395,12 @@ async function drainOneScope(
     holdFrom?: string;
     /** A5 (#3471): the drain a delivery broker asked for, which a live tenant's hold does not apply to. */
     byBroker?: boolean;
+    /**
+     * K-74: a return that comes at the pass's own cadence. Where the pass still runs this scope's old
+     * intents, this drain runs none and only says whether any is left: an intent's attempts are counted
+     * for one run per cadence.
+     */
+    onlyIfRetired?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
     /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
@@ -5350,7 +5408,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true; brokerOwned?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -5377,7 +5435,10 @@ async function drainOneScope(
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const now = Date.now();
   // G (#3473): a retired scope leaves every intent to its broker, and counts what the hold would have run.
-  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, now, opts?.brokerHoldMs, delivery.drainRetired === true);
+  const leftToPass = opts?.onlyIfRetired === true && delivery.drainRetired !== true;
+  const brokerHold = brokerHoldFrom(
+    delivery.mode, opts?.byBroker === true && !leftToPass, now, opts?.brokerHoldMs, delivery.drainRetired === true || leftToPass,
+  );
   const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
     ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
     : undefined;
@@ -5433,7 +5494,13 @@ async function drainOneScope(
       // D-88 (#3186): the billing app's word on a team's card, as one audited entitlement. Only while named.
       ...(env.BILLING_APP ? { [SET_PAYMENT_STANDING_KIND]: setPaymentStandingHandler({ admin: host.admin, actor: SWEEP_ACTOR, billingApp: env.BILLING_APP }) } : {}),
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
-      [MODEL_USAGE_KIND]: modelUsageHandler({ host }),
+      [MODEL_USAGE_KIND]: modelUsageHandler({
+        host,
+        // D-88 (#3186): the line's team, against the serving ceiling. Off unless switched on.
+        ...((ceiling) => (ceiling ? { afterUsage: (t) => ceiling.afterUsage(host.admin, SWEEP_ACTOR, t) } : {}))(
+          servingCeilingOf(servingCeilingOptionsFor(env)),
+        ),
+      }),
       // #1232: a CP-less pass's schedule outcomes, landed in _substrat_sweep_runs.
       [SWEEP_RUNS_KIND]: sweepRunsHandler({ host }),
       // K-69: the scope's own wake signal after a promote — reconciled now if the directory says it
@@ -5525,9 +5592,17 @@ async function drainOneScope(
       attempted,
     },
   );
+  if (report.brokerOverdue && env.PLATFORM_DRAIN_KICK) {
+    const ns = env.PLATFORM_DRAIN_KICK;
+    await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'keepIntents'>)
+      .keepIntents(t, s)
+      .catch((err: unknown) => console.error('platform drain: an overdue intent of a retired scope was not handed on; the next pass tries again', { scopeId: s, err }));
+  }
   return {
     ...report,
     attempted,
+    // K-74: the app is live, and this is its broker's ask: what is left pending is come back for.
+    ...(deliveryPath === 'broker-kick' ? { brokerOwned: true as const } : {}),
     ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}),
     ...(delivery.retirementHeld ? { retirementHeld: true as const } : {}),
   };
@@ -5811,7 +5886,12 @@ export default {
       const requestRollup = requestRollupFor(env);
       // #3316: each scope's object id, through the script that holds its data, and the day's costs.
       const scopeObjects = scopeObjectsFor(resolveRef);
-      const cloudflareCosts = cloudflareCostsFor(env);
+      // D-88 (#3186): each day the rollup records, the serving ceiling reads the teams with usage on it.
+      const servingCeiling = servingCeilingOf(servingCeilingOptionsFor(env));
+      const cloudflareCosts = ((costs) =>
+        costs && servingCeiling
+          ? { ...costs, onRecorded: (day: string) => servingCeiling.afterCostDay(host.admin, SWEEP_ACTOR, day) }
+          : costs)(cloudflareCostsFor(env));
       // #2501: the storage gauge's database and attachment reads go through one deployment per scope.
       const gaugeReaders = storageGaugeReadersFor(env, host.admin);
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
@@ -6404,7 +6484,13 @@ export default {
               ...(e.CLOUDFLARE_AI_GATEWAY_ID ? { CLOUDFLARE_AI_GATEWAY_ID: e.CLOUDFLARE_AI_GATEWAY_ID } : {}),
             }
           : null,
-      record: (e, input) => hostFor(e).admin.recordModelUsage(input),
+      record: async (e, input) => {
+        const admin = hostFor(e).admin;
+        const recorded = await admin.recordModelUsage(input);
+        // D-88 (#3186): the call's team, against the serving ceiling. Off unless switched on.
+        if (recorded.recorded) await servingCeilingOf(servingCeilingOptionsFor(e))?.afterUsage(admin, SWEEP_ACTOR, input.line.attribution.tenant);
+        return recorded;
+      },
     });
 
     // #3108: the persona issuer a seeded preview signs in through, at /persona/<preview scope>.
@@ -6587,6 +6673,54 @@ export default {
       }
     });
 
+    // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
+    // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
+    // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
+    // the app is asked through the operation its running version offers, as its own system principal.
+    app.post('/internal/builder/studio-builder', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      if (!c.env.STUDIO_TENANT_SIGN_IN) return refuseStatus(501, 'STUDIO_TENANT_SIGN_IN is not set: the studio lets no tenant\u2019s people build');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      const login = studioBuilderInput.safeParse(body);
+      if (!id.success || !login.success) return refuse('validation_failed', 'tenantId, scopeId, issuer, sub and verifiedEmail are required');
+      const resolve = resolveVerticalForScopeFor(c.env);
+      try {
+        return c.json(await studioBuilderAnswerFor(
+          {
+            admin: hostFor(c.env).admin,
+            actor: SERVICE_ACTOR,
+            ...(c.env.TENANT_TOKEN_SECRET
+              ? {
+                  mintPushToken: (grant: ScopeBuilderGrant) =>
+                    mintScopeBuilderToken(c.env.TENANT_TOKEN_SECRET!, grant, Date.now(), STUDIO_BUILDER_ANSWER_TTL_MS),
+                }
+              : {}),
+            ask: async (scope, operation, input) => {
+              const client = await resolve(scope);
+              if (!client) throw new ControlPlaneError(503, `scope ${scope.id} has no deployment bound`);
+              return client.answerPlatformContract({
+                tenantId: scope.tenantId,
+                scopeId: scope.id,
+                contract: STUDIO_BUILDER_CONTRACT,
+                member: STUDIO_BUILDER_MEMBER,
+                operation,
+                input,
+              });
+            },
+          },
+          id.data,
+          login.data,
+        ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
     // carried `x-substrat-platform-request`, the router — the one hop that already knows the
     // resolved (tenant, scope) — calls this to drain that scope's intents NOW, turning the
@@ -6678,7 +6812,7 @@ export default {
           const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
             s.rec?.vertical ? kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
           // A scope's own wake that also asked for its lake gets both from the one pass.
-          const answer: ScopeDrainReport & { drain?: string; namedDrain?: string } = {
+          const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
             ...report,
             drain: await queue(routed!, [
               ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
@@ -6687,6 +6821,8 @@ export default {
               ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
             ]),
           };
+          // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
+          if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
           if (named) answer.namedDrain = await queue(named, ['intents']);
           report = answer;
         } else {
@@ -7519,6 +7655,11 @@ export default {
         authenticateBuilder: firstBuilderAuth(
           oidcBuilderReader(hostFor(env), env),
           ...(env.PUSH_TOKEN_SECRET ? [pushTokenBuilderAuth(env.PUSH_TOKEN_SECRET)] : []),
+          // D-94: a person the app holding a scope let build, pushing through the studio. Read only
+          // while the studio lets a tenant's people build at all.
+          ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
+            ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
+            : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves
@@ -7597,11 +7738,18 @@ export default {
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
+        managedTenantList: 'on' as const,
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
+        // D-88 (#3186): the serving ceiling, off unless switched on; its notices go to the dashboard's
+        // BillingNotices when bound.
+        ...(({ billingServingCeiling, billingServingCeilingUsd, servingNotify }) => ({
+          ...(billingServingCeiling ? { billingServingCeiling } : {}),
+          ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+          ...(servingNotify ? { servingNotify } : {}),
+        }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),

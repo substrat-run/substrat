@@ -75,7 +75,7 @@
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
  * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
- * of a vertical, the declared outbound surface (other fetches leave unchanged), and any intent but mail.
+ * of a vertical, and any intent but mail.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
@@ -117,6 +117,9 @@ import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
 import { localPeerRouter } from './serve-peers.js';
+import { ANY_OUTBOUND_ENV } from './dev-env.js';
+import { localOutboundOf } from './dev-outbound.js';
+import type { LocalOutbound } from './local-egress.js';
 
 /** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
 export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
@@ -187,6 +190,8 @@ export interface ServeOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
+  anyOutbound?: boolean;
 }
 
 /** The relay `dev-models.ts` starts, as far as `serve` needs it. */
@@ -688,6 +693,8 @@ interface Served {
   outboxDir: string;
   /** Serves its broker through the supervisor (#3466): checked before any workerd starts. */
   broker: boolean;
+  /** The hosts its own fetches are held to; absent for a run with `--any-outbound`. */
+  outbound?: LocalOutbound;
 }
 
 export async function serve(options: ServeOptions = {}): Promise<number> {
@@ -695,6 +702,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const port = options.port ?? DEFAULT_SERVE_PORT;
   const issuer = (options.issuer ?? `http://localhost:${DEFAULT_DEV_ISSUER_PORT}`).replace(/\/+$/, '');
   const data = resolve(project, options.dataDir ?? '.data');
+  const anyOutbound = options.anyOutbound === true || process.env[ANY_OUTBOUND_ENV] === '1';
 
   const served: Served[] = [];
   const workers: StartedWorker[] = [];
@@ -728,11 +736,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (entryNote) process.stdout.write(`${slug}: ${entryNote}\n`);
       if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
       mkdirSync(p.local, { recursive: true });
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker });
+      const { outbound, problem } = localOutboundOf(p.dir);
+      if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret })),
-      { node: LOCAL_NODE },
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      { node: LOCAL_NODE, issuer },
     );
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
