@@ -1133,6 +1133,8 @@ export const billingAllowanceOut = z.object({
   models: z.object({
     usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
   }),
+  // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
+  servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
 });
 export const billingCardOut = z.object({ hasCard: z.boolean() });
 /** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
@@ -1528,7 +1530,9 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/retry-app': {
     summary: 'Re-provision a failed app under a fresh scope (409 unless it failed)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // Both choices as the install takes them: the failed attempt's are not kept, and a retry whose
+    // contract uses cannot be bound is refused (409) with the failed app left as it is.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/retry' },
     status: 201,

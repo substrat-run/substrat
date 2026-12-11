@@ -27909,6 +27909,29 @@
                         "until"
                       ],
                       "additionalProperties": false
+                    },
+                    "servingCeiling": {
+                      "type": "object",
+                      "properties": {
+                        "ceilingUsd": {
+                          "type": "string"
+                        },
+                        "heldUntil": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ceilingUsd",
+                        "heldUntil"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -30784,6 +30807,30 @@
                   "scopeId": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "peopleMaster": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contracts": {
+                    "type": "object",
+                    "properties": {
+                      "host": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uses": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "required": [

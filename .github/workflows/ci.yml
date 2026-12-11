@@ -11,18 +11,25 @@ on:
   schedule:
     - cron: '23 2 * * *'
 
-# A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
-# holding ~12 runners in a saturated queue. Only that case shares a group. Every other run
-# gets a group of its own, keyed on the run id and attempt, and nothing else is ever in
-# that group to cancel it or be cancelled by it:
-#   * a push to main, and so deploy-test, which runs only there;
-#   * the release PR (changeset-release/main, "Version packages"), the last gate before
-#     a publish;
+# Who shares a group, and so who can be dropped by whom:
+#   * A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
+#     holding ~12 runners.
+#   * Pushes to main queue behind one another. The run in progress always finishes, deploy-test
+#     included, and GitHub keeps only the newest one waiting: a merge another merge overtook is
+#     "cancelled" before any of its jobs start. The newest commit holds the overtaken ones, its test
+#     shards run every unit no earlier run passed with the same inputs (ci-scope's "Passed units"),
+#     and the deploy ships the whole tree, so nothing is left untested or undeployed. A red run can
+#     therefore be about any merge since the last run that finished.
+# Every other run gets a group of its own, keyed on the run id and attempt, with nothing in it to
+# cancel it or be cancelled by it:
+#   * the release commit on main ("Version packages"): the release is judged by its own run;
+#   * the release PR (changeset-release/main), the last gate before a publish;
+#   * the nightly run;
 #   * a re-run (run_attempt > 1), which checks one exact head on purpose.
-# A cancelled run still runs the `test` aggregate below (`if: always()`), which fails on
-# the replaced commit. That is deliberate: a cancelled run must never read as a pass.
+# A run cancelled while it runs still runs the `test` aggregate below (`if: always()`), which fails
+# on the replaced commit. That is deliberate: a cancelled run must never read as a pass.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.run_attempt == '1' && !startsWith(github.event.head_commit.message, 'Version packages')) && 'main' || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
 
 # Five jobs, one verdict. `checks` builds everything and runs every lint and the
@@ -1045,9 +1052,9 @@ jobs:
             && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
             && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
-  # Deploy the prod apps to the shared TEST environment on every green push to
-  # main. Prod itself is deployed separately, only on an actual changeset
-  # release (see release.yml) — main → test, changeset → prod.
+  # Deploy the prod apps to the shared TEST environment after every green run of main
+  # (a merge overtaken while it waited is in the next run's tree). Prod itself is deployed
+  # separately, only on an actual changeset release (see release.yml) — main → test, changeset → prod.
   #
   # GATED OFF until the test environment exists. Set the repository VARIABLE
   # TEST_ENV_READY=true to enable. Prerequisites before flipping it on:
