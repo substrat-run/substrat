@@ -301,6 +301,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ORPHAN_SWEEP_LICENCE_CAP',
   'ORPHAN_SWEEP_UNLICENSED',
   'OUTBOX_ENTITY_INDEX',
+  // K-74: what `pipelineMisfit` judges an event by; a test holds it to the stream's schema.
+  'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
   // #2995: a child's link, held in its own object beside its type.
@@ -1128,6 +1130,8 @@ export const INDEX_VALUE_EXPORTS = [
   // to count each statement's rows only when it is, as `guardSpine` does.
   'piecesReproduce',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  // K-74: the check of a lake row against its stream's columns, shared by the event sink and the directory's.
+  'pipelineMisfit',
   'pipelineRowBytes',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'planDumpSample',

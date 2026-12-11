@@ -47,6 +47,9 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(rows.some((r) => r.kind === 'setDirectoryLakeCapture')).toBe(true);
 
         const upTo = mine[0]!.seq!;
+        // A row the sink refused stays, whatever else the same acknowledgement clears.
+        await host.admin.ackDirectoryOutbox!(staff, upTo, 'test:refused', [upTo]);
+        expect((await queued(host, staff)).filter((r) => r.seq! <= upTo).map((r) => r.seq)).toEqual([upTo]);
         const acked = await host.admin.ackDirectoryOutbox!(staff, upTo, 'test:batch');
         expect(acked).toBeGreaterThanOrEqual(1);
         expect((await queued(host, staff)).filter((r) => r.seq! <= upTo)).toEqual([]);

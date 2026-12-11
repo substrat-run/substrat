@@ -1635,7 +1635,7 @@ export interface ControlPlaneStub {
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
   directoryOutbox(limit: number): Promise<DirectoryLakeRow[]>;
-  ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntry): Promise<number>;
+  ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntry, keep?: readonly number[]): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
@@ -13298,9 +13298,9 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
       },
-      ackDirectoryOutbox: async (actor, upToSeq, ref) =>
+      ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) =>
         this.directory('ackDirectoryOutbox', upToSeq, ref,
-          this.adminEntry(actor, 'drainDirectoryOutbox', { tenantId: null }, null, null)),
+          this.adminEntry(actor, 'drainDirectoryOutbox', { tenantId: null }, null, null), keep),
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
         const page = await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit));
         await this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);

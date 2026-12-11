@@ -16227,12 +16227,12 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
       },
-      ackDirectoryOutbox: async (actor, upToSeq, ref) => {
+      ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;
         this.directoryWriteAndAudit(() => {
-          acked = ackDirectoryOutbox(redactionSqlOf(this.directory), upToSeq);
+          acked = ackDirectoryOutbox(redactionSqlOf(this.directory), upToSeq, keep);
           return acked > 0;
-        }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref }));
+        }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref, ...(keep.length > 0 ? { kept: keep.length } : {}) }));
         return acked;
       },
       directoryLakeBackfill: async (actor, dataset, after, limit) => {

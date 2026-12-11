@@ -2390,6 +2390,21 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('stamps every event but the one the sink refused, and counts it as skipped', async () => {
+    const scope = sid();
+    const [first, unfit, behind] = [drained(scope), drained(scope), drained(scope)];
+    const h = eventHost(scope, () => [first, unfit, behind]);
+    const sinkRefusing = (refused: string[]) => ({ ...h, eventSink: { ship: async () => ({ ref: 'lake', refused }) } });
+    const skipped = (...eventIds: string[]) => [{ tenantId: T, scopeId: scope, count: eventIds.length, eventIds }];
+
+    expect((await sweep(sinkRefusing([unfit!.id]))).eventDrain).toMatchObject({ shipped: 2, skipped: skipped(unfit!.id) });
+    expect(h.marked).toEqual([[first!.id, behind!.id]]);
+
+    const all = [first!.id, unfit!.id, behind!.id];
+    expect((await sweep(sinkRefusing(all))).eventDrain).toMatchObject({ shipped: 0, skipped: skipped(...all) });
+    expect(h.marked).toHaveLength(1);
+  });
+
   it('K-69 check mode: leaves a young batch to its scope, ships one its wake missed', async () => {
     const scope = sid();
     const graceMs = 60 * 60_000;
