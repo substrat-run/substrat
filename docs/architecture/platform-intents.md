@@ -84,10 +84,11 @@ of the 32-intent cap) so the scope can keep accepting intents during delivery tr
 fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
 judged by its whole pending count, which every page of the drain's read carries.
 
-The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
-`VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
-on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
-A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
+The caps can be lifted for the apps the broker delivers for (B18, owner decisions 2026-12-08 and
+2026-12-11). The control plane's `VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, or `all`, and the
+uploader binds `SUBSTRAT_INTENT_CAPS=broker` on their scripts at their next upload; the issuer whose
+mail the broker carries is never bound. Under any value, a scope in shadow, of a named environment or
+not told yet keeps the caps. A scope of a named app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
 `MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's, and it then refuses at
 nothing. Every control-plane read of a scope's pending intents is bounded however many it holds: the
 drain reads them in pages (#4183) of at most 50 rows and 1 MiB of stored bytes, a larger row read

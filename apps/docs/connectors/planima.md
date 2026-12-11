@@ -101,7 +101,12 @@ substrat connection bind <connection-id> --tenant <tenant-id> --scope <scope-id>
   --operation maintenance/record-plan --permission plan:record \
   --organization-id null --currency SEK --horizon-years 50
 substrat connection bindings <connection-id> --tenant <tenant-id>
+substrat connection unbind <connection-id> --tenant <tenant-id> --scope <scope-id>
 ```
+
+`unbind` takes one scope off the connection: its landing key there and its binding. The connection,
+its other bindings and everything the scope received stay. It is refused while the app declares the
+landing for every install, because the platform would bind the scope again.
 
 The API is `PUT /tenants/:tenantId/connections/:id/bindings/:scopeId`; the body contains
 `operation`, `permission`, and optionally `organizationId`, `currency`, `window` and

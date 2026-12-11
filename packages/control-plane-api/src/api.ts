@@ -361,6 +361,7 @@ import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
+import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
@@ -2796,6 +2797,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #3410: the end of a scope's own consent round; the signed state must name the path's tenant too.
   { method: 'POST', re: /\/tenants\/[^/]+\/connections\/consented$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
+  // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/credential$/, pin: 'path' },
   // #2100: the PUBLIC certificate a connection signs in with — same pin as the credential view.
@@ -5907,6 +5910,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       .parse(await c.req.json());
     try {
       return c.json(await chooseScopeConnection(c.var.host, c.get('actor'), { ...choiceInput(c), ...body }, { landings }));
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+
+  /**
+   * Take one app off a tenant's connection, leaving the connection and its other apps
+   * (`removeConnectionBinding`). Tenant-callable, as disconnecting it whole is: the dashboard checks
+   * the person's right first and names them in `removedBy`. Binding stays staff's (above).
+   */
+  app.delete('/tenants/:tenantId/connections/:id/bindings/:scopeId', async (c) => {
+    const landings = options.connectionLandings;
+    if (!landings) return refuseStatus(c, 501, 'this control plane binds no connection landings');
+    const removedBy = z.string().min(1).max(200).optional().parse(c.req.query('removedBy') || undefined);
+    try {
+      return c.json(
+        await removeConnectionBinding(
+          c.var.host,
+          c.get('actor'),
+          {
+            tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+            scopeId: scopeIdSchema.parse(c.req.param('scopeId')),
+            connectionId: c.req.param('id'),
+            ...(removedBy ? { removedBy } : {}),
+          },
+          { landings },
+        ),
+      );
     } catch (err) {
       return choiceRefusal(c, err);
     }

@@ -28,6 +28,12 @@ ratified on 2026-11-23. Listing your connector for other apps is not built yet. 
 Put the connector in its own entry module. It is host code, not module code, so it may call
 `fetch` — through the context it is handed — and it must not be imported by your modules.
 
+The [boundary linter](/reference/boundary-lint), which `substrat push` runs, holds the file to that.
+In the module `substrat.connectors` names, `ctx.fetch(…)` is admitted, and so is a `fetch` received
+as a parameter. The global `fetch` is refused, also when it is only passed to a helper. The
+exemption is for that one file: a helper that calls `fetch` belongs in it, since every other file in
+`src/` is read as module code.
+
 ```ts
 // src/connectors.ts
 import { defineConnectors } from '@substrat-run/vertical-host/connectors';
@@ -102,22 +108,26 @@ narrow it further, to methods and path prefixes, when the secret is only ever se
 
 A value that is never sent, such as a key that signs something locally, says `sentTo: { hosts: [] }`.
 
-A secret field may also say how the platform would add its value to a request your app makes without
-holding it: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
-`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. It is only a
-declaration for now: injecting a credential into a request is not switched on in any environment, and
-a field without `injectAs` is never injected. A push refuses `injectAs` on a field that is not secret,
-or on one sent nowhere, and an injected value goes only where the field's `sentTo` admits.
+A secret field can instead be added to your requests by the platform, so your app never sees its
+value: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
+`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. The field is then
+missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
+the request header `x-substrat-credential` instead, and the value goes only where the field's `sentTo`
+admits. While `probeCandidate` runs, leave `account` out of that reference: the trial is what finds it
+out. Nothing is stored before the trial passes. A push refuses `injectAs` on a field that is not secret,
+or on one sent nowhere.
 
-A connector whose code should not hold the credential when it works for one scope is defined with
-`injectedConnector({ … })` from `@substrat-run/vertical-host/connectors`: `bind`, `sweep` and
-`dispatch` are handed a context with no `secret`, the platform sends those calls none, and every secret
-field must declare `injectAs`. Add `injectsConnectionCalls: true` and `probe` and `sweepConnection` are
-handed none either; without it they still hold the credential. `probeCandidate` still sees what the
-tenant typed, unless you also add `injectsCandidate: true`: it is then handed only the fields that are not
-secret, names the others by reference (with no `account`, which is what the trial finds out), and the
-platform adds what was typed to that one call's requests. Nothing is stored before the trial passes. Until injection is switched on, a hook without a `secret`
-has no way to authenticate, so keep the default for now.
+A field without `injectAs` is handed to your code as before. That is the right choice for a value you
+sign with, put in a URL or a body, or trade for a token, and the install review then says that your app
+sees this credential. One connector can have both kinds of field.
+
+`injectedConnector({ … })` from `@substrat-run/vertical-host/connectors` is for a connector that holds
+no credential at all: its hooks are typed without `ctx.secret`, and a push refuses a secret field
+without `injectAs`. If your hooks read a field that is not secret, such as a region, use the ordinary
+form, where `ctx.secret` still carries it.
+
+Adding a value to a request is not switched on in any environment yet, and until it is, a request that
+needs an injected field has no way to authenticate. Declare no `injectAs` for now.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before

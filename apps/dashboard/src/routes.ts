@@ -1858,6 +1858,12 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}' },
   },
+  'dashboard/remove-app-connection': {
+    summary: "Take this app off one of the team's connections; the connection, its other apps and what this app received stay",
+    input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
+    output: z.object({ removed: z.string() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding' },
+  },
   'dashboard/verify-app-integration': {
     summary: 'Verify the current connection against its provider',
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1) }),

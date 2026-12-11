@@ -1528,6 +1528,13 @@ export interface DashboardClient {
   removeApp(input: { id: string }): Promise<{ removed: true }>;
 
   /**
+   * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
+   *
+   * `DELETE /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding` — `dashboard/remove-app-connection`
+   */
+  removeAppConnection(input: { scopeId: string; provider: string; connectionId: string }): Promise<{ removed: string }>;
+
+  /**
    * Unbind one hostname (409 for the app's default hostname)
    *
    * `DELETE /apps/{scopeId}/hostnames/{hostname}` — `dashboard/remove-app-hostname`
@@ -2374,6 +2381,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/billing/card/refresh", "POST", undefined, undefined),
     removeApp: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.id))}`, "DELETE", undefined, omit(input, ["id"])),
+    removeAppConnection: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/binding`, "DELETE", undefined, omit(input, ["scopeId","provider","connectionId"])),
     removeAppHostname: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/hostnames/${encodeURIComponent(String(input.hostname))}`, "DELETE", undefined, omit(input, ["scopeId","hostname"])),
     removeDomain: (input: Args) =>

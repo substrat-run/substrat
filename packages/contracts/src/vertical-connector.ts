@@ -43,7 +43,8 @@ export const verticalConnectorProvider = connectionProvider.refine(
  *
  * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
  * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
- * bearer token, or alone in one named header. Absent: the field is never injected. Only a secret
+ * bearer token, or alone in one named header, and takes it from the connector's code on every call
+ * (D-91). Absent: the field is never injected, and the code is handed it. Only a secret
  * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
  * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
  * own `sentTo`.
@@ -80,18 +81,12 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
  * a routed event with no handler would fail every delivery, and a handler nothing routes to is
  * dead code the declaration should not advertise.
  *
- * `credential: 'injected'` (broker RFC §8.5, Track D, #3476; D-64) says the connector's code holds no
- * credential on a scoped call (`bind`, `sweep`, `dispatch`): the platform sends those calls none
- * (`callConnectionFor`), their context has no `secret`, and each secret field is used by reference and
- * injected by the platform, so every one declares `injectAs`. Absent, the code is handed the credential
- * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it unless the
- * version also declares `injectsConnectionCalls` (#3476): its `probe` and `sweepConnection` name the
- * credential by reference too, and the fence injects for the one connection the call was made for. It is
- * its own opt-in, present only when true, because a version pushed with `credential: 'injected'` alone
- * reads the credential in its probe. `injectsCandidate` is the last step, its own opt-in for the same
- * reason: `probeCandidate` is handed the fields that are not secret and names the rest by reference, and
- * the platform injects what the tenant typed, sealed for that one call since no connection holds it yet.
- * Without it, `probeCandidate` is handed everything the tenant typed.
+ * A secret field with `injectAs` is never handed to the connector's code, in any call (D-91;
+ * {@link credentialForCode}): the code names it by reference and the platform injects it. A field
+ * without it is handed over as always, and the install review says so ({@link credentialsTheAppSees}).
+ * `credential: 'injected'` (broker RFC §8.5, Track D, #3476; D-64) adds that the code holds no credential
+ * at all, so every secret field must declare `injectAs`. `injectsConnectionCalls` is accepted for a
+ * version that declared it while the rule was opt-in per role, and changes nothing.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -117,7 +112,6 @@ export const verticalConnectorDeclaration = z
     dispatches: z.boolean(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
-    injectsCandidate: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -134,9 +128,6 @@ export const verticalConnectorDeclaration = z
     }
     if (d.injectsConnectionCalls && d.credential !== 'injected') {
       ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
-    }
-    if (d.injectsCandidate && !d.injectsConnectionCalls) {
-      ctx.addIssue({ code: 'custom', path: ['injectsCandidate'], message: 'a connector that tries a typed credential without holding it holds none in its probe either (injectsConnectionCalls: true)' });
     }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
@@ -367,41 +358,38 @@ const recordedConnectionExtra = { recorded: recordedConnector.optional() };
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider, recordedConnectionExtra);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
-/** The roles whose call serves one scope, which the fence injects for. */
-const SCOPED_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['bind', 'sweep', 'dispatch']);
-/** The roles whose call is made for one stored connection and no scope: injected for when the version declares it. */
-const CONNECTION_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['probe', 'sweep-connection']);
-
 /**
- * The connection as one call carries it: with its opened credential, or, on a scoped call to a
- * connector its running version declares `credential: 'injected'`, with none. A connection-level call
- * (`probe`, `sweep-connection`) keeps it unless the version also declares `injectsConnectionCalls`: a
- * version pushed before that reads it in its probe. Decided per call, from that call's own
- * declaration, since one connection's bindings may run different versions.
+ * The part of a credential the connector's code is handed, on every call: every field but those the
+ * version declares `injectAs` for (D-91), which the platform adds at its exit and app code never reads.
+ * Where a version injects any, a key it does not declare is left out too, since nothing says it is not
+ * the injected secret under an earlier name.
  */
-export function callConnectionFor(
-  declaration: Pick<VerticalConnectorDeclaration, 'credential' | 'injectsConnectionCalls'>,
-  role: ConnectorCallRequest['role'],
-  opened: ConnectorCallConnection,
-): ConnectorCallConnection {
-  const injected =
-    declaration.credential === 'injected' &&
-    (SCOPED_CONNECTOR_ROLES.has(role) || (declaration.injectsConnectionCalls === true && CONNECTION_CONNECTOR_ROLES.has(role)));
-  return injected ? { ...opened, secret: {} } : opened;
+export function credentialForCode(
+  declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'injectAs'>[] },
+  values: Readonly<Record<string, string>>,
+): Record<string, string> {
+  if (!injectsAnyField(declaration)) return { ...values };
+  const handed = new Set(declaration.fields.filter((f) => !f.injectAs).map((f) => f.key));
+  return Object.fromEntries(Object.entries(values).filter(([key]) => handed.has(key)));
+}
+
+/** Whether a version's code is kept from any of its connector's fields. */
+export function injectsAnyField(declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'injectAs'>[] }): boolean {
+  return declaration.fields.some((f) => f.injectAs !== undefined);
+}
+
+/** The credentials a connector's app sees: its secret fields that are not injected. What an install review names. */
+export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'secret' | 'injectAs'>>(declaration: { readonly fields: readonly F[] }): F[] {
+  return declaration.fields.filter((f) => f.secret && !f.injectAs);
 }
 
 /**
- * What a typed credential's trial hands the connector's code: everything, or, for a version that
- * declares `injectsCandidate`, only the fields it does not declare secret. A field the version does not
- * declare at all is left out too, since nothing says it is not a secret.
+ * The connection as one call carries it, its credential cut to what the running version's code is
+ * handed. Decided per call, from that call's own declaration, since one connection's bindings may run
+ * different versions.
  */
-export function candidateFieldsFor(
-  declaration: { readonly injectsCandidate?: true; readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'secret'>[] },
-  typed: Readonly<Record<string, string>>,
-): Record<string, string> {
-  if (!declaration.injectsCandidate) return { ...typed };
-  const open = new Set(declaration.fields.filter((f) => !f.secret).map((f) => f.key));
-  return Object.fromEntries(Object.entries(typed).filter(([key]) => open.has(key)));
+export function callConnectionFor(declaration: Pick<VerticalConnectorDeclaration, 'fields'>, opened: ConnectorCallConnection): ConnectorCallConnection {
+  return { ...opened, secret: credentialForCode(declaration, opened.secret) };
 }
 
 /**

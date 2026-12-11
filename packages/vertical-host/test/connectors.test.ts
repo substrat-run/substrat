@@ -338,69 +338,47 @@ describe('runConnectorCall', () => {
 describe('injectedConnector (Track D, #3476)', () => {
   const injectedFields = [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] }, injectAs: { as: 'bearer' as const } }];
 
-  it('declares credential: injected, hands a scoped hook no secret whatever the call carried, and keeps it for the probe', async () => {
+  it('declares credential: injected, and hands no hook a secret whatever the call carried', async () => {
     const seen: Record<string, string[]> = {};
+    const typed: Record<string, string>[] = [];
     const c = injectedConnector({
       label: 'docbox',
       description: 'A document box.',
-      fields: injectedFields,
-      probeCandidate: async () => PROBED,
+      fields: [{ key: 'region', label: 'Region', secret: false }, ...injectedFields],
+      probeCandidate: async (values) => (typed.push({ ...values }), PROBED),
       probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
       sweep: async (ctx) => {
         seen.sweep = Object.keys(ctx);
         await ctx.land({ file: 'a.pdf' });
         return { landed: 1 };
       },
-    });
-    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, fields: injectedFields });
-    const { run, calls } = harness(c);
-    // Without injectsConnectionCalls the probe holds the credential.
-    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
-    // A platform that still sends the credential on a scoped call: the hook is not handed it.
-    expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
-    expect(seen.probe).toContain('secret');
-    expect(seen.sweep).toBeDefined();
-    expect(seen.sweep).not.toContain('secret');
-    expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
-  });
-
-  it('with injectsConnectionCalls, hands the probe and the whole-connection sweep no secret either', async () => {
-    const seen: Record<string, string[]> = {};
-    const c = injectedConnector({
-      label: 'docbox',
-      description: 'A document box.',
-      fields: injectedFields,
-      injectsConnectionCalls: true,
-      probeCandidate: async () => PROBED,
-      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
-      sweep: async () => {},
       sweepConnection: async (ctx) => ((seen.sweepConnection = Object.keys(ctx)), { scopes: [] }),
     });
-    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', injectsConnectionCalls: true });
-    const { run } = harness(c);
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, sweepsConnection: true });
+    const { run, calls } = harness(c);
+    expect(await run({ role: 'probe-candidate', provider: P, secret: { region: 'eu', password: 'p', stray: 'x' } })).toMatchObject({ ok: true });
     expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
     expect(await run({ role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] })).toMatchObject({ ok: true });
-    for (const hook of ['probe', 'sweepConnection']) {
+    expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
+    expect(typed).toEqual([{ region: 'eu' }]);
+    for (const hook of ['probe', 'sweep', 'sweepConnection']) {
       expect(seen[hook]).toContain('connection');
       expect(seen[hook]).not.toContain('secret');
     }
+    expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
   });
 
-  it('with injectsCandidate, hands the trial of a typed credential its open fields alone, whatever the call carried', async () => {
-    const seen: Record<string, string>[] = [];
-    const fieldsOf = [{ key: 'region', label: 'Region', secret: false }, ...injectedFields];
-    const c = injectedConnector({
-      label: 'docbox',
-      description: 'A document box.',
-      fields: fieldsOf,
-      injectsConnectionCalls: true,
-      injectsCandidate: true,
-      probeCandidate: async (typed) => (seen.push({ ...typed }), PROBED),
-      probe: async () => PROBED,
-    });
-    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ injectsConnectionCalls: true, injectsCandidate: true });
-    expect(await harness(c).run({ role: 'probe-candidate', provider: P, secret: { region: 'eu', password: 'p', stray: 'x' } })).toMatchObject({ ok: true });
-    expect(seen).toEqual([{ region: 'eu' }]);
+  it('hands an ordinary connector the fields it does not have injected, and those alone (D-91)', async () => {
+    const seen: unknown[] = [];
+    const { run } = harness(
+      def({
+        fields: [...injectedFields, { key: 'signingKey', label: 'Signing key', secret: true, sentTo: { hosts: [] } }],
+        probe: async (ctx) => (seen.push(ctx.secret), PROBED),
+      }),
+    );
+    const carried = { ...connection, secret: { password: 'p', signingKey: 'k' } };
+    expect(await run({ role: 'probe', provider: P, connection: carried, state: [] })).toMatchObject({ ok: true });
+    expect(seen).toEqual([{ signingKey: 'k' }]);
   });
 
   it('refuses to declare a secret field that is not injected', () => {

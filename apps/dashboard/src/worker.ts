@@ -3292,14 +3292,14 @@ async function revocableProvider(
   verticalSlug: string,
   provider: string,
   appScopeId: string,
-): Promise<{ spec: ProviderSpec; rows: Connection[] }> {
+): Promise<{ spec: ProviderSpec; rows: Connection[]; principal: string }> {
   const declared = await appProviderSpec(host, env, node.tenantId, verticalSlug, provider);
   if (!declared && !isVerticalConnectorProvider(provider)) throw new HTTPException(404, { message: 'unknown provider' });
-  await dash.invoke('dashboard/begin-connection', { provider });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider })) as { principal: string };
   const rows = await connectionsFor(env, node.tenantId, node.principal, verticalSlug, appScopeId);
   const spec = declared ?? (liveConnectionsFor(rows, provider).length > 0 ? undeclaredConnectorSpec(provider) : undefined);
   if (!spec) throw new HTTPException(404, { message: 'unknown provider' });
-  return { spec, rows };
+  return { spec, rows, principal };
 }
 
 /**
@@ -3419,6 +3419,17 @@ async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, p
 }
 
 /**
+ * Take one app off a connection that other apps of the team share, where disconnecting would end it
+ * for them all. Gated exactly as disconnecting is, on the in-scope `dashboard:manage-integrations`
+ * check, resolved among this app's own live rows, and attributed to the person whose check passed.
+ */
+async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
+  const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId, { revoke: true });
+  await cp.removeConnectionBinding(connectionId, scopeId.parse(appScopeId), principal);
+  return { removed: connectionId };
+}
+
+/**
  * Resolve one app's live connection for a provider, with the caller's own permission
  * proven first — the shared preamble of the two inspection routes below.
  *
@@ -3443,6 +3454,8 @@ async function inspectableConnection(
   connectionId: string;
   cp: ReturnType<typeof controlPlaneFor>;
   spec: ProviderSpec;
+  /** The person whose `dashboard:manage-integrations` check passed, for an act attributed to them. */
+  principal: string;
   /** The row as the directory holds it RIGHT NOW — health included. */
   connection: Connection;
   /** Re-read the SAME row — after a probe has rewritten its health. */
@@ -3452,13 +3465,14 @@ async function inspectableConnection(
   const { dash, appRow } = await appIntegrationTarget(ctx, appScopeId);
   let spec: ProviderSpec;
   let rows: Connection[];
+  let principal: string;
   if (opts.revoke) {
-    ({ spec, rows } = await revocableProvider(host, c.env, node, dash, appRow.vertical_slug, provider, appScopeId));
+    ({ spec, rows, principal } = await revocableProvider(host, c.env, node, dash, appRow.vertical_slug, provider, appScopeId));
   } else {
     const declared = await appProviderSpec(host, c.env, node.tenantId, appRow.vertical_slug, provider);
     if (!declared) throw new HTTPException(404, { message: 'unknown provider' });
     spec = declared;
-    await dash.invoke('dashboard/begin-connection', { provider: spec.provider });
+    ({ principal } = (await dash.invoke('dashboard/begin-connection', { provider: spec.provider })) as { principal: string });
     rows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId);
   }
   const live =
@@ -3474,7 +3488,7 @@ async function inspectableConnection(
     (await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId)).find(
       (r) => r.id === live.id && r.status !== 'revoked',
     );
-  return { connectionId: live.id, cp, spec, connection: live, reread };
+  return { connectionId: live.id, cp, spec, principal, connection: live, reread };
 }
 
 /**
@@ -6714,6 +6728,8 @@ const routeHandlers = {
     disconnectAppIntegrationIn(ctx, app, provider),
   'dashboard/disconnect-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     disconnectAppConnectionIn(ctx, app, provider, id),
+  'dashboard/remove-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
+    removeAppConnectionIn(ctx, app, provider, id),
   'dashboard/choose-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     chooseAppConnectionIn(ctx, app, provider, id),
   'dashboard/verify-app-integration': async (ctx, { scopeId: app, provider }) =>
