@@ -459,7 +459,7 @@ export interface VerticalScopeHost {
   /**
    * B5 (owner decision 2026-12-08): whether a store call's proof is one the scope's door spent for that
    * binding and operation, inside its minute, confirmed once; throws the door's `store_proof_refused`
-   * otherwise. The router asks it before it signs a store call, while its `STORE_PROOF_CONFIRM` is on.
+   * otherwise. The router asks it before it signs a store call.
    * Optional: a host without it answers the route 501, which that router counts as a scope it cannot
    * ask, and refuses the call.
    */
