@@ -33,6 +33,7 @@ export {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  removeConnectionBinding,
   SYNC_OPERATION_PREFIX,
   type ConnectionBindingRelayOptions,
   type ConnectionSyncRelayOptions,

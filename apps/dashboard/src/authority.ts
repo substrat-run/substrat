@@ -15,6 +15,7 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
   DeclaredOperationOutput,
@@ -830,6 +831,17 @@ export class TenantNarrowedControlPlane {
   /** Revoke a connection (terminal — the sealed secret is deleted, grants tombstone). */
   revokeConnection(connectionId: string): Promise<void> {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}`, { method: 'DELETE' });
+  }
+
+  /**
+   * Take one app off a connection, attributed to `removedBy`: its landing key and binding there. The
+   * connection, its credential and its other apps stay, and so does what the app was delivered.
+   */
+  removeConnectionBinding(connectionId: string, scopeId: ScopeId, removedBy: string): Promise<ConnectionUnbindResult> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
+      { method: 'DELETE' },
+    );
   }
 
   /**

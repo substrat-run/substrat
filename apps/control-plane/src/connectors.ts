@@ -950,12 +950,14 @@ const PLANIMA: ConnectorRegistration = {
  * call, in this process, and never the platform. Which connection a binding, a request or an
  * inspection opens (the store it records, a scope's own), the landing-key wait and the bindings are
  * the platform's (`keyedSweeper`, `keyedDispatch`, `keyedInspection`, `keyedBindings`), at the keys and
- * in the shape the connector wrote them before, so no row moved.
+ * in the shape the connector wrote them before, so no row moved. Its cursor is written back only over
+ * the binding the pass read (`syncWrite: 'swap'`), so a scope taken off while a pass ran stays off.
  */
 const woocommerceSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: WOOCOMMERCE_PROVIDER,
   guard: guardFor(env, WOOCOMMERCE_PROVIDER),
   serve: (request, io) => runWooCommerceCall(request, io),
+  syncWrite: 'swap',
   dispatch: { events: WOOCOMMERCE_DISPATCHED_EVENTS, connectionOf: woocommerceRequestedConnection },
 });
 const WOOCOMMERCE_BINDINGS = keyedBindings(WOOCOMMERCE_PROVIDER);

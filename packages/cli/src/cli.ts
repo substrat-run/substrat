@@ -26,7 +26,7 @@
  * the stored one or the public plane, and several workspaces with no --workspace leave the
  * session saved with no new default and a hint printed.
  */
-import { bindConnectionScope, listConnectionBindings } from './connections.js';
+import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask } from './prompt.js';
@@ -363,6 +363,9 @@ Usage:
                                               Planima: --organization-id <id|null>, --currency,
                                               --horizon-years, --from-year and --to-year.
                                               Microsoft 365: --folder <channel folder's drive path>.
+  substrat connection unbind <id> --scope <id>
+                                              take one scope off a connection: the connection,
+                                              its other bindings and what landed all stay
   substrat connection bindings <id>          read the connection's configured landing targets
   substrat scope restore <scopeId> --file <backup>
                                               load a backup into an existing hosted scope,
@@ -1320,14 +1323,20 @@ async function cmdUnpublish(): Promise<void> {
 async function cmdConnection(): Promise<void> {
   const sub = argv[1];
   const connectionId = argv[2];
-  if (!connectionId || connectionId.startsWith('--') || !['bind', 'bindings'].includes(sub ?? '')) {
-    throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
+  if (!connectionId || connectionId.startsWith('--') || !['bind', 'unbind', 'bindings'].includes(sub ?? '')) {
+    throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection unbind <id> --scope <id> [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
   }
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
     console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
+    return;
+  }
+  if (sub === 'unbind') {
+    const scopeId = flag('scope');
+    if (!scopeId) throw new Error('connection unbind requires --scope');
+    console.log(JSON.stringify(await removeConnectionBinding({ ...opts, scopeId }), null, 2));
     return;
   }
   const scopeId = flag('scope'), operation = flag('operation'), permission = flag('permission');
