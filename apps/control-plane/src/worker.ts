@@ -1977,12 +1977,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
-   * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
-   * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
+   * B18 (K-74, owner decisions 2026-12-08 and 2026-12-11): `all`, or exact registry app IDs,
+   * comma-separated, whose pushed scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
    * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
-   * drain reads its pending intents in pages (#4183). Unset ⇒ none; there is
-   * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
-   * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
+   * drain reads its pending intents in pages (#4183). Unset ⇒ none; the
+   * issuer-mail app is never bound. Under any value, a scope on the drain path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_INTENT_CAPS_BROKER?: string;
@@ -2350,7 +2349,7 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
 let intentCapsRefusalLogged = false;
 
 /** B18: the apps whose scripts get `SUBSTRAT_INTENT_CAPS`; a refused setting names none, once logged. */
-function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> } {
+function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> | 'all' } {
   const selection = intentCapsBrokerApps(env.VERTICAL_INTENT_CAPS_BROKER);
   if (selection.state === 'refused' && !intentCapsRefusalLogged) {
     intentCapsRefusalLogged = true;
