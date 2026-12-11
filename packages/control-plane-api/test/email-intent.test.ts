@@ -10,6 +10,7 @@ import {
   dataSubjectId,
   EMAIL_REFUSED,
   EMAIL_SENT,
+  MAX_PENDING_PLATFORM_REQUESTS,
   SEND_EMAIL_KIND,
   moduleManifest,
   permissionKey,
@@ -35,6 +36,8 @@ import {
 } from '@substrat-run/kernel';
 import {
   drainScopePlatformRequests,
+  EMAIL_QUOTA_WAIT_MS,
+  EMAIL_QUOTA_WAIT_ROOM,
   ENVIRONMENT_OWN_MAIL_UNWIRED,
   ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   MAX_EMAIL_SEND_ATTEMPTS,
@@ -109,6 +112,9 @@ const MAIL: SendEmailRequest = { to: 'ada@example.com', subject: 'Kvitto', html:
 /** A sender's refusal, shaped as a provider's: a status, and a `Retry-After` on a throttle. */
 const providerError = (status: number, retryAfter?: number) =>
   Object.assign(new Error(`provider answered ${status}`), { status, ...(retryAfter ? { retryAfter } : {}) });
+
+/** The platform's mail service with the account's quota for the day spent: a code, and no status. */
+const quotaSpent = () => Object.assign(new Error('account daily sending quota exceeded'), { code: 'E_DAILY_LIMIT_EXCEEDED' });
 
 /** A tenant send that failed in the provider: the relay's 502, the provider's answer as `cause`. */
 const relayed = (cause: Error) => Object.assign(new Error('the mail connection could not send', { cause }), { status: 502 });
@@ -364,6 +370,75 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     expect(calls).toBe(1);
     expect((await w.intent(first)).attempts).toBe(1);
     expect((await w.intent(second)).attempts).toBe(0); // deferred, never tried
+  });
+
+  // #4374: ten attempts end within about three hours, and the quota is back within a day.
+  it('a mail refused by the spent daily quota waits for the next day and is sent, on one counted attempt', async () => {
+    const w = await world();
+    let calls = 0;
+    const open = w.senders.platform;
+    w.senders.platform = async () => {
+      calls++;
+      throw quotaSpent();
+    };
+    const first = await w.stub.invoke<string>('mailer/send', MAIL);
+    const second = await w.stub.invoke<string>('mailer/send', { ...MAIL, to: 'bo@example.com' });
+
+    const passes = MAX_EMAIL_SEND_ATTEMPTS + 2;
+    for (let pass = 0; pass < passes; pass++) {
+      expect(await w.drain()).toMatchObject({ pending: 2, failed: 0 });
+      w.advance(60 * 60_000);
+    }
+    // One call per pass learns it for every mail, and only the first refusal is an attempt.
+    expect(calls).toBe(passes);
+    expect(await w.intent(first)).toMatchObject({ status: 'pending', attempts: 1, lastError: expect.stringContaining('daily mail quota') });
+    expect((await w.intent(second)).attempts).toBe(0);
+
+    w.senders.platform = open;
+    expect(await w.drain()).toMatchObject({ done: 2 });
+    expect(w.sent.map((m) => m.to)).toEqual(['ada@example.com', 'bo@example.com']);
+  });
+
+  it('a mail still refused by the daily quota after 48 hours ends as dead-lettered, and says why', async () => {
+    expect(EMAIL_QUOTA_WAIT_MS).toBe(48 * 60 * 60_000);
+    const w = await world();
+    w.senders.platform = async () => {
+      throw quotaSpent();
+    };
+    const id = await w.stub.invoke<string>('mailer/send', MAIL);
+    // The row is stamped by the scope's own clock, so the wait is measured from there.
+    const left = Date.parse((await w.intent(id)).requestedAt) + EMAIL_QUOTA_WAIT_MS - w.advance(0).getTime();
+    await w.drain();
+    w.advance(left - 1);
+    expect(await w.drain()).toMatchObject({ pending: 1 });
+
+    w.advance(1);
+    expect(await w.drain()).toMatchObject({ failed: 1 });
+    expect(await w.intent(id)).toMatchObject({ status: 'failed', lastError: expect.stringContaining('still spent 48 hours after') });
+    expect(await w.deliveries()).toMatchObject([{ type: EMAIL_DEAD_LETTERED, request: id, attempts: 2 }]);
+  });
+
+  it('waiting mail takes a quarter of the scope’s places: the rest, a link or a code, and a tenant’s own sender keep the ten attempts', async () => {
+    expect(EMAIL_QUOTA_WAIT_ROOM).toBe(MAX_PENDING_PLATFORM_REQUESTS / 4);
+    const w = await world();
+    w.senders.platform = async () => {
+      throw quotaSpent();
+    };
+    w.senders.tenant = async () => {
+      throw relayed(quotaSpent());
+    };
+    const code = await w.stub.invoke<string>('mailer/send', { ...MAIL, clearOnSettle: true });
+    const own = await w.stub.invoke<string>('mailer/send', { ...MAIL, from: 'kansli@acme.example' });
+    const waiting: string[] = [];
+    for (let n = 0; n < EMAIL_QUOTA_WAIT_ROOM; n++) waiting.push(await w.stub.invoke<string>('mailer/send', MAIL));
+    const past = await w.stub.invoke<string>('mailer/send', MAIL);
+
+    for (let pass = 0; pass < MAX_EMAIL_SEND_ATTEMPTS; pass++) {
+      await w.drain();
+      w.advance(60 * 60_000); // past any backoff
+    }
+    for (const id of [code, own, past]) expect(await w.intent(id)).toMatchObject({ status: 'failed', attempts: MAX_EMAIL_SEND_ATTEMPTS });
+    for (const id of waiting) expect((await w.intent(id)).status).toBe('pending');
   });
 
   it('a vertical without the email-sender grant is refused, and told so', async () => {
