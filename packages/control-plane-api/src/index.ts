@@ -633,6 +633,7 @@ export {
   readAdminLogHistory,
   readWholeAdminLog,
   type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.

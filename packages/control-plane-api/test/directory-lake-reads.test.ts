@@ -118,20 +118,35 @@ describe('admin log history across the window (K-70)', () => {
   });
 });
 
+describe('the reads switch (K-70)', () => {
+  it('is one mode for all or a mode per named data set, and refuses anything else', () => {
+    expect([undefined, ' ', 'off', 'compare', 'on'].map(parseDirectoryLakeReads)).toEqual(['off', 'off', 'off', 'compare', 'on']);
+    expect(parseDirectoryLakeReads('ops_failures:on, model_usage:compare')).toEqual({ ops_failures: 'on', model_usage: 'compare' });
+    for (const bad of ['yes', 'ops_failures', 'ops_failure:on', 'ops_failures:on,', 'ops_failures:on,ops_failures:off', 'ops_failures:on:off']) {
+      expect(() => parseDirectoryLakeReads(bad), bad).toThrow(/directory lake reads/);
+    }
+  });
+});
+
 describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
     const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
-    expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'access_log'], 'on')).toEqual({
-      allowed: ['ops_failures', 'sweep_runs', 'access_log'],
+    expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
+      allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'access_log'],
       refused: [
         { dataset: 'admin_log', reason: projection },
-        { dataset: 'model_usage', reason: 'its history readers do not read the lake yet' },
+        { dataset: 'cost_days', reason: 'its history readers do not read the lake yet' },
       ],
     });
     // The access log has no history reader to wait for, so reads off do not hold its window (#3481).
     expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'off')).toEqual({
       allowed: ['access_log'],
-      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off, not on' }],
+      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off for it, not on' }],
+    });
+    // Read data set by data set, each is judged by its own mode.
+    expect(prunableDirectoryDatasets(['ops_failures', 'model_usage'], parseDirectoryLakeReads('ops_failures:on, model_usage:compare'))).toEqual({
+      allowed: ['ops_failures'],
+      refused: [{ dataset: 'model_usage', reason: 'DIRECTORY_LAKE_READS is compare for it, not on' }],
     });
     // `all` does not name the access log, so a switch set to it before this PR prunes no access row.
     expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'on', true)).toEqual({

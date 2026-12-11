@@ -20,8 +20,9 @@ import {
   type DirectoryHistoryDeps,
   type DirectoryHistorySpec,
   type DirectoryHistoryFilter,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from '../src/directory-lake-reads.js';
+import { modelUsageReads } from '../src/model-usage-history.js';
 
 const staff = platformActorId.parse(ulid());
 const T1 = tenantId.parse(ulid());
@@ -94,7 +95,7 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const deps = (mode: DirectoryLakeReads, extra: Partial<DirectoryHistoryDeps> = {}): DirectoryHistoryDeps =>
+const deps = (mode: DirectoryLakeReadsSetting, extra: Partial<DirectoryHistoryDeps> = {}): DirectoryHistoryDeps =>
   ({ admin, actor: staff, lake, mode, nowMs: LATER, ...extra });
 
 /** Walk a history read to its end, page by page, following each page's cursor. */
@@ -184,5 +185,49 @@ describe('history from the lake equals the directory (K-70)', () => {
     queries.length = 0;
     expect((await readDirectoryHistory(deps('off'), MODEL_USAGE_HISTORY, { limit: 10 }, usage)).entries).toHaveLength(9);
     expect(queries).toEqual([]);
+  });
+
+  describe('the model ledger\'s sums (model-usage-history.ts)', () => {
+    const since = new Date(Date.now() - 86_400_000).toISOString();
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const pricing = { zeroRatedScopes: [S1] };
+    const totalsOf = (s: Awaited<ReturnType<HostAdmin['summarizeModelUsage']>>) => ({ rows: s.rows, totals: s.totals, since: s.since, until: s.until });
+
+    it.each([['one tenant', { tenantId: T1, since, until }], ['the fleet', { since, until }]])('%s, folded from the lake, is the host\'s own summary', async (_name, window) => {
+      queries.length = 0;
+      const fromLake = await modelUsageReads(deps('on'), 2).summarizeModelUsage(staff, window, 20, pricing);
+      expect(totalsOf(fromLake)).toEqual(totalsOf(await host.admin.summarizeModelUsage(staff, window, 20, pricing)));
+      expect(fromLake.totals.calls).toBeGreaterThan(2);
+      expect(queries.length).toBeGreaterThan(1);
+    });
+
+    it('reads a window the directory still holds, and a data set the switch does not name, from the directory alone', async () => {
+      queries.length = 0;
+      const current = modelUsageReads(deps('on', { nowMs: Date.now() }));
+      expect((await current.summarizeModelUsage(staff, { since, until }, 20)).totals.calls).toBe(9);
+      const unnamed = modelUsageReads(deps({ ops_failures: 'on' }));
+      expect((await unnamed.summarizeModelUsage(staff, { since, until }, 20)).totals.calls).toBe(9);
+      expect(queries).toEqual([]);
+    });
+
+    it('walks a day for the reconciliation, and refuses a sum over more lines than it holds', async () => {
+      const reads = modelUsageReads(deps('on'), 2, 5);
+      // A bound without milliseconds is the same instant: the ledger compares its times as text.
+      const bare = since.replace(/\.\d{3}Z$/, 'Z');
+      expect(await reads.listModelUsage(staff, { since: bare, until, order: 'asc', limit: 100 })).toEqual(await usage({ since, until, order: 'asc' }));
+      await expect(reads.summarizeModelUsage(staff, { since, until }, 20)).rejects.toThrow(/more than 5 model usage lines/);
+    });
+
+    it('compare answers from the directory and reports a sum the lake does not agree with', async () => {
+      const reported: Record<string, unknown>[] = [];
+      const report = (l: Record<string, unknown>) => void reported.push(l);
+      const window = { tenantId: T1, since, until };
+      const whole = await modelUsageReads(deps('compare', { report })).summarizeModelUsage(staff, window, 20);
+      expect(whole.totals.calls).toBe(6);
+      expect(reported).toEqual([]);
+      const short = { query: async (sql: string) => (await lake.query(sql)).slice(1) };
+      expect((await modelUsageReads(deps('compare', { report, lake: short })).summarizeModelUsage(staff, window, 20)).totals.calls).toBe(6);
+      expect(reported).toEqual([expect.objectContaining({ compare: 'model_usage', sum: true, directory: expect.objectContaining({ calls: 6 }), lake: expect.objectContaining({ calls: 5 }) })]);
+    });
   });
 });
