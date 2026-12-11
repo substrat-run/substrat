@@ -198,6 +198,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
   'EXPORT_HOPS_SQL',
+  'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
@@ -844,6 +845,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportBreakRefusal',
   'exportBreaksOf',
   // K-74 (#3469): a broker relays an event only through the producer's own export read.
+  'exportDue',
   'exportOneVia',
   'exportReadPlan',
   'exportReadQuery',

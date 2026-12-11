@@ -24,7 +24,7 @@
  *   from the calling app, with the receiver policy it declares. It reads the policy from the app's
  *   registered modules (`registeredImports`), where the hosted answer reads the pushed manifest's
  *   `importDelivery`; both come from the same `events.consumes[].delivery`. The kernel's `subscribers`
- *   seam takes the apps alone: a broker does not apply a declared policy yet.
+ *   seam takes the apps and the types each imports: a broker does not apply a declared policy yet.
  *
  * **What it does not do.** Honour a peer binding: the local peer broker keeps those in its own memory,
  * so a tenant running two instances of the receiving app is refused here, as an unbound hosted relay
@@ -88,7 +88,11 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
       };
       return {
         subscriptions,
-        subscribers: async (input) => (await subscriptions(input)).map((s) => s.app),
+        subscribers: async (input) =>
+          (await subscriptions(input)).map((s) => ({
+            app: s.app,
+            types: hostOf(s.app)!.registeredImports().filter((r) => r.from === app).map((r) => r.type),
+          })),
         forward: async (rawTenantId, handoff) => {
           const tenantId = tenantIdOf.parse(rawTenantId);
           const scopeId = scopeIdOf.parse(handoff.message.scopeId);

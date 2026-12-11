@@ -3428,8 +3428,8 @@ export function eventPayloadSchemasOf(
  * A module manifest's `offers` (app-contracts §6, build step 5), from the contracts its model
  * declares (`appContractsOf`): for each offered contract, the operations serving its members and
  * the keys those operations check, read off their declarations as `peersDeclaredBy` reads a
- * peer's. The list an offered entity's copies start from is one of them (K-75). An offer serving
- * only events admits no call and is left out.
+ * peer's. The list an offered entity's copies start from is one of them (K-75), and `copied` names
+ * the events that carry the entity on. An offer serving only events admits no call and is left out.
  *
  * ```ts
  * export const todoManifest = { …, ...peersDeclaredBy(…), ...offersDeclaredBy(todoOperations, todoContracts) };
@@ -3438,7 +3438,7 @@ export function eventPayloadSchemasOf(
 export function offersDeclaredBy(
   operations: Readonly<Record<string, object>>,
   contracts: Pick<EmittedAppContracts, 'offers'>,
-): { offers: { contract: string; operations: string[]; permissions: string[] }[] } {
+): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[] }[] } {
   const offers = Object.entries(contracts.offers ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([contract, offer]) => {
@@ -3450,7 +3450,8 @@ export function offersDeclaredBy(
         throw new Error(`offersDeclaredBy: ${contract} is served by ${unknown.join(', ')}, which this module does not declare`);
       }
       const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
-      return [{ contract, operations: named, permissions }];
+      const copied = Object.values(offer.entities ?? {}).flatMap((e) => Object.values(e.events).flat().map((event) => event.type));
+      return [{ contract, operations: named, permissions, ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}) }];
     });
   return { offers };
 }
