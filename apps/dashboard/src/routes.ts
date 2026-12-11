@@ -1529,7 +1529,8 @@ export const dashboardRoutes = defineRoutes({
     // `id` is the app's row id (`appRow.id`), as the cookie route took it — not its scope id.
     input: z.object({ id: z.string().min(1) }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    output: z.object({ removed: z.literal(true) }),
+    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
@@ -1859,6 +1860,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}' },
+  },
+  'dashboard/remove-app-connection': {
+    summary: "Take this app off one of the team's connections; the connection, its other apps and what this app received stay",
+    input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
+    output: z.object({ removed: z.string() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding' },
   },
   'dashboard/verify-app-integration': {
     summary: 'Verify the current connection against its provider',

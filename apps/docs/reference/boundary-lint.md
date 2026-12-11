@@ -27,7 +27,7 @@ ambient env.
 |---|---|
 | **R1** star topology | a published module never imports another `@substrat-run/engine-*` |
 | **R2** no raw access | module code imports no `better-sqlite3`, no adapters, no `node:*`, no `cloudflare:workers` — data access is `ctx.sql` only. `cloudflare:workers` is banned for a sharper reason than the rest: it exports an **ambient `env`**, so one import hands module code every binding and secret the script declares, including its own `SCOPE` namespace — which reaches another scope's data, where `ctx.sql` cannot |
-| **R3** no network | module code never calls `fetch()` or imports an HTTP client |
+| **R3** no network | module code never calls `fetch()` or imports an HTTP client. The app's [connector file](/connectors/your-own) calls the `fetch` its context hands it, and never the global one |
 | **R4** spine is sacred | module code never *writes* `_substrat_*` tables (reads are fine — timelines are projections) |
 | **R5** tables private | module code never references another module's tables in SQL |
 | **R6** no clock | module code never reads the wall clock (`new Date()`, `Date.now()`) — the operation's instant is `ctx.now()` |

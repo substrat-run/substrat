@@ -549,13 +549,41 @@
 				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
 				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
 				"CONNECTOR_DELIVERY_IN_CALL": "scrive", // differs
+				// D-81 (#3640), TEST only: a request that would carry one of these connectors' credentials to a host its
+				// connector does not declare is refused before it is sent, rather than sent and logged. Production only
+				// logs (one `credential-binding` line each) until a week of its logs shows none. Bolagsverket is left
+				// out: enforcing it stops the hop comparison below. Once that has been read, this becomes "*". Off
+				// again: remove the line.
+				"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics", // differs
+				// D-81 (#3633), TEST only: a version pushed before a push refused a connector secret that names no host is
+				// refused when it is served again (a promote, a rollback, an environment's serve). A new push of the app
+				// clears it. Production leaves it unset until TEST has proven it. Off again: remove the line.
+				"UNBOUND_CREDENTIAL_SERVE": "refuse", // differs
+				// D-73 (#3377), TEST only: a failure an app's own connector answers is settled by the same rules as a
+				// platform connector's (who refused, and with which status) instead of always being retried. Production
+				// leaves it unset until TEST has proven it. Off again: remove the line.
+				"VERTICAL_CONNECTOR_FAILURE_FACTS": "1", // differs
+				// D-91 (#3476), TEST only: the egress worker asks this worker for the value of a credential an app's
+				// request names, and adds it at the exit, so the app's code never holds it. Both sides are switched:
+				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
+				// it uses either. Production leaves it unset. Off again: remove the line.
+				"CREDENTIAL_RESOLVER": "on", // differs
+				// D-91 (#3476), TEST only: a person types a connection's credential into the platform's own form, which
+				// an app opens with a `connect-credential` intent; without this each intent is refused with its event.
+				// Production leaves it unset. Off again: remove the line.
+				"CONNECT_CREDENTIAL_FORM": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
 				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
 				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
 				// remove BOTH lines (the hop probe alone still calls the script).
 				"REMOTE_CONNECTORS": "bolagsverket", // differs
-				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
+				"PROBE_CONNECTOR_HOP": "bolagsverket", // differs
+				// D-84 (#3612), TEST only: a listed app's release is admitted, promoted, uploaded and listed only on
+				// the bytes the control plane took a digest of at its push, and no upload goes out whose bytes read
+				// back differ. A listed release pushed before the digest has to be pushed again. Production leaves it
+				// unset until TEST has proven it. Off again: remove the line.
+				"BUNDLE_ADMISSION": "enforce" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
