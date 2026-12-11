@@ -325,6 +325,22 @@ export function processContractSuite(
       expect(await status(starter)).toMatchObject({ status: 'done', endedAt: expect.any(String) });
     });
 
+    it('tells the call, and its retry, nothing of a start its sub-transaction rolled back (D-90)', async () => {
+      const s = await newScope();
+      const startCall = async () => {
+        const heard: { job: string; runId: string }[] = [];
+        const answer = (await (await host.getScope(starter, t, s)).invoke(
+          'proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', retried: true },
+          { idempotencyKey: 'wait-2', onProcessStarted: (started) => heard.push(started) },
+        )) as JobStarted;
+        return { answer, heard };
+      };
+      const { answer, heard } = await startCall();
+      expect(heard).toEqual([{ job: 'proc-rename', runId: answer.runId }]);
+      expect((await startCall()).heard).toEqual(heard);
+    });
+
     it('holds the entities its declaration names beside the addressed one, admits what the lifecycle admits while it waits, and does not go on over what that changed', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-pair', noteId: 'n1' });

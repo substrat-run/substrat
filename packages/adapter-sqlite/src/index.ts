@@ -18028,7 +18028,13 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
       // discarded, so a held entity's watch counts only what the operation kept.
-      atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}) }),
+      atomic: createAtomic(runSub, {
+        passed,
+        signals,
+        ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}),
+        // D-90: a rolled-back sub-transaction's process starts are not the call's.
+        started: () => rt.jobsStarted,
+      }),
       noteTransition: noteTransitionInto(signals),
       // #3540: the schedule named is due no later than `at`, written in this operation's transaction.
       scheduleDue: (operation: string, due: Instant) => noteScheduleDue(spineSql(rt.db), this.dueSchedules, operation, due),
