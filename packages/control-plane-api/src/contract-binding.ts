@@ -27,6 +27,10 @@
  *   plugin does not depend on another plugin), or uses that installs of different apps fit and no
  *   one install fits all.
  *
+ * An app recorded as built for one scope (D-94, `Vertical.builtForScope`) binds to that scope alone:
+ * only it is a candidate, and where other installs would have fitted the refusal names the scope
+ * (`built_for_another_scope`). `auditedPeerBinding` in `api.ts` holds the same at the write.
+ *
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
  */
 import {
@@ -74,7 +78,9 @@ export type ContractBindingRefusal =
   /** A plugin's use that only installs of plugins fit, naming them. */
   | { readonly code: 'plugin_host_is_plugin'; readonly contract: string; readonly scopeIds: readonly string[] }
   /** A plugin whose uses are each fitted, but by no one install: the apps that fit some of them. */
-  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] };
+  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] }
+  /** An app built for one scope (D-94) that only other installs could hold: the scope it was built for. */
+  | { readonly code: 'built_for_another_scope'; readonly scopeId: string };
 
 export interface ContractBindingPlan {
   readonly plugin: boolean;
@@ -88,8 +94,23 @@ export interface ContractBindingPlan {
 /** Where an offer does not fit a use: contracts' one judgement, which `substrat serve` binds by too. */
 export const useMisfits = contractUseMisfits;
 
-/** The plan for an install of an app declaring `declared`, among the tenant's live `installs`. */
-export function contractBindingPlan(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
+/**
+ * The plan for an install of an app declaring `declared`, among the tenant's live `installs`.
+ * `builtForScope` is the app's own record (D-94), null for an app built for no one scope. It is
+ * required, so a caller cannot plan such an app's install into another scope by leaving it out.
+ */
+export function contractBindingPlan(
+  declared: EmittedAppContracts,
+  installs: readonly OfferingInstall[],
+  builtForScope: string | null,
+): ContractBindingPlan {
+  if (builtForScope === null) return planAmong(declared, installs);
+  const own = planAmong(declared, installs.filter((i) => i.scopeId === builtForScope));
+  if (own.refusals.length === 0 || planAmong(declared, installs).refusals.length > 0) return own;
+  return { ...own, refusals: [{ code: 'built_for_another_scope', scopeId: builtForScope }] };
+}
+
+function planAmong(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
   const plugin = declared.plugin === true;
   const sorted = installs.filter((i) => plugin || !i.child).sort((a, b) => a.scopeId.localeCompare(b.scopeId));
   const uses: PlannedUse[] = Object.keys(declared.uses ?? {})
@@ -179,8 +200,8 @@ export interface ContractBindingAnswer {
  * an install and no contract. A plugin's bindings are its host's alone, so an install that is not a
  * possible host carries none (§4).
  */
-export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall): string[] {
-  const plan = contractBindingPlan(declared, [target]);
+export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall, builtForScope: string | null): string[] {
+  const plan = contractBindingPlan(declared, [target], builtForScope);
   if (plan.plugin && plan.hosts.length === 0) return [];
   return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
 }
@@ -324,6 +345,8 @@ export function refusalText(r: ContractBindingRefusal): string {
       return `${r.contract} is offered with a fitting shape only by installs of plugins (${r.scopeIds.join(', ')}), and a plugin's host is not a plugin`;
     case 'plugin_host_split':
       return `no one install offers every contract this plugin uses; installs of ${r.apps.join(', ')} each offer some, and a plugin has one host`;
+    case 'built_for_another_scope':
+      return `this app was built for scope ${r.scopeId}, which does not offer every contract it uses, and it binds to no other scope`;
   }
 }
 

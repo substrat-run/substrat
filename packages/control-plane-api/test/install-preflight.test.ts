@@ -157,6 +157,23 @@ describe('the install preflight (#3611)', () => {
     });
   });
 
+  it('binds a plugin built for one scope to that scope, with another fitting host beside it, and to no other (D-94)', async () => {
+    const contract = '@acme/rack.tags@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const v = await served('crate', '1.0.0', { calls: [], model: { entities: {}, offers: { [contract]: { operations: { resolve: { operation: 'crate/resolve', ...resolve } } } } } });
+    const [other, own] = [await install(installer, 'crate', v), await install(installer, 'crate', v)];
+    await host.admin.registerVertical(staff, { slug: 'sticker', name: 'sticker', source: 'cli', ownerTenant: publisher, builtForScope: own });
+    const tag = await install(installer, 'sticker', await served('sticker', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [contract]: { operations: { resolve } } } } }));
+    const bind = (body: Record<string, unknown>) =>
+      app.request(`/tenants/${installer}/scopes/${tag}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    expect((await bind({ host: other })).status).toBe(409);
+    expect(await host.admin.peerBinding(staff, installer, tag, 'crate')).toBeUndefined();
+    // No choice is asked: only the scope it was built for is a candidate.
+    expect(await (await bind({})).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: own, contracts: [contract] }] });
+  });
+
   it('binds a plugin to its host as its peer binding, keeps it, never replaces it, and guards the host against retire', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };

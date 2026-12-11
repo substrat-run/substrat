@@ -321,6 +321,7 @@ import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
   boundUseBreaksOf,
+  builtForScopeOf,
   contractInstallsOf,
   installBoundRefusal,
   installPreflightOf,
@@ -12322,7 +12323,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
     // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
     const binding = usesContracts(review.contracts)
-      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)))
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(c.var.admin, actor, vertical))
       : null;
     return c.json({ ...review, binding });
   });
@@ -19483,7 +19484,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!usesContracts(own)) return undefined;
     const declared = await runningContractsOf(deps, target);
     const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
-    return { carried: offering ? boundContractsWith(own, offering) : [], used: Object.keys(own.uses ?? {}) };
+    return { carried: offering ? boundContractsWith(own, offering, await builtForScopeOf(deps.admin, deps.actor, scope.vertical!)) : [], used: Object.keys(own.uses ?? {}) };
   };
 
   /**
@@ -19499,7 +19500,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
   };
 
-  /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
+  /**
+   * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
+   * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
+   * is held to it: its row to the app of that scope may name that scope only, and is not cleared, since
+   * an unbound call resolves by name to the app's home scope. Its rows to any other app (its people
+   * master, another app it calls) are left to the rules every app's are.
+   */
   const auditedPeerBinding = (
     c: ReqCtx,
     tenantId: TenantId,
@@ -19517,6 +19524,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
+        const app = (await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
+        const builtFor = app ? await builtForScopeOf(c.var.admin, actor, app) : null;
+        if (builtFor !== null && targetScopeId !== builtFor) {
+          // The app the row is for: the one its new target runs. A clear removes the row the name REACHES
+          // (`peerBindingFor`), which may stand under the app's other spelling, so a clear is held when it
+          // names any spelling of that app, as well as when the row of exactly that name points at it.
+          const appOf = async (id: ScopeId | null | undefined) => (id ? (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical : undefined);
+          const hostApp = await appOf(builtFor);
+          const held = targetScopeId !== null
+            ? (await appOf(targetScopeId)) === hostApp
+            : samePeerVertical(hostApp, vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null) ||
+              (await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId)) === hostApp;
+          if (hostApp !== undefined && held) {
+            throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          }
+        }
         try {
           return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts, how);
         } catch (e) {
@@ -19673,7 +19696,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Not among the tenant's primary installs (a fork, a preview): nothing to bind.
     const own = installs.find((i) => i.scope.id === scope.id)?.declared ?? null;
     if (!usesContracts(own)) return { noUses: true };
-    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scope.id)));
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scope.id)), await builtForScopeOf(c.var.admin, actor, scope.vertical!));
     // A row already held to the same install is written again only to record contracts it does not carry yet
     // (a people binding made before the contract binding, say): the target is never moved here.
     const rows = await heldBindingsOf(c.var.admin, actor, node);
