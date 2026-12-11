@@ -144,9 +144,11 @@ up, behind, paused, unresolved and unavailable; a failed read is not an empty ba
 ## Instance selection and deployment changes
 
 Peer calls can use a caller-instance binding when a tenant has several instances of the
-target. Event delivery currently requires a unique primary instance of each app.
-**A peer binding does not choose the source of an event stream.** An unresolved event edge
-needs its instance topology corrected, not a retry of the peer-binding UI.
+target. An event edge always runs between the two apps' home scopes: of several installs, the
+earliest live one sends and receives, and the others get nothing.
+**A peer binding does not choose the source of an event stream.** If a home scope is not active
+and several other installs are, the edge is unresolved and its events wait. Activate the home
+scope again, or archive it to let the next install take its place.
 
 Promoting a version that removes or re-versions an export used by an installed consumer
 requires export-break acknowledgement. Schema compatibility checks also reject incompatible

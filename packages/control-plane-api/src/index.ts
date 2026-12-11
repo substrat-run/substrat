@@ -3,8 +3,16 @@ export {
   tenantCredentialPin,
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
+  servingCeilingOf,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor } from './api.js';
+export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export {
+  SERVING_CEILING_USD_DEFAULT,
+  SERVING_CEILING_WARN_SHARE,
+  SERVING_CHECK_INTERVAL_MS,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
 export {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -100,12 +108,15 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
+export { scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
   StaffSessionReader,
   StaffActorResolver,
   BuilderIdentity,
+  ScopeBuilderBound,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
@@ -638,6 +649,7 @@ export {
   readAdminLogHistory,
   readWholeAdminLog,
   type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.

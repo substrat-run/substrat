@@ -269,7 +269,7 @@ export interface ExplanationView {
 
 /** `eventEffects` — a published schema, not a stored row. */
 export interface EventEffects {
-  event: { id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null };
+  event: { id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null };
   deliveries: ({ consumer: string; state: string; at: string; error: string | null; attempts: number; invocationId: string | null; decodeError?: string })[];
   effects: EventEffects[];
 }
@@ -770,6 +770,13 @@ export interface DashboardClient {
   connectorCalls(input: { hours?: string; since?: string; until?: string }): Promise<ConnectorCallsView>;
 
   /**
+   * What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use
+   *
+   * `GET /install/contracts` — `dashboard/contract-choices`
+   */
+  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null }>;
+
+  /**
    * Create an archive fork of this app's data, with optional expiry
    *
    * `POST /apps/{scopeId}/snapshots` — `dashboard/create-app-snapshot`
@@ -802,7 +809,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */
-  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean }>;
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; note?: string }>;
 
   /**
    * Delete one archive fork belonging to this app
@@ -1187,7 +1194,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
    */
-  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; createdAt: string | null })[]>;
+  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; secrets: string[]; createdAt: string | null })[]>;
 
   /**
    * One page of an app's lifecycle trail (Activity panel), newest first
@@ -1448,7 +1455,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/cause` — `dashboard/read-app-cause`
    */
-  readAppCause(input: { scopeId: string; eventId: string; maxDepth?: number }): Promise<{ chain: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null })[]; terminal: string; imported?: { eventId: string; vertical: string; scopeId: string } }>;
+  readAppCause(input: { scopeId: string; eventId: string; maxDepth?: number }): Promise<{ chain: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; terminal: string; imported?: { eventId: string; vertical: string; scopeId: string } }>;
 
   /**
    * The event tree caused by one event in this app scope
@@ -1462,14 +1469,14 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/history` — `dashboard/read-app-history`
    */
-  readAppHistory(input: { scopeId: string; entityType: string; entityId: string; limit?: number; cursor?: string }): Promise<{ entries: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null })[]; nextCursor: string | null }>;
+  readAppHistory(input: { scopeId: string; entityType: string; entityId: string; limit?: number; cursor?: string }): Promise<{ entries: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; nextCursor: string | null }>;
 
   /**
    * The events emitted by one invocation in this app scope
    *
    * `GET /apps/{scopeId}/invocation` — `dashboard/read-app-invocation`
    */
-  readAppInvocation(input: { scopeId: string; invocationId: string; limit?: number }): Promise<{ events: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null })[]; truncated: boolean }>;
+  readAppInvocation(input: { scopeId: string; invocationId: string; limit?: number }): Promise<{ events: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; truncated: boolean }>;
 
   /**
    * A bounded page of one of this app scope's tables
@@ -1483,7 +1490,7 @@ export interface DashboardClient {
    *
    * `GET /billing/allowance` — `dashboard/read-billing-allowance`
    */
-  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string } }>;
+  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string }; servingCeiling?: { ceilingUsd: string; heldUntil: string | null } }>;
 
   /**
    * Whether this team has a card on file (owner or admin)
@@ -1595,7 +1602,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/retry` — `dashboard/retry-app`
    */
-  retryApp(input: { scopeId: string }): Promise<AppRow>;
+  retryApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
 
   /**
    * What moving the chosen installs onto another of this team's verticals would apply, and the binding to acknowledge it with
@@ -1672,7 +1679,7 @@ export interface DashboardClient {
    *
    * `PUT /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/set-app-environment-setting`
    */
-  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; delivered: boolean; note?: string }>;
+  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; secret?: boolean; delivered: boolean; note?: string }>;
 
   /**
    * Request, rotate or revoke one app's mail-in address; an allowlist replaces the address's senders
@@ -1840,6 +1847,8 @@ export const reads = {
   businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
+  /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
+  contractChoices: read("dashboard/contract-choices", "contractChoices"),
   /** Whether this deployment writes AI text, and the caller’s budget for today */
   explanationsStatus: read("dashboard/explanations-status", "explanationsStatus"),
   /** Export this app’s data as a dump */
@@ -2149,6 +2158,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/github/connect", "POST", undefined, undefined),
     connectorCalls: (input: Args) =>
       send("/observability/connector-calls", "GET", undefined, input),
+    contractChoices: (input: Args) =>
+      send("/install/contracts", "GET", undefined, input),
     createAppSnapshot: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots`, "POST", omit(input, ["scopeId"]), undefined),
     createFindingRule: (input: Args) =>

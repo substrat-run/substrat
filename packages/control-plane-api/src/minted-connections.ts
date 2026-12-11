@@ -44,8 +44,8 @@ export function mintedConnectionDoor(host: Pick<ScopeHost, 'admin' | 'getConnect
   return {
     connectionId,
     state: connectionStateOf(host.admin, connectionId, of),
-    scope: (scopeId) => host.getConnectorScope(connectionId, scopeIdSchema.parse(scopeId)),
-    attachments: (scopeId) => host.getConnectorAttachments(connectionId, scopeIdSchema.parse(scopeId)),
+    scope: (scopeId) => host.getConnectorScope(connectionId, scopeIdSchema.parse(scopeId), of),
+    attachments: (scopeId) => host.getConnectorAttachments(connectionId, scopeIdSchema.parse(scopeId), undefined, of),
     recordUse: (outcome) => host.admin.recordConnectionUse(connectionId, outcome, of),
   };
 }
@@ -139,6 +139,6 @@ export function mintedConnectionBook(host: ScopeHost, actor: PlatformActorId, te
       if (!row) throw new Error(`the connection for ${input.label} was created and cannot be read back`);
       return row;
     },
-    revoke: async (id) => host.admin.revokeConnection(actor, held(id)),
+    revoke: async (id) => host.admin.revokeConnection(actor, held(id), { tenantId: tenant }),
   };
 }

@@ -60,6 +60,8 @@ writeFileSync(
         // Track B (`scope-facet-move.ts`): the object form a scope moves out of, switch on and off.
         { name: 'OBJECT_SCOPE', class_name: 'ObjectScopeDO' },
         { name: 'OBJECT_SCOPE_OFF', class_name: 'ObjectScopeOffDO' },
+        // The platform's broker in an app that runs both classes: `OBJECT_SCOPE` with `SCOPE` beside it.
+        { name: 'TWO_CLASS_BROKER', class_name: 'TwoClassBrokerDO' },
         { name: 'TYPED_SCOPE', class_name: 'TypedScopeDO' },
         { name: 'TYPED_OBJECT_SCOPE', class_name: 'TypedObjectScopeDO' },
       ],
@@ -75,6 +77,7 @@ writeFileSync(
       { tag: 'v8', new_sqlite_classes: ['ScopeWorkScopeDO'] },
       { tag: 'v9', new_sqlite_classes: ['EgressScopeDO'] },
       { tag: 'v10', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
+      { tag: 'v11', new_sqlite_classes: ['TwoClassBrokerDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

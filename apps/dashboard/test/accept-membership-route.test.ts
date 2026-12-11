@@ -24,7 +24,7 @@ const shared = vi.hoisted(() => ({
   sessions: new Map<string, { id: string; email: string; name: string; emailVerified: boolean }>(),
 }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

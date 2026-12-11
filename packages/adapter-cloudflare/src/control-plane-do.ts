@@ -122,6 +122,13 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  ENVIRONMENT_SECRETS_DDL,
+  environmentSecretsIn,
+  environmentSettingAudit,
+  setEnvironmentSecretIn,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
@@ -762,6 +769,8 @@ export interface VerticalRow {
   tenant_provisioner: number;
   /** Email-sender capability (0/1, #303) — staff grant; never touched by a re-push. */
   email_sender: number;
+  /** D-94: the scope a scope builder's push registered this app for; never changed. */
+  built_for_scope: string | null;
   /** The owner's Workers trace rates (0–1, #3358) — serving and preview scripts; NULL reads as 0. Never touched by a re-push. */
   trace_sampling: number | null;
   preview_trace_sampling: number | null;
@@ -1273,6 +1282,7 @@ const DIRECTORY_DDL = `
   ${PEER_BINDINGS_DDL}
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
+  ${ENVIRONMENT_SECRETS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
@@ -1351,6 +1361,9 @@ const DIRECTORY_DDL = `
     -- Email-sender capability (#303). 1 = this vertical's scopes may relay transactional
     -- mail through the control plane. A staff grant, never set on insert or by a re-push.
     email_sender INTEGER NOT NULL DEFAULT 0,
+    -- D-94: the scope a person the app holding it let build pushed this app for (a plugin),
+    -- written at its registration by that push and never changed. NULL for every other app.
+    built_for_scope TEXT,
     -- The owner's Workers trace rates (#3358), 0–1, for the serving script and for each
     -- version's archive (preview) script, NULL read as 0. Read at upload, never set on insert or by a re-push.
     trace_sampling REAL,
@@ -1940,6 +1953,9 @@ export const SIGN_IN_HOLD_MS = 60_000;
  * delivery's own deadline (45 s) bounds the request; this bounds an instance that applies it late.
  */
 export const SIGN_IN_TAINT_MS = 10 * 60_000;
+
+/** How long a hostname stays bound after its scope is archived: the quarter hour the scheduled pass took at most. */
+const ORPHAN_HOSTNAME_GRACE_MS = 15 * 60_000;
 /**
  * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
  * scope does not serve. It holds nobody back; its row (`scope_sign_in_detached`) only makes that version,
@@ -2092,6 +2108,7 @@ export const REPLIED_METHODS = [
   'setEnvironmentPeerPairAndAudit',
   // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
   'setEnvironmentSettingAndAudit',
+  'setEnvironmentSecretAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -2220,11 +2237,12 @@ export class ControlPlaneDO extends DurableObject {
 
   /** After the directory commits, the pass can recover a failed handoff. */
   private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
+    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string; HOSTNAME_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
-    // Each caller of these two kinds has asked its own owner rule; the rest are the reaps.
-    if (items[0]!.kind !== 'copies' && items[0]!.kind !== 'reconcile' && env.REAP_OWNER !== 'tenant') return;
+    const { kind } = items[0]!;
+    // Each caller of copies and reconciles has asked its own owner rule; a hostname's and the reaps' is asked here.
+    if (kind !== 'copies' && kind !== 'reconcile' && (kind === 'hostname' ? env.HOSTNAME_OWNER : env.REAP_OWNER) !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2291,6 +2309,23 @@ export class ControlPlaneDO extends DurableObject {
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
     this.ctx.waitUntil(this.handOverTenantDueWork(tenantId, items));
+  }
+
+  /**
+   * K-69 (#3540): the hostnames still bound to scopes just archived, each due on the tenant's alarm,
+   * which unbinds it. A quarter hour on, as late as the pass would have, so a forced archive that
+   * unbinds them itself, or is undone at once, finds the alarm with nothing to do.
+   */
+  private armOrphanHostnames(tenantId: string, scopeIds: readonly string[]): void {
+    if (Reflect.get(this.env as object, 'HOSTNAME_OWNER') !== 'tenant') return;
+    const dueAt = Date.now() + ORPHAN_HOSTNAME_GRACE_MS;
+    this.ctx.waitUntil((async () => {
+      const bound: string[] = [];
+      for (const scopeId of scopeIds) {
+        for (const row of await this.listHostnames({ tenantId, scopeId })) bound.push(row.hostname);
+      }
+      await this.handOverTenantDueWork(tenantId, bound.map((unit) => ({ kind: 'hostname', unit, dueAt })));
+    })().catch((err: unknown) => console.error('directory could not arm orphan hostnames', { tenantId, err })));
   }
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
@@ -3151,6 +3186,10 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)');
     // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving). See setServingHold.
     this.addColumn('tenants', 'serving_held_until TEXT');
+    // D-88's serving ceiling, on the payer only: when its check last ran (the 15-minute throttle) and
+    // the notice its owners were last sent ('YYYY-MM:warn' or 'YYYY-MM:stop', once a month each).
+    this.addColumn('tenants', 'serving_checked_at TEXT');
+    this.addColumn('tenants', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -3211,6 +3250,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('verticals', 'tenant_provisioner INTEGER NOT NULL DEFAULT 0');
     // #303: the email-sender capability — a staff grant on the registry row.
     this.addColumn('verticals', 'email_sender INTEGER NOT NULL DEFAULT 0');
+    // D-94: the scope a scope builder's push registered the app for.
+    this.addColumn('verticals', 'built_for_scope TEXT');
     // #3358: the owner's Workers trace rates.
     this.addColumn('verticals', 'trace_sampling REAL');
     this.addColumn('verticals', 'preview_trace_sampling REAL');
@@ -4032,6 +4073,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
         'app_environments', // D-83: the names over the tenant's pinned previews
+        'environment_secrets', // D-83: and the secrets those environments hold of their own
         '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
         '_substrat_findings', // #1748: the tenant's findings
         '_substrat_finding_rules', // #1748: the tenant's suppress rules
@@ -4092,6 +4134,43 @@ export class ControlPlaneDO extends DurableObject {
       audit && { ...audit, tenantId: payer, before: { until: before }, after: { until, tenants: tenants.length } },
     );
     return { payer, tenants };
+  }
+
+  /**
+   * D-88's serving ceiling check, its throttle (`HostAdmin.claimServingCheck`): one statement claims
+   * the payer's check unless it ran after `notBefore`. Bookkeeping, not audited.
+   */
+  claimServingCheck(tenantId: string, at: string, notBefore: string): { payer: string; notice: string | null; heldUntil: string | null } | null {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const claimed = this.sql.exec(
+      'UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)',
+      at, payer, notBefore,
+    ).rowsWritten > 0;
+    if (!claimed) return null;
+    const row = this.sql.exec('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?', payer)
+      .toArray()[0] as { notice: string | null; heldUntil: string | null };
+    return { payer, notice: row.notice, heldUntil: row.heldUntil };
+  }
+
+  /**
+   * D-88's serving ceiling: the payers a check is due for, the longest unchecked first
+   * (`HostAdmin.servingPayersDue`). The ids are one JSON parameter, since a Durable Object binds 100 at
+   * most, and SQLite sorts a NULL, a payer never checked, before any date.
+   */
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): string[] {
+    return (this.sql.exec(
+      `SELECT tenant_id FROM tenants
+        WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
+          AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
+        ORDER BY serving_checked_at, tenant_id`,
+      JSON.stringify(tenantIds), notBefore,
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+  }
+
+  /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
+  recordServingNotice(payer: string, notice: string): boolean {
+    return this.sql.exec('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?', notice, payer, notice).rowsWritten > 0;
   }
 
   /** The serving hold on a tenant's own row (`setServingHold`), or null. */
@@ -4855,19 +4934,18 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
-    const armRetention = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome => {
+    const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome => {
       if (!outcome.ok) return outcome;
+      const archived = [scopeId, ...outcome.children.map((child) => child.scopeId)];
       const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
-      if (dueAt !== undefined) {
-        this.armTenantDueWork(tenantId, [scopeId, ...outcome.children.map((child) => child.scopeId)]
-          .map((unit) => ({ kind: 'retention', unit, dueAt })));
-      }
+      if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
+      this.armOrphanHostnames(tenantId, archived);
       return outcome;
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at })).then(armRetention);
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at })).then(armArchived);
     }
-    return armRetention(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
 
   /**
@@ -5520,18 +5598,45 @@ export class ControlPlaneDO extends DurableObject {
     key: string,
     value: string | null,
     audit: AdminEntryInput,
-  ): { changed: boolean; had: boolean; scopeId: string | null } {
-    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
+  ): EnvironmentSettingWrite {
+    let out: EnvironmentSettingWrite | undefined;
     this.writeAndAudit(() => {
       out = setEnvironmentSettingIn(this.kernelSql, input, key, value);
       return out.changed;
     }, () => ({
       ...audit,
       scopeId: out!.scopeId,
-      before: { key, set: out!.had },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, key, set: value !== null },
+      ...environmentSettingAudit(input.vertical, key, out!, { set: value !== null, secret: false }),
     }));
     return out!;
+  }
+
+  /**
+   * D-83 (#3530): a named environment's own SECRET for the setting `key` (kernel `setEnvironmentSecretIn`),
+   * sealed by the coordinator before it got here, with its admin row in the same transaction.
+   */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    sealed: SealedSecret,
+    at: string,
+    audit: AdminEntryInput,
+  ): EnvironmentSettingWrite {
+    let out: EnvironmentSettingWrite | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentSecretIn(this.kernelSql, input, key, sealed, at);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      ...environmentSettingAudit(input.vertical, key, out!, { set: true, secret: true }),
+    }));
+    return out!;
+  }
+
+  /** D-83 (#3530): a named environment's secrets, sealed as they are held; the coordinator opens them to deliver. */
+  environmentSecrets(input: { tenantId: TenantId; vertical: string; name: string }): EnvironmentSecretRow[] {
+    return environmentSecretsIn(this.kernelSql, input);
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
@@ -5919,12 +6024,12 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit?: AdminEntryInput): void {
+    audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
       const changed = this.sql.exec(
-        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        slug, name, source, ownerTenant, envSpec, installSpec, listed, createdAt,
+        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,
       ).rowsWritten > 0;
       if (changed) openVerticalOwnerRow(doRedactionSql(this.sql), slug, ownerTenant, createdAt);
       return changed;
@@ -8002,8 +8107,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** This connection's key rows — every one, current and retired (#687). */
-  readConnectionKeys(connectionId: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
-    const cut = this.connectionCutOverTenant(connectionId);
+  readConnectionKeys(connectionId: string, tenantId?: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
+    const cut = this.connectionCutOverTenant(connectionId, tenantId, 'readConnectionKeys');
     if (cut !== null) return this.connectionRead<ConnectionKeyRow[]>(cut, { kind: 'connectionKeys', id: connectionId });
     return readConnectionKeysIn(this.sql, connectionId);
   }
@@ -8017,8 +8122,8 @@ export class ControlPlaneDO extends DurableObject {
    * against the partial-unique index makes losing silent, and the re-read makes
    * it correct.
    */
-  insertConnectionKey(row: ConnectionKeyInsert): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
-    const cut = this.connectionCutOverTenant(row.connectionId);
+  insertConnectionKey(row: ConnectionKeyInsert, tenantId?: string): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
+    const cut = this.connectionCutOverTenant(row.connectionId, tenantId, 'insertConnectionKey');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'insertConnectionKey', row }).then((r) => {
         if (!('key' in r)) throw new Error(`tenant object answered insertConnectionKey with ${JSON.stringify(r)}`);
@@ -8039,8 +8144,8 @@ export class ControlPlaneDO extends DurableObject {
     return listConnectionsIn(this.sql, filter);
   }
 
-  readConnection(id: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
-    const cut = this.connectionCutOverTenant(id);
+  readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'readConnection');
     if (cut !== null) return this.connectionRead<ConnectionDoRow | null>(cut, { kind: 'connection', id }).then((r) => r ?? undefined);
     return readConnectionIn(this.sql, id);
   }
@@ -8071,7 +8176,7 @@ export class ControlPlaneDO extends DurableObject {
     at: string,
     audit?: AdminEntryInput,
   ): void | Promise<void> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'updateConnectionSecret');
     if (cut !== null) {
       return this.connectionFirst(cut, {
         kind: 'updateConnectionSecret', id, keyId, ciphertext, expiresAt, at, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null,
@@ -8092,7 +8197,7 @@ export class ControlPlaneDO extends DurableObject {
    * records (this directory's) tombstone with the fallback.
    */
   revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'revokeConnection');
     if (cut !== null) {
       const auditRow = (audit ?? null) as unknown as ConnectionAdminEntry | null;
       // The eighth family: the grant records tombstone with it in the object; before it, here, carried.

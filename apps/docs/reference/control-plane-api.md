@@ -166,7 +166,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   id the platform signs for that person on a store call. A control plane that cannot compute it
   answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
   plane finds them itself: the issuer the platform records for the scope, and each login the app's
-  own directory binds to the person there. An app that cannot say (a deployment pushed before the
+  own directory binds to the person there. For a child scope it looks at the parent too, since the
+  parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every

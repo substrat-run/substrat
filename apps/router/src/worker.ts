@@ -197,30 +197,8 @@ export interface Env {
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
-  /**
-   * K-67: use envelope v2 with the app actor for this exact rebuilt store script, or for every one at
-   * `all`. Unset sends version 1 to every store.
-   */
-  STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
-  /**
-   * B5 (owner decision 2026-12-08): exactly `on` asks the scope a store call names, through the
-   * deployment the call came from, whether its proof is one that scope's door spent, before the call
-   * is signed to the store; a call whose proof the scope does not confirm, or whose scope cannot be
-   * asked, is refused. Anything else, absent included, checks only that a proof is present, as before.
-   * Not set in any committed config: a person turns it on once every deployment making store calls
-   * serves `/internal/store-proof-confirm` and the egress worker passes the dispatch's deployment.
-   */
-  STORE_PROOF_CONFIRM?: string;
-  /**
-   * K-64 (#2995): exactly `on` lets a store call name a child of the scope it was dispatched to, as
-   * `getChildScopeStore` makes one, when the directory records the named scope as that scope's active
-   * child, of the same app and on the same script. Such a call is the app's: one carrying a person's
-   * token is refused. Anything else, absent included, refuses every scope but the dispatched one, as
-   * before. Not set in any committed config: a person turns it on.
-   */
-  CHILD_STORE_CALLS?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.

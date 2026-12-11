@@ -1,15 +1,14 @@
-import { heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
- * The largest submitted snapshot a build is accepted for, counted as `SOURCE_BYTES_MAX` counts it
- * (its files' base64). The builder keeps an accepted build's snapshot in its agent's storage before
- * it answers, inside one storage transaction, and a 32.6 MB snapshot reset the agent before it
- * answered, twice, while the same tree built while its caller waited. Until the snapshot is kept
- * outside that transaction, a larger one is not accepted: the deploy route builds it while its
- * caller waits (a `Prefer: respond-async` is the server's to ignore), and the staff route, which
- * has no waiting caller, refuses it. A quarter of the size that failed, and several times a
- * project `npm create substrat` hands out.
+ * The largest submitted snapshot a build is accepted for when the request is read whole, counted as
+ * `SOURCE_BYTES_MAX` counts it (its files' base64). The builder then holds the snapshot parsed while
+ * it keeps it, and a 32.6 MB one reset its agent before it answered, twice. A client that sends the
+ * snapshot last has it streamed instead (`SourceBuildService.acceptStream`), at any size the contract
+ * allows; this bound is for one that does not, whose build runs while it waits, and for the staff
+ * route, which has no waiting caller and refuses it. A quarter of the size that failed, and several
+ * times a project `npm create substrat` hands out.
  */
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
@@ -100,11 +99,16 @@ export class SourceBuildInterrupted extends ControlPlaneError {
 
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
 export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService {
-  const request = async (tenantId: string, path: string, init?: RequestInit): Promise<Response> => {
+  const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
       ...init,
-      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-service-token': token, 'x-substrat-tenant': tenantId },
+      headers: {
+        ...Object.fromEntries(new Headers(init?.headers)),
+        'x-service-token': token,
+        'x-substrat-tenant': tenantId,
+        ...(builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: builtForScope } : {}),
+      },
     }));
   };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
@@ -141,6 +145,22 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     form.delete('buildResult');
     return { form, ...metadata.data };
   };
+  /**
+   * Where a build is sent to be accepted. One for a scope has a path of its own (D-94): a builder from
+   * before it keeps the scope would accept the build and hand its release over as the tenant's, outside
+   * the scope's bounds, and answers this path 404 instead.
+   */
+  const acceptPath = (push: SourcePush): string => (push.builtForScope ? 'scope-builds' : 'builds');
+  /** The builder's answer to a build it was sent to accept. */
+  const acceptedBy = async (tenantId: string, sent: Promise<Response>) => {
+    const response = await reached(tenantId, sent);
+    if (response.status !== 202) {
+      await failed(response, response.status >= 500 || response.ok ? 502 : response.status, 'the build service did not accept the build');
+    }
+    const accepted = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
+    if (!accepted.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');
+    return accepted.data;
+  };
   return {
     // Not async: an async frame keeps its locals alive across every await, so `input` and its
     // serialisation would be held for the whole build. Here the request, snapshot and all, goes into
@@ -149,18 +169,18 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     // for its revision alone: serialising a parsed snapshot again held it three times over at once,
     // which a push of about 34 MB took past the control plane's memory limit. The builder parses the
     // body with the same schema, so it builds what serialising `input` would have sent.
-    build(tenantId, slug, input, received): Promise<BuiltSource> {
+    build(tenantId, slug, input, received, builtForScope): Promise<BuiltSource> {
       const body = received === undefined
         ? JSON.stringify({ slug, request: input })
         : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
-      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body }, builtForScope);
       return release(tenantId, sent, input.revision);
     },
     // The request streams through inside the envelope, the scalars this control plane judged the
     // push by beside it, which the builder compares with its own parse of the same bytes. The
     // envelope's closing brace is written only once `body` ends whole, so a body its caller refused
     // midway (`streamedSourceBody`) never reads as complete JSON to the builder.
-    buildStream(tenantId, slug, scalars, body): Promise<BuiltSource> {
+    buildStream(tenantId, slug, scalars, body, builtForScope): Promise<BuiltSource> {
       const encoder = new TextEncoder();
       const enveloped = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
@@ -174,22 +194,34 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         method: 'POST', headers: { 'content-type': 'application/json' }, body: enveloped,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit);
+      } as RequestInit, builtForScope);
       return release(tenantId, sent, undefined);
     },
-    async accept(tenantId, slug, input) {
-      const response = await reached(tenantId, request(tenantId, 'builds', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      }));
-      if (response.status !== 202) {
-        await failed(response, response.status >= 500 || response.ok ? 502 : response.status, 'the build service did not accept the build');
-      }
-      const accepted = sourceBuildAccepted.safeParse(await response.json().catch(() => null));
-      if (!accepted.success) throw new ControlPlaneError(502, 'the build service answered an accepted build in a shape this control plane does not know');
-      return accepted.data;
+    accept(tenantId, slug, input, push) {
+      return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
+        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor }, body: JSON.stringify({ slug, request: input }),
+      }, push.builtForScope));
     },
-    async record(tenantId, buildId) {
-      const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`);
+    // The snapshot streams through between a line naming the build and the byte that says it came
+    // whole, which is written only once `snapshot` ends: one its caller refused midway never reads
+    // as whole to the builder, which keeps it as it arrives and accepts nothing before that byte.
+    acceptStream(tenantId, slug, scalars, snapshot, push) {
+      const framed = snapshot.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ slug, scalars })}\n`));
+        },
+        flush(controller) {
+          controller.enqueue(new Uint8Array([SOURCE_STREAM_END]));
+        },
+      }));
+      return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
+        method: 'POST', headers: { 'content-type': SOURCE_STREAM_TYPE, [PUSHED_BY_HEADER]: push.actor }, body: framed,
+        // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
+        duplex: 'half',
+      } as RequestInit, push.builtForScope));
+    },
+    async record(tenantId, buildId, builtForScope) {
+      const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`, undefined, builtForScope);
       if (response.status === 404) return null;
       if (!response.ok) {
         const problem = await response.json().catch(() => null) as { detail?: string } | null;

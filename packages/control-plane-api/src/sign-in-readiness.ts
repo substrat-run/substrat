@@ -34,6 +34,12 @@ export interface SignInReadinessPage {
   readonly recorded: number;
   /** This page's scopes with none: each one's person store calls are refused while the app is listed. */
   readonly missing: readonly SignInReadinessScope[];
+  /**
+   * Child scopes (K-64) with none of their own, as they normally have: host code of the parent makes a
+   * child's store call, so it is verified under the parent's record, which is listed as any scope's is.
+   * Only a child whose type also takes direct requests needs a record of its own.
+   */
+  readonly children: readonly SignInReadinessScope[];
   /** Scopes whose record could not be read (reaped between the list and the read, or a failed read). */
   readonly unread: readonly SignInReadinessScope[];
   /** The cursor for the next page, `null` on the last. */
@@ -56,6 +62,7 @@ export async function signInReadinessPage(
   });
   let recorded = 0;
   const missing: SignInReadinessScope[] = [];
+  const children: SignInReadinessScope[] = [];
   const unread: SignInReadinessScope[] = [];
   for (const scope of page) {
     const named: SignInReadinessScope = { tenantId: scope.tenantId, scopeId: scope.id, kind: scope.kind, status: scope.status };
@@ -68,9 +75,9 @@ export async function signInReadinessPage(
       continue;
     }
     if (signIn) recorded += 1;
-    else missing.push(named);
+    else (scope.parentScopeId ? children : missing).push(named);
   }
-  return { vertical: input.vertical, recorded, missing, unread, next: page.length < input.limit ? null : page.at(-1)!.id };
+  return { vertical: input.vertical, recorded, missing, children, unread, next: page.length < input.limit ? null : page.at(-1)!.id };
 }
 
 /**
