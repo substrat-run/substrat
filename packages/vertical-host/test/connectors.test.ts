@@ -352,7 +352,7 @@ describe('injectedConnector (Track D, #3476)', () => {
 
   it('with injectsCandidate, hands the trial of a typed credential its open fields alone, whatever the call carried', async () => {
     const seen: Record<string, string>[] = [];
-    const fieldsOf = [{ key: 'region', label: 'Region' }, ...injectedFields];
+    const fieldsOf = [{ key: 'region', label: 'Region', secret: false }, ...injectedFields];
     const c = injectedConnector({
       label: 'docbox',
       description: 'A document box.',
