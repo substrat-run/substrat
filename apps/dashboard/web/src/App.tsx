@@ -4,7 +4,7 @@ import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
-import { act, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
+import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
 import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
@@ -748,6 +748,7 @@ export function App() {
             return;
           }
         }
+        await answered(reads.listDeployments());
         setToast({ status: 'success', title: `Promoted to ${channel}`, detail: `${slug} now serves ${channel} from this version.` });
       } catch (e) {
         setToast({ status: 'danger', title: 'Promotion failed', detail: e instanceof Error ? e.message : String(e) });
@@ -777,6 +778,7 @@ export function App() {
         } else {
           await act(() => teamClient().deleteDeployment({ slug }));
         }
+        await answered(reads.listDeployments());
         setToast({ status: 'success', title: 'App removed', detail: `${slug} was removed from the registry.` });
       } catch (e) {
         // The registry's one 409 on this route is "still backs N scope(s)" — a count with

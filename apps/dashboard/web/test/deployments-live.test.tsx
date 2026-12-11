@@ -2,17 +2,17 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AppDeployments, AppRow } from '../src/lib/api';
-import { goLive } from '../src/lib/live';
+import { act as live, goLive } from '../src/lib/live';
 import { MOCK_DEPLOYMENTS, MOCK_PREVIEWS } from '../src/lib/mock';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
 import { withWalked } from '../src/lib/release-ledger';
 import { Deployments } from '../src/views/AppDetail';
 import { OwnerPanels } from '../src/views/Verticals';
-import { buttons } from './wa';
+import { buttons, disabled } from './wa';
 
 /** #4454: the Deployments tab follows what is pushed and promoted elsewhere, without a reload. */
 
-const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), updateInstalledApp: vi.fn(), listPreviews: vi.fn(), deletePreview: vi.fn() }));
+const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), updateInstalledApp: vi.fn(), listPreviews: vi.fn(), deletePreview: vi.fn(), listDeploymentIssues: vi.fn(), listDeploymentFailures: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => {
   const pending = new Proxy(client as Record<string, unknown>, {
     get: (t, key) => (key === 'then' ? undefined : key in t ? t[key as string] : () => new Promise(() => {})),
@@ -70,6 +70,40 @@ it('an update made here is followed at once by what it changed', async () => {
   await act(async () => buttons(container).find((b) => b.textContent === 'Update this app')!.click());
   await wait(10);
   expect(container.textContent).toContain('Running the latest version — nothing to update to.');
+});
+
+it('the failure record is asked for every five minutes, not every half', async () => {
+  client.listPreviews.mockResolvedValue([]);
+  client.listDeploymentIssues.mockResolvedValue([]);
+  client.listDeploymentFailures.mockResolvedValue([]);
+  await act(async () => root.render(<OwnerPanels teamId="T1" d={MOCK_DEPLOYMENTS[0]!} busy={false} onPromote={() => {}} />));
+  await wait(10);
+  const asked = () => [client.listPreviews, client.listDeploymentIssues, client.listDeploymentFailures].map((r) => r.mock.calls.length);
+  await wait(240_000);
+  expect(asked()).toEqual([9, 1, 1]);
+  await wait(60_000);
+  expect(asked()).toEqual([11, 2, 2]);
+});
+
+it('a promote button stays held until the list that takes it away has come', async () => {
+  const older = before.versions.find((v) => v.version === '0.2.0')!;
+  const toProd = () => buttons(container).filter((b) => b.textContent?.trim() === '→ prod');
+  const onPromote = async () => {
+    // The write is saved and everything is asked for again; the answer is slow to come.
+    await live(async () => {});
+  };
+  await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp onPromote={onPromote} />));
+  await wait(10);
+  let answer!: (d: AppDeployments) => void;
+  client.getAppDeployments.mockReturnValue(new Promise((r) => (answer = r)));
+  const offered = toProd().length;
+  await act(async () => toProd()[0]!.click());
+  await wait(10);
+  expect(toProd().map(disabled)).toEqual(Array(offered).fill(true));
+  client.getAppDeployments.mockResolvedValue(before);
+  await act(async () => answer({ ...before, channels: before.channels.map((c) => (c.channel === 'prod' ? { ...c, versionId: older.id } : c)) }));
+  await wait(10);
+  expect(toProd().some(disabled)).toBe(false);
 });
 
 it('a preview deleted on the second try takes the first try’s error with it', async () => {

@@ -9,7 +9,7 @@ import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
 import { DEV_MOCK, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
-import { act, reads, useLive } from '../lib/live';
+import { act, answered, reads, useLive } from '../lib/live';
 import { updatePlacement, withWalked, type Walked } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
 import { isPrereleaseVersion, oidcCallbackUrl } from '@substrat-run/contracts';
@@ -1106,7 +1106,7 @@ export function Deployments({
   app,
   canManageApp,
   ownedVertical,
-  promoting = false,
+  promoting: promotingApp = false,
   onPromote,
 }: {
   teamId: string;
@@ -1146,6 +1146,9 @@ export function Deployments({
   // No notice read (an older plane) → simply no notice.
   const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // Held past the promote itself, until this tab's own list says what prod is now.
+  const [promotingHere, setPromotingHere] = useState(false);
+  const promoting = promotingApp || promotingHere;
   // The app itself answers this one, so it is asked when what the app runs has changed and not on a
   // clock, which would keep its scope awake.
   const runs = newest.data ? `${newest.data.boundVersionId} ${newest.data.runningVersionId}` : null;
@@ -1220,7 +1223,15 @@ export function Deployments({
   // The app's own team, whatever its listing: it sees the versions. Anyone else sees its install.
   const owner = !!dep.owned;
   const canPromote = selfServe && canManageApp && !!onPromote;
-  const promote = async (versionId: string) => onPromote?.(versionId);
+  const promote = async (versionId: string) => {
+    setPromotingHere(true);
+    try {
+      await onPromote?.(versionId);
+      await answered(reads.getAppDeployments({ scopeId }));
+    } finally {
+      setPromotingHere(false);
+    }
+  };
   // The stuck state this tab must not leave unexplained: the newest admitted release
   // isn't what prod points at, so no update can be offered until someone promotes it.
   // A release only: production moves to releases alone, so a newer prerelease (a PR
