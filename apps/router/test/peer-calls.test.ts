@@ -554,13 +554,18 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(policies).toEqual([{ vertical: 'acme/board-room', scopeId: CALLER_SCOPE }, undefined]);
     // The dependent, serving that install, names it: asked as serving, and the target's door is told so.
     const serving = { vertical: 'acme/crm', scopeId: TARGET_SCOPE };
-    const ask = async (over: Record<string, unknown>, scopeId: string | null = TARGET_SCOPE) => {
+    const ask = async (over: Record<string, unknown>, scopeId: string | null = TARGET_SCOPE, name = 'acme/crm') => {
       const cp = directory({ asks: true });
       const sent = dispatch();
-      await entrypoint({ CONTROL_PLANE: cp, DISPATCH: sent as never }).invoke(caller(over), request(scopeId === null ? {} : { scopeId }));
-      return { serving: cp.asked()[0]!.serving, asks: ((await sent.seen()[0]!.request!.json()) as { caller: { asks?: string } }).caller.asks };
+      await entrypoint({ CONTROL_PLANE: cp, DISPATCH: sent as never }).invoke(caller({ calls: [name], ...over }), request({ vertical: name, ...(scopeId === null ? {} : { scopeId }) }));
+      // A field of the strict body, so a door from before it refuses the call whole; never inside `caller`.
+      const body = (await sent.seen()[0]!.request!.json()) as { asks?: string; caller: { asks?: string } };
+      expect(body.caller.asks).toBeUndefined();
+      return { serving: cp.asked()[0]!.serving, asks: body.asks };
     };
     expect(await ask({ serving })).toEqual({ serving: TARGET_SCOPE, asks: 'person' });
+    // A pinned app serves under `<tenant>/<slug>` and is named by its bare slug, as every peer name is.
+    expect(await ask({ serving }, TARGET_SCOPE, 'crm')).toEqual({ serving: TARGET_SCOPE, asks: 'person' });
     // Not the install it serves, no scope named, or serving nothing: an ordinary call, whatever the row says.
     for (const [over, scopeId] of [[{ serving: { ...serving, scopeId: '01JZ0000000000000000000000' } }, TARGET_SCOPE], [{ serving }, null], [{}, TARGET_SCOPE]] as const) {
       expect(await ask(over, scopeId)).toEqual({ serving: undefined, asks: undefined });

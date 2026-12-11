@@ -70,9 +70,11 @@ same option. A queued request names no scope.
 another app calls yours for a person, your app may name the install that made the call, even when
 your app is bound to another install or to none. Such a call reaches only the questions that install
 offers under `@substrat/identity.person@1`. It holds that offer's permissions for the one call, and
-nothing is seated for it. Any other operation is refused with `forbidden`. The platform decides
-which install made the call, from the call it routed; nothing your app sends can choose another
-install. A call made as your app alone, with no person, makes no install available this way.
+nothing is seated for it. Any other operation is refused with `forbidden`. If your app is bound to
+that very install, none of this applies: the call is judged by your binding, with every contract it
+bound, as any other call to it is. The platform decides which install made the call, from the call
+it routed; nothing your app sends can choose another install. A call made as your app alone, with no
+person, makes no install available this way.
 
 **A synchronous call reads.** An operation another app calls directly is a *query*: one you serve
 by `GET`, or one that says so because it has no route, or is a search served by `POST`:

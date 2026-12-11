@@ -489,6 +489,8 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     };
     expect(via(second.id, second.id)).toBe(`${second.id}:serving`);
     expect(via(home.id, home.id)).toBe(home.id); // bound to it: every contract it bound, not the person question alone
+    // Unbound, naming the install it serves: the person question, even where it could name it anyway.
+    expect([via(home.id, home.id, null), via(home.id, null, null)]).toEqual([`${home.id}:serving`, home.id]);
     expect([via(second.id, home.id), via(second.id, null), via(child.id, child.id, second.id), via(suspended.id, suspended.id)]).toEqual([null, null, null, null]);
   });
 });
