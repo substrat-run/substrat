@@ -15,7 +15,8 @@
  * as they are, so an install is reconciled exactly when it was before. What it carries is what the
  * provision route carries (`reconcilePayloadFor`, the switches recorded off), gathered for this scope,
  * so its keys are its own connection's in place of the tenant's (`sealingKeysForReach`), and never
- * production's. It writes no provision receipt: the sweep reads receipts of installs alone.
+ * production's. An environment's script holds no owner record, so the deployment seats the scope
+ * ownerless and projects those keys; no owner is invented or copied from production. It writes no provision receipt: the sweep reads receipts of installs alone.
  *
  * Off unless the control plane asks for it (`ENVIRONMENT_OWN_CONNECTION_RECONCILE`).
  */
@@ -53,6 +54,18 @@ export type EnvironmentOwnReconcileResult =
   | { outcome: 'skipped'; reason: EnvironmentOwnReconcileSkip };
 
 /**
+ * Whether `scope` is a named environment's, given connections of its own: the one kind of scope a
+ * reconcile may seat without the owner record its app keeps (`ReconcileInstanceInput.environment`).
+ */
+export async function isOwnEnvironmentScope(
+  admin: Pick<HostAdmin, 'connectionReach'>,
+  actor: PlatformActorId,
+  scope: Scope,
+): Promise<boolean> {
+  return !isPrimaryScope(scope) && (await admin.connectionReach(actor, scope.tenantId, scope.id)) === 'own';
+}
+
+/**
  * Reconcile the scope that owns the connection just stored, when it is the scope of a named
  * environment given connections of its own. Throws when the deployment refuses the reconcile, as the
  * provision route does; the caller decides what a failure does to its own answer.
@@ -67,7 +80,7 @@ export async function reconcileEnvironmentOwnScope(
   const scope = await admin.getScopeRecord(actor, connection.tenantId, scopeId);
   if (!scope || scope.tenantId !== connection.tenantId || !scope.vertical) return { outcome: 'skipped', reason: 'unknown-scope' };
   if (isPrimaryScope(scope)) return { outcome: 'skipped', reason: 'install' };
-  if ((await admin.connectionReach(actor, connection.tenantId, scopeId)) !== 'own') return { outcome: 'skipped', reason: 'not-own' };
+  if (!(await isOwnEnvironmentScope(admin, actor, scope))) return { outcome: 'skipped', reason: 'not-own' };
   const reached = await deps.deploymentFor(scope);
   if (!reached) return { outcome: 'skipped', reason: 'no-deployment' };
   // The version the reached deployment runs, as the provision route names it: a scope on its
@@ -86,8 +99,15 @@ export async function reconcileEnvironmentOwnScope(
       ...(payload.entityGrants ? { entityGrants: payload.entityGrants } : {}),
       // As the provision route: a vertical with no owner of record still seats what its version declares.
       ownerless: 'seat',
+      // And one that keeps a record has none for an environment: nothing installed the app there.
+      environment: true,
       ...carry,
     }),
   );
+  // Seated ownerless by packages that predate `environment`: the scope still seals to the tenant's key,
+  // so this is no reconcile, whatever the deployment answered.
+  if (result.owner === null && result.sealingKeys === undefined) {
+    throw new Error("the app's packages predate an environment's own sealing keys: update them and push the environment again");
+  }
   return { outcome: 'reconciled', scopeId: scope.id, result };
 }

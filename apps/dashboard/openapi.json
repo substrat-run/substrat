@@ -9148,6 +9148,16 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "hostScopeId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -9160,7 +9170,8 @@
                           "sweepFailures",
                           "stale",
                           "lastSweepAt",
-                          "setup"
+                          "setup",
+                          "hostScopeId"
                         ],
                         "additionalProperties": false
                       }
@@ -25765,6 +25776,9 @@
                         "type": "boolean"
                       },
                       "entitlementChange": {
+                        "type": "boolean"
+                      },
+                      "withoutCopy": {
                         "type": "boolean"
                       },
                       "review": {

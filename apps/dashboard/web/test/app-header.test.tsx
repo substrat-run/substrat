@@ -50,6 +50,18 @@ describe('App page header', () => {
     expect(label()).toBe('Failing');
   });
 
+  it('names the app a plugin belongs to, and the plugins an app has, each a link to its page (D-84)', async () => {
+    const rows = [{ ...health('scope-a', 'ok'), name: 'Todo', hostScopeId: null }, { ...health('scope-p', 'ok'), name: 'Notes', hostScopeId: 'scope-a' }];
+    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows });
+    const link = (name: string) => [...container.querySelectorAll('a')].find((a) => a.textContent === name);
+    await render(app());
+    expect(container.textContent).toContain('Plugin: Notes');
+    expect(link('Notes')!.getAttribute('href')).toContain('/apps/scope-p');
+    await render({ ...app(), app_scope_id: 'scope-p', name: 'Notes' });
+    expect(container.textContent).toContain('Plugin of Todo');
+    expect(link('Todo')!.getAttribute('href')).toContain('/apps/scope-a');
+  });
+
   it('shows the reason on keyboard focus, tied to the verdict by aria-describedby', async () => {
     vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('scope-a', 'failing', '3 operation failures recorded.')] });
     await render(app());

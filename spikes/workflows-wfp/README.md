@@ -140,7 +140,7 @@ other code.
     operations;
   - the sandbox refuses this binding today. A `durable_object_namespace` is admitted "for the
     vertical's OWN classes (no `script_name`)" (`deploy.ts`), and
-    [scope-store-binding](../scope-store-binding/FINDINGS.md) shows why a cross-script binding needs
+    the scope-store-binding spike ([scope-stores.md](../../docs/rfc/scope-stores.md#what-the-spike-showed), items 4 and 5) shows why a cross-script binding needs
     care;
   - it is one more script, and one more workflow, per version still in flight.
 - **Drain** is the remaining option: `terminate` (documented, and local since March 2026) or wait.

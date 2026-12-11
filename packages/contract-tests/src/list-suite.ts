@@ -531,6 +531,10 @@ export function listContractSuite(
       expect(first.nextCursor).toMatch(/^sc1\./);
       expect(first.nextCursor).not.toContain('h001999');
       expect((await readOnly.invoke<Page<Row>>('list/page-visible', fullQuery)).nextCursor).toMatch(/^sc1\./);
+      // D-96: a call for a person that may only read keeps the walk's place too. The place is the
+      // walk's own, never counted as a change the operation made.
+      const reader = await host.getScope(alice, t1, stub.scopeId, { delegation: { actor: 'client-other', scope: ['list:use'], readOnly: true } });
+      expect((await reader.invoke<Page<Row>>('list/page-visible', query)).nextCursor).toMatch(/^sc1\./);
       const other = await host.getScope(principalId.parse(ulid()), t1, stub.scopeId);
       await expectRestart(other.invoke('list/page-visible', { ...query, cursor: first.nextCursor }));
       await expectRestart(stub.invoke('list/page-visible', {

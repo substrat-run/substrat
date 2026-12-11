@@ -107,6 +107,9 @@ declare namespace Cloudflare {
     /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */
     PURGE_DUE_SCOPE: DurableObjectNamespace;
     PURGE_DUE_SWEEPER: DurableObjectNamespace;
+    /** K-69: `CadenceDueScopeDO` and `CadenceDueSweeperDO` — cadence-due.test.ts. */
+    CADENCE_DUE_SCOPE: DurableObjectNamespace;
+    CADENCE_DUE_SWEEPER: DurableObjectNamespace;
     /** #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts. */
     SCOPE_TYPES_SCOPE: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */
