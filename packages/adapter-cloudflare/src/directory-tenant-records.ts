@@ -78,6 +78,12 @@ export function listStoresIn(sql: SqlStorage, table: StoreTable, filter: StoreLi
     .toArray() as unknown as StoreRow[];
 }
 
+/** Each table's insert, written out, so `lint:attachment-writers` reads every row target of this file. */
+const PUT_STORE: Record<StoreTable, string> = {
+  tenant_stores: 'INSERT OR IGNORE INTO tenant_stores (tenant_id, vertical, binding, kind, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  blob_stores: 'INSERT OR IGNORE INTO blob_stores (tenant_id, vertical, binding, kind, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+};
+
 /**
  * Record a minted store — FIRST WRITER WINS: `INSERT OR IGNORE`, then read back, so two concurrent
  * provisions converge on one canonical row and the loser can tear its orphan mint down. Audited only when
@@ -85,7 +91,7 @@ export function listStoresIn(sql: SqlStorage, table: StoreTable, filter: StoreLi
  */
 export function putStoreIn(store: RecordStore, table: StoreTable, row: StoreInsert, audit: RecordAdminEntry | null): { kind: string; ref: string } {
   const inserted = store.sql.exec(
-    `INSERT OR IGNORE INTO ${table} (tenant_id, vertical, binding, kind, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    PUT_STORE[table],
     row.tenantId, row.vertical, row.binding, row.kind, row.ref, row.createdAt,
   ).rowsWritten > 0;
   const stored = readStoreIn(store.sql, table, row);
