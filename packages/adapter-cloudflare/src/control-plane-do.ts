@@ -7218,20 +7218,23 @@ export class ControlPlaneDO extends DurableObject {
     // reconcile ran, after its re-assert had read none.
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
+    // A receipt cleared by its caller (a restore, a rewind) is new work: the scope's data was replaced.
+    // Judged on the argument as passed, since an owed switch clears a run's own receipt below.
+    const receipt = versionId !== null;
     const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.armingReconcile(this.scopeStep(cut, () => {
-        const receipt = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
-          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
+          kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
-      }).then(() => undefined), scopeId, { receipt: true });
+      }).then(() => undefined), scopeId, { receipt });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null), audit);
-    return this.armingReconcile(undefined, scopeId, { receipt: true });
+    return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
   /**

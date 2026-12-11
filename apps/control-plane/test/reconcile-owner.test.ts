@@ -109,8 +109,8 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       // A retirement left open, then shapes the deployment could not report.
       expect(await armedBy(() => plane.markScopeProvisioned(s, version, false, []))).toBe(1);
       expect(await armedBy(() => plane.markScopeProvisioned(s, version, true))).toBe(1);
-      // A restore clears the receipt.
-      expect(await armedBy(() => plane.markScopeProvisioned(s, null))).toBe(1);
+      // A restore or a rewind clears the receipt: the data was replaced, so it ends a standing back-off.
+      expect(await armedBy(() => plane.markScopeProvisioned(s, null), true)).toBe(1);
       expect(await armedBy(() => plane.transitionScopeOrRefusal(t, s, ['active'], 'suspended', 'suspendScope'))).toBe(0);
       expect(await armedBy(() => plane.markScopeProvisioned(s, null))).toBe(0);
       expect(await armedBy(() => plane.transitionScopeOrRefusal(t, s, ['suspended'], 'active', 'unsuspendScope'), true)).toBe(1);
