@@ -25767,6 +25767,9 @@
                       "entitlementChange": {
                         "type": "boolean"
                       },
+                      "withoutCopy": {
+                        "type": "boolean"
+                      },
                       "review": {
                         "type": "object",
                         "properties": {
