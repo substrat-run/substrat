@@ -1327,6 +1327,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const cp = (builtForScope: string | null) =>
       ({
         tenantId: acme.tenantId,
+        assertNothingBoundTo: async () => {},
         scopeStatus: async () => ({ status, vertical: 'protocol' }),
         listVerticals: async () => [{ slug: 'protocol', builtForScope }],
         archiveScope: async () => {
