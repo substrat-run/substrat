@@ -4,7 +4,8 @@ import {
   connectionProbe,
   connectorBindResult,
   callConnectionFor,
-  candidateFieldsFor,
+  credentialForCode,
+  injectsAnyField,
   connectorCallConnection,
   connectorCallResponse,
   CONNECTOR_CALL_STATE_MAX_BYTES,
@@ -100,9 +101,9 @@ export interface VerticalConnectorDeps {
   failureFacts?: boolean;
   /**
    * #3476: seal a typed credential for the one call that tries it (`sealCredentialCandidate`), for a
-   * connector that declares `injectsCandidate` and so is not handed it. Absent where this control plane
-   * resolves no injected credential: such a trial then says so and calls nothing, so the tenant's
-   * credential is never blamed for the platform's missing half.
+   * connector with a field its code is not handed. Absent where this control plane resolves no injected
+   * credential: such a trial then says so and calls nothing, so the tenant's credential is never blamed
+   * for the platform's missing half.
    */
   sealCandidate?(candidate: { tenantId: TenantId; vertical: string; provider: string; secret: Record<string, string> }): Promise<string>;
 }
@@ -475,7 +476,7 @@ async function sweepBinding(
       const outcome = await applyConnectorCall(deps, connection, scopeId, resolved.target, {
         role: 'sweep',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, 'sweep', await opened()),
+        connection: callConnectionFor(resolved.declaration, await opened()),
         binding: binding.data,
         state,
       }, held);
@@ -614,7 +615,7 @@ async function sweepWholeConnection(
     const answered = await answerOf(deps, connection, level.target, {
       role: 'sweep-connection',
       provider: connection.provider,
-      connection: callConnectionFor(level.declaration, 'sweep-connection', open),
+      connection: callConnectionFor(level.declaration, open),
       bindings: carried,
       state,
     }, held);
@@ -722,7 +723,7 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
       outcome = await applyConnectorCall(deps, connection, scopeId, resolved.target, {
         role: 'bind',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, 'bind', await openFor(deps, connection)),
+        connection: callConnectionFor(resolved.declaration, await openFor(deps, connection)),
         scopeId,
         options: raw,
       }, held);
@@ -828,7 +829,7 @@ export function verticalConnectorInspector(
         const opened = await openFor(deps, connection);
         const state = await stateOf(host, connection, null);
         return probeOf(
-          await applyConnectorCall(deps, connection, null, resolved.target, { role: 'probe', provider: connection.provider, connection: callConnectionFor(resolved.declaration, 'probe', opened), state }),
+          await applyConnectorCall(deps, connection, null, resolved.target, { role: 'probe', provider: connection.provider, connection: callConnectionFor(resolved.declaration, opened), state }),
         );
       } catch (e) {
         return probeFailure(`the probe could not run: ${message(e)}`);
@@ -840,7 +841,7 @@ export function verticalConnectorInspector(
       const resolved = await deps.resolve({ tenantId: context.tenantId, vertical: context.vertical, scopeId: null, provider });
       if ('refused' in resolved) return probeFailure(resolved.refused);
       let target = resolved.target;
-      if (resolved.declaration.injectsCandidate) {
+      if (injectsAnyField(resolved.declaration)) {
         if (!deps.sealCandidate) {
           return probeFailure(`${provider} is tried without handing the credential to the app, which this environment cannot do yet; the credential was not checked`);
         }
@@ -852,7 +853,7 @@ export function verticalConnectorInspector(
       }
       let answer: { status: number; body: unknown };
       try {
-        answer = await deps.call(target, { role: 'probe-candidate', provider, secret: candidateFieldsFor(resolved.declaration, secret) });
+        answer = await deps.call(target, { role: 'probe-candidate', provider, secret: credentialForCode(resolved.declaration, secret) });
       } catch (e) {
         return probeFailure(`the call into the app's connector did not complete: ${message(e)}`);
       }
@@ -934,7 +935,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       outcome = await applyConnectorCall(deps, row, ctx.scopeId, resolved.target, {
         role: 'dispatch',
         provider,
-        connection: callConnectionFor(resolved.declaration, 'dispatch', opened),
+        connection: callConnectionFor(resolved.declaration, opened),
         scopeId: ctx.scopeId,
         binding,
         event: payload.event,

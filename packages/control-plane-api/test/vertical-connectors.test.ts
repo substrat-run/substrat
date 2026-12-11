@@ -419,37 +419,12 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(uses.mock.calls.at(-1)![1]).toEqual({ ok: true });
   });
 
-  it('sends a connector whose running version holds no credential (credential: injected) its scoped calls with no secret, its probe with it (#3476)', async () => {
-    const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });
-    const secretSent = () => (calls.at(-1)!.request as { connection: { secret: Record<string, string> } }).connection.secret;
-    declaration = declare({
-      credential: 'injected',
-      binds: true,
-      fields: [{ key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } }],
-    });
-    // A version that says nothing about its connection-level calls reads the credential in its probe.
-    answer = async () => ok({ result: { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null } });
-    await inspector.probe(host, row);
-    expect(calls.at(-1)!.request.role).toBe('probe');
-    expect(Object.keys(secretSent())).toEqual(['token']);
-    // Unless the version says its probe names the credential by reference too.
-    declaration = { ...declaration, injectsConnectionCalls: true };
-    await inspector.probe(host, row);
-    expect(secretSent()).toEqual({});
-    answer = async () => ok({ result: { options: {} } });
-    await verticalConnectorBinder(deps()).bind(host, row, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'docs/land', permission: LAND });
-    expect(calls.at(-1)!.request.role).toBe('bind');
-    expect(secretSent()).toEqual({});
-  });
-
-  it('tries a typed credential without handing it to a connector that holds none (injectsCandidate, #3476)', async () => {
+  it('sends no call a field its version has injected, and tries a typed one sealed instead of handing it over (D-91, #3476)', async () => {
     const context = { tenantId: t, vertical: SLUG, scopeId: null };
-    const typed = { token: 'typed-secret-9c1', region: 'eu' };
     const PROBED = { ok: true, refused: false, accountRef: 'acct-1', accountLabel: null, facts: [], error: null };
-    answer = async () => ok({ result: PROBED });
+    const typed = { token: 'typed-secret-9c1', region: 'eu' };
     declaration = declare({
-      credential: 'injected',
-      injectsConnectionCalls: true,
+      binds: true,
       fields: [
         { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } },
         { key: 'region', label: 'Region', secret: false },
@@ -458,15 +433,19 @@ describe('vertical-defined connectors — the platform side', () => {
     const sealed: unknown[] = [];
     const sealing = { ...deps(), sealCandidate: async (candidate: unknown) => (sealed.push(candidate), 'sealed-token') };
 
-    // A version that says nothing of its candidate reads the credential in it, as it always did.
-    expect(await verticalConnectorInspector(sealing, PROVIDER, context).probeCandidate(typed)).toEqual(PROBED);
-    expect(calls.at(-1)).toMatchObject({ request: { role: 'probe-candidate', secret: typed } });
-    expect(calls.at(-1)!.target).not.toHaveProperty('candidate');
+    // The stored credential: on a connection-level call and on a scoped one.
+    answer = async () => ok({ result: PROBED });
+    await verticalConnectorInspector(sealing, PROVIDER, context).probe(host, row);
+    answer = async () => ok({ result: { options: {} } });
+    await verticalConnectorBinder(deps()).bind(host, row, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'docs/land', permission: LAND });
+    expect(calls).toMatchObject([{ request: { role: 'probe' } }, { request: { role: 'bind' } }]);
+    expect(calls.map((c) => (c.request as { connection: { secret: unknown } }).connection.secret)).toEqual([{}, {}]);
 
-    declaration = { ...declaration, injectsCandidate: true };
+    // The typed one.
+    answer = async () => ok({ result: PROBED });
     expect(await verticalConnectorInspector(sealing, PROVIDER, context).probeCandidate(typed)).toEqual(PROBED);
     expect(calls.at(-1)).toMatchObject({ target: { candidate: 'sealed-token' }, request: { role: 'probe-candidate', secret: { region: 'eu' } } });
-    expect(JSON.stringify(calls.at(-1))).not.toContain(typed.token);
+    expect(JSON.stringify(calls)).not.toContain(typed.token);
     expect(sealed).toEqual([{ tenantId: t, vertical: SLUG, provider: PROVIDER, secret: typed }]);
 
     // Nothing to inject it with, or a credential that cannot be sealed: not called, and never the tenant's fault.

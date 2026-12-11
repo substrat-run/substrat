@@ -13,7 +13,7 @@
 import { Hono } from 'hono';
 import {
   attachmentRecord,
-  candidateFieldsFor,
+  credentialForCode,
   connectionProbe,
   credentialBindingsOf,
   matchesOutboundHost,
@@ -100,57 +100,38 @@ export interface ConnectorDefinition {
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
   /**
-   * `'injected'`: the code holds no credential (Track D, #3476). Set by {@link injectedConnector},
-   * which is how a connector says it; the platform then sends its calls no secret.
+   * `'injected'`: the code holds no credential at all (Track D, #3476). Set by {@link injectedConnector},
+   * which is how a connector says it; a push then refuses a secret field without `injectAs`.
    */
   credential?: 'injected';
-  /**
-   * With `credential: 'injected'`: `probe` and `sweepConnection` hold no credential either. Set by
-   * {@link injectedConnector} from a {@link FullyInjectedConnectorDefinition}.
-   */
+  /** @deprecated Accepted and without effect: a field with `injectAs` is never handed to any hook. */
   injectsConnectionCalls?: true;
-  /**
-   * With `injectsConnectionCalls`: `probeCandidate` is handed only the fields that are not secret, and
-   * names the rest by reference. Set by {@link injectedConnector} from a {@link FullyInjectedConnectorDefinition}.
-   */
-  injectsCandidate?: true;
 }
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
 export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'secret'>;
 
 /**
- * A connector whose code needs only injected credentials on its scoped calls (broker RFC §8.5, Track
- * D, #3476; D-64): `bind`, `sweep` and `dispatch` are handed no `secret`. Each secret field declares
- * `injectAs`, and the code names it by reference (`x-substrat-credential`) on a request to a host its
- * `sentTo` admits, for the platform to inject for the call's scope.
+ * A connector whose code needs only injected credentials (broker RFC §8.5, Track D, #3476; D-64): no
+ * hook is handed a `secret`. Each secret field declares `injectAs`, and the code names it by reference
+ * (`x-substrat-credential`) on a request to a host its `sentTo` admits, for the platform to inject for
+ * the scope or the connection the call is made for. `probeCandidate` is handed the typed fields that are
+ * not injected, and names the others by reference with no `account`, which is what the trial finds out.
  *
- * The connection-level hooks, `probe` and `sweepConnection`, keep the credential unless the definition
- * says `injectsConnectionCalls: true` ({@link FullyInjectedConnectorDefinition}), and `probeCandidate` is
- * handed everything the tenant typed unless it says `injectsCandidate: true` too.
+ * A connector that has some fields injected and holds others is an ordinary {@link ConnectorDefinition}:
+ * its `secret` carries the fields that declare no `injectAs`.
  */
-export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch' | 'credential' | 'injectsConnectionCalls' | 'injectsCandidate'> {
-  injectsConnectionCalls?: undefined;
-  injectsCandidate?: undefined;
+export interface InjectedConnectorDefinition
+  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential'> {
+  probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
+  sweepConnection?(ctx: Omit<ConnectionSweepContext, 'secret'>): Promise<ConnectionSweepOutput>;
   dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
 }
 
-/**
- * An {@link InjectedConnectorDefinition} whose `probe` and `sweepConnection` also name the credential
- * by reference: they are handed a context without `secret`, and the platform injects for the one
- * connection the call was made for. `probeCandidate` is the only hook left that sees a credential, and
- * with `injectsCandidate: true` it does not either: it is handed the fields that are not secret, names
- * the others by reference (with no `account`: the trial is what finds that out), and the platform injects
- * what the tenant typed, for that call alone.
- */
-export interface FullyInjectedConnectorDefinition extends Omit<InjectedConnectorDefinition, 'probe' | 'sweepConnection' | 'injectsConnectionCalls' | 'injectsCandidate'> {
-  injectsConnectionCalls: true;
-  injectsCandidate?: true;
-  probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
-  sweepConnection?(ctx: Omit<ConnectionSweepContext, 'secret'>): Promise<ConnectionSweepOutput>;
-}
+/** @deprecated {@link InjectedConnectorDefinition} says the same. */
+export type FullyInjectedConnectorDefinition = InjectedConnectorDefinition;
 
 /** The context with its `secret` taken off, whatever a call carried. */
 function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 'secret'> {
@@ -159,33 +140,20 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
 }
 
 /**
- * Define a connector whose code holds no credential on a scoped call: `credential: 'injected'` on its
- * declaration, so the platform sends its scoped calls none, and `bind`, `sweep` and `dispatch` are
- * handed a context without `secret`; with `injectsConnectionCalls: true`, so are `probe` and
- * `sweepConnection`, and with `injectsCandidate: true` `probeCandidate` is handed no secret field. A push refuses it while a secret field declares no `injectAs`.
+ * Define a connector whose code holds no credential: `credential: 'injected'` on its declaration, and
+ * every hook handed a context without `secret`. A push refuses it while a secret field declares no
+ * `injectAs`.
  */
-export function injectedConnector(def: InjectedConnectorDefinition | FullyInjectedConnectorDefinition): ConnectorDefinition {
-  const { bind, sweep, dispatch } = def;
-  return {
-    ...connectionHooksOf(def),
-    credential: 'injected',
-    ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
-    ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
-    ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
-  };
-}
-
-/** Everything but the scoped hooks, with the connection-level ones handed no `secret` where the definition says so. */
-function connectionHooksOf(def: InjectedConnectorDefinition | FullyInjectedConnectorDefinition): Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch'> {
-  if (!def.injectsConnectionCalls) {
-    const { bind: _b, sweep: _s, dispatch: _d, injectsConnectionCalls: _i, injectsCandidate: _c, ...rest } = def;
-    return rest;
-  }
-  const { bind: _b, sweep: _s, dispatch: _d, sweepConnection, ...rest } = def;
+export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
+  const { bind, sweep, sweepConnection, dispatch, ...rest } = def;
   return {
     ...rest,
+    credential: 'injected',
     probe: (ctx) => def.probe(withoutSecret(ctx)),
+    ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
+    ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
     ...(sweepConnection ? { sweepConnection: (ctx: ConnectionSweepContext) => sweepConnection.call(def, withoutSecret(ctx)) } : {}),
+    ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
   };
 }
 
@@ -245,7 +213,6 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           // Present only when set, so a connector that holds its credential declares what it did before.
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
-          ...(d.injectsCandidate ? { injectsCandidate: true as const } : {}),
         })),
       );
     },
@@ -370,10 +337,11 @@ async function runRole(
   store: Map<string, unknown>,
   writes: Map<string, unknown>,
 ): Promise<unknown> {
-  // Filtered here too, whatever the call carried: a hook that says it holds no secret is handed none.
-  if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(candidateFieldsFor(def, req.secret), { fetch }));
+  // Cut here too, whatever the call carried: a field this version has injected reaches no hook.
+  if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(credentialForCode(def, req.secret), { fetch }));
 
-  const { secret, ...connection } = req.connection;
+  const { secret: carried, ...connection } = req.connection;
+  const secret = credentialForCode(def, carried);
   const base: ConnectionContext = {
     connection,
     secret,

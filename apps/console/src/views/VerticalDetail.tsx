@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, credentialsTheAppSees, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1636,6 +1636,11 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
                   <div key={c.provider} style={{ marginLeft: 12 }}>
                     <Tag mono>{reviewLine(c.provider)}</Tag> {reviewLine(c.label)}
                     {c.grants.length > 0 && <> — grants {tags(c.grants)}</>}
+                    {credentialsTheAppSees(c).map((f) => (
+                      <div key={f.key} style={{ marginLeft: 12 }}>
+                        This app sees this credential: {reviewLine(f.label)}
+                      </div>
+                    ))}
                   </div>
                 ))}
           </div>
