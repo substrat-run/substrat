@@ -8026,8 +8026,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** This connection's key rows — every one, current and retired (#687). */
-  readConnectionKeys(connectionId: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
-    const cut = this.connectionCutOverTenant(connectionId);
+  readConnectionKeys(connectionId: string, tenantId?: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
+    const cut = this.connectionCutOverTenant(connectionId, tenantId, 'readConnectionKeys');
     if (cut !== null) return this.connectionRead<ConnectionKeyRow[]>(cut, { kind: 'connectionKeys', id: connectionId });
     return readConnectionKeysIn(this.sql, connectionId);
   }
@@ -8041,8 +8041,8 @@ export class ControlPlaneDO extends DurableObject {
    * against the partial-unique index makes losing silent, and the re-read makes
    * it correct.
    */
-  insertConnectionKey(row: ConnectionKeyInsert): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
-    const cut = this.connectionCutOverTenant(row.connectionId);
+  insertConnectionKey(row: ConnectionKeyInsert, tenantId?: string): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
+    const cut = this.connectionCutOverTenant(row.connectionId, tenantId, 'insertConnectionKey');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'insertConnectionKey', row }).then((r) => {
         if (!('key' in r)) throw new Error(`tenant object answered insertConnectionKey with ${JSON.stringify(r)}`);
@@ -8063,8 +8063,8 @@ export class ControlPlaneDO extends DurableObject {
     return listConnectionsIn(this.sql, filter);
   }
 
-  readConnection(id: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
-    const cut = this.connectionCutOverTenant(id);
+  readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'readConnection');
     if (cut !== null) return this.connectionRead<ConnectionDoRow | null>(cut, { kind: 'connection', id }).then((r) => r ?? undefined);
     return readConnectionIn(this.sql, id);
   }
@@ -8095,7 +8095,7 @@ export class ControlPlaneDO extends DurableObject {
     at: string,
     audit?: AdminEntryInput,
   ): void | Promise<void> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'updateConnectionSecret');
     if (cut !== null) {
       return this.connectionFirst(cut, {
         kind: 'updateConnectionSecret', id, keyId, ciphertext, expiresAt, at, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null,
@@ -8116,7 +8116,7 @@ export class ControlPlaneDO extends DurableObject {
    * records (this directory's) tombstone with the fallback.
    */
   revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'revokeConnection');
     if (cut !== null) {
       const auditRow = (audit ?? null) as unknown as ConnectionAdminEntry | null;
       // The eighth family: the grant records tombstone with it in the object; before it, here, carried.

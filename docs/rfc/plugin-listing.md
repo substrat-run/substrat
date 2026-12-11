@@ -126,7 +126,7 @@ the version the install would bind (the plugin's prod version), as a read:
 | **Hosts it declares**: its outbound hosts and the connectors it declares | `outbound`, `connectors` |
 
 - **It is bound like a promote review.** The read returns a digest over exactly what it shows,
-  computed as `promoteReviewDigest` is (`'install-review/1'`, the server's stored rows, never the
+  computed as `promoteReviewDigest` is (`'install-review/2'` since the contracts joined it, the server's stored rows, never the
   client's). The install request carries it, and the install is refused when the plugin's prod
   version has moved or the review no longer matches.
 - **It is recorded.** The install writes the review's digest and the admin who acknowledged it to

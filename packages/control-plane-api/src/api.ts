@@ -5612,7 +5612,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const rows = await c.var.admin.listConnections(c.get('actor'), { tenantId, includeRevoked: true });
     const row = rows.find((r) => r.id === id);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
-    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id);
+    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id, { tenantId });
     return c.body(null, 204);
   });
 
@@ -11994,14 +11994,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // caller that does not own the app, as the rebind review withholds it (#2347), and stays in the
   // digest. 409 when nothing serves yet.
   app.get('/tenants/:tenantId/install-review', async (c) => {
-    tenantIdSchema.parse(c.req.param('tenantId'));
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const vertical = z.string().min(1).parse(c.req.query('vertical'));
     const p = c.get('principal');
     const actor = c.get('actor');
     if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
     const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
-    return c.json(review);
+    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
+    const binding = usesContracts(review.contracts)
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)))
+      : null;
+    return c.json({ ...review, binding });
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
