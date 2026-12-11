@@ -37,7 +37,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
@@ -66,8 +66,11 @@ export interface AcceptedBuild {
 	 * snapshot is tens of MB and is kept in chunks of its own (`submitted`).
 	 */
 	request: SourceBuildRequest;
-	/** Set when the build is of a submitted snapshot, kept apart under the build's id: where it builds from. */
-	submitted?: { directory: string };
+	/**
+	 * Set when the build is of a submitted snapshot, kept apart under the build's id: where it builds
+	 * from, absent for one that streamed in unread, which names it itself.
+	 */
+	submitted?: { directory?: string };
 	/** Epoch ms. */
 	acceptedAt: number;
 	/** Starts so far, the running one included. */
@@ -102,6 +105,9 @@ export interface AcceptedStorage {
 	setAlarm(scheduledTime: number): Promise<void>;
 }
 
+/** A snapshot to keep: parsed, or its JSON in the pieces it streams in as (streamed-source.ts). */
+export type SubmittedSnapshot = NonNullable<SourceBuildRequest['snapshot']> | AsyncIterable<string>;
+
 export interface AcceptedBuildsOptions {
 	/** Runs one start of the build. `build.attempts` above 1 means an earlier start was lost to a reset. */
 	run(build: AcceptedBuild): Promise<AcceptedRunOutcome>;
@@ -117,7 +123,7 @@ export interface AcceptedBuildsOptions {
 	 * (kept-source.ts). Without it, only a pinned revision is accepted.
 	 */
 	source?: {
-		keep(buildId: string, snapshot: NonNullable<SourceBuildRequest['snapshot']>): Promise<void>;
+		keep(buildId: string, snapshot: SubmittedSnapshot): Promise<void>;
 		drop(buildId: string): Promise<void>;
 	};
 	attempts?: number;
@@ -146,14 +152,16 @@ export class AcceptedBuilds {
 
 	/**
 	 * Stores the build and sets the alarm to now. Nothing runs before the caller has its answer. A
-	 * submitted snapshot is kept before the build is stored, so a stored build always has its source.
+	 * submitted snapshot is kept before the build is stored, so a stored build always has its source:
+	 * the request's own, or `streamed`, its JSON as it arrives, which is kept to its end first.
 	 */
-	async accept(build: { buildId: string; tenant: string; slug: string; request: SourceBuildRequest }): Promise<void> {
-		const { snapshot, ...request } = build.request;
+	async accept(build: { buildId: string; tenant: string; slug: string; request: SourceBuildRequest }, streamed?: AsyncIterable<string>): Promise<void> {
+		const { snapshot: parsed, ...request } = build.request;
+		const snapshot = streamed ?? parsed;
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		if (snapshot) {
 			if (!this.opts.source) throw new Error('an accepted build pins a revision');
-			const entry: AcceptedBuild = { ...build, request, submitted: { directory: snapshot.directory }, acceptedAt: this.#now(), attempts: 0 };
+			const entry: AcceptedBuild = { ...build, request, submitted: { directory: streamed ? undefined : parsed?.directory }, acceptedAt: this.#now(), attempts: 0 };
 			// Until the entry is stored, nothing owns the kept snapshot: a failure up to then drops it.
 			try {
 				await this.opts.source.keep(build.buildId, snapshot);
@@ -286,6 +294,17 @@ export function handedOverRecord(kept: BuildRecord | undefined, build: AcceptedB
 		: { ...base, outcome: 'failed', detail: `the control plane refused the release: ${answer.refused} (build ${build.buildId})` };
 	console.log('source.build.log', JSON.stringify(record));
 	return record;
+}
+
+/**
+ * Whether the control plane's refusal of a hand-over is its decision on this release, which handing
+ * it over again cannot change. A 429 is not, nor is a 409 that names no code: that one is a hold
+ * somebody else has for a moment. A 409 whose problem says `conflict` is one, such as a push that
+ * would start a second app of the same name.
+ */
+export function refusedForGood(status: number, answer: unknown): boolean {
+	if (status < 400 || status >= 500 || status === 429) return false;
+	return status !== 409 || problemCodeOf(answer) === 'conflict';
 }
 
 /**

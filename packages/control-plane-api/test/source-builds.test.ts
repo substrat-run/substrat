@@ -368,8 +368,13 @@ describe('platform source releases', () => {
     const window = { tenantId: tenant, since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z', limit: 10 };
     const asStaff = { [DEV_ACTOR_HEADER]: staff };
     // The body the builder hands over: the release, its build result, and what the build was accepted for.
-    const handOver = async (opts: { buildId?: string; headers?: Record<string, string>; tenant?: string } = {}) => {
+    const handOver = async (opts: { buildId?: string; builtBy?: string; headers?: Record<string, string>; tenant?: string } = {}) => {
       const { form, ...result } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
+      if (opts.builtBy) {
+        const manifest = JSON.parse(form.get('manifest') as string);
+        form.set('manifest', JSON.stringify({ ...manifest, build: { ...manifest.build, id: opts.builtBy } }));
+        result.usage = { ...result.usage!, buildId: opts.builtBy };
+      }
       form.set('buildResult', JSON.stringify(result));
       form.set('tenant', opts.tenant ?? tenant);
       form.set('requestedVersion', '1.0.0');
@@ -389,6 +394,13 @@ describe('platform source releases', () => {
     expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true });
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
+
+    // A second build of the same label (a command run again) is told so, with nothing uploaded.
+    const rebuilt = await handOver({ buildId: 'build-2', builtBy: 'build-2' });
+    expect([rebuilt.status, await rebuilt.json()]).toEqual([409, expect.objectContaining({
+      code: 'conflict', detail: expect.stringContaining(`already published, by another build (version id ${published.id})`),
+    })]);
+    expect(deploy).toHaveBeenCalledOnce();
 
     expect((await handOver({ headers: { 'x-service-token': builderHeaders['x-service-token']! } })).status).toBe(403);
     expect((await handOver({ buildId: 'another-build' })).status).toBe(400);
