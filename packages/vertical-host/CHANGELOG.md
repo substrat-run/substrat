@@ -1,5 +1,20 @@
 # @substrat-run/vertical-host
 
+## 0.258.0
+
+### Patch Changes
+
+- b423028: Resending or discarding a broker dead letter works on a hosted app: the door calls the broker's method on its stub (K-74, #3474).
+- bc9631f: The relay door (`/internal/broker-relay`) reaches the delivery broker the platform supplies, as the other broker doors do, instead of answering 404 (K-74).
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+
 ## 0.257.0
 
 ### Patch Changes

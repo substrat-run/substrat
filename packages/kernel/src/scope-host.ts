@@ -2027,6 +2027,14 @@ export interface EmittedPayload {
 }
 
 /**
+ * K-68: the tenant a connection belongs to, named by a caller that has it (the connection's row, the
+ * route, the callback's state), so a hosted directory routes the call by it instead of looking it up.
+ */
+export interface ConnectionOfTenant {
+  tenantId: TenantId;
+}
+
+/**
  * Admin surface for enforcement input (design doc §4; control-plane.md §4.4).
  *
  * Every mutation is a control-plane action: it takes a `PlatformActorId` — the
@@ -3434,13 +3442,17 @@ export interface HostAdmin {
   /** Resolve for one caller at execution time. An explicit stale binding refuses without fallback. */
   resolvePeerInstance(tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerInstanceResolution>;
 
-  /** Read the caller's explicit choice, if any. Tenant-scoped and recorded as an admin read. */
+  /**
+   * Read the caller's explicit choice for the app `vertical` names, if any, whichever of the app's names
+   * its row carries (`peerBindingFor`); the answer's `vertical` is the row's. Tenant-scoped and recorded as an admin read.
+   */
   peerBinding(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerBinding | undefined>;
   /** Every explicit target choice this calling scope currently holds. */
   peerBindings(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId): Promise<PeerBinding[]>;
 
   /**
-   * Bind or clear this caller's target. Both endpoints are checked in the directory at write.
+   * Bind or clear this caller's target. Both endpoints are checked in the directory at write. A caller holds
+   * one row per app: a row it has for the app under its other name goes with the write (`peerBindingWrite`).
    * `contracts` (app-contracts step 5) records the contracts a contract binding was made for, which
    * the target's provision turns into bound markers; absent keeps what the row already records, so a
    * binding moved to another install of the app keeps them, and an empty list records none. A cleared
@@ -3637,6 +3649,23 @@ export interface HostAdmin {
    * immutable here by omission — renaming display must not orphan a vertical.
    */
   setTenantName(actor: PlatformActorId, tenantId: TenantId, name: string): Promise<void>;
+  /**
+   * D-88's serving ceiling (amended 2026-12-09): hold a paying team's apps from serving until
+   * `until`, or release them (`until` null). `tenantId` may be any tenant: the hold is the PAYER's
+   * (`payerOf`, the root of its provisioning chain), and one statement writes it onto every tenant
+   * that payer pays for (`payerSql`), the payer included, so each tenant's route reads only its own
+   * row (K-68: a tenant's directory object holds no other tenant). Releasing through a managed
+   * tenant therefore releases the whole team. A tenant provisioned later copies its provisioner's
+   * hold at creation, which under this write is the payer's. `until` is when the hold lapses on its
+   * own (the next UTC month's first instant): the router serves again from then without a write.
+   * Audited as one admin row naming the payer, with the hold before and after.
+   *
+   * Optional: an adapter built before the ceiling still satisfies `HostAdmin`, and a host without it
+   * holds nobody. Unknown tenant: `not_found`.
+   */
+  setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
+  servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
@@ -4973,8 +5002,14 @@ export interface HostAdmin {
    * one write per dispatch, the same class as `recordConnectionUse`. Rows die
    * with the connection (revoke cascades).
    */
-  putConnectorState(id: ConnectionId, key: string, value: unknown): Promise<void>;
-  getConnectorState(id: ConnectionId, key: string): Promise<unknown | undefined>;
+  /**
+   * The connector state calls below each take an optional last argument naming the connection's
+   * tenant (`ConnectionOfTenant`). K-68: a hosted directory reaches a connection through its tenant's
+   * object, and a call that names the tenant is routed by it instead of looked up; one naming a tenant
+   * the connection does not belong to is refused. A host with one store ignores it.
+   */
+  putConnectorState(id: ConnectionId, key: string, value: unknown, of?: ConnectionOfTenant): Promise<void>;
+  getConnectorState(id: ConnectionId, key: string, of?: ConnectionOfTenant): Promise<unknown | undefined>;
   /**
    * Compare-and-set on one state row: write `value` only if the row still holds
    * `expected` — the value a `getConnectorState` returned, or `undefined` for a
@@ -4986,7 +5021,7 @@ export interface HostAdmin {
    * The comparison is of the JSON the row holds, so `expected` is the parsed
    * value handed back unchanged, never one rebuilt from parts.
    */
-  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown): Promise<boolean>;
+  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown, of?: ConnectionOfTenant): Promise<boolean>;
   /**
    * Write a batch of state rows only if one OTHER row, the fence, still holds `fence.expected`
    * (compared as `swapConnectorState` compares: the JSON the row holds, `undefined` for a row that
@@ -5003,6 +5038,7 @@ export interface HostAdmin {
     id: ConnectionId,
     fence: { key: string; expected: unknown },
     writes: readonly { key: string; value: unknown }[],
+    of?: ConnectionOfTenant,
   ): Promise<boolean>;
   /**
    * Every state row for a connection, optionally narrowed to keys under a
@@ -5021,6 +5057,7 @@ export interface HostAdmin {
   listConnectorState(
     id: ConnectionId,
     prefix?: string,
+    of?: ConnectionOfTenant,
   ): Promise<{ key: string; value: unknown }[]>;
 
   linkIdentity(actor: PlatformActorId, input: IdentityLink): Promise<void>;

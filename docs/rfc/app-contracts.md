@@ -192,18 +192,18 @@ one.
 
 **How the binding is recorded** (build step 3, 2026-12-10): as the caller
 install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
-The row is keyed by (tenant, caller install, app) and names one target install; for a contract, the
-app is the registered name of the install that offers it.
+The row is keyed by (tenant, caller install, app) and names one target install.
 
+- **One app, one row, whichever of its names the row carries.** A workspace's own app is registered as
+  `<workspace>/<name>`, while an app calling it declares the bare name. The row is written under the name
+  the caller's running version declares in `calls`, so its calls find it, and under the registered name
+  where it declares none. Every read finds the row under either name, and writing it under one takes the
+  row under the other along (kernel `peerBindingName`, `peerBindingFor`, `peerBindingWrite`).
 - A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
 - An app holds one row per app whose install it binds a use to. Uses that would need two different
   installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
   the contracts, rather than one row overwriting the other. The admin picks one install of that app
   for every contract it offers.
-- A workspace's own app is registered as `<workspace>/<name>`, and an app calling it may declare the
-  bare name, so its row can stand under either. Both name one binding: the guards and the push check
-  read the install a row names, a binding is written onto the row the app already has, and moving or
-  clearing it under one name takes the other along.
 - A use is bound to one install, the last one a person picked. Picking another app's install that offers
   a contract the app uses takes that contract off the row that held it, so a plugin moved to another
   host on the panel has that one host, and the old one no longer admits it. The old row stays as the
@@ -332,6 +332,7 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
    the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   when it unbinds or retires the caller. Todo offering and Notes using
+   `@substrat/identity.person@1` is declared ahead of it, with Todo still naming Notes in `peers`
+   until the binding admits it.
 6. **The install review row** (#3613). After 3.

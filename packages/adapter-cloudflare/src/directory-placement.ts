@@ -253,6 +253,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['scope_lifecycle_receipts', 'tenant_recorded INTEGER'],
   ['scope_lifecycle_receipts', 'deployment TEXT'],
   ['tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)'],
+  ['tenants', 'serving_held_until TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],

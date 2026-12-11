@@ -145,6 +145,7 @@ export const adminAction = z.enum([
   // exactly as suspend/unsuspend are — the reap that follows is its own action below.
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
+  'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
   // tombstone. Irreversible, so it only leaves `deleting`, never `active`. The tenant-level

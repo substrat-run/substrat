@@ -1660,8 +1660,9 @@ export interface PlatformSurfaceDeps<Env> {
   /**
    * K-74 (#3469): this deployment's delivery broker for a tenant, which takes what another app's
    * broker relays here through the router (`/internal/broker-relay`). Omitted, or answering null,
-   * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
-   * existing path still carries the message. No vertical passes one yet.
+   * the doors reach the platform's broker the upload supplies (`SUBSTRAT_DELIVERY_BROKER`). With
+   * neither, the relay door answers 404, which the router reads as `no-broker`: the sender settles
+   * it and the existing path still carries the message. No vertical passes one yet.
    *
    * #3639 (D-83): `environment` names a named environment's broker, for the dead-letter doors and for
    * a relay between two environments' brokers (#3530), which the router carries only while switched
@@ -2945,6 +2946,19 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(await host.peerGrantsStatusLocal(scopeId));
   });
 
+  // The deployment's broker for a tenant: the one `deliveryBroker` names, else the one the upload
+  // supplies as `SUBSTRAT_DELIVERY_BROKER` (A5, #3471), reached as the comparison door reaches it.
+  // #3639 (D-83): of the environment named, production's when none is.
+  const brokerFor = (env: Env, tenantId: string, environment?: string): DeploymentBroker | null => {
+    const given = environment === undefined ? deps.deliveryBroker?.(env, tenantId) : deps.deliveryBroker?.(env, tenantId, environment);
+    if (given) return given;
+    const e = env as Record<string, unknown>;
+    const ns = e[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
+    if (!ns || typeof ns.idFromName !== 'function') return null;
+    const appName = typeof e.SUBSTRAT_VERTICAL === 'string' ? e.SUBSTRAT_VERTICAL : 'vertical';
+    return ns.get(ns.idFromName(brokerName(tenantId, appName, environment))) as DeploymentBroker;
+  };
+
   // The peer door's far end (#1706). The platform — the router, at the hop a calling
   // deployment cannot forge — identified the caller and resolved THIS scope as the instance
   // of this vertical in the caller's tenant; it reaches here behind the platform secret like
@@ -3009,9 +3023,7 @@ export function mountPlatformSurface<Env extends object>(
     // D-83 (#3530): a relay between two environments' brokers names the receiving environment, whose
     // broker takes it; none names production's, as before.
     const environment = envelope.target.environment;
-    const broker = (environment === undefined
-      ? deps.deliveryBroker?.(c.env, envelope.tenantId)
-      : deps.deliveryBroker?.(c.env, envelope.tenantId, environment)) ?? null;
+    const broker = brokerFor(c.env, envelope.tenantId, environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
   });
@@ -3021,19 +3033,6 @@ export function mountPlatformSurface<Env extends object>(
   // in `content`; without it, the message's body and the receiver's error text are left behind here,
   // so they never leave this script. 404 with no broker, as the relay door; 501 for one built before.
   // The broker is the deployment's own (`deliveryBroker`) or the platform's the upload supplies.
-  // The deployment's broker for a tenant: the one `deliveryBroker` names, else the one the upload
-  // supplies as `SUBSTRAT_DELIVERY_BROKER` (A5, #3471), reached as the comparison door reaches it.
-  // #3639 (D-83): of the environment named, production's when none is.
-  const brokerFor = (env: Env, tenantId: string, environment?: string): DeploymentBroker | null => {
-    const given = environment === undefined ? deps.deliveryBroker?.(env, tenantId) : deps.deliveryBroker?.(env, tenantId, environment);
-    if (given) return given;
-    const e = env as Record<string, unknown>;
-    const ns = e[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
-    if (!ns || typeof ns.idFromName !== 'function') return null;
-    const appName = typeof e.SUBSTRAT_VERTICAL === 'string' ? e.SUBSTRAT_VERTICAL : 'vertical';
-    return ns.get(ns.idFromName(brokerName(tenantId, appName, environment))) as DeploymentBroker;
-  };
-
   app.post(BROKER_DEAD_LETTERS_PATH, async (c) => {
     const body = brokerDeadLettersRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
@@ -3107,9 +3106,9 @@ export function mountPlatformSurface<Env extends object>(
     const body = brokerDeadLetterActionRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    const move = broker[verb];
-    if (!move) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
-    return externalJson(c, { moved: await move.call(broker, body.messageId, body.receiver) });
+    if (!broker[verb]) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
+    // Called on the broker itself: a hosted one is an RPC stub, where `.call` on a method names a remote method `call`.
+    return externalJson(c, { moved: await broker[verb](body.messageId, body.receiver) });
   }
 
   app.post('/internal/vertical-invoke', async (c) => {

@@ -5,8 +5,8 @@
  * install, and the contract-bindings route records what `contractBindingTargets` makes of it.
  *
  * **The binding is the peer binding** (#1720's row, the one K-63's people step writes): keyed by
- * (tenant, caller install, app), naming one target install, the app being the target install's
- * registered name. A plugin's uses all bind to one install, so they are one row. An app's uses may be
+ * (tenant, caller install, app), naming one target install, under the one name rule (kernel
+ * `peerBindingName`: the name the caller's version declares it calls the app by). A plugin's uses all bind to one install, so they are one row. An app's uses may be
  * offered by several apps, one row each; uses that would need two installs of ONE app cannot be held
  * by one row, so they are refused (`two_installs_of_one_app`) rather than one overwriting the other.
  * A row already held for another install is never replaced. The retire guard reads the same row (`installsBoundTo`).
@@ -195,14 +195,10 @@ export function boundContractsWith(declared: EmittedAppContracts, target: Offeri
   return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
 }
 
-/** One of a caller's peer bindings, with the app its install runs and whether a row naming it can be written now. */
+/** One of a caller's peer bindings, with the registered app its install runs and whether a row naming it can be written now. */
 export type HeldBinding = PeerBinding & { readonly app: string | null; readonly active: boolean };
 
-/**
- * A caller's peer bindings, each with the registered app of the install it names. An app registered as
- * `<tenant>/<name>` is bound under that name by the contract binding and under the bare one by a person
- * who picked it for a declared call (#2252), so `app`, never the row's own name, says which app it binds.
- */
+/** A caller's peer bindings, each with the app of the install it names. */
 export async function heldBindingsOf(
   admin: Pick<HostAdmin, 'peerBindings' | 'getScopeRecord'>,
   actor: PlatformActorId,
@@ -215,46 +211,29 @@ export async function heldBindingsOf(
   }));
 }
 
-/** A person's pick on the peers panel, or (`target` null) the clearing of one. */
-export interface BindingPick {
-  /** The name the row is written under. */
-  readonly vertical: string;
-  readonly target: { readonly scopeId: ScopeId; readonly app: string | null } | null;
-  /** Of a caller that uses contracts: the ones the pick carries (`boundContractsWith`), and every one it uses. */
-  readonly contracts?: { readonly carried: readonly string[]; readonly used: readonly string[] };
-}
-
-/** One other row a pick writes: where it points next (null: cleared), and the contracts it keeps when they change. */
-export interface MovedBinding {
-  readonly row: HeldBinding;
-  readonly to: ScopeId | null;
-  readonly contracts?: readonly string[];
-}
-
 /**
- * What a pick does to the caller's other rows, so a use is bound to one install, the last one picked:
- * - a row for the same app under its other spelling is the same binding, and is moved or cleared with it;
- * - a row to another app's install gives up the contracts the pick carries, and any the caller no longer
- *   uses. So a plugin, whose host offers every contract it uses, has one host. The row stays as the
- *   caller's pick for calls; one whose install cannot take a write now (suspended) is cleared.
+ * What a person's pick of an install of `app` does to the caller's rows for OTHER apps, so a use is bound
+ * to one install, the last one picked: each gives up the contracts the pick carries (`carried`), and any
+ * the caller no longer uses (`used` is every one it does). So a plugin, whose host offers every contract it
+ * uses, has one host. The row stays as the caller's pick for calls; one whose install cannot take a write
+ * now (suspended) is cleared. The app's own row is the directory's to move (kernel `peerBindingWrite`).
  */
-export function bindingsMovedBy(
+export function usesMovedBy(
   rows: readonly HeldBinding[],
-  pick: BindingPick,
-): MovedBinding[] {
-  const own = rows.find((b) => b.vertical === pick.vertical);
-  // A clear that finds no row of its name is about the app registered under it.
-  const leaves = own?.app ?? (pick.target ? null : pick.vertical);
-  return rows.filter((b) => b !== own).flatMap((row): MovedBinding[] => {
-    // The row of the name written carries the contracts; one that follows it carries none.
-    if (pick.target && row.app === pick.target.app) return [{ row, to: pick.target.scopeId, ...(pick.contracts ? { contracts: [] } : {}) }];
-    if (leaves !== null && row.app === leaves) return [{ row, to: null }];
-    if (!pick.contracts?.carried.length || row.invalidated) return [];
-    const { carried, used } = pick.contracts;
-    const left = (row.contracts ?? []).filter((c) => used.includes(c) && !carried.includes(c));
-    if (left.length === (row.contracts ?? []).length) return [];
-    return [row.active ? { row, to: row.targetScopeId, contracts: left } : { row, to: null }];
+  pick: { /** The name its row was written under: that row is the pick, whatever it named before. */ readonly name: string; readonly app: string; readonly carried: readonly string[]; readonly used: readonly string[] },
+): { readonly row: HeldBinding; readonly to: ScopeId | null; readonly contracts: readonly string[] }[] {
+  if (pick.carried.length === 0) return [];
+  return rows.filter((b) => b.vertical !== pick.name && b.app !== pick.app && !b.invalidated).flatMap((row) => {
+    const held = row.contracts ?? [];
+    const contracts = held.filter((c) => pick.used.includes(c) && !pick.carried.includes(c));
+    return contracts.length === held.length ? [] : [{ row, to: row.active ? row.targetScopeId : null, contracts }];
   });
+}
+
+/** The installs whose contracts from one caller differ between two reads of its bindings: the ones to reconcile. */
+export function targetsWithOtherContracts(before: readonly PeerBinding[], after: readonly PeerBinding[]): ScopeId[] {
+  const of = (rows: readonly PeerBinding[], id: ScopeId) => rows.filter((b) => !b.invalidated && b.targetScopeId === id).flatMap((b) => b.contracts ?? []);
+  return [...new Set([...before, ...after].map((b) => b.targetScopeId))].filter((id) => !sameContracts(of(before, id), of(after, id)));
 }
 
 /** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */

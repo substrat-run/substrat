@@ -10,7 +10,7 @@ import { storeDriverRepositoryIsPlatformRepository } from '../src/deploy.js';
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 const PRIVATE_WORKSPACE_PACKAGES = [
-  'apps/builder', 'apps/builder/web', 'apps/console', 'apps/control-plane', 'apps/dashboard', 'apps/dashboard/web',
+  'apps/billing', 'apps/builder', 'apps/builder/web', 'apps/console', 'apps/control-plane', 'apps/dashboard', 'apps/dashboard/web',
   'apps/docs', 'apps/router', 'apps/social-relay', 'apps/vertical-egress',
   'connectors/bolagsverket', 'connectors/ics', 'connectors/mail-in', 'connectors/microsoft365', 'connectors/woocommerce', 'connectors/shopify', 'connectors/stripe',
   'demos/auth-server', 'demos/auth-server/app', 'demos/handlebar', 'demos/handlebar/app', 'demos/manyfold', 'demos/manyfold/app',

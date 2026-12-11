@@ -1093,8 +1093,11 @@ export const INDEX_VALUE_EXPORTS = [
   'passDoorRequestOf',
   'payerOf',
   'payerSql',
-  'peerBindingOf',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
+  'peerBindingFor',
+  'peerBindingName',
+  'peerBindingOf',
+  'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
   'peerSeats',
