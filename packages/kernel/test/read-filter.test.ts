@@ -62,6 +62,8 @@ describe('what a statement says about time and chance', () => {
     // A quoted name is still a call.
     ['SELECT "random"()', { clock: false, chance: true }],
     ['SELECT "datetime"()', { clock: true, chance: false }],
+    // The tokenizer drops `||`, which leaves `'now'` right before a `(`.
+    [`SELECT datetime('now' || (''))`, { clock: true, chance: false }],
     [`SELECT * FROM items WHERE title = 'random()'`, { clock: false, chance: false }],
   ])('%s', (sql, marks) => {
     expect(textMarks(sql)).toEqual(marks);

@@ -184,6 +184,8 @@ export function textMarks(sql: string, schema?: ScopeSchema): TextMarks {
       clock ||= schema.viewMarks.clock;
       chance ||= schema.viewMarks.chance;
     }
+    // `'now'` first: the tokenizer drops operators, so `'now' || ('')` puts it right before a `(`.
+    if (isLiteral(t) && word === 'now') clock = true;
     const open = tokens[i + 1];
     // A call, however its name is quoted: SQLite runs `"random"()` as `random()`.
     if (open?.punct && open.text === '(') {
@@ -198,10 +200,6 @@ export function textMarks(sql: string, schema?: ScopeSchema): TextMarks {
         else if (word === 'strftime' && one?.punct && one.text === ')') clock = true;
         else dates = true;
       }
-      continue;
-    }
-    if (isLiteral(t)) {
-      if (word === 'now') clock = true;
       continue;
     }
     if (t.quoted) continue;
