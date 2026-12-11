@@ -30,15 +30,26 @@ const sql = (s: ScopeId, q: string, ...params: unknown[]) =>
 const tenant = tenantId.parse(ulid());
 const owner = principalId.parse(ulid());
 
-const freshScope = async () => {
+/**
+ * A scope provisioned by a bundle that registers no host of its own, so nothing is armed until a pass
+ * hands the work over. `withHost` provisions it with the vertical's own host registered, which arms the
+ * alarm at once.
+ */
+const freshScope = async (withHost = false) => {
   const scope = scopeId.parse(ulid());
-  await host.provisionScopeLocal({
-    tenantId: tenant,
-    scopeId: scope,
-    owner,
-    roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
-    ownerRoleKey: 'boss',
-  });
+  const hostFor = slot[KEY];
+  if (!withHost) delete slot[KEY];
+  try {
+    await host.provisionScopeLocal({
+      tenantId: tenant,
+      scopeId: scope,
+      owner,
+      roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+      ownerRoleKey: 'boss',
+    });
+  } finally {
+    slot[KEY] = hostFor;
+  }
   return scope;
 };
 /** The schedules of one module as the sweeper's pass asks for them. */
@@ -104,6 +115,38 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect((await pass(s)).fired).toBe(0);
     await fire(s);
     expect(await ticks(s)).toBe(1);
+  });
+
+  it('a scope provisioned with the vertical’s own host arms its alarm itself, and runs its schedules with no pass', async () => {
+    const s = await freshScope(true);
+    const state = await runInDurableObject(scopeDo(s), (_i, st) => st.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+    expect(state).toMatchObject({ tenantId: tenant, scopeId: s, schedules: true, passDefers: true });
+    // Armed for now, so workerd fires it by itself: no pass and no call here runs it.
+    await vi.waitFor(async () => expect(await ticks(s)).toBe(1), { timeout: 5_000, interval: 50 });
+    await vi.waitFor(async () => expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR - MINUTE), { timeout: 5_000, interval: 50 });
+    // A pass that comes later finds the work on the alarm and runs none of it.
+    expect((await pass(s)).fired).toBe(0);
+    expect(await ticks(s)).toBe(1);
+  });
+
+  it('a scope whose sweeper cannot say it leaves the work to scopes waits for a pass, as before', async () => {
+    // A sweeper from before `leavesDueWorkToScopes`, whose pass may still run the work itself.
+    // Taken off the class `defineScopeSweeperDO` returns, wherever it sits under the test's own, and put back after.
+    const owner = await runInDurableObject(sweeper() as unknown as DurableObjectStub, (instance) => {
+      let proto = Object.getPrototypeOf(instance) as Record<string, unknown>;
+      while (!Object.prototype.hasOwnProperty.call(proto, 'leavesDueWorkToScopes')) proto = Object.getPrototypeOf(proto) as Record<string, unknown>;
+      return proto;
+    });
+    const was = owner['leavesDueWorkToScopes'];
+    delete owner['leavesDueWorkToScopes'];
+    try {
+      const s = await freshScope(true);
+      expect(await alarmAt(s)).toBeNull();
+      expect(await runInDurableObject(scopeDo(s), (_i, st) => st.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))).toBeUndefined();
+      expect(await ticks(s)).toBe(0);
+    } finally {
+      owner['leavesDueWorkToScopes'] = was;
+    }
   });
 
   it('schedules recorded a moment apart are run in one wake', async () => {

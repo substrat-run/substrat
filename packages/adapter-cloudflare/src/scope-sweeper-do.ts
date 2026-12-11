@@ -207,6 +207,14 @@ export interface ScopeSweeperDo {
    * once a pass of this sweeper said it can (`ScheduleTick.alarmRunsDue`).
    */
   runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+  /**
+   * K-69 (#3540): whether this sweeper's pass leaves a scope's due work to the scope's own alarm, as
+   * every pass of this version does (`alarmRunsPurges`, `alarmRunsDue`, and `alarmRunsCadence` where
+   * the deployment says so). A scope asks before it takes that work at provision rather than at its
+   * first pass. A sweeper from before this has no such method, and its pass may still run the work
+   * itself, so the scope waits for a pass to say so instead.
+   */
+  leavesDueWorkToScopes(): boolean;
 }
 
 /**
@@ -276,6 +284,9 @@ export interface ScopeSweeperDo {
  * - With `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
  *   from the alarm too, its cadence after its last run, once a pass has reached the scope. Executor
  *   retries stay the pass's.
+ * - "Once a pass has reached the scope" is also met at its provision and at every reconcile, when
+ *   the bundle registers the vertical's own host and this sweeper says it leaves the work to scopes
+ *   (`leavesDueWorkToScopes`): the scope then arms its alarm itself, as that pass would (K-69).
  */
 export function defineScopeSweeperDO<Env>(
   config: ScopeSweeperDoConfig<Env>,
@@ -344,6 +355,10 @@ export function defineScopeSweeperDO<Env>(
      */
     async runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
       return this.#runScopeAlarm(tenantId, scopeId, true);
+    }
+
+    leavesDueWorkToScopes(): boolean {
+      return true;
     }
 
     async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
