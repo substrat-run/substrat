@@ -31,7 +31,9 @@ tracking: ["#3325", "#3326", "#1343"]
 >   `listTenantSummaries`, `GET /api/directory-registry/tenants` and
 >   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log), and the
 >   tenant objects' projection (`packages/adapter-cloudflare/src/directory-object-summary.ts`) behind
->   `DIRECTORY_TENANT_SUMMARY`, off.
+>   `DIRECTORY_TENANT_SUMMARY`, off, and its backfill for a tenant at rest since the switch: a staff
+>   pass, page by page and never on a schedule, that asks each tenant object the directory backfill
+>   filled to project once (`POST /api/directory-split/summary/backfill`).
 > - **Which teams a person is in** is published from the directory to KV by the route read model's own
 >   publisher, as one more kind of entry (`packages/adapter-cloudflare/src/login-teams-read-model.ts`):
 >   only for a login somebody asked for (a host built with `publishLoginTeams`, off), never for a login in

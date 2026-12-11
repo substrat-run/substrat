@@ -5496,6 +5496,7 @@ const directoryRouteReadModel = (env: Env): RouteReadModelDirectory =>
 interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
+  requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
@@ -7227,6 +7228,19 @@ export default {
         mirror: await directory.directoryMirrorStatus(),
         backfill: await directory.directoryBackfillStatus({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
       });
+    });
+
+    // K-68: the staff team list's backfill. A page of the tenants the backfill filled, each object asked
+    // to project its summary into the registry if the registry has never had it, so a tenant at rest
+    // enters the list. Run by staff page by page (`after` = the answer's `next`), never on a schedule
+    // (K-69); asking twice changes nothing. Staff only: the answer pages by tenant.
+    app.post('/api/directory-split/summary/backfill', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '50');
+      return c.json(await directorySplit(c.env).requestTenantSummaries({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
     });
 
     // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last
