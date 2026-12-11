@@ -26,6 +26,7 @@
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
  */
 import {
+  contractEntityFits,
   contractEventFits,
   contractOperationFits,
   type ContractMisfit,
@@ -90,6 +91,11 @@ export function useMisfits(use: EmittedContractMembers, offer: EmittedContractOf
     const offered = offer.events?.[member];
     if (!offered) out.push({ path: member, reason: `the offer emits no event '${member}'` });
     else out.push(...under(member, judged(() => contractEventFits(shape, offered))));
+  }
+  for (const [member, shape] of Object.entries(use.entities ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.entities?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer has no entity '${member}'` });
+    else out.push(...under(member, judged(() => contractEntityFits(shape, offered))));
   }
   return out;
 }
