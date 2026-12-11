@@ -32,7 +32,13 @@ import {
   type EmittedAppContracts,
   type EmittedContractMembers,
   type EmittedContractOffer,
+  type PeerBinding,
+  type PlatformActorId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
+import type { ContractTargetSeat } from './contract-binding-reconcile.js';
 
 /** An active install of the tenant, as far as contracts go: what its running version offers. */
 export interface OfferingInstall {
@@ -172,7 +178,69 @@ export interface ContractBindingAnswer {
   readonly outcome: 'no-uses' | 'bound';
   readonly bindings: readonly (ContractBindingTarget & {
     readonly written: { readonly app: string; readonly operationId: string; readonly auditWarning?: string } | null;
+    /** Step 5b: where the target's bound markers stand. Absent from a control plane that predates it. */
+    readonly seated?: ContractTargetSeat;
   })[];
+}
+
+/**
+ * The contracts a binding of an install declaring `declared` to `target` carries, sorted: the ones it
+ * uses that `target` offers with a fitting shape. For a person's choice on the peers panel, which names
+ * an install and no contract. A plugin's bindings are its host's alone, so an install that is not a
+ * possible host carries none (§4).
+ */
+export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall): string[] {
+  const plan = contractBindingPlan(declared, [target]);
+  if (plan.plugin && plan.hosts.length === 0) return [];
+  return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
+}
+
+/** One of a caller's peer bindings, with the registered app its install runs and whether a row naming it can be written now. */
+export type HeldBinding = PeerBinding & { readonly app: string | null; readonly active: boolean };
+
+/** A caller's peer bindings, each with the app of the install it names. */
+export async function heldBindingsOf(
+  admin: Pick<HostAdmin, 'peerBindings' | 'getScopeRecord'>,
+  actor: PlatformActorId,
+  caller: { readonly tenantId: TenantId; readonly scopeId: ScopeId },
+): Promise<HeldBinding[]> {
+  const rows = await admin.peerBindings(actor, caller.tenantId, caller.scopeId);
+  return Promise.all(rows.map(async (b) => {
+    const target = await admin.getScopeRecord(actor, caller.tenantId, b.targetScopeId);
+    return { ...b, app: target?.vertical ?? null, active: target?.status === 'active' };
+  }));
+}
+
+/**
+ * What a person's pick of an install of `app` does to the caller's rows for OTHER apps, so a use is bound
+ * to one install, the last one picked: each gives up the contracts the pick carries (`carried`), and any
+ * the caller no longer uses (`used` is every one it does). So a plugin, whose host offers every contract it
+ * uses, has one host. The row stays as the caller's pick for calls; one whose install cannot take a write
+ * now (suspended) is cleared. The app's own row is the directory's to move (kernel `peerBindingWrite`).
+ */
+export function usesMovedBy(
+  rows: readonly HeldBinding[],
+  pick: { /** The name its row was written under: that row is the pick, whatever it named before. */ readonly name: string; readonly app: string; readonly carried: readonly string[]; readonly used: readonly string[] },
+): { readonly row: HeldBinding; readonly to: ScopeId | null; readonly contracts: readonly string[] }[] {
+  if (pick.carried.length === 0) return [];
+  return rows.filter((b) => b.vertical !== pick.name && b.app !== pick.app && !b.invalidated).flatMap((row) => {
+    const held = row.contracts ?? [];
+    const contracts = held.filter((c) => pick.used.includes(c) && !pick.carried.includes(c));
+    return contracts.length === held.length ? [] : [{ row, to: row.active ? row.targetScopeId : null, contracts }];
+  });
+}
+
+/** The installs whose contracts from one caller differ between two reads of its bindings: the ones to reconcile. */
+export function targetsWithOtherContracts(before: readonly PeerBinding[], after: readonly PeerBinding[]): ScopeId[] {
+  const of = (rows: readonly PeerBinding[], id: ScopeId) => rows.filter((b) => !b.invalidated && b.targetScopeId === id).flatMap((b) => b.contracts ?? []);
+  return [...new Set([...before, ...after].map((b) => b.targetScopeId))].filter((id) => !sameContracts(of(before, id), of(after, id)));
+}
+
+/** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */
+export function sameContracts(held: readonly string[] | undefined, wanted: readonly string[]): boolean {
+  const a = [...new Set(held ?? [])].sort();
+  const b = [...new Set(wanted)].sort();
+  return a.length === b.length && a.every((c, i) => c === b[i]);
 }
 
 /** A plan's refusal in words, naming what a person needs to act on. */

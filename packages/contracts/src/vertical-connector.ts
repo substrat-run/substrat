@@ -87,8 +87,10 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
  * version also declares `injectsConnectionCalls` (#3476): its `probe` and `sweepConnection` name the
  * credential by reference too, and the fence injects for the one connection the call was made for. It is
  * its own opt-in, present only when true, because a version pushed with `credential: 'injected'` alone
- * reads the credential in its probe. `probeCandidate` is always handed what the tenant typed: no
- * connection exists yet for the fence to open.
+ * reads the credential in its probe. `injectsCandidate` is the last step, its own opt-in for the same
+ * reason: `probeCandidate` is handed the fields that are not secret and names the rest by reference, and
+ * the platform injects what the tenant typed, sealed for that one call since no connection holds it yet.
+ * Without it, `probeCandidate` is handed everything the tenant typed.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -114,6 +116,7 @@ export const verticalConnectorDeclaration = z
     dispatches: z.boolean(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
+    injectsCandidate: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -130,6 +133,9 @@ export const verticalConnectorDeclaration = z
     }
     if (d.injectsConnectionCalls && d.credential !== 'injected') {
       ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
+    }
+    if (d.injectsCandidate && !d.injectsConnectionCalls) {
+      ctx.addIssue({ code: 'custom', path: ['injectsCandidate'], message: 'a connector that tries a typed credential without holding it holds none in its probe either (injectsConnectionCalls: true)' });
     }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
@@ -371,6 +377,20 @@ export function callConnectionFor(
     declaration.credential === 'injected' &&
     (SCOPED_CONNECTOR_ROLES.has(role) || (declaration.injectsConnectionCalls === true && CONNECTION_CONNECTOR_ROLES.has(role)));
   return injected ? { ...opened, secret: {} } : opened;
+}
+
+/**
+ * What a typed credential's trial hands the connector's code: everything, or, for a version that
+ * declares `injectsCandidate`, only the fields it does not declare secret. A field the version does not
+ * declare at all is left out too, since nothing says it is not a secret.
+ */
+export function candidateFieldsFor(
+  declaration: { readonly injectsCandidate?: true; readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'secret'>[] },
+  typed: Readonly<Record<string, string>>,
+): Record<string, string> {
+  if (!declaration.injectsCandidate) return { ...typed };
+  const open = new Set(declaration.fields.filter((f) => !f.secret).map((f) => f.key));
+  return Object.fromEntries(Object.entries(typed).filter(([key]) => open.has(key)));
 }
 
 /**

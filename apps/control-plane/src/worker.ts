@@ -119,7 +119,6 @@ import {
   takeScopeStorageReading,
   type StorageGaugeOwner,
   ConnectorRevokeUnsupported,
-  webCryptoSecretBox,
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
@@ -286,6 +285,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  openCredentialCandidate,
   resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
@@ -436,6 +436,7 @@ import {
   environmentOwnable,
   type ConnectorEnv,
 } from './connectors.js';
+import { secretBoxFor } from './secret-box.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -1234,6 +1235,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CUTOVER_AUTHORITY?: string;
   /**
+   * K-68: who answers whose connection a provider's callback or a delivered mail is for. Unset or `off`
+   * (the default): the directory's copy. `compare`: the same, with a log line where the registry's claim
+   * says otherwise. `registry`: the registry's claim, and the copy where it has none or cannot be asked.
+   * Read by `ControlPlaneDO` itself; the claims are made by the mirror, so it needs `DIRECTORY_MIRROR`.
+   */
+  DIRECTORY_CONNECTION_LOOKUP?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -1635,7 +1643,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
-   * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
+   * retried), and the unbind of a hostname whose scope was archived, from the scheduled pass to the
+   * tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
    */
   HOSTNAME_OWNER?: string;
   /**
@@ -2757,20 +2766,20 @@ export function cloudflareCostsFor(
 }
 
 /**
- * #3316: the scope-object phase's reader: the object id the script the DIRECTORY names as holding
+ * #3316: the scope-object phase's reader: the object ids the script the DIRECTORY names as holding
  * the scope's data derives for it (`/internal/scope-object-id`), never a script the deployment
  * ladder falls back to, whose namespace would derive another object's id. Undefined without script
  * dispatch: nothing else can reach a vertical's namespace.
  */
 export function scopeObjectsFor(
-  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectId'> | undefined>) | undefined,
+  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
 ): ScopeObjectsSweepOptions | undefined {
   if (!resolveRef) return undefined;
   return {
     read: async (target) => {
       const client = await resolveRef(target.script);
       if (!client) throw new Error(`no deployment resolves for script ${target.script}`);
-      return client.scopeObjectId(target.scopeId);
+      return client.scopeObjectIds(target.scopeId);
     },
   };
 }
@@ -3177,21 +3186,6 @@ function verticalsFor(env: Env): Record<string, VerticalClient> {
     });
   }
   return out;
-}
-
-/** The connection-secret box (#574), when the seal key is configured — the dashboard's
- *  exact convention (base64/base64url key, labelled key id) so operators set one shape. */
-function secretBoxFor(env: Env): SecretBox | undefined {
-  if (!env.SECRET_BOX_KEY) return undefined;
-  const b64 = env.SECRET_BOX_KEY.trim().replace(/-/g, '+').replace(/_/g, '/');
-  const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, '=');
-  const key = Uint8Array.from(atob(padded), (ch) => ch.charCodeAt(0));
-  if (key.length !== 32) {
-    throw new Error(
-      `SECRET_BOX_KEY must decode to 32 bytes (got ${key.length}) — use \`openssl rand -base64 32\``,
-    );
-  }
-  return webCryptoSecretBox(env.SECRET_BOX_KEY_ID ?? 'sb1', key);
 }
 
 /**
@@ -5261,8 +5255,8 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
 /**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
- * connection, or the one a connection-level connector call is made for, of a vertical-defined
- * connector its running version declares, and answers the value with the field's D-81 binding and the
+ * connection, the one a connection-level connector call is made for, or the typed credential a trial
+ * carries sealed, of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and the
  * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by the egress worker in TEST only.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
@@ -5271,6 +5265,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
     }
     const host = hostFor(this.env);
+    const box = secretBoxFor(this.env);
     return resolveInjectedCredential(
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
@@ -5278,6 +5273,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
           (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
+        ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -7761,6 +7757,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),

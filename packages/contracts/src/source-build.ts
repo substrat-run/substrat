@@ -377,6 +377,20 @@ export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
  */
 export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
 
+/**
+ * The audited actor whose push an accepted build is: sent by the control plane that verified it, kept
+ * with the build, and named back at the hand-over, so the release is recorded as published by them
+ * and not by the builder. The control plane takes it from the platform's own service actor alone.
+ */
+export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
+
+/** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
+export interface SourcePush {
+  actor: string;
+  /** The one scope the pusher may build for (D-94); absent for anybody else. */
+  builtForScope?: string;
+}
+
 export interface SourceBuildService {
   /**
    * The package versions the builder builds with; null when the builder does not say (one from
@@ -407,8 +421,12 @@ export interface SourceBuildService {
    * tree. Once built, the builder keeps the release and hands it to the control plane, which
    * publishes it as a deploy does and meters its minutes. Optional: a service from before it has
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
+   *
+   * Whose `push` it is stays with the build and is named at the hand-over: the release is recorded as
+   * that actor's and, with a scope, judged within its bounds (D-94). A builder that would lose the
+   * scope refuses the build.
    */
-  accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  accept?(tenantId: string, slug: string, request: SourceBuildRequest, push: SourcePush): Promise<SourceBuildAccepted>;
   /**
    * `accept` for a snapshot the caller has not parsed, of any size the contract allows: `snapshot` is
    * its JSON as the client sent it, checked by the caller as it streams (one it refuses errors the
@@ -416,7 +434,7 @@ export interface SourceBuildService {
    * it arrives and parses it in the build, so a snapshot the contract refuses fails the build rather
    * than the accept. Optional: without it, only what `accept` takes is accepted.
    */
-  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>): Promise<SourceBuildAccepted>;
+  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>, push: SourcePush): Promise<SourceBuildAccepted>;
   /**
    * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
    * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the

@@ -41,8 +41,9 @@ import type { PlatformRequestHandler } from './platform-drain.js';
  * into the PLATFORM's page; its submission is probed and sealed by the upsert relay's own core, and
  * the outcome goes back into the scope as an event. The vertical calls nothing, and its operations and
  * its scope never hold the value. A namespaced provider's candidate probe is the app's own connector
- * code (`probeCandidate`), which is handed the value to check it, as on the relay; that is the only
- * place app code meets it.
+ * code (`probeCandidate`), which is handed the value to check it, as on the relay, unless its version
+ * declares `injectsCandidate` (the value is then sealed for that one call and injected at the exit,
+ * `credential-candidate.ts`); that is the only place app code meets it.
  *
  * ## Trust model
  *

@@ -412,6 +412,46 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("unbinds an archived scope's hostname on its tenant's alarm, armed by the archive, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const name = `gone-${t.toLowerCase()}.example.com`;
+    await h.admin.bindHostname(actor, { hostname: name, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+    await h.admin.setHostnameIssuance(actor, name, { status: 'active', customHostnameId: 'ch_gone', validationRecords: [] });
+    const released: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).startsWith('https://api.cloudflare.com/client/v4/zones/test-zone/custom_hostnames')) return realFetch(input, init);
+      released.push(`${init?.method ?? 'GET'} ${String(input).split('/').pop()}`);
+      return Response.json({ success: true, result: { id: 'ch_gone' }, errors: [] });
+    }) as typeof fetch;
+    const bindings = { HOSTNAME_OWNER: 'tenant', CF_API_TOKEN: 'test-token', CF_SAAS_ZONE_ID: 'test-zone', PLATFORM_BASE_DOMAINS: 'substrat.run' };
+    const row = async () => (await h.admin.listHostnames(actor, { tenantId: t })).find((r) => r.hostname === name);
+    const armed = { kind: 'hostname', unit: name, dueAt: expect.any(Number) };
+    try {
+      const write = captureHandoffs();
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+      await runInDurableObject(directory, async (_instance, state) => {
+        const owned = new ControlPlaneDO(state, { ...env, ...bindings, TENANT_DUE_WORK: write.TENANT_DUE_WORK } as never);
+        expect((await owned.archiveScopeFamilyOrRefusal(t, s, ['active'], 'archiveScope')).ok).toBe(true);
+        // Armed after the archive answered, so it is waited for here.
+        await vi.waitFor(() => expect(write.handoffs.has(t)).toBe(true));
+      });
+      expect(write.handoffs.get(t)).toEqual([armed]);
+
+      // The pass unbinds nothing; it only checks that the alarm holds it.
+      const check = captureHandoffs();
+      await pass({ ...bindings, TENANT_DUE_WORK: check.TENANT_DUE_WORK });
+      expect(check.handoffs.get(t)).toEqual([armed]);
+      expect(await row()).toBeDefined();
+
+      await fire(t, write.handoffs.get(t)!.map((i) => ({ ...i, dueAt: Date.now() - 1 })), bindings);
+      expect(released).toEqual(['DELETE ch_gone']);
+      expect(await row()).toBeUndefined();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("heals a platform hostname on its tenant's alarm, not the pass, apart from issuance (#3540)", async () => {
     const { h, t, s } = await provision(false);
     const name = `app-${t.toLowerCase()}.substrat.run`;

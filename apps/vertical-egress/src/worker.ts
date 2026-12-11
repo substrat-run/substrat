@@ -150,6 +150,12 @@ export interface OutboundPolicy {
    * caller to inject for, and is refused.
    */
   connection?: string;
+  /**
+   * #3476: beside an empty `scope` and no `connection`, the credential a person typed, sealed by the
+   * control plane, for the call that tries it. Credential injection alone reads it, to hand it back to
+   * the control plane, which alone can open it.
+   */
+  candidate?: string;
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;

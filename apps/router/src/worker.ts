@@ -200,23 +200,6 @@ export interface Env {
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
   /**
-   * B5 (owner decision 2026-12-08): exactly `on` asks the scope a store call names, through the
-   * deployment the call came from, whether its proof is one that scope's door spent, before the call
-   * is signed to the store; a call whose proof the scope does not confirm, or whose scope cannot be
-   * asked, is refused. Anything else, absent included, checks only that a proof is present, as before.
-   * Not set in any committed config: a person turns it on once every deployment making store calls
-   * serves `/internal/store-proof-confirm` and the egress worker passes the dispatch's deployment.
-   */
-  STORE_PROOF_CONFIRM?: string;
-  /**
-   * K-64 (#2995): exactly `on` lets a store call name a child of the scope it was dispatched to, as
-   * `getChildScopeStore` makes one, when the directory records the named scope as that scope's active
-   * child, of the same app and on the same script. Such a call is the app's: one carrying a person's
-   * token is refused. Anything else, absent included, refuses every scope but the dispatched one, as
-   * before. Not set in any committed config: a person turns it on.
-   */
-  CHILD_STORE_CALLS?: string;
-  /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
    * Anything else is off, and the router sends exactly what it sent before signing existed.
@@ -311,6 +294,12 @@ interface OutboundPolicy {
    * call and no other's. Absent on every other dispatch.
    */
   connection?: string;
+  /**
+   * #3476: the typed credential a `probe-candidate` tries, sealed by the control plane, when its
+   * connector's code is not handed it. Here and never in the request: an outbound worker's parameters
+   * are out of the dispatched script's reach. Absent on every other dispatch.
+   */
+  candidate?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -1671,8 +1660,10 @@ export async function handleConnectorCall(
     // refused, and a relay call carries no caller. Nothing it could name would be truer.
     scope: target.scopeId ?? '',
     // #3476: which connection that call is for, the one identity it has. `incoherenceOf` held it to
-    // the target's tenant and app. A probe-candidate has none: nothing is stored yet.
+    // the target's tenant and app. A probe-candidate has none, since nothing is stored yet: it carries
+    // the typed credential sealed instead, where its connector's code is not handed it.
     ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
+    ...(target.candidate !== undefined ? { candidate: target.candidate } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
@@ -1869,9 +1860,13 @@ function refusedShape(what: 'target' | 'request', issues: readonly { path: Prope
 
 /** Why a target and a request do not describe the same call, or null when they do. */
 function incoherenceOf(
-  target: { slug: string; tenantId: string; scopeId: string | null },
+  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string },
   request: ConnectorCallRequest,
 ): string | null {
+  // Any other role's credential is a stored connection's, which the policy names instead.
+  if (target.candidate !== undefined && request.role !== 'probe-candidate') {
+    return `a ${request.role} call tries no typed credential, and its target carries one`;
+  }
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
     if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';

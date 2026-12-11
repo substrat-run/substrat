@@ -414,6 +414,42 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(secretSent()).toEqual({});
   });
 
+  it('tries a typed credential without handing it to a connector that holds none (injectsCandidate, #3476)', async () => {
+    const context = { tenantId: t, vertical: SLUG, scopeId: null };
+    const typed = { token: 'typed-secret-9c1', region: 'eu' };
+    const PROBED = { ok: true, refused: false, accountRef: 'acct-1', accountLabel: null, facts: [], error: null };
+    answer = async () => ok({ result: PROBED });
+    declaration = declare({
+      credential: 'injected',
+      injectsConnectionCalls: true,
+      fields: [
+        { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } },
+        { key: 'region', label: 'Region', secret: false },
+      ],
+    });
+    const sealed: unknown[] = [];
+    const sealing = { ...deps(), sealCandidate: async (candidate: unknown) => (sealed.push(candidate), 'sealed-token') };
+
+    // A version that says nothing of its candidate reads the credential in it, as it always did.
+    expect(await verticalConnectorInspector(sealing, PROVIDER, context).probeCandidate(typed)).toEqual(PROBED);
+    expect(calls.at(-1)).toMatchObject({ request: { role: 'probe-candidate', secret: typed } });
+    expect(calls.at(-1)!.target).not.toHaveProperty('candidate');
+
+    declaration = { ...declaration, injectsCandidate: true };
+    expect(await verticalConnectorInspector(sealing, PROVIDER, context).probeCandidate(typed)).toEqual(PROBED);
+    expect(calls.at(-1)).toMatchObject({ target: { candidate: 'sealed-token' }, request: { role: 'probe-candidate', secret: { region: 'eu' } } });
+    expect(JSON.stringify(calls.at(-1))).not.toContain(typed.token);
+    expect(sealed).toEqual([{ tenantId: t, vertical: SLUG, provider: PROVIDER, secret: typed }]);
+
+    // Nothing to inject it with, or a credential that cannot be sealed: not called, and never the tenant's fault.
+    const before = calls.length;
+    const refusing = { ...deps(), sealCandidate: () => Promise.reject(new Error('too long')) };
+    for (const [d, error] of [[deps(), /cannot do yet; the credential was not checked/], [refusing, /could not run: too long/]] as const) {
+      expect(await verticalConnectorInspector(d, PROVIDER, context).probeCandidate(typed)).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(error) });
+    }
+    expect(calls).toHaveLength(before);
+  });
+
   it('refuses to send a credential when the live connection is not the row the call is for', async () => {
     const other = { ...row, id: connectionId.parse(ulid()) };
     const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });

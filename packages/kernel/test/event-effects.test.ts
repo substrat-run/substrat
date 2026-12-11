@@ -28,7 +28,8 @@ const DDL = `
     operation TEXT,
     version TEXT,
     caused_by TEXT,
-    invocation_id TEXT
+    invocation_id TEXT,
+    entity_seq INTEGER
   );
   CREATE TABLE _substrat_deliveries (
     event_id TEXT NOT NULL,

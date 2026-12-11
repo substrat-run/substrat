@@ -113,8 +113,10 @@ A connector whose code should not hold the credential when it works for one scop
 `injectedConnector({ … })` from `@substrat-run/vertical-host/connectors`: `bind`, `sweep` and
 `dispatch` are handed a context with no `secret`, the platform sends those calls none, and every secret
 field must declare `injectAs`. Add `injectsConnectionCalls: true` and `probe` and `sweepConnection` are
-handed none either; without it they still hold the credential. `probeCandidate` always sees what the
-tenant typed, because nothing is stored yet. Until injection is switched on, a hook without a `secret`
+handed none either; without it they still hold the credential. `probeCandidate` still sees what the
+tenant typed, unless you also add `injectsCandidate: true`: it is then handed only the fields that are not
+secret, names the others by reference (with no `account`, which is what the trial finds out), and the
+platform adds what was typed to that one call's requests. Nothing is stored before the trial passes. Until injection is switched on, a hook without a `secret`
 has no way to authenticate, so keep the default for now.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
