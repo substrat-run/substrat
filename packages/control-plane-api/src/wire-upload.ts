@@ -113,6 +113,18 @@ export function wireKeysRolloutOf(value: unknown): WireKeysRollout | { readonly 
   return { kind: 'canary', vertical };
 }
 
+/**
+ * K-58 step 7 (W6): whether an app's serving uploads are given values of their own in place of the
+ * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
+ * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
+ * script as it is rather than reaching one it did not name.
+ */
+export function wireCredentialWithdrawFor(value: unknown, vertical: string): { readonly withdraw: boolean; readonly refused?: string } {
+  const setting = wireKeysRolloutOf(value);
+  if ('refused' in setting) return { withdraw: false, refused: setting.refused };
+  return { withdraw: setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical) };
+}
+
 /** What one upload gives its deployment, and the record of it. */
 export interface WireUpload {
   /** The vertical and the script the upload goes to. */

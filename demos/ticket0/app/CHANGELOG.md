@@ -1,5 +1,25 @@
 # @substrat-run/demo-ticket0-app
 
+## 0.1.111
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+
+## 0.1.110
+
+### Patch Changes
+
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+  - @substrat-run/contracts@0.252.0
+
 ## 0.1.109
 
 ### Patch Changes

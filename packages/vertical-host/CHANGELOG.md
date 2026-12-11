@@ -1,5 +1,40 @@
 # @substrat-run/vertical-host
 
+## 0.259.0
+
+### Minor Changes
+
+- be34991: A connector that declares `injectsConnectionCalls` holds no credential in its probe or its whole-connection sweep either: the platform injects it for the one connection the call is made for.
+- 49ca6ab: `workerDoor` reaches a child scope: `door.child(c, childScopeId)` is the signed-in person's stub on a child of the routed scope, and `door.storeCall` takes `child` to mint and call in that child (#2995, K-64).
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3c42929]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/kernel@0.259.0
+
+## 0.258.0
+
+### Patch Changes
+
+- b423028: Resending or discarding a broker dead letter works on a hosted app: the door calls the broker's method on its stub (K-74, #3474).
+- bc9631f: The relay door (`/internal/broker-relay`) reaches the delivery broker the platform supplies, as the other broker doors do, instead of answering 404 (K-74).
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+
 ## 0.257.0
 
 ### Patch Changes

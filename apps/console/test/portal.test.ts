@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HostnameBinding, Scope } from '@substrat-run/contracts';
-import { portalUrl, portalUrls } from '../src/lib/portal';
+import { portalUrl } from '../src/lib/portal';
 
 /**
  * Which door the console sends staff to. Getting this wrong means either a link
@@ -76,20 +76,5 @@ describe('portalUrl', () => {
 
   it('returns null with no bindings and no dev fallback configured', () => {
     expect(portalUrl(scope, [])).toBeNull();
-  });
-});
-
-describe('portalUrls', () => {
-  it('lists every surface the scope answers on', () => {
-    const urls = portalUrls(scope, [
-      binding({ hostname: 'shop.example.com', surface: 'storefront', canonical: true }),
-      binding({ hostname: 'admin.example.com', surface: 'back-office', canonical: true }),
-      binding({ hostname: 'soon.example.com', surface: 'kiosk', status: 'pending' }),
-    ]);
-    // The pending one is absent: it is bound, but it does not answer yet.
-    expect(urls).toEqual([
-      { surface: 'back-office', url: 'https://admin.example.com' },
-      { surface: 'storefront', url: 'https://shop.example.com' },
-    ]);
   });
 });

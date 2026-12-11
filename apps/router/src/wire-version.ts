@@ -84,3 +84,44 @@ export async function routerCall(input: {
   if (result.outcome === 'failed') return refuse(result.reason);
   return result.request;
 }
+
+/** What the platform's entry says when it could not verify a call itself (`WIRE_FAULT_BODY` in control-plane-api's `platform-entry/wire-gate.ts`). */
+const ENTRY_FAULT_DETAIL = 'this request could not be verified';
+
+/** Whether an answer is the entry's own fault, which it answers before the vertical is handed the request. */
+async function entryFault(answer: Response): Promise<boolean> {
+  if (answer.status !== 503 || !answer.headers.get('content-type')?.startsWith('application/problem+json')) return false;
+  try {
+    return ((await answer.clone().json()) as { detail?: unknown } | null)?.detail === ENTRY_FAULT_DETAIL;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Send a call the router makes into a deployment, and send it once more when the deployment's entry
+ * answers with its own fault: the nonce store of the scope it names threw or did not answer in a
+ * second, as a scope object that is only now starting may not. The vertical was never handed the
+ * call, so nothing is repeated, and `call` builds and signs it afresh, so the second attempt is no
+ * replay. The second answer stands. A vertical's own 503 is its answer, never resent. Every call here
+ * carries a body the router built as a string, so it can always be sent again.
+ *
+ * Each such answer writes one `wire-fault` line naming the script and the attempt: `1` was resent,
+ * `2` is a call that failed.
+ */
+export async function sendRouterCall(
+  aud: string,
+  target: { fetch(request: Request): Promise<Response> },
+  call: () => Request | Promise<Request>,
+): Promise<Response> {
+  const attempt = async (n: 1 | 2): Promise<{ answer: Response; fault: boolean }> => {
+    const answer = await target.fetch(await call());
+    const fault = await entryFault(answer);
+    if (fault) console.log(JSON.stringify({ router: 'wire-fault', kind: 'call', aud, attempt: n }));
+    return { answer, fault };
+  };
+  const first = await attempt(1);
+  if (!first.fault) return first.answer;
+  await first.answer.body?.cancel();
+  return (await attempt(2)).answer;
+}

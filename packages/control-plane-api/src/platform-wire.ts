@@ -223,22 +223,43 @@ function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): 
   }
 }
 
+/** What the platform's entry says when it could not verify a call itself (`WIRE_FAULT_BODY` in `platform-entry/wire-gate.ts`). */
+export const WIRE_FAULT_DETAIL = 'this request could not be verified';
+
+/**
+ * Whether an answer is the entry's own fault: its nonce store threw, or did not answer in a second,
+ * as a scope object that is only now starting may not. The entry answers it before the vertical is
+ * handed the request, so nothing ran and the call may be made again.
+ */
+async function entryFault(answer: Response): Promise<boolean> {
+  if (answer.status !== 503 || !answer.headers.get('content-type')?.startsWith('application/problem+json')) return false;
+  try {
+    return ((await answer.clone().json()) as { detail?: unknown } | null)?.detail === WIRE_FAULT_DETAIL;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
- * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
+ * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
+ * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
  * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
  * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a streamed route it is signed with a
  * stream marker, its envelope added beside the headers it was given and its body object sent as it came;
  * to any other route it goes exactly as given, counted `skipped` when its route is listed as unsigned
  * by design, which is a decision, not a failure, and `failed` (`stream-unlisted`) when it is not.
+ *
+ * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
+ * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
  */
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch): typeof fetch {
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
   if (!signer) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
-  const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string) =>
-    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}) }));
+  const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
+    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
   const refuse = (reason: string): never => {
     log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason }));
     throw new PlatformWireVersionRefused(reason);
@@ -268,9 +289,14 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
       else refuse('stream-unlisted');
       return send(input, init);
     }
-    const result = await signer(new Request(input, init), claims, platformCallScope);
-    count(result.outcome, result.outcome === 'failed' ? result.reason : undefined);
-    if (result.outcome === 'failed') refuse(result.reason);
-    return send(result.request);
+    const signedSend = async (resent: boolean) => {
+      // Built from the caller's arguments each time: a body that is not a stream can be read again.
+      const result = await signer(new Request(input, init), claims, platformCallScope);
+      count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
+      if (result.outcome === 'failed') refuse(result.reason);
+      return send(result.request);
+    };
+    const answer = await signedSend(false);
+    return (await entryFault(answer)) ? signedSend(true) : answer;
   }) as typeof fetch;
 }

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo",
-  "version": "1.1.7",
+  "version": "1.1.9",
   "private": true,
   "description": "The smallest vertical that is still a real one — a shared todo app, built forward from its model",
   "license": "Apache-2.0",
@@ -23,7 +23,6 @@
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/dev-issuer": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
-    "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:",
     "zod": "catalog:"

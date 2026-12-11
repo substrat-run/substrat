@@ -1,5 +1,58 @@
 # @substrat-run/control-plane-api
 
+## 0.259.0
+
+### Minor Changes
+
+- be34991: A connector that declares `injectsConnectionCalls` holds no credential in its probe or its whole-connection sweep either: the platform injects it for the one connection the call is made for.
+- de7f52f: An install binds each contract its app uses to a live install that offers it, as its peer binding for that install's app (`POST /tenants/:tenantId/scopes/:scopeId/contract-bindings`), refusing what the plan refuses, two installs of one app, and a different choice than a binding already held. Archiving an install a contract binding names is refused, through the archive route and through an app's own archive request, and so is moving it onto another app. `GET /tenants/:tenantId/scopes/:scopeId/bound-installs` answers that refusal before anything is removed: the dashboard's Delete reads it first, and Retire, there and in the console, archives before it releases a hostname. Deleting an organization clears the bindings between apps that hold each other, so none of them keeps serving, and logs one it could not take down.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- 7be92d2: While a deployment accepts both credentials, a platform call with a valid one is served when the store that remembers used envelopes fails; the failure is counted.
+- eb0693a: The connector-state calls take the connection's tenant as an optional last argument (`ConnectionOfTenant`); the hosted directory refuses a call naming a tenant the connection does not belong to, and the control plane's connector paths name it where they hold the connection.
+- a284763: A first-party connection, a delivery's connection and a keyed sweep name the tenant they opened the connection by on its state calls, so the directory reaches the tenant's object without a lookup (K-68).
+- 50072ee: A mail an app asks for is claimed before it is sent, so two drains holding the same request no longer send it twice, and a send whose settle was lost is settled instead of repeated.
+- 6ce4608: An outside connector release whose live approval records an isolation condition unmet is refused on every use (#2614).
+- 7f9e0ac: A team's payment standings apply in the order the billing app raised them: a newer standing waits while an older one for the same team is still being retried.
+- 6e36215: The wire walk skips a version that has no stored manifest (`no-manifest`) and names it, instead of reporting it as a failure on every pass.
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3c42929]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.258.0
+
+### Minor Changes
+
+- 6bc5f69: `brokerHandOffRequired`: a push whose version would still need the old delivery path (no platform broker, or scopes that do not hand a sweeper's report to it) is refused with the adapter-cloudflare release to update to. Off by default (K-74, #3473).
+- 586b68e: The install preflight reports, for an app that uses contracts, which live install of the tenant each use would bind to and what an install would be refused for (`contracts`), read from the offers the tenant's installs run. It refuses nothing yet. `appContractsOfManifestJson` reads a stored manifest's contracts.
+- 7746a8f: The studio can ask for its sign-in at the issuer a scope signs in at (D-94), naming the tenant and the scope: `POST /internal/builder/studio-sign-in` (`ControlPlaneClient.studioSignIn`, `studioSignInFor` in control-plane-api), off until `STUDIO_TENANT_SIGN_IN` names the studio's hostname. A managed tenant's scope reap also removes the studio's client at its manager's auth-servers.
+- f64d399: `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>`, `fleet`; off by default): an app's serving uploads carry values of their own in place of the shared legacy credentials.
+
+### Patch Changes
+
+- 84d0fe2: The D-88 change gate reads a team's month in a fixed number of rounds however many tenants the team manages, and keeps it for 60 seconds per team (`billingGateCache`, `gateAllowanceCache`); the card is still read on every change.
+- d89bf7f: Deleting a preview no longer fails with 503 when its scope object is cold or was wiped a moment before: a wiped object keeps its nonce tables, and the control plane signs a call again and resends it once when the platform's entry could not verify it.
+- 1e7d581: The wire readiness report and the flip's gate say why a count could not be read (the log store timed out, was busy, or refused the query with its HTTP status), never the store's own text.
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/control-plane-client@0.15.0
+
 ## 0.257.0
 
 ### Minor Changes

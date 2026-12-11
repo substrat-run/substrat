@@ -400,6 +400,42 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
   });
 
+  it('WIRE_CREDENTIAL_WITHDRAW: an app it names is served with values of its own; any other, a version’s own script, or a refused setting keeps the shared ones (K-58 step 7, W6)', async () => {
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+    });
+    const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    const served = async (tenant: string, setting: (slug: string) => string) => {
+      const pushed = await push(appWith(fleet(), { deployVertical }), await tenantOf(tenant));
+      await promote(appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(pushed.verticalSlug) }), pushed.verticalSlug, pushed.id);
+      return { slug: pushed.verticalSlug, serving: stableDeploymentRefFor(pushed.verticalSlug), version: deploymentRefFor(pushed.verticalSlug, pushed.id) };
+    };
+
+    const named = await served('withdraw-named', (slug) => `canary:${slug}`);
+    const own = [secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')];
+    expect(own).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
+    expect((await recordsOf(named.slug))[named.serving]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(own[0]!),
+      platformDigest: await deploymentCredentialDigest(own[1]!),
+    });
+    // The version's own script, uploaded at its push, keeps the shared ones and holds no values.
+    expect([secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toBeUndefined();
+
+    for (const [tenant, setting] of [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug: string) => `canary:${slug},x`]] as const) {
+      const other = await served(tenant, setting);
+      expect([secret(other.serving, 'ROUTER_SECRET'), secret(other.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+      expect((await recordsOf(other.slug))[other.serving]?.record.perDeployment, tenant).toBeUndefined();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const refused = (await host.admin.listOpsFailures(person, {})).filter((f) => f.stage === 'credential-withdraw');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.message).toContain('a canary names one app');
+    expect(JSON.stringify([refused, await host.admin.auditLog(person)])).not.toContain(own[1]!);
+  });
+
   it('a read after the update that differs holds the script, by binding name, until a person releases it', async () => {
     const tenant = await tenantOf('walk-verify');
     const v = await vertical(appWith(off()), tenant);
@@ -502,6 +538,27 @@ describe('the fleet walk', () => {
     expect(await recordsOf(verticalSlug)).toEqual({});
     const [latest] = (await walkRows()).slice(-1);
     expect(latest?.after).toMatchObject({ walked: 1, updated: [], skipped: [{ deploymentRef: script, reason: 'no-entry' }] });
+  });
+
+  it('a script with no record whose version has no stored manifest is skipped by name, and files no failure', async () => {
+    const tenant = await tenantOf('walk-nomanifest');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable'));
+    const { id, verticalSlug } = await push(appWith(off()), tenant);
+    spy.mockRestore();
+    const script = deploymentRefFor(verticalSlug, id);
+    // Uploaded before manifests were stored.
+    const manifests = vi.spyOn(host.admin, 'versionManifest').mockResolvedValue(null);
+    calls.length = 0;
+    const walked = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect(walked).toEqual([expect.objectContaining({ deploymentRef: script, action: 'skipped', reason: 'no-manifest' })]);
+    expect(calls).toEqual([]);
+    expect(await recordsOf(verticalSlug)).toEqual({});
+    expect(await failuresOf(verticalSlug)).toEqual([]);
+    // A manifest that cannot be READ is still a failure, filed as one.
+    manifests.mockRejectedValue(new Error('directory unavailable'));
+    expect(await walkAll(appWith(fleet()), { apply: true, limit: 10 })).toEqual([expect.objectContaining({ deploymentRef: script, action: 'failed', reason: 'entry-unknown' })]);
+    expect((await failuresOf(verticalSlug)).map((f) => f.stage)).toEqual(['entry-unknown']);
   });
 
   it('passes over a vertical that is gone, a saved cursor naming one included, and audits a pass that stops with what it did', async () => {

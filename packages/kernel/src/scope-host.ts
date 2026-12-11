@@ -1222,8 +1222,8 @@ export interface ChildScopeCaller {
    * Who the call acts as. A person, as the parent's own door named them: every check in the child is
    * their own grants there. Or the app itself (K-64), where the child's type declares `accepts:
    * ['app']`: the call runs through `moduleId`'s system door in the child, so every check is that
-   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes a
-   * person only.
+   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes either:
+   * the app's store call spends a proof that module's system door minted in the child.
    */
   readonly actor:
     | { readonly kind: 'person'; readonly principal: PrincipalId }
@@ -2018,6 +2018,14 @@ export interface EmittedPayload {
   readonly type: string;
   readonly schemaVersion: number;
   readonly payload: z.ZodType;
+}
+
+/**
+ * K-68: the tenant a connection belongs to, named by a caller that has it (the connection's row, the
+ * route, the callback's state), so a hosted directory routes the call by it instead of looking it up.
+ */
+export interface ConnectionOfTenant {
+  tenantId: TenantId;
 }
 
 /**
@@ -3614,6 +3622,23 @@ export interface HostAdmin {
    */
   setTenantName(actor: PlatformActorId, tenantId: TenantId, name: string): Promise<void>;
   /**
+   * D-88's serving ceiling (amended 2026-12-09): hold a paying team's apps from serving until
+   * `until`, or release them (`until` null). `tenantId` may be any tenant: the hold is the PAYER's
+   * (`payerOf`, the root of its provisioning chain), and one statement writes it onto every tenant
+   * that payer pays for (`payerSql`), the payer included, so each tenant's route reads only its own
+   * row (K-68: a tenant's directory object holds no other tenant). Releasing through a managed
+   * tenant therefore releases the whole team. A tenant provisioned later copies its provisioner's
+   * hold at creation, which under this write is the payer's. `until` is when the hold lapses on its
+   * own (the next UTC month's first instant): the router serves again from then without a write.
+   * Audited as one admin row naming the payer, with the hold before and after.
+   *
+   * Optional: an adapter built before the ceiling still satisfies `HostAdmin`, and a host without it
+   * holds nobody. Unknown tenant: `not_found`.
+   */
+  setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
+  servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -4949,8 +4974,14 @@ export interface HostAdmin {
    * one write per dispatch, the same class as `recordConnectionUse`. Rows die
    * with the connection (revoke cascades).
    */
-  putConnectorState(id: ConnectionId, key: string, value: unknown): Promise<void>;
-  getConnectorState(id: ConnectionId, key: string): Promise<unknown | undefined>;
+  /**
+   * The connector state calls below each take an optional last argument naming the connection's
+   * tenant (`ConnectionOfTenant`). K-68: a hosted directory reaches a connection through its tenant's
+   * object, and a call that names the tenant is routed by it instead of looked up; one naming a tenant
+   * the connection does not belong to is refused. A host with one store ignores it.
+   */
+  putConnectorState(id: ConnectionId, key: string, value: unknown, of?: ConnectionOfTenant): Promise<void>;
+  getConnectorState(id: ConnectionId, key: string, of?: ConnectionOfTenant): Promise<unknown | undefined>;
   /**
    * Compare-and-set on one state row: write `value` only if the row still holds
    * `expected` — the value a `getConnectorState` returned, or `undefined` for a
@@ -4962,7 +4993,7 @@ export interface HostAdmin {
    * The comparison is of the JSON the row holds, so `expected` is the parsed
    * value handed back unchanged, never one rebuilt from parts.
    */
-  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown): Promise<boolean>;
+  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown, of?: ConnectionOfTenant): Promise<boolean>;
   /**
    * Write a batch of state rows only if one OTHER row, the fence, still holds `fence.expected`
    * (compared as `swapConnectorState` compares: the JSON the row holds, `undefined` for a row that
@@ -4979,6 +5010,7 @@ export interface HostAdmin {
     id: ConnectionId,
     fence: { key: string; expected: unknown },
     writes: readonly { key: string; value: unknown }[],
+    of?: ConnectionOfTenant,
   ): Promise<boolean>;
   /**
    * Every state row for a connection, optionally narrowed to keys under a
@@ -4997,6 +5029,7 @@ export interface HostAdmin {
   listConnectorState(
     id: ConnectionId,
     prefix?: string,
+    of?: ConnectionOfTenant,
   ): Promise<{ key: string; value: unknown }[]>;
 
   linkIdentity(actor: PlatformActorId, input: IdentityLink): Promise<void>;
@@ -6296,8 +6329,11 @@ export interface ScopeHost {
    * It checks what `getChildScope` checks, before anything else: the caller's scope is the child's own
    * parent in the same tenant (`not_found` otherwise), the child's type accepts `parent`, the parent
    * is active, and the child's lifecycle gates. Then it is `getScopeStore`'s door, with the proof
-   * redeemed as `caller.actor`'s person. It grants nothing: a proof minted by anyone else, or in any
-   * other scope, is refused as it is at the direct door.
+   * redeemed as `caller.actor`'s person. For the app as itself (K-64), where the child's type accepts
+   * `app`, the proof is one `actor.moduleId`'s system door minted in the child, checked against that
+   * module's own `system:` grants there; such a call carries no person's token. It grants nothing: a
+   * proof minted by anyone else, or in any other scope, is refused as it is at the direct door, and the
+   * direct door spends no proof the app minted.
    *
    * OPTIONAL, like `getChildScope`: a caller feature-detects it.
    */

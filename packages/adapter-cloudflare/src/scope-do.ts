@@ -352,6 +352,7 @@ import {
 } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
+  OfferSpec,
   PeerSpec,
   VerticalCaller,
   BecomeCapabilityInput,
@@ -454,12 +455,15 @@ import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, 
 import {
   actorOf,
   admitPeer,
+  boundOfferedKeys,
   boundToPeerDeclarations,
+  collectOffers,
   collectPeers,
   switchPeer,
   peerSubjectRef,
   subjectGrantState,
   type RecordedOffCarry,
+  type OfferDeclarations,
   type PeerDeclarations,
   assertNoSecret,
   CAPABILITY_DDL,
@@ -762,8 +766,8 @@ export interface ScopeDoEnv {
    * alarm runs them for this scope alone, through the vertical's own host once a pass has left them to
    * it, or by asking this deployment's scope sweeper (`SWEEPER`) to; the sweeper's pass then runs
    * none, and only re-arms the alarm, which makes it the safety net. Unset (the default), or with no
-   * `SWEEPER` bound, the pass runs them on their cadence, as before. The uploader binds it from the
-   * control plane's `VERTICAL_PURGE_DUE` (`PURGE_DUE_BINDING`).
+   * `SWEEPER` bound, the pass runs them on their cadence, as before. The hosted control plane's
+   * uploader binds it on every script it uploads or serves (`PURGE_DUE_BINDING`).
    */
   SUBSTRAT_PURGE_DUE?: string;
   /**
@@ -2226,6 +2230,15 @@ function scopeClass(
     private get peers(): PeerDeclarations {
       return (this.peerUnion ??= collectPeers(this.peerSources));
     }
+    /**
+     * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
+     * (a live `bound:<contract>` marker naming its install) is admitted to its operations.
+     */
+    private readonly offerSources: { offers?: readonly OfferSpec[] }[] = [];
+    private offerUnion: OfferDeclarations | undefined;
+    private get offers(): OfferDeclarations {
+      return (this.offerUnion ??= collectOffers(this.offerSources));
+    }
     private readonly guards = new Map<string, DeclaredGuard[]>();
     private readonly predicates = new Map<string, { module: string; handler: GuardPredicate }>();
     private readonly withdrawn = new Map<string, string>();
@@ -2470,7 +2483,12 @@ function scopeClass(
       const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = boundToPeerDeclarations(createDoTupleChecker({ scopeSql: this.sql, controlPlane }), () => this.peers);
+      this.checker = boundToPeerDeclarations(
+        createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
+        () => this.peers,
+        // App contracts step 5: a bound install holds the keys its live markers open here.
+        (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
+      );
     }
 
     // -- module registration (port of SqliteScopeHost.registerModule) ---------
@@ -2510,6 +2528,7 @@ function scopeClass(
       // #2068: refused before anything is recorded, as on the pure host.
       const erasure = moduleErasurePlan(registration);
       if (manifest.peers?.length) this.peerSources.push({ peers: manifest.peers });
+      if (manifest.offers?.length) this.offerSources.push({ offers: manifest.offers });
       // #827: the FTS indexes `searchables` declares, appended after the module's
       // own migrations so the content table exists when the trigger references it.
       // Same derivation as the pure adapter — both call the kernel, neither owns
@@ -3216,7 +3235,7 @@ function scopeClass(
         // is a declared peer with its switch on, or nothing runs and the edge pauses.
         let peerSubject: CheckSubject;
         try {
-          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null);
+          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null, this.offers);
         } catch (err) {
           return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
         }
@@ -4372,14 +4391,14 @@ function scopeClass(
         if (verticalCaller !== undefined) {
           // #2029: pinned to the instance the peer door's gate read against the rewind hold.
           this.assertPeerDoor(verticalCaller.vertical, systemDoorInstance);
-          peerSubject = admitPeer(this.switchSql(), this.peers, verticalCaller, operation);
+          peerSubject = admitPeer(this.switchSql(), this.peers, verticalCaller, operation, this.offers);
           idempotencySubjectRef = peerSubject;
         }
         // #3161: a person's call arriving through a peer passes that peer's door too, on the same
         // terms: the pin, then declared and switched on. No allowlist: the ceiling governs.
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
-          admitPeer(this.switchSql(), this.peers, delegated.via, null);
+          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
         }
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.
@@ -12228,6 +12247,17 @@ function scopeClass(
       // permanent fence rather than a lock: any later write to this DO is refused
       // whenever it arrives, without coordinating with the lifecycle that killed it.
       await this.ctx.storage.put(REAPED_MARKER, true);
+      // The nonce tables are built when the object starts, and the wipe took them. A signed call to
+      // this object while it still runs (a delete retried over several scripts) claims its nonce
+      // before anything else, so without them it is refused until the object is evicted. Suspended, as
+      // the start's own DDL is: the revision's row went with the wipe, so there is nothing to advance.
+      const suspended = this.revisionSuspended;
+      this.revisionSuspended = true;
+      try {
+        this.sql.exec(WIRE_NONCE_DDL);
+      } finally {
+        this.revisionSuspended = suspended;
+      }
     }
 
     /** Whether this scope's storage was destroyed — see `destroyStorage`. */

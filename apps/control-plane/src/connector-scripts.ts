@@ -661,10 +661,21 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
   };
   return {
     probe: async (host, connection) => {
+      // Opened once, before either clock starts: both samples probe the same credential. One that cannot
+      // be opened is answered as the placed side answers it: the in-process placement throws (the verify
+      // route's platform fault), the script placement answers a failed probe.
+      let opened: Awaited<ReturnType<typeof openFor>>;
       try {
-        // Opened once, before either clock starts: both samples probe the same credential.
-        const opened = await openFor(host, connection, spec.provider);
-        if (!opened.ok) return failure(opened.refused);
+        opened = await openFor(host, connection, spec.provider);
+      } catch (e) {
+        if (!remote) throw e;
+        return failure(`the probe could not run: ${message(e)}`);
+      }
+      if (!opened.ok) {
+        if (!remote) throw new Error(opened.refused);
+        return failure(opened.refused);
+      }
+      try {
         const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open.id));
         return await compare(
           'probe',
@@ -805,7 +816,9 @@ export function placedDispatch(
       if (!live) return;
     }
     const conn = deps.own ? await ctx.connection(spec.provider, { own: true }) : await ctx.connection(spec.provider);
-    const stored = deps.bindings ? await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId) : null;
+    // `ctx.connection` opened it at the delivering scope's tenant, so the calls on it name that tenant (K-68).
+    const of = { tenantId: ctx.tenantId };
+    const stored = deps.bindings ? await deps.bindings.read(ctx.admin, conn.id, ctx.scopeId, of) : null;
     if (stored && !(await conn.grants()).includes(stored.permission as never)) {
       throw new Error(
         `connection ${conn.id} does not hold '${stored.permission}' on scope ${ctx.scopeId} yet, so the answer ` +
@@ -863,7 +876,7 @@ export function placedDispatch(
         await opening.release();
       }
     };
-    const state = connectionStateOf(ctx.admin, conn.id);
+    const state = connectionStateOf(ctx.admin, conn.id, of);
     // Carried: the rows the connector names ride in the call and its writes are applied here, fenced on the
     // instance's lease. Otherwise a delivery is handed its state live and writes through it.
     const response =

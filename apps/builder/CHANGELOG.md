@@ -1,5 +1,72 @@
 # @substrat-run/builder
 
+## 0.16.34
+
+### Patch Changes
+
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+- ff3bb0a: The studio can sign a person in, for one scope, at the issuer that scope signs in at (`/api/auth/tenant/:tenantId/scope/:scopeId/login`, D-94), behind `STUDIO_TENANT_SIGN_IN=on`, off by default. The sign-in is a person cookie of its own, never a platform session, and admits nobody yet.
+- Updated dependencies [a2f0da0]
+- Updated dependencies [be34991]
+- Updated dependencies [de7f52f]
+- Updated dependencies [7be92d2]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [a284763]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [3c42929]
+- Updated dependencies [50072ee]
+- Updated dependencies [6ce4608]
+- Updated dependencies [7f9e0ac]
+- Updated dependencies [88d77e5]
+- Updated dependencies [9cf4f3c]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+- Updated dependencies [6e36215]
+  - @substrat-run/cli@0.88.0
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/control-plane-api@0.259.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+  - create-substrat@0.20.38
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.34
+  - @substrat-run/model-providers@0.6.38
+  - @substrat-run/builder-generator@0.12.70
+
+## 0.16.33
+
+### Patch Changes
+
+- 5921c8e: The builder no longer reads `SOURCE_HELD_FILES`: it has been on in both environments past its soak, so the held-files index is always listed where the deploy wrote one.
+- Updated dependencies [6bc5f69]
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [84d0fe2]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [6c06d47]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [b9b452c]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+- Updated dependencies [1e7d581]
+- Updated dependencies [f64d399]
+  - @substrat-run/control-plane-api@0.258.0
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/cli@0.87.1
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.33
+  - @substrat-run/model-providers@0.6.37
+  - @substrat-run/builder-generator@0.12.69
+
 ## 0.16.32
 
 ### Patch Changes

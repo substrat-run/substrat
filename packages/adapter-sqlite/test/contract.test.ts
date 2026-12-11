@@ -52,6 +52,7 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
   processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
@@ -1640,6 +1641,19 @@ jobStartContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-platform-contract-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {

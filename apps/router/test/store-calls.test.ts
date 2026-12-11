@@ -265,6 +265,17 @@ describe('handleStoreCall asks the scope whether the proof is live (B5)', () => 
     expect(signed).toEqual([{ aud: DEPLOYMENT, tenantId: TENANT, scopeId: SCOPE, vertical: 'docs' }]);
   });
 
+  it('asks once more, signed afresh, when the deployment’s entry could not verify the ask', async () => {
+    const answers = [
+      () => Response.json({ status: 503, detail: 'this request could not be verified' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }),
+      () => Response.json({ confirmed: true }),
+    ];
+    const w = world(() => answers.shift()!());
+    let signed = 0;
+    expect(await handleStoreCall({ ...w.env, signCall: async (unsigned) => (signed++, unsigned()) }, caller, request)).toMatchObject({ ok: true });
+    expect(signed).toBe(2);
+  });
+
   it('refuses a proof the scope does not confirm (made up, or already used), and nothing reaches the store', async () => {
     const w = world(() => Response.json({ error: 'store call refused' }, { status: 403 }));
     expect(await handleStoreCall(w.env, caller, request)).toMatchObject({ ok: false, status: 403, code: 'substrat.proof_required' });

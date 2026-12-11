@@ -1,12 +1,13 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
+import { ARCHIVE_SCOPE_KIND, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import {
+  archiveScopeHandler,
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   stableDeploymentRefFor,
@@ -99,6 +100,8 @@ describe('the install preflight (#3611)', () => {
       // Its own slug in `calls` is not a dependency.
       named: [{ app: 'todo', via: ['calls', 'people'], installs: [] }],
       missing: ['todo'],
+      // It declares no contract, so there is nothing to bind.
+      contracts: null,
     });
 
     // An archived install, and another tenant's live one, are not this tenant's live install.
@@ -123,6 +126,124 @@ describe('the install preflight (#3611)', () => {
       named: [{ app: 'crm', via: ['calls', 'people'], installs: [{ scopeId: pinned, status: 'active', major: 1, versionId: crm100 }] }],
       missing: [],
     });
+  });
+
+  it("plans which live install each contract a plugin uses would bind to, from the offers the tenant's installs run", async () => {
+    const shape = (fields: string[]) => ({
+      type: 'object',
+      properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])),
+      required: fields,
+    });
+    const resolve = { input: shape(['sub']), output: shape(['id']) };
+    const host100 = await served('host', '1.0.0', {
+      calls: [],
+      model: { entities: {}, offers: { '@substrat/identity.person@1': { operations: { resolve: { operation: 'host/resolve', ...resolve } } } } },
+    });
+    await served('widget', '1.0.0', {
+      calls: [],
+      model: { entities: {}, plugin: true, uses: { '@substrat/identity.person@1': { operations: { resolve } } } },
+    });
+    const refused = (await (await preflight('widget')).json()).contracts;
+    expect(refused).toMatchObject({ plugin: true, hosts: [], refusals: [{ code: 'contract_not_offered', contract: '@substrat/identity.person@1' }] });
+
+    const hostInstall = await install(installer, 'host', host100);
+    expect((await (await preflight('widget')).json()).contracts).toEqual({
+      plugin: true,
+      uses: [{ contract: '@substrat/identity.person@1', candidates: [{ scopeId: hostInstall, app: 'host', plugin: false, misfits: [] }] }],
+      hosts: [hostInstall],
+      refusals: [],
+    });
+  });
+
+  it('binds a plugin to its host as its peer binding, keeps it, never replaces it, and guards the host against retire', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const v = await served('shelf', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } } } });
+    const pv = await served('label', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } });
+    const shelf = await install(installer, 'shelf', v);
+    const label = await install(installer, 'label', pv);
+    const bind = (body: Record<string, unknown> = {}) =>
+      app.request(`/tenants/${installer}/scopes/${label}/contract-bindings`, {
+        method: 'POST',
+        headers: { ...asInstaller, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const bound = await bind();
+    expect(bound.status, await bound.clone().text()).toBe(200);
+    expect(await bound.json()).toMatchObject({
+      outcome: 'bound',
+      bindings: [{ app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' } }],
+    });
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false });
+    // Asked again, the row it holds is kept and nothing is written.
+    expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: null }] });
+
+    // A second host is a choice, and the row already held is never replaced by it.
+    const other = await install(installer, 'shelf', v);
+    const held = await bind({ host: other });
+    expect([held.status, JSON.stringify(await held.json())]).toEqual([409, expect.stringContaining('binding_held')]);
+
+    // The bound host is not retired from under the plugin; the unbound one is.
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    // What the archive would answer, readable before a removal's first write; the tenant's own alone.
+    const boundInstalls = async (s: ScopeId, headers = asInstaller) =>
+      app.request(`/tenants/${installer}/scopes/${s}/bound-installs`, { headers });
+    expect(await (await boundInstalls(shelf)).json()).toEqual({ installs: [label], refusal: expect.stringContaining(`install_bound: ${label} is bound`) });
+    expect(await (await boundInstalls(other)).json()).toEqual({ installs: [], refusal: null });
+    expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
+    const guarded = await archive(shelf);
+    expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    // Nor by the app's own request to archive an install of itself, nor moved onto another app.
+    const asked = { id: ulid(), kind: ARCHIVE_SCOPE_KIND, payload: { scopeId: shelf } } as PendingPlatformRequest;
+    expect(await archiveScopeHandler({ host, actor: staff })({ tenantId: installer, scopeId: other, vertical: 'shelf' }, asked)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining(`install_bound: ${label}`),
+    });
+    const moved = await app.request(`/tenants/${installer}/scopes/${shelf}/rebind-vertical`, {
+      method: 'POST',
+      headers: { ...asStaff, 'content-type': 'application/json' },
+      body: JSON.stringify({ vertical: 'todo' }),
+    });
+    expect([moved.status, JSON.stringify(await moved.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    expect((await host.admin.getScopeRecord(staff, installer, shelf))!).toMatchObject({ status: 'active', vertical: 'shelf' });
+    expect((await archive(other)).status).toBe(200);
+
+    // Only an active install takes a row, so a suspended one is no candidate here or in the preflight,
+    // and a suspended caller is refused too. It still holds its row, so it still guards its host.
+    const refusal = async (res: Response) => [res.status, ((await res.json()) as { detail: string }).detail];
+    await host.admin.suspendScope(staff, installer, shelf);
+    expect((await (await preflight('label')).json()).contracts.refusals).toEqual([{ code: 'contract_not_offered', contract: person }]);
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining('contract_not_offered')]);
+    await host.admin.unsuspendScope(staff, installer, shelf);
+    await host.admin.suspendScope(staff, installer, label);
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining('app_not_active: this app is suspended')]);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // An archived plugin holds its host no longer, and holds it again when it comes back.
+    await archive(label);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([]);
+    await host.admin.unarchiveScope(staff, installer, label);
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+
+    // Archived with its plugin gone first, the host leaves the row naming it but not working. With both
+    // back, binding again makes it work: the same install, so no choice is replaced.
+    await archive(label);
+    expect((await archive(shelf)).status).toBe(200);
+    for (const s of [shelf, label]) await host.admin.unarchiveScope(staff, installer, s);
+    const row = () => host.admin.peerBinding(staff, installer, label, 'shelf');
+    expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: true });
+
+    // A host that stops being active between the plan and the write: refused, and not as a 404, which
+    // an install reads as a control plane without this route.
+    const write = vi.spyOn(host.admin, 'setPeerBinding').mockRejectedValueOnce(substratError('not_found', 'target is not live'));
+    expect(await refusal(await bind())).toEqual([409, expect.stringContaining(`binding_unavailable: shelf (${shelf})`)]);
+    write.mockRestore();
+
+    expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: { app: 'shelf' } }] });
+    expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: false });
+    expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
   });
 
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, SERVING_HELD_DETAIL, substratError } from '@substrat-run/contracts';
 import { problemFor } from '@substrat-run/vertical-host';
 import worker, { type Env } from '../src/worker.js';
 
@@ -28,6 +28,7 @@ interface Row {
   scope_hostnames?: string[];
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  serving_held_until?: string | null;
 }
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -343,6 +344,41 @@ describe('router', () => {
     expect(options?.outbound?.OUTBOUND_POLICY).toMatchObject({
       signIn: { issuer: 'https://auth.acme.example.com', clientId: 'fsm-client' },
     });
+  });
+
+  it("answers a held team's route with a neutral 503 until the hold's end, recorded under the tenant as serving_held, and serves once it lapses (D-88)", async () => {
+    const points: Array<{ indexes?: string[]; blobs?: string[] }> = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const fsm = spyVertical();
+    const hosts = {
+      'held.example.com': row({ serving_held_until: until }),
+      'lapsed.example.com': row({ serving_held_until: '2000-01-01T00:00:00.000Z' }),
+    };
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory(hosts),
+      VERTICAL_FSM: fsm.binding,
+      ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
+    } as unknown as Env;
+
+    try {
+      const res = await worker.fetch(get('https://held.example.com/api/repairs'), env);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')).toContain('application/problem+json');
+      const retry = Number(res.headers.get('retry-after'));
+      expect(Number.isInteger(retry) && retry > 3_500 && retry <= 3_600, `retry-after ${retry}`).toBe(true);
+      // Neutral to whoever asked: no reason, no tenant, no amount.
+      expect(await res.json()).toMatchObject({ status: 503, detail: SERVING_HELD_DETAIL });
+      expect(() => fsm.seen()).toThrow(/never called/);
+      expect(points).toHaveLength(1);
+      expect(points[0]!.indexes).toEqual([T]);
+      expect(points[0]!.blobs).toContain('serving_held');
+
+      expect((await worker.fetch(get('https://lapsed.example.com/api/repairs'), env)).status).toBe(200);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   // #2005: the egress worker refuses a non-primary scope's third-party subrequests, so the
