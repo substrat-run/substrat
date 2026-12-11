@@ -11,6 +11,7 @@ import {
   type CheckSubject,
   type Coverage,
   type Decision,
+  type EntityRef,
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
@@ -182,6 +183,9 @@ describe('#2263 boundToPeerDeclarations', () => {
     expect(await bounded.covers(asks, [READ, WRITE], node)).toEqual({ covered: false, missing: [WRITE] });
     expect(await bounded.holdings!(asks, node)).toEqual({ permissions: [READ], roles: [], granted: [], narrowed: [] });
     expect(await bounded.grantedEntities!(asks, READ, node, 'note', async () => true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
+    // Nor through the context's read, whose node-wide check would otherwise answer `all`.
+    const runCheck = (p: PermissionKey, e?: EntityRef) => bounded.check(asks, p, node, e);
+    expect(await grantedEntitiesForContext(bounded, asks, READ, node, 'note', undefined, runCheck, undefined, true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
     expect(inner.calls).toEqual([]);
     // No offer to read, or one that throws: nothing.
     for (const keys of [undefined, () => { throw new Error('unreadable'); }]) {

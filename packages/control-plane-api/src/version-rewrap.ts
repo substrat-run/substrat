@@ -25,8 +25,10 @@ import { wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
  * - `not-needed`: its record says its bundle makes no up-call with the shared credential (rebuilt).
  * - `no-record`: what it carries is unknown; walk the fleet first.
  * - `no-lists`: this control plane would give it no key lists, so it could verify no envelope.
+ * - `no-nonce-store`: its record says its bundle keeps no nonces, so a call that changes state would
+ *   reach its own check with the shared value and be refused: it is pushed again instead.
  */
-export type RewrapPlan = 'would-rewrap' | 'already' | 'not-needed' | 'no-record' | 'no-lists';
+export type RewrapPlan = 'would-rewrap' | 'already' | 'not-needed' | 'no-record' | 'no-lists' | 'no-nonce-store';
 
 /** One serving script, as the re-wrap answers for it. */
 export interface RewrapScript {
@@ -51,6 +53,7 @@ export async function rewrapPlanOf(
   if (!record) return 'no-record';
   if (record.perDeployment) return 'already';
   if (record.upCalls !== undefined && record.upCalls.length === 0) return 'not-needed';
+  if (record.nonceStore !== 1) return 'no-nonce-store';
   // The upload carries the current entry, so the lists are what decides; the upload judges again.
   const given = await wireUploadGiven(settings, { ...script, entry: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null } });
   return given.record.withheld === null ? 'would-rewrap' : 'no-lists';

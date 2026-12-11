@@ -260,6 +260,14 @@ request is handed on as it came, so `dual` still refuses nothing new: a valid le
 served as today, and anything else meets the vertical's own checks. The count blocks the flip. In
 `signed-only` either is the fixed 5xx.
 
+**Refined for step 7 (row 11).** A missing nonce store with no valid legacy credential beside it is
+handed on as a proven call is, not as it came: the envelope passed every check but the claim, so the
+vertical is handed the identity it proved and the script's own value, and the fault is still counted.
+A script holding values of its own (the withdrawal) has nothing else to be reached on, and a record
+can say a bundle keeps nonces when its host is never registered (an app with no kernel scope host,
+such as the auth server), so without this it refused every state-changing platform call. It admits
+nothing `dual` did not: a valid shared value with no envelope is served with no nonce spent either.
+
 **A store that exists and throws, or does not answer within five seconds**, is the 5xx in `signed-only`,
 and in `dual` for a call with no valid legacy credential beside it. In `dual` with one, the fault is
 counted as `nonce-store` and the request is served on the legacy credential, as it came. This amends
@@ -383,13 +391,14 @@ payload (Q7).
   last second the verifier still allows, answers `false` and is counted as `replay`.
 
 The entry's seam (step 1) is filled by the store (follow-on 5): a call that keeps nonces and names
-a scope claims its nonce in that scope, bounded at a second. The seam is reached only when the
+a scope claims its nonce in that scope, bounded at five seconds. The seam is reached only when the
 nonce is claimed, which is the verifier's last check: after the signature, the body and the scope
 pin, so only for the scope the verified envelope names, and never for an envelope refused for
 anything else. With the seam empty, or a seam that answers it has no store for that scope (a bundle
 that registers no host, or a host from before the store), such a call meets §3.4's statically
-absent store: counted, and in `dual` handed on as it came. One that names no scope is the same,
-counted as `unscoped`.
+absent store: counted, and in `dual` handed on as it came beside a valid legacy credential, as a
+proven call beside none (§3.4, refined for step 7). One that names no scope is the same, counted as
+`unscoped`.
 Except a claim that would come too late: with the seam set, the verifier is handed a store, so it
 reads its claim clock before the seam is asked, and a call whose body finishes after `until` is
 refused as `claim-after-until` (a `reason`: served by a valid legacy credential in `dual`, the 401

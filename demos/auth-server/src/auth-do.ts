@@ -688,8 +688,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
     return this.previewCall(input, () =>
-      ensureManagedClient(this.ctx.storage.sql, this.registerClient("the managed tenant's client"), input, (fn) =>
-        this.ctx.storage.transactionSync(fn),
+      ensureManagedClient(
+        this.ctx.storage.sql,
+        this.registerClient("the managed tenant's client"),
+        input,
+        (fn) => this.ctx.storage.transactionSync(fn),
+        Date.now(),
       ),
     );
   }

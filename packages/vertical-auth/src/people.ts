@@ -355,7 +355,12 @@ export async function admitForCall(
   const now = deps.now().getTime();
   const held = await deps.store.callLogin(scopeId, install, login.sub);
   const expires = held ? Date.parse(held.expiresAt) : Number.NaN;
-  if (held && expires > now && expires - now <= PEOPLE_TTL_SECONDS * 1000) return callAnswerOf(held);
+  if (held && expires > now && expires - now <= PEOPLE_TTL_SECONDS * 1000) {
+    // The roles a copy carries authorize on their own, unlike a seat the erasure took back: an erasure
+    // that stopped before it removed this copy still refuses the person.
+    if (held.principal !== null && (await deps.store.isErased(scopeId, held.principal))) return { admitted: false, reason: 'unknown' };
+    return callAnswerOf(held);
+  }
 
   let answer: PersonResolveOutput;
   let principal: PrincipalId | null;

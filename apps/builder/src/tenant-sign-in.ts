@@ -31,12 +31,13 @@
  *   be read as one. With a separate key neither token verifies as the other, whatever claims it
  *   carries.
  *
- * Signing in admits nobody yet. Who may build for the scope is the app's answer to
- * `@substrat/studio.builder@1`, which comes next; until then the studio tells such a person that
- * building with this sign-in is not open. Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
+ * Signing in admits nobody. Who may build for the scope is the app's answer to
+ * `@substrat/studio.builder@1` (`HeldBuilderAnswers`), and one it lets build gets the scope's own
+ * studio (scope-studio.ts). Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
  * environment, with the control plane's setting of the same name.
  */
 import { signEphemeral, verifyEphemeral, type OidcEnv } from '@substrat-run/oidc-rp';
+import type { StudioBuilderResponse } from '@substrat-run/control-plane-api';
 import { scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ScopeId, type TenantId } from '@substrat-run/contracts';
 
 /** What the control plane answers for a scope: the issuer, the studio's client there and its secret. */
@@ -206,6 +207,8 @@ export interface BuilderAnswer {
 	reason?: 'not_offered';
 	/** D-94: the studio's credential for this login's pushes to the scope. Never sent to the browser. */
 	pushToken?: string;
+	/** What an allowed login builds for, absent from a plane of before it was told. */
+	place?: StudioBuilderResponse['place'];
 }
 
 /** The most answers one tenant's object keeps; the oldest goes first. Losing one costs one ask. */

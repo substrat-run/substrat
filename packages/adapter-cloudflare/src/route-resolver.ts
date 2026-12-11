@@ -663,14 +663,23 @@ export function createPeerCallResolver(
     const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
     // D-96 (#3436): naming the install whose call it serves, of the app that made it. Asked of the
     // directory alone and never published: the answer is this call's, and the read model's key has no
-    // place for it. Any other call reads as it always did.
-    if (scopeId !== undefined && caller.serving?.scopeId === scopeId && caller.serving.vertical === target) {
+    // place for it. Any other call reads as it always did. The app is matched by the peer spelling rule:
+    // a pinned app serves as `<tenant>/<slug>` and is named by its bare slug. The directory judges the
+    // name against the tenant's own slug, which is not known here.
+    if (scopeId !== undefined && caller.serving?.scopeId === scopeId && servingNamed(caller.serving.vertical, target)) {
       const row = await directory(false)({ ...key, serving: scopeId });
       return peerCallDecisionOf(caller, target, row, scopeId, true);
     }
     return read(key, (row) => peerCallDecisionOf(caller, target, row, scopeId));
   };
 }
+
+/** `registered` is the app the call names, by the peer spelling rule; the tenant prefix the directory checks. */
+const servingNamed = (registered: string, target: string): boolean => {
+  if (registered === target) return true;
+  const [prefix, slug, ...rest] = registered.split('/');
+  return !target.includes('/') && rest.length === 0 && Boolean(prefix) && slug === target;
+};
 
 /** The single read behind gates 3 to 6, by mode. `decide` is the gates, so `compare` compares decisions. */
 function peerCallRead(

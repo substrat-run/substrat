@@ -302,6 +302,7 @@ import {
   type RegistryTenantQuery,
   peerBindingName,
   samePeerVertical,
+  type KeptCopy,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -571,7 +572,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -3095,6 +3096,13 @@ async function answeredMessage(res: Response): Promise<string> {
   if (error && detail && error !== detail) return `${error}: ${detail}`;
   return detail ?? error ?? str('title') ?? `HTTP ${res.status}`;
 }
+
+/**
+ * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach`
+ * carries them in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not
+ * a down one: nothing will answer for it later.
+ */
+const SCRIPT_GONE = /\bWorker not found\b/;
 
 /**
  * The audited HTTP surface over `HostAdmin` (control-plane.md §4.5).
@@ -12510,13 +12518,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return holder;
   };
 
+  /**
+   * The kept-copy marker in the named script, read through its holder. A script the dispatch namespace
+   * no longer has (a version script retired since the ledger named it) answers the runtime's own
+   * "Worker not found", which `reach` reports as the 502 of an app that is down. Nothing will ever
+   * answer for that script, so it is the 404 `keptHolder` gives a script nothing resolves.
+   */
+  const keptCopyIn = async (
+    script: string,
+    on: ClientScope,
+    scopeId: ScopeId,
+  ): Promise<{ holder: VerticalClient; kept: KeptCopy | null }> => {
+    const holder = await keptHolder(script, on);
+    try {
+      return { holder, kept: await holder.keptCopy(scopeId) };
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 502 && SCRIPT_GONE.test(e.message)) {
+        throw new ControlPlaneError(404, `no deployment resolves for script '${script}': the dispatch namespace has no such script`);
+      }
+      throw e;
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/kept-copy', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const { script } = keptScriptQuery.parse(c.req.query());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const kept = await (await keptHolder(script, scope)).keptCopy(scopeId);
+    const { kept } = await keptCopyIn(script, scope, scopeId);
     return c.json({ scopeId, script, kept, routesTo: await routeOf(c, scope) });
   });
 
@@ -12543,8 +12573,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `move its data outside that jurisdiction; refused (K-32, preview-and-snapshots.md §6)`,
       );
     }
-    const holder = await keptHolder(script, { tenantId, id: scopeId });
-    const kept = await holder.keptCopy(scopeId);
+    const { holder, kept } = await keptCopyIn(script, { tenantId, id: scopeId }, scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
     const tables = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
@@ -12560,8 +12589,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const holder = await keptHolder(body.script, scope);
-    const kept = await holder.keptCopy(scopeId);
+    const { holder, kept } = await keptCopyIn(body.script, scope, scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
     // `release` is for a kept copy the scope routes to (a rollback bound it after a carry kept
@@ -14121,6 +14149,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
     // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
     // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // And only where the envelope alone can prove every call (`wireSignedOnlyHolds`: the stream marker
+    // and the scope's nonce store): in `dual` the entry hands a call it could not prove all the way (a
+    // call with no store to spend its nonce in, a streamed upload it cannot bind) on as it came, with
+    // the shared value, and the vertical's own check then refuses it against a value of its own.
     // New values every serving upload: the script takes them before its record names their digests,
     // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
     // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
@@ -14128,7 +14160,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
       if (withdraw.refused) {
         recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });
-      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null) {
+      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null && wireSignedOnlyHolds(wire.record).length === 0) {
         bundle = { ...bundle, ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } };
       }
     }
@@ -14137,6 +14169,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (wire.record.envelope === null || wire.record.withheld !== null) {
         const why = wire.record.envelope === null ? `its entry would verify nothing (${wire.record.entrySkipped})` : `it would be given no key lists (${wire.record.withheld})`;
         throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${why}; nothing was uploaded`);
+      }
+      // The same rule the withdrawal keeps: a call the envelope cannot prove all the way would reach
+      // the vertical's own check with the shared value, and be refused.
+      const unprovable = wireSignedOnlyHolds(wire.record);
+      if (unprovable.length > 0) {
+        throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${unprovable.join('; ')}; nothing was uploaded`);
       }
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };

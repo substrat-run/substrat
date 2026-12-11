@@ -146,13 +146,25 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(await actorOf('no-hook')).toBeUndefined();
   });
 
-  it('a person question (D-96) carried for a person is refused 403 before the token is read, and runs nothing', async () => {
-    const res = await post(door, call('peer/note', { id: 'asks-for', body: 'x' }, { caller: { vertical: PEER_CALLER, scope: callerScope, asks: 'person' } }));
-    expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/asked as the app, never for a person/) });
+  it('a person question (D-96) carried for a person is refused 403 before the token is read, the client hook included, and runs nothing', async () => {
+    for (const body of [call('peer/note', { id: 'asks-for', body: 'x' }, { asks: 'person' }), call(PEER_CLIENT_OPERATION, undefined, { asks: 'person' })]) {
+      const res = await post(door, body);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/asked as the app, never for a person/) });
+    }
     expect(delegatedPeer).not.toHaveBeenCalled();
     expect(peerCalls).toHaveLength(0);
     expect(await actorOf('asks-for')).toBeUndefined();
+  });
+
+  it('a person question (D-96) is read off the body, and reaches the person offer alone', async () => {
+    // As the router sends it: admitted only to the person contract's questions, which this app does not offer.
+    const asked = await post(door, { ...call('peer/note', { id: 'asks-body', body: 'x' }, { asks: 'person' }), onBehalf: undefined });
+    expect(asked.status).toBe(403);
+    expect(await asked.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/only the person contract's questions/) });
+    expect(await actorOf('asks-body')).toBeUndefined();
+    expect((peerCalls as unknown[][]).map((args) => args[0])).toEqual([{ vertical: PEER_CALLER, scope: callerScope, asks: 'person' }]);
+    peerCalls.length = 0;
   });
 
   it('an admitted call runs as the person, never the peer, and the line names a principal', async () => {

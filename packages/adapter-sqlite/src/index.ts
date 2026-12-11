@@ -301,6 +301,7 @@ import {
   type PeerBinding,
   studioBuilderAdmission,
   MAIL_IN_PROVIDER,
+  studioInstallConfirmation,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -13645,6 +13646,12 @@ export class SqliteScopeHost implements ScopeHost {
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
       },
+      confirmStudioInstall: async (actor, input) => {
+        const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);
+        const scope = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string } | undefined;
+        if (!scope || scope.tenant_id !== tenantId) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        this.recordAdmin(actor, 'confirmStudioInstall', { tenantId, scopeId, vertical: after.vertical }, null, after);
+      },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
         const written = this.directoryWriteAndAudit(() => writeDeploymentWireAuth(switchSqlOf(this.directory), row), () => this.recordAdmin(
@@ -18015,6 +18022,13 @@ export class SqliteScopeHost implements ScopeHost {
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
         now: at,
         check: runCheck,
+        // D-96: a capability outlives the call, so it rests on what the minter holds without it.
+        ...(checker !== this.checker
+          ? {
+              standing: (permission: PermissionKey, entity?: EntityRef) =>
+                this.checker.check(subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId }, entity),
+            }
+          : {}),
         emit: (event) => writeEvent(event, 'kernel'),
         isOperation: (name) => this.operations.has(name),
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),

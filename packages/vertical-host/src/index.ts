@@ -1485,7 +1485,15 @@ const lifecycleBody = z.object({
  */
 const verticalInvokeBody = z
   .object({
-    caller: verticalCaller,
+    // `asks` is not read from here: a caller's own `asks` is dropped, and the body's below is the one.
+    caller: verticalCaller.omit({ asks: true }),
+    /**
+     * D-96 (#3436): the router reached this install only as the one whose call the caller is serving,
+     * so the caller asks the person contract's questions and nothing else. A field of the strict body
+     * rather than of `caller`, so a door from before it refuses the call whole instead of judging it
+     * by `peers`.
+     */
+    asks: z.literal('person').optional(),
     tenantId: tenantIdOf,
     scopeId: scopeIdOf,
     operation: z.string().min(1),
@@ -3233,6 +3241,13 @@ export function mountPlatformSurface<Env extends object>(
       console.warn(JSON.stringify({ host: 'peer-signed-caller-refused', ...node, caller: body.caller.vertical, mismatch }));
       throw substratError('forbidden', SIGNED_CALLER_REFUSED);
     }
+    // D-96 (#3436): a person question is the dependent's own, asked as itself. A call for a person
+    // reaches this install only through a binding, so the two together are never admitted, not even
+    // to the client this app signs in with.
+    if (body.asks === 'person' && body.onBehalf !== undefined) {
+      throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
+    }
+    const caller: VerticalCaller = body.asks === 'person' ? { ...body.caller, asks: 'person' } : body.caller;
     if (body.operation === PEER_CLIENT_OPERATION) {
       const answer = deps.peerClient ? peerClientAnswer.parse(await deps.peerClient(c.env, node)) : { clientId: null };
       return externalJson(c, { result: answer });
@@ -3263,16 +3278,11 @@ export function mountPlatformSurface<Env extends object>(
         onLogLines: (count) => (logLines = count),
       };
       let result: unknown;
-      // D-96 (#3436): a person question is the dependent's own, asked as itself. A call for a person
-      // reaches this install only through a binding, so the two together are never admitted.
-      if (body.caller.asks === 'person' && onBehalf !== undefined) {
-        throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
-      }
       if (heldToQueries && host.servesQuery?.(body.operation) === false) {
         throw substratError('forbidden', peerCommandRefused(body.operation));
       }
       if (onBehalf === undefined) {
-        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
+        result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
         const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);

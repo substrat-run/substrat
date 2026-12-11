@@ -266,6 +266,14 @@ describe('admitDelegated', () => {
     expect(await at('install-a')).toMatchObject({ admitted: true, principal: BJORN });
   });
 
+  it("refuses an erased person from a fresh call copy that a failed erasure left behind, roles and all", async () => {
+    expect(await admitDelegated(w.deps, SCOPE, call, door(delegated))).toMatchObject({ admitted: true, roles: ['writer'] });
+    const failing = { store: w.deps.store, seat: w.deps.seat, unbind: async () => Promise.reject(new Error('directory unavailable')) };
+    await expect(erasePerson(failing, SCOPE, BJORN as never)).rejects.toThrow('directory unavailable');
+    expect(await admitDelegated(w.deps, SCOPE, call, door(delegated))).toEqual({ admitted: false, reason: 'unknown' });
+    expect(w.state.asked).toBe(1);
+  });
+
   it('refuses a caller that is not the master before reading the token', async () => {
     const d = door(delegated);
     expect(await admitDelegated(w.deps, SCOPE, { ...call, callerVertical: 'tasks' }, d)).toEqual({ admitted: false, reason: 'not-master' });

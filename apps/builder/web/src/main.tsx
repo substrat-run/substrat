@@ -10,6 +10,7 @@ import './styles.css';
 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme(dark: boolean): void {
 	document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
+	document.documentElement.classList.toggle('wa-dark', dark);
 }
 applyTheme(prefersDark.matches);
 prefersDark.addEventListener('change', (e) => {

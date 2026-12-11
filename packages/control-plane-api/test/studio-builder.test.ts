@@ -13,6 +13,7 @@ import {
   studioBuilderInput,
   studioBuilderOutput,
   tenantId,
+  z,
   type ScopeId,
   type ScopeSignIn,
   type TenantId,
@@ -42,10 +43,19 @@ let manifest: string | null;
 let answer: unknown;
 let asked: Array<{ scope: string; operation: string; input: unknown }>;
 
+const HOOKS = '@managed-product/hooks@1';
 const offering = (operation: string) => {
-  const ops = { [operation]: { input: studioBuilderInput, output: studioBuilderOutput } };
+  const ops = {
+    [operation]: { input: studioBuilderInput, output: studioBuilderOutput },
+    'managed-product/on-order': { input: z.object({ orderId: z.string() }), output: z.object({ ok: z.boolean() }) },
+  };
   return JSON.stringify({
-    model: appContractsOf(ops, { offers: { [STUDIO_BUILDER_CONTRACT]: { operations: { [STUDIO_BUILDER_MEMBER]: operation } } } }),
+    model: appContractsOf(ops, {
+      offers: {
+        [STUDIO_BUILDER_CONTRACT]: { operations: { [STUDIO_BUILDER_MEMBER]: operation } },
+        [HOOKS]: { operations: { onOrder: 'managed-product/on-order' } },
+      },
+    }),
   });
 };
 
@@ -98,7 +108,15 @@ beforeEach(() => {
 describe('studioBuilderAnswerFor — the app holding the scope answers who may build (D-94)', () => {
   it('asks the operation the running version offers, in the named scope, with the login, and writes each admission', async () => {
     const admissions = async () => host.admin.auditLog(staff, { action: ['admitStudioBuilder'], tenantId: t });
-    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toEqual({ allowed: true });
+    // What a plugin built here may use comes with the answer: the app's offers, without the platform's own.
+    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toEqual({
+      allowed: true,
+      place: {
+        tenant: { slug: 'corner-shop', name: 'Corner Shop' },
+        app: 'managed-product',
+        offers: { [HOOKS]: { operations: { onOrder: expect.objectContaining({ operation: 'managed-product/on-order' }) } } },
+      },
+    });
     expect(asked).toEqual([{ scope: store, operation: 'managed-product/may-build', input: login(store) }]);
     expect(await admissions()).toEqual([
       expect.objectContaining({
@@ -115,7 +133,7 @@ describe('studioBuilderAnswerFor — the app holding the scope answers who may b
 
   it('knows the issuer however the app was delivered it: a trailing slash and capitals are the same one', async () => {
     records = new Map([[home, { issuer: `${ISSUER.replace('https://login', 'https://Login')}/`, clientId: 'app-client' }]]);
-    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toEqual({ allowed: true });
+    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toMatchObject({ allowed: true });
   });
 
   it('lets nobody in, without asking, when the running version does not offer the contract', async () => {
