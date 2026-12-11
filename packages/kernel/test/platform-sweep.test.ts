@@ -2451,10 +2451,17 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(await run(3)).toEqual({ scopes: 1, shipped: 2, incomplete: 0 });
     expect(calls).toEqual(['resume true']);
 
+    // Still a full batch when the sink refuses one event of it: the rest behind it is handed over.
+    const ship = h.eventSink.ship;
+    h.eventSink.ship = (async (...args: Parameters<typeof ship>) => ({ ...(await ship(...args)), refused: [batch[0]!.id] })) as never;
+    expect(await run(2)).toMatchObject({ scopes: 1, shipped: 1, incomplete: 1, behindSince: at(2), skipped: [{ count: 1 }] });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=3']);
+    h.eventSink.ship = ship;
+
     running = true;
     expect(await run(2)).toEqual({ scopes: 0, shipped: 0, incomplete: 0, backlogRunning: 1, behindSince: at(1) });
     expect(calls).toEqual(['resume true']);
-    expect([h.shipped.length, h.marked.length]).toEqual([2, 2]);
+    expect([h.shipped.length, h.marked.length]).toEqual([3, 3]);
     // A scope with no events is never asked about.
     expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
     expect(calls).toEqual([]);

@@ -2570,8 +2570,9 @@ async function runPlatformSweepPass(
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
           // A full batch means the scope has more waiting. Reported and handed over (#4364), never
-          // looped: one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) {
+          // looped: one busy scope must not starve every other scope in the pass. Read off `left`, not
+          // off `shipped`: a full batch with an event the sink refused ships fewer than the budget.
+          if (left && !left.elsewhere) {
             report.eventDrain!.incomplete += 1;
             await backlog?.handOver(s);
           }

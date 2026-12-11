@@ -53,8 +53,9 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const acked = await host.admin.ackDirectoryOutbox!(staff, upTo, 'test:batch');
         expect(acked).toBeGreaterThanOrEqual(1);
         expect((await queued(host, staff)).filter((r) => r.seq! <= upTo)).toEqual([]);
-        const [receipt] = await host.admin.auditLog(staff, { action: 'drainDirectoryOutbox', actor: staff });
-        expect(receipt?.after).toMatchObject({ acked, upToSeq: upTo, ref: 'test:batch' });
+        const receipts = (await host.admin.auditLog(staff, { action: 'drainDirectoryOutbox', actor: staff })).map((r) => r.after);
+        expect(receipts).toContainEqual(expect.objectContaining({ acked, upToSeq: upTo, ref: 'test:batch' }));
+        expect(receipts).toContainEqual(expect.objectContaining({ upToSeq: upTo, ref: 'test:refused', kept: 1 }));
 
         expect((await host.admin.setDirectoryLakeCapture!(staff, [])).disabled).toEqual(['admin_log']);
         const after = await newTenant(host, staff);
