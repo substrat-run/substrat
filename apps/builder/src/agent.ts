@@ -44,7 +44,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, refusedForGood, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, dropUnfinished, keepSource, SourceNotKept, stagedDirectory, stageKeptSource } from './kept-source.js';
@@ -767,7 +767,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (!published) return { retry: 'the control plane answered the hand-over in a shape this builder does not know' };
 			return settle(handedOverRecord(kept, build, { published }));
 		}
-		if (response.status >= 400 && response.status < 500 && response.status !== 409 && response.status !== 429) {
+		if (refusedForGood(response.status, answer)) {
 			return settle(handedOverRecord(kept, build, { refused: detail }));
 		}
 		console.error('source.build.accepted.handover_refused', { buildId: build.buildId, delivery: build.deliveries, status: response.status, detail });

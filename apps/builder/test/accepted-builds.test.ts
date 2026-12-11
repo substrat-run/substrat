@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, publishedOf, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, publishedOf, refusedForGood, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import type { BuildRecord } from '../src/build-log.js';
 
 const revision = 'a'.repeat(40);
@@ -326,6 +326,17 @@ describe('the record of an accepted build given up', () => {
 		expect(publishedOf({ id: 'v1', admission: 'admitted', warnings: [] })).toEqual({ versionId: 'v1', admission: 'admitted' });
 		expect(publishedOf({ admission: 'admitted' })).toBeNull();
 		expect(publishedOf(null)).toBeNull();
+	});
+
+	it('ends on a refusal the control plane decided, and hands over again what was only held', () => {
+		const held = { type: 'about:blank', detail: 'scope store driver is being rolled out; try again in a few minutes' };
+		expect([
+			refusedForGood(400, { code: 'validation_failed' }),
+			refusedForGood(422, { type: 'about:blank' }),
+			refusedForGood(409, { code: 'conflict', detail: 'this push would CREATE a new app' }),
+		]).toEqual([true, true, true]);
+		expect([refusedForGood(409, held), refusedForGood(409, null), refusedForGood(429, null), refusedForGood(503, { code: 'unavailable' })])
+			.toEqual([false, false, false, false]);
 	});
 });
 

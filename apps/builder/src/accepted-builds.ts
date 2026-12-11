@@ -37,7 +37,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
@@ -294,6 +294,17 @@ export function handedOverRecord(kept: BuildRecord | undefined, build: AcceptedB
 		: { ...base, outcome: 'failed', detail: `the control plane refused the release: ${answer.refused} (build ${build.buildId})` };
 	console.log('source.build.log', JSON.stringify(record));
 	return record;
+}
+
+/**
+ * Whether the control plane's refusal of a hand-over is its decision on this release, which handing
+ * it over again cannot change. A 429 is not, nor is a 409 that names no code: that one is a hold
+ * somebody else has for a moment. A 409 whose problem says `conflict` is one, such as a push that
+ * would start a second app of the same name.
+ */
+export function refusedForGood(status: number, answer: unknown): boolean {
+	if (status < 400 || status >= 500 || status === 429) return false;
+	return status !== 409 || problemCodeOf(answer) === 'conflict';
 }
 
 /**
