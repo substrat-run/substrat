@@ -723,6 +723,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/resolve-person': {
     summary: 'Who a login is here, for a plugin of this workspace',
     permission: 'people:resolve',
+    query: true,
     input: personResolveInput,
     output: personResolveOutput,
   },
@@ -739,6 +740,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/person-profile': {
     summary: 'What a person is called here, for a plugin of this workspace',
     permission: 'people:resolve',
+    query: true,
     input: personProfileInput,
     output: personProfileOutput,
   },
@@ -755,6 +757,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/vouch-access': {
     summary: 'Whether a person may see a list or an item, for a plugin of this workspace',
     permission: 'people:vouch',
+    query: true,
     input: z.object({
       principal: z.string().min(1),
       listId: z.string().min(1).optional(),

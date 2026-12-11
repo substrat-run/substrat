@@ -213,6 +213,22 @@ describe('the calling request’s trace reaches the target, continued (#3368)', 
   });
 });
 
+describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-90)', () => {
+  const HELD = { PEER_CALLS_QUERY_ONLY: 'on' };
+  it.each([
+    ['on, a call made as the app', HELD, {}, undefined, 'query'],
+    ['unset', {}, {}, undefined, null],
+    ['any other value', { PEER_CALLS_QUERY_ONLY: 'true' }, {}, undefined, null],
+    ['on, a call that carries a person’s token', HELD, { onBehalf: { token: 't' } }, undefined, null],
+    ['on, a queued call the control plane places', HELD, {}, { queued: true }, null],
+  ])('%s', async (_name, env, over, context, mark) => {
+    const d = dispatch();
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-hold')).toBe(mark);
+  });
+});
+
 describe('the router’s peer entrypoint (#1706)', () => {
   it('keeps the unbound singleton on one directory round trip', async () => {
     const cp = directory(); // The default directory has one eligible target and no binding.

@@ -115,6 +115,7 @@ describe('operationsFor (#1835)', () => {
     expect(bound.concurrency).toEqual({ 'notes/rename': { entity: 'note', idFrom: 'id' } });
     expect(bound.idempotencyOptOuts).toEqual(['notes/rename']);
     expect(bound.impersonationRefused).toEqual(['notes/add']);
+    expect(bound.queries).toEqual([]);
     expect(() => bound.inputs?.['notes/add']?.parse({})).toThrow();
   });
 });
