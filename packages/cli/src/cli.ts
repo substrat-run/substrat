@@ -264,11 +264,12 @@ Usage:
                                                written by hand (no substrat.entry), naming
                                                the remedy; off by default, so a
                                                hand-written entry still pushes
-                                               --async-build (or SUBSTRAT_ASYNC_BUILD=1)
-                                               has the platform accept the build and
-                                               answer at once; the push follows it to
-                                               the version and prints the same. A
-                                               platform that cannot builds while it waits
+                                               The platform accepts the build and answers
+                                               at once, and the push follows it to the
+                                               version, so one that stops first loses
+                                               nothing. A platform that cannot builds
+                                               while the push waits, and so does one told
+                                               to with SUBSTRAT_ASYNC_BUILD=0
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -437,8 +438,8 @@ Usage:
                                               rows (estimated first); --sample-over-cap <n>
                                               copies that sample instead of being refused.
                                               Takes push's own overrides too: --skip-lint,
-                                              --allow-unserved-ui, --allow-unswept-schedules,
-                                              --require-data-loss-check and --async-build
+                                              --allow-unserved-ui, --allow-unswept-schedules
+                                              and --require-data-loss-check
                     [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]
                                               a push to a named environment is judged by the
                                               permission and migration checkpoints against the
@@ -912,7 +913,7 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, rather than holding the request (#2951).
+    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
     asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
@@ -1708,7 +1709,7 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and may follow an accepted build as a push does (#2951).
+        // …and follows an accepted build as a push does (#2951).
         asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
