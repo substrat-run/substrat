@@ -424,6 +424,27 @@ describe('deployments: reads and the two writes', () => {
       available: expect.any(Boolean),
     });
   });
+
+  it('an open page asks for releases and traffic again and again; the telemetry backend is asked once a minute', async () => {
+    const remembered = new Map<string, Response>();
+    vi.stubGlobal('caches', { default: { match: async (key: string) => remembered.get(key)?.clone(), put: async (key: string, res: Response) => void remembered.set(key, res) } });
+    try {
+      const { a } = await teams();
+      await host.admin.publishVersion(staff, { id: ulid(), verticalSlug: a.vertical, version: '1.1.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: 'acme-hr-1-1-0' });
+      planeAnswers = (_method, path) => (path.startsWith('/observability/') ? Response.json([]) : undefined);
+      const read = async (rest: string) => expect((await req('GET', inTeam(a, `${slugPath(a.vertical)}${rest}`))).status).toBe(200);
+      for (let n = 0; n < 2; n++) {
+        await read('/releases');
+        await read('/traffic?hours=6');
+      }
+      const asked = (path: string) => planeCalls.filter((call) => call.startsWith(`GET ${path}`)).length;
+      expect([asked('/observability/metrics?'), asked('/observability/metrics-series?')]).toEqual([1, 1]);
+      // What was pushed and what went live is read every time.
+      expect(asked(`/verticals/${encodeURIComponent(a.vertical)}/channels/prod/history`)).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('the installs a vertical still backs', () => {
