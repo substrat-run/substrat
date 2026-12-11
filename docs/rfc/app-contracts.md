@@ -192,9 +192,13 @@ one.
 
 **How the binding is recorded** (build step 3, 2026-12-10): as the caller
 install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
-The row is keyed by (tenant, caller install, app) and names one target install; for a contract, the
-app is the registered name of the install that offers it.
+The row is keyed by (tenant, caller install, app) and names one target install.
 
+- **One app, one row, whichever of its names the row carries.** A workspace's own app is registered as
+  `<workspace>/<name>`, while an app calling it declares the bare name. The row is written under the name
+  the caller's running version declares in `calls`, so its calls find it, and under the registered name
+  where it declares none. Every read finds the row under either name, and writing it under one takes the
+  row under the other along (kernel `peerBindingName`, `peerBindingFor`, `peerBindingWrite`).
 - A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
 - An app holds one row per app whose install it binds a use to. Uses that would need two different
   installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
@@ -213,6 +217,9 @@ app is the registered name of the install that offers it.
   decision first, so an install the binding would refuse is refused before anything is made; a
   refusal at the step itself (something moved since, or a resume) is recorded on the step and the
   install completes, as the people step's does.
+- **The people master and the contract choice are one choice where they come from one app**, since both are
+  the one row: at install and at resume the dashboard answers either from the other, and refuses two
+  installs of that app before anything is made (`oneInstallChoice`).
 - A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
   more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
   before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
@@ -312,6 +319,7 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
    the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   when it unbinds or retires the caller. Todo offering and Notes using
+   `@substrat/identity.person@1` is declared ahead of it, with Todo still naming Notes in `peers`
+   until the binding admits it.
 6. **The install review row** (#3613). After 3.

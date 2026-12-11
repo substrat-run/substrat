@@ -1,5 +1,21 @@
 # @substrat-run/router
 
+## 0.9.29
+
+### Patch Changes
+
+- ba27fc9: A call the router makes into an app (an app-to-app call, a connector call, a broker message, a store proof check) is sent once more when the app's scope was still starting and its entry could not verify the call.
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [5b27b96]
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+
 ## 0.9.28
 
 ### Patch Changes
