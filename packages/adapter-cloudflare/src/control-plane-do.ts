@@ -5498,9 +5498,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (targetScopeId !== null) {
       const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+        'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?', targetScopeId,
+      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; parent_scope_id: string | null } | undefined;
+      // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }

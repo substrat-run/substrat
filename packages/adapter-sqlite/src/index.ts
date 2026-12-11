@@ -12205,12 +12205,13 @@ export class SqliteScopeHost implements ScopeHost {
           }
           if (targetScopeId !== null) {
             const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?',
+              'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?',
             ).get(targetScopeId) as {
               tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null;
+              kind: string | null; forked_from: string | null; parent_scope_id: string | null;
             } | undefined;
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+            // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
