@@ -1770,6 +1770,13 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    * The same reasoning governs the quantiles: `quantileWeighted(q)(value, weight)`, not
    * `quantile(q)(value)`, or the surviving rows are each counted once regardless of how
    * many requests they stand for.
+   *
+   * ## A conditional sum of a double puts the condition on the weight
+   *
+   * Analytics Engine refuses an `if()` whose two branches differ in type, with a 422 for the
+   * whole query. `_sample_interval` is an integer and every `doubleN` is a double, so
+   * `if(c, double3 * _sample_interval, 0)` is refused and `double3 * if(c, _sample_interval, 0)`
+   * is the same sum in a form it takes.
    */
   async function queryTenantMetrics(
     dataset: string,
@@ -1813,7 +1820,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         sum(if(${p.statusClass} = '2xx', _sample_interval, 0)) AS class2xx,
         sum(if(${p.statusClass} = '3xx', _sample_interval, 0)) AS class3xx,
         sum(if(${p.statusClass} = '4xx', _sample_interval, 0)) AS class4xx,
-        sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, ${p.responseBytes} * _sample_interval, 0)) AS responseBytes,
+        sum(${p.responseBytes} * if(${p.responseSize} = ${RESPONSE_SIZE.known}, _sample_interval, 0)) AS responseBytes,
         sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, _sample_interval, 0)) AS sizedRequests,
         sum(if(${p.responseSize} = ${RESPONSE_SIZE.unknown}, _sample_interval, 0)) AS unsizedRequests,
         quantileWeighted(0.5)(${p.durationMs}, _sample_interval) AS durationP50,
@@ -2054,7 +2061,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         index1 AS app,
         blob1 AS host,
         sum(if(${left}, _sample_interval, 0)) AS reads,
-        sum(if(${left}, double1 * _sample_interval, 0)) AS bytes,
+        sum(double1 * if(${left}, _sample_interval, 0)) AS bytes,
         sum(if(blob2 = 'capped', _sample_interval, 0)) AS capped,
         sum(if(blob2 = 'budget', _sample_interval, 0)) AS overBudget
       FROM ${aeDataset(dataset)}

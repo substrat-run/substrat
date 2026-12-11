@@ -295,21 +295,24 @@ Two traps worth knowing before debugging one:
   reader's three groups are all read groups, on both halves (`LAKE_TOKENS` in
   `scripts/env-provision.mjs`, which mints it).
 
-**Turning lake queries on.** The token alone does not do it. The control plane builds its R2 SQL
-client only when its `LAKE_BUCKET` var is set too, and that var is deliberately absent from prod's
-`apps/control-plane/wrangler.jsonc` until a person has run the client against the real lake:
+**Lake queries: on where the query token is.** The control plane builds its R2 SQL client when it
+has the token and its `LAKE_BUCKET` var, and prod's `apps/control-plane/wrangler.jsonc` sets that
+var. So any `push` that carries the token switches the reads on, at once, and there is no later step
+to stop at. Run the client against the real lake before the token first reaches a control plane, and
+again before replacing it with one of another shape:
 
 ```bash
 pnpm --filter @substrat-run/control-plane-api build
-pnpm lake:smoke                # every query shape the control plane compiles, matching no row
-pnpm lake:smoke --sample       # also the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke                # the event, trace and directory queries the control plane compiles, matching no row
+pnpm lake:smoke --sample       # also one event, and the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke --trace-id     # also the read by trace id, once the events table has that column
 ```
 
-When every line is ✓, a reviewed PR adds `"LAKE_BUCKET": "substrat-lake"` to prod's vars. Its
-release switches on both of the engine's readers: the staff events gateway
-(`GET /tenants/:id/lake/events`, 501 until then) and the directory's history reads (K-70), which
-still read nothing from the lake until `DIRECTORY_LAKE_READS` is `compare` or `on`. Reverting the
-PR switches both off again. A failing check names R2 SQL's own error: a permission missing from
+The engine has three readers: the events reads of staff and of a team's owners and admins
+(`GET /tenants/:id/lake/events`, 501 without the engine), the trace read's lake half, and the
+directory's history reads (K-70), which read nothing from the lake until `DIRECTORY_LAKE_READS` is
+`compare` or `on`. To switch all of them off at once, delete the token from the control plane;
+removing the var does the same at the next release. A failing check names R2 SQL's own error: a permission missing from
 the token, a query shape it does not accept, or a table with nothing in it yet.
 
 `scripts/lake-provision.mjs` is where the lake's shape is declared — bucket, namespace,

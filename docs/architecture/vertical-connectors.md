@@ -1,5 +1,5 @@
 ---
-status: building
+status: built
 layer: plan
 description: An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker.
 ---
@@ -15,11 +15,14 @@ description: An app defines its own connector, ships it with substrat push, and 
 > [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
 > place this document describes something the target replaces.
 
-**Status:** building. **Decision:** [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md)
+**Status:** built, for the private and the package tier. **Decision:** [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md)
 (ratified 2026-11-23). **Extends:** [connections.md](./connections.md) §4 (the connector interface) and §4.2
-(where it runs). **Leaves for later:** the listed tier of [§8](#8-publishing--the-marketplace-tiers).
+(where it runs). **Leaves for later:** the listed tier of [§8](#8-publishing--the-marketplace-tiers), built when an app
+asks for it (owner decision 2026-12-11).
 
 ## 1. Problem
+
+This section describes the platform as it was before D-64.
 
 Every connector is a first-party package registered in `CONNECTORS`
 (`apps/control-plane/src/connectors.ts`), mirrored by the dashboard's `PROVIDERS` catalog, and held to
@@ -382,8 +385,8 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.
-- **Porting the platform connectors** onto `ConnectionContext`. They keep `HostAdmin` until a
-  separate change moves them.
+- **Porting the platform connectors** onto `ConnectionContext`. Done since, by separate changes
+  (#3377, D-73): none is handed a `HostAdmin`.
 - **Self-host in-process running.** The proxy takes its transport as a parameter, and the node suites
   run it in-process. A local dev run does too (`devConnectorPlatform`, #3379), with
   `localConnectorCalls` as the transport; wiring it into a self-hosted deployment's sweep is a

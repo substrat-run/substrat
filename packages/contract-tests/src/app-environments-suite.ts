@@ -517,9 +517,9 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await expect(host.admin.setEnvironmentSetting(staff, { ...input, name: 'nowhere' }, 'SUPPORT_EMAIL', 'a')).rejects.toMatchObject({ code: 'not_found' });
 
       // Set, a repeat writes nothing, a change is one row, and the environment lists it; production lists none.
-      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: true, had: false, scopeId: scope });
-      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: false, had: true, scopeId: scope });
-      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'uat@example.com')).toEqual({ changed: true, had: true, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: true, had: false, hadSecret: false, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'qa@example.com')).toEqual({ changed: false, had: true, hadSecret: false, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', 'uat@example.com')).toEqual({ changed: true, had: true, hadSecret: false, scopeId: scope });
       expect((await list())?.settings).toEqual({ SUPPORT_EMAIL: 'uat@example.com' });
       expect((await host.admin.listEnvironments(staff, t, app))[0]).not.toHaveProperty('settings');
       const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentSetting'], since })).filter((r) => r.scopeId === scope);
@@ -531,9 +531,58 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       expect(JSON.stringify(rows)).not.toContain('example.com');
 
       // Taken away, and again writes nothing.
-      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: true, had: true, scopeId: scope });
-      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: false, had: false, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: true, had: true, hadSecret: false, scopeId: scope });
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'SUPPORT_EMAIL', null)).toEqual({ changed: false, had: false, hadSecret: false, scopeId: scope });
       expect(await list()).not.toHaveProperty('settings');
+
+      await host.admin.removeEnvironment(staff, input);
+      await host.deleteSnapshot(staff, t, scope);
+    });
+
+    it("holds an environment's own secrets by name only, one kind per key, opened for a delivery alone, and gone with the environment (D-83, #3530)", async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const input = { tenantId: t, vertical: app, name: 'sealed' };
+      const list = async () => (await host.admin.listEnvironments(staff, t, app)).find((e) => e.name === 'sealed');
+      const scope = await preview('sealed');
+      await host.admin.defineEnvironment(staff, input);
+      const set = (key: string, value: string, name = 'sealed') => host.admin.setEnvironmentSecret(staff, { ...input, name }, key, value);
+
+      // Judged before anything is sealed, as a plain setting is.
+      await expect(set('api_token', 'a')).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(set('API_TOKEN', 'x'.repeat(ENVIRONMENT_SETTING_VALUE_MAX + 1))).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(set('API_TOKEN', 'a', 'prod')).rejects.toMatchObject({ code: 'not_found' });
+
+      // Named and never shown; opened for the keys asked for, with a receipt that names them.
+      expect(await set('API_TOKEN', 'token-value')).toEqual({ changed: true, had: false, hadSecret: false, scopeId: scope });
+      await set('OTHER', 'other-value');
+      expect(await list()).toMatchObject({ secrets: ['API_TOKEN', 'OTHER'] });
+      expect(await list()).not.toHaveProperty('settings');
+      const asker = platformActorId.parse(ulid());
+      expect(await host.admin.openEnvironmentSecrets(asker, input, ['API_TOKEN', 'NOT_HELD'])).toEqual({ API_TOKEN: 'token-value' });
+      const receipts = await host.admin.accessLog(staff, { actor: asker, method: 'openEnvironmentSecrets' });
+      expect(receipts.map((r) => [r.tenantId, r.resultCount, JSON.parse(r.params!)])).toEqual([[t, 1, { vertical: app, keys: ['API_TOKEN'] }]]);
+
+      // One key is held one way: a plain value takes a secret's place, and a secret a plain one's.
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'OTHER', 'plain')).toEqual({ changed: true, had: true, hadSecret: true, scopeId: scope });
+      expect(await list()).toMatchObject({ settings: { OTHER: 'plain' }, secrets: ['API_TOKEN'] });
+      await set('OTHER', 'other-value');
+      expect(await list()).toMatchObject({ secrets: ['API_TOKEN', 'OTHER'] });
+      expect(await list()).not.toHaveProperty('settings');
+      expect(await host.admin.setEnvironmentSetting(staff, input, 'OTHER', null)).toEqual({ changed: true, had: true, hadSecret: true, scopeId: scope });
+
+      // The admin rows say which kind was and is held; no read of either carries a value.
+      const rows = (await host.admin.auditLog(staff, { action: ['setEnvironmentSetting'], since })).filter((r) => r.scopeId === scope);
+      expect(rows).toHaveLength(5);
+      expect(rows.map((r) => [r.before, r.after])).toEqual(expect.arrayContaining([
+        [{ key: 'API_TOKEN', set: false }, { vertical: app, scopeId: scope, key: 'API_TOKEN', set: true, secret: true }],
+        [{ key: 'OTHER', set: true, secret: true }, { vertical: app, scopeId: scope, key: 'OTHER', set: false }],
+      ]));
+      expect(JSON.stringify([rows, await list()])).not.toMatch(/token-value|other-value/);
+
+      // Gone with the environment: the same name over the same preview starts with none.
+      await host.admin.removeEnvironment(staff, input);
+      await host.admin.defineEnvironment(staff, input);
+      expect(await list()).not.toHaveProperty('secrets');
 
       await host.admin.removeEnvironment(staff, input);
       await host.deleteSnapshot(staff, t, scope);
