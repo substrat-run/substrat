@@ -19,11 +19,13 @@ import type { ContractBackfillPage } from '../src/contract-binding.js';
 /**
  * App-contracts §6: installs made before an install bound its contracts. The backfill records what each
  * tenant's rows already say, or the one install that fits, and leaves every choice to the tenant. Label is
- * a plugin that uses Shelf's contract; one install of it per tenant, each in a different state.
+ * a plugin that uses Shelf's contract; one install of it per tenant, each in a different state. Tag is one
+ * whose running version uses a second contract of Shelf's, and Rack an app neither of them calls.
  */
 describe('the contract binding backfill', () => {
   const SECRET = 'contract-binding-backfill-secret';
   const PERSON = '@substrat/identity.person@1';
+  const HOOKS = '@shelf/hooks@1';
   const staff = platformActorId.parse(ulid());
   const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   let dir: string;
@@ -40,7 +42,7 @@ describe('the contract binding backfill', () => {
       id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: `m-${slug}`, permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${slug}-v1`,
       manifestJson: JSON.stringify({
-        version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-01-01', doClasses: ['ScopeDO'], calls: slug === 'label' ? ['shelf'] : [],
+        version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-01-01', doClasses: ['ScopeDO'], calls: slug === 'label' || slug === 'tag' ? ['shelf'] : [],
         digests: { manifest: `m-${slug}`, permission: 'p', migration: 'g' }, model: { entities: {}, ...model },
       }),
     });
@@ -97,7 +99,10 @@ describe('the contract binding backfill', () => {
     });
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
     const member = { input: shape, output: shape };
-    await registered('shelf', { offers: { [PERSON]: { operations: { resolve: { operation: 'shelf/resolve', ...member } } } } });
+    const offer = (app: string) => ({ operations: { resolve: { operation: `${app}/resolve`, ...member } } });
+    await registered('shelf', { offers: { [PERSON]: offer('shelf'), [HOOKS]: offer('shelf') } });
+    await registered('rack', { offers: { [PERSON]: offer('rack') } });
+    await registered('tag', { plugin: true, uses: { [PERSON]: { operations: { resolve: member } }, [HOOKS]: { operations: { resolve: member } } } });
     await registered('label', { plugin: true, uses: { [PERSON]: { operations: { resolve: member } } } });
   });
   afterAll(async () => {
@@ -157,5 +162,38 @@ describe('the contract binding backfill', () => {
     const minted = await app.request('/tenant-tokens', { method: 'POST', headers: asStaff, body: JSON.stringify({ tenantId: single }) });
     const asTenant = { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token, 'content-type': 'application/json' };
     expect((await post({ vertical: 'label' }, asTenant)).status).toBe(403);
+  });
+
+  it('binds no install a person has not picked: an added contract, another app while the host is away, an app its calls never name', async () => {
+    // Bound for one contract, and its running version uses two.
+    const added = await tenant('added');
+    const shelf = await installed(added, 'shelf');
+    const tag = await installed(added, 'tag');
+    await host.admin.setPeerBinding(staff, added, tag, 'shelf', shelf, [PERSON]);
+    // Its shelf is archived or suspended, and another app offers the same contract.
+    const away = async (slug: string, leave: 'archiveScope' | 'suspendScope') => {
+      const t = await tenant(slug);
+      const own = await installed(t, 'shelf');
+      const label = await installed(t, 'label');
+      await host.admin.setPeerBinding(staff, t, label, 'shelf', own);
+      await host.admin[leave](staff, t, own);
+      await installed(t, 'rack');
+      return [t, label] as const;
+    };
+    const [archivedTenant, archived] = await away('archived', 'archiveScope');
+    const [suspendedTenant, suspended] = await away('suspended', 'suspendScope');
+    // The one install that fits is of an app this one never calls.
+    const unnamedTenant = await tenant('unnamed');
+    await installed(unnamedTenant, 'rack');
+    const unnamed = await installed(unnamedTenant, 'label');
+
+    const rows = async () => Promise.all(([[added, tag], [archivedTenant, archived], [suspendedTenant, suspended], [unnamedTenant, unnamed]] as const)
+      .map(async ([t, s]) => (await host.admin.peerBindings(staff, t, s)).map((b) => [b.vertical, b.targetScopeId, b.contracts ?? null, b.invalidated])));
+    const before = await rows();
+    const answers = new Map([...(await run({ dryRun: false })), ...(await run({ vertical: 'tag', dryRun: false }))]);
+    expect([tag, archived, suspended, unnamed].map((id) => [answers.get(id)?.outcome, answers.get(id)?.reason?.split(':')[0]])).toEqual([
+      ['undecided', 'contract_added'], ['undecided', 'binding_away'], ['undecided', 'binding_away'], ['undecided', 'app_not_named'],
+    ]);
+    expect(await rows()).toEqual(before);
   });
 });

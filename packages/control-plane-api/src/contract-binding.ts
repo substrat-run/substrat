@@ -271,6 +271,35 @@ export interface ContractBindingWrite extends ContractBindingTarget {
   readonly stopped: boolean;
 }
 
+/**
+ * Why the backfill leaves what it would write to the tenant, or null where `rows` or the app's own calls
+ * already say it (app-contracts §6, guard 2: a person confirms a match, an update does not):
+ *
+ * - a row that ended when its install was archived is the tenant's to make work again;
+ * - an install that already carries contracts gets no contract a later version added;
+ * - an install no row names is one its calls go to today: its app is one the running version calls or
+ *   takes its people from (`named`), and no other row of the caller has ended or names an install that
+ *   is not active, since that one is the tenant's choice and may come back.
+ */
+export function backfillUndecided(
+  toWrite: readonly ContractBindingWrite[],
+  rows: readonly HeldBinding[],
+  named: (app: string) => boolean,
+): string | null {
+  const stopped = toWrite.find((t) => t.stopped);
+  if (stopped) return `binding_stopped: this app's binding to ${stopped.targetScopeId} (${stopped.app}) ended when that install was archived`;
+  const carried = new Set(rows.filter((b) => b.active && !b.invalidated).flatMap((b) => b.contracts ?? []));
+  const added = carried.size === 0 ? undefined : toWrite.flatMap((t) => t.contracts).find((k) => !carried.has(k));
+  if (added !== undefined) return `contract_added: a later version of this app uses ${added}; a person picks the install again to admit it`;
+  const away = rows.find((b) => b.invalidated || !b.active);
+  for (const t of toWrite) {
+    if (rows.some((b) => b.targetScopeId === t.targetScopeId)) continue;
+    if (away) return `binding_away: this app is bound to ${away.targetScopeId} (${away.app ?? away.vertical}), which is not active; ${t.targetScopeId} (${t.app}) would be another install`;
+    if (!named(t.app)) return `app_not_named: ${t.app} fits, but this app's running version neither calls it nor takes its people from it`;
+  }
+  return null;
+}
+
 /** Installs one backfill call reads at most: each may be a write and a reconcile of the install it binds. */
 export const CONTRACT_BACKFILL_PAGE_MAX = 50;
 

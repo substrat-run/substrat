@@ -321,6 +321,7 @@ import {
   contractInstallsOf,
   installBoundRefusal,
   installPreflightOf,
+  namedAppsOf,
   offeringInstallsIn,
   retireBlockersOf,
   runningContractsOf,
@@ -328,7 +329,7 @@ import {
   type ContractInstall,
 } from './install-preflight.js';
 import {
-  CONTRACT_BACKFILL_PAGE_MAX, boundContractsWith, choiceHeld, contractBindingPlan, contractBindingTargets, heldBindingsOf, sameContracts,
+  CONTRACT_BACKFILL_PAGE_MAX, backfillUndecided, boundContractsWith, choiceHeld, contractBindingPlan, contractBindingTargets, heldBindingsOf, sameContracts,
   targetsWithOtherContracts, usesMovedBy,
   type ContractBackfillEntry, type ContractBackfillPage, type ContractBindingAnswer, type ContractBindingChoice, type ContractBindingPlan,
   type ContractBindingTarget, type ContractBindingWrite, type HeldBinding,
@@ -19405,7 +19406,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   ): Promise<
     | { readonly noUses: true }
     | { readonly refused: string }
-    | { readonly bind: readonly ContractBindingTarget[]; readonly toWrite: readonly ContractBindingWrite[] }
+    | { readonly bind: readonly ContractBindingTarget[]; readonly toWrite: readonly ContractBindingWrite[]; readonly rows: readonly HeldBinding[] }
   > => {
     const [actor, node] = [c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }];
     const deps = { admin: c.var.admin, actor };
@@ -19445,7 +19446,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         toWrite.push({ ...target, name, stopped: held?.invalidated === true });
       }
     }
-    return { bind: decision.bind, toWrite };
+    return { bind: decision.bind, toWrite, rows };
   };
 
   /** Write the rows a judgement named, each audited. The first one the directory refuses ends it; what was written before it is kept by the next call. */
@@ -19510,7 +19511,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // page of one app's active installs per call, resumed with the `nextCursor` it answers. A dry run unless
   // the body says otherwise. It decides nothing for a tenant: it records the contracts on the row the
   // install already holds, and writes a row only where one install of the tenant fits, the one its calls
-  // reach today. Every other install is answered `undecided`, with why, for the tenant to choose on the
+  // reach today (`backfillUndecided`). Every other install is answered `undecided`, with why, for the tenant to choose on the
   // app's peers panel. Staff only, by default-deny: on neither BUILDER_ROUTES nor TENANT_ROUTES.
   const contractBackfillBody = z.object({
     vertical: verticalSlug,
@@ -19529,6 +19530,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!byTenant.has(tenantId)) byTenant.set(tenantId, contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES));
       return byTenant.get(tenantId)!;
     };
+    /** Whether the scope's running version calls an app or takes its people from it, under either of the app's names. */
+    const appsNamedBy = async (scope: Scope): Promise<(registered: string) => boolean> => {
+      const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+      const manifest = scope.vertical && versionId ? await deps.admin.versionManifest(deps.actor, scope.vertical, versionId) : null;
+      const { named } = namedAppsOf(manifest, body.vertical);
+      const tenantSlug = (await deps.admin.getTenant(deps.actor, scope.tenantId))?.slug ?? null;
+      return (registered) => named.some((n) => samePeerVertical(registered, n.app, tenantSlug));
+    };
     const installs: ContractBackfillEntry[] = [];
     for (const scope of page) {
       const node = { tenantId: scope.tenantId, scopeId: scope.id };
@@ -19538,10 +19547,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         installs.push({ ...node, outcome: 'undecided', reason: judged.refused });
         continue;
       }
-      // A row that stopped working when its install was archived is the tenant's to make work again.
-      const stopped = judged.toWrite.find((t) => t.stopped);
-      if (stopped) {
-        installs.push({ ...node, outcome: 'undecided', reason: `binding_stopped: this app's binding to ${stopped.targetScopeId} (${stopped.app}) ended when that install was archived` });
+      const undecided = judged.toWrite.length === 0 ? null : backfillUndecided(judged.toWrite, judged.rows, await appsNamedBy(scope));
+      if (undecided !== null) {
+        installs.push({ ...node, outcome: 'undecided', reason: undecided });
         continue;
       }
       const bindings = judged.toWrite.map(({ app: boundApp, targetScopeId, contracts }) => ({ app: boundApp, targetScopeId, contracts }));
