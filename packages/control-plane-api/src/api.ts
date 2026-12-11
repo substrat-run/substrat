@@ -15008,7 +15008,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           c,
           {
             operation: 'promote.serve',
-            stage: copyFailed ? 'pre-promote-copy' : served ? 'adopt' : 'serve-in-place',
+            stage: copyFailed ? 'pre-promote-copy' : !served ? 'serve-in-place' : earlierMajor === undefined ? 'adopt' : 'after-serve',
             vertical: slug,
             version: versionId,
             tenantId: (await failureSubject(c)).tenantId,
