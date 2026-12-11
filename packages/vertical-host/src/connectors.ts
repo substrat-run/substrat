@@ -89,9 +89,11 @@ export interface ConnectorDefinition {
   sweep?(ctx: ScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
   /**
    * The poll floor for the whole connection in one call (#3376): read the provider once and answer
-   * what each bound scope lands; the platform lands it in each scope. Used when the platform sweeps
-   * each connection from its own alarm, and `sweep` otherwise, so a connector defining this one
-   * defines `sweep` too.
+   * what each bound scope lands; the platform lands it in each scope. Used on every sweep once the
+   * app's serving version defines it, with the connection's own state, which starts empty. `sweep`
+   * still runs for a scope that runs other code than the serving version (an install on an earlier
+   * major), for a connection a named environment owns, and for one with more than 100 bindings, so a
+   * connector defining this one defines `sweep` too.
    */
   sweepConnection?(ctx: ConnectionSweepContext): Promise<ConnectionSweepOutput>;
   /** One routed event. */
@@ -200,7 +202,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
       throw new Error(`defineConnectors: ${provider} must define probeCandidate and probe — a connection a tenant cannot test is a door that 501s`);
     }
     if (def.sweepConnection && !def.sweep) {
-      throw new Error(`defineConnectors: ${provider} defines sweepConnection but no sweep — the platform sweeps per binding until every connection sweeps from its own alarm`);
+      throw new Error(`defineConnectors: ${provider} defines sweepConnection but no sweep — the platform still sweeps one binding at a time for an install on an earlier major, a named environment's own connection, and a connection with more than 100 bindings`);
     }
     const routed = (def.events ?? []).length > 0;
     if (routed && !def.dispatch) {

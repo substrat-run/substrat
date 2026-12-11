@@ -497,17 +497,16 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
   return async (_host, connectionId) => {
     if (connectionId !== connection.id) throw new Error(`this sweeper was built for connection ${connection.id}, not ${connectionId}`);
     const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
-    const failed: { scopeId: string; error: string }[] = [];
-    let found = 0;
-    let landed = 0;
-    if (rows.length === 0) return { found, failed, landed };
+    if (rows.length === 0) return { found: 0, failed: [], landed: 0 };
     // Opened before any call, as it always was: a credential that will not open fails the
     // connection's pass, not each of its bindings.
     const open = await openFor(deps, connection);
     const opened = async () => open;
     const whole = await sweepWholeConnection(deps, connection, open, rows);
-    if (whole) return whole;
-    for (const row of rows) {
+    const failed = whole?.failed ?? [];
+    let found = whole?.found ?? 0;
+    let landed = whole?.landed ?? 0;
+    for (const row of whole?.rest ?? rows) {
       const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
       const swept = await sweepBinding(deps, connection, opened, scopeId, row.value);
       if ('skipped' in swept) continue;
@@ -534,6 +533,10 @@ const CONNECTION_LEASE = '-';
  * - Each binding is judged as a per-binding sweep judges it, against its own scope's running version
  *   (a preview, a fork, a version without the connector: failed; a connector that sweeps nothing
  *   there: left out), and only the ones that pass are carried.
+ * - A scope whose data is not on the serving script runs other code than the one called (an install on
+ *   an earlier major, K-65): its binding is in `rest`, for the caller to sweep through the scope's own
+ *   deployment. The serving version's answer is not its landing operation's input, and its credential
+ *   is not the serving version's to hold.
  * - What the connector answers for a scope is landed by the platform, in that scope's own deployment,
  *   as the connection principal, through the binding's operation (`getConnectorScope`), in order. A
  *   scope the call did not carry is refused, and so is the rest of a scope's inputs once one fails.
@@ -546,7 +549,7 @@ async function sweepWholeConnection(
   connection: Connection,
   open: ConnectorCallConnection,
   rows: readonly { key: string; value: unknown }[],
-): Promise<{ found: number; failed: { scopeId: string; error: string }[]; landed: number } | null> {
+): Promise<{ found: number; failed: { scopeId: string; error: string }[]; landed: number; rest: typeof rows } | null> {
   // A named environment's own connection serves that one scope, whose running version is not the serving
   // one: its credential goes to the scope's own deployment, by the per-binding call (#3530 step 6).
   if (connection.ownerScopeId !== null || rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
@@ -555,6 +558,7 @@ async function sweepWholeConnection(
 
   const failed: { scopeId: string; error: string }[] = [];
   const carried: VerticalConnectorBinding[] = [];
+  const rest: { key: string; value: unknown }[] = [];
   let found = 0;
   let landed = 0;
   for (const row of rows) {
@@ -574,6 +578,10 @@ async function sweepWholeConnection(
       }
       // A connector with no sweep in this scope's version polls nothing here; the binding is the dispatch's.
       if (!resolved.declaration.sweeps) continue;
+      if (resolved.target.deploymentRef !== level.target.deploymentRef) {
+        rest.push(row);
+        continue;
+      }
     } catch (e) {
       found += 1;
       failed.push({ scopeId, error: message(e) });
@@ -582,11 +590,11 @@ async function sweepWholeConnection(
     found += 1;
     carried.push(binding.data);
   }
-  if (carried.length === 0) return { found, failed, landed };
+  if (carried.length === 0) return { found, failed, landed, rest };
 
   const lease = await claimStateLease(deps, connection, CONNECTION_LEASE);
   // Another sweep of this connection is running: it does this tick's work.
-  if (!lease) return { found, failed, landed };
+  if (!lease) return { found, failed, landed, rest };
   const held = heldLease(deps, lease);
   const failAll = (error: string) => {
     for (const b of carried) failed.push({ scopeId: b.scopeId, error });
@@ -602,13 +610,13 @@ async function sweepWholeConnection(
     }, held);
     if (!answered.ok) {
       failAll(answered.error);
-      return { found, failed, landed };
+      return { found, failed, landed, rest };
     }
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
     if (!result.success) {
       await answered.recordUses();
       failAll('the connector answered a sweep-connection result that does not read as one');
-      return { found, failed, landed };
+      return { found, failed, landed, rest };
     }
     const byScope = new Map(carried.map((b) => [b.scopeId, b]));
     const writes = new Map<string, unknown>();
@@ -644,10 +652,10 @@ async function sweepWholeConnection(
       if (error) failed.push({ scopeId: '*', error });
     }
     await answered.recordUses();
-    return { found, failed, landed };
+    return { found, failed, landed, rest };
   } catch (e) {
     failAll(message(e));
-    return { found, failed, landed };
+    return { found, failed, landed, rest };
   } finally {
     await releaseStateLease(deps, connection, CONNECTION_LEASE, lease);
   }

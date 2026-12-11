@@ -230,11 +230,13 @@ runs ahead of its scope, and a scope that fails is read again without holding th
 scope the call did not carry is refused. One whole-connection sweep of a connection runs at a time
 (the lease `vc:sweep:-`).
 
-It is used whenever the serving version declares `sweepsConnection`, whether the scheduled pass or the
-connection's own alarm ([scheduler.md §3.2.2](scheduler.md)) runs the sweep. Otherwise, for a
-connection with more than 100 bindings, and for one a named environment owns (D-83: it serves that one
-scope, whose version is not the serving one), the platform makes one `sweep` call per binding as
-above, which is why `defineConnectors` refuses a `sweepConnection` without a `sweep`.
+It is used whenever the serving version declares `sweepsConnection`, whether the scheduled pass or
+the connection's own alarm ([scheduler.md §3.2.2](scheduler.md)) runs the sweep. The call carries
+only the bindings of scopes on the serving script. A scope on another one, such as an install on an
+earlier major (K-65), runs other code, so it gets its own `sweep` call in its own deployment, and so
+does every binding of a connector without the role, of a connection with more than 100 bindings, and
+of one a named environment owns (D-83: it serves that one scope, whose version is not the serving
+one), which is why `defineConnectors` refuses a `sweepConnection` without a `sweep`.
 
 Bindings come from the same two doors a platform connector's do: the landing pass, from a
 module's declared `connections` (#2316), and the staff binding door
