@@ -1235,6 +1235,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CUTOVER_AUTHORITY?: string;
   /**
+   * K-68: who answers whose connection a provider's callback or a delivered mail is for. Unset or `off`
+   * (the default): the directory's copy. `compare`: the same, with a log line where the registry's claim
+   * says otherwise. `registry`: the registry's claim, and the copy where it has none or cannot be asked.
+   * Read by `ControlPlaneDO` itself; the claims are made by the mirror, so it needs `DIRECTORY_MIRROR`.
+   */
+  DIRECTORY_CONNECTION_LOOKUP?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
