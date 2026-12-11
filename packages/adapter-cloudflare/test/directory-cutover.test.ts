@@ -1333,19 +1333,18 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.markScopeStoresFenced(t, a, false);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
 
-    // A provisioning fork removed, with what is held of it. Its receipt and its count of transitions (#1713)
-    // are the object's; its failed object-id read is still the directory's, and reaches the object routed
-    // through the scope's row, so its removal must too (#4128): applied after the scope's row went, it found
-    // no tenant and never left the directory.
+    // A provisioning fork removed, with what is held of it. Its receipt, its count of transitions (#1713) and,
+    // with the tenant's storage windows cut over, its failed object-id read are the object's. Their removal is
+    // routed through the scope's row (#4128): applied after the row went, it found no tenant and never left
+    // the directory.
     expect(await directory.provisionScope(t, gone, scopeRecord('gone'), NOW)).toBe(true);
     const held = (sql: SqlStorage) => {
       insertOf(sql, 'scope_lifecycle_receipts', { scope_id: gone });
       insertOf(sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
+      insertOf(sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
     };
     await runInDurableObject(tenantObject(t), (_i, state) => held(state.storage.sql));
     await asFallback(directory, held);
-    await runInDurableObject(directory, (_i, state) =>
-      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' }));
     await directory.settleDirectoryMirror();
     const heldOf = (stub: DurableObjectStub) =>
       runInDurableObject(stub, (_i, state) =>
