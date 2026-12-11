@@ -22,6 +22,7 @@ export * from './ids.js';
 export * from './registry.js';
 // D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
 export * from './contract-shape.js';
+export * from './schema-shape.js';
 // D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
 export * from './app-contracts.js';
 export * from './release-version.js';
