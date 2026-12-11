@@ -55,9 +55,10 @@ describe('the derived route table, served', () => {
     // Twelve until #827 added the two search reads; fourteen until #119 added the
     // four archive/trash moves and the bin; nineteen until lists became searchable;
     // twenty-three until plugin access and the members read; twenty-six until `get-list`, the
-    // one-list read the Notes plugin's routes check a list with. `resolve-person` declares no
-    // http shape: a plugin reaches it through the peer door.
-    expect(mounted).toHaveLength(27);
+    // one-list read the Notes plugin's routes check a list with; twenty-seven until `get-item`,
+    // which Notes asks as the person (D-96). `resolve-person` declares no http shape: a plugin
+    // reaches it through the peer door.
+    expect(mounted).toHaveLength(28);
   });
 
   it('serves a real operation for a seeded persona', async () => {

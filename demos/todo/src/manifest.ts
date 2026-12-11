@@ -134,5 +134,10 @@ export const todoManifest = moduleManifest.parse({
   // The contracts this app offers: an install bound to one of its installs is admitted to their
   // operations, holding the keys they check, on that install only (app-contracts §6).
   ...offersDeclaredBy(todoOperations, todoContracts),
+  // Notes may call here AS the person signed in to it (D-96), to read a list or an item the way that
+  // person sees it before it shows or keeps a note on one: the list key alone, on a peer call. Todo
+  // owns its people, so such a call is held to reads whatever the key allows, and the person is who
+  // this app's own directory says the login is.
+  delegations: [{ actor: 'notes', permissions: [TODO_PERM.listContribute], channels: ['peer'] }],
   entitlementKey: 'todo',
 });

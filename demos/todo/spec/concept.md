@@ -291,3 +291,9 @@ _No lifecycle is declared: nothing here moves through stages._
   person may see a list or an item. With the person contract, a bound install of a plugin now reaches
   everything the `notes` peer entry gives. A bound install that uses it holds `people:vouch` there, as the
   peer does. The entry stays until every install of Notes is bound. No key or role added.
+- 2026-12-11: Notes may call here AS the person signed in to it (D-96): `delegations` names `notes` on the
+  peer channel with `list:contribute` alone, so a call it makes for someone reads a list or an item the
+  way that person sees it here, and is held to reads whatever the key allows. The person is who this
+  app's own directory says the login is; nobody new is let in. New `todo/get-item` (`GET /items/{itemId}`),
+  one item under `list:contribute` on the list it is on, as ticking it off is: what Notes asks before it
+  keeps a note on an item. New "Delegations" section in `PERMISSIONS.md`; no key or role added.

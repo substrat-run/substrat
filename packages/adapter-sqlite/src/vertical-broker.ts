@@ -86,9 +86,13 @@ export interface LocalVerticalClient {
   invoke<O = unknown>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O>;
 }
 
-/** What the target's harness answers for a call made for a person: its person contract's door. */
+/**
+ * What the target's harness answers for a call made for a person: its person contract's door, or,
+ * in an app that owns its people, its own directory (D-96). `readOnly`: the call may only read, as
+ * the hosted door holds a call into an app that owns its people.
+ */
 export type LocalDelegatedAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true }
   | { admitted: false; reason: string };
 
 /** Per target vertical: what the platform layer in front of its scopes answers (#3161). */
@@ -276,7 +280,12 @@ export function createLocalVerticalBroker(
             }
             // `via`: the target's peer admission for the caller, inside the scope on every invoke.
             const stub = await targetHost!.getScope(answer.principal, at.tenantId, at.scopeId, {
-              delegation: { actor: answer.actor, scope: answer.scope, via: { vertical: caller.vertical, scope: caller.scopeId } },
+              delegation: {
+                actor: answer.actor,
+                scope: answer.scope,
+                via: { vertical: caller.vertical, scope: caller.scopeId },
+                ...(answer.readOnly ? { readOnly: true as const } : {}),
+              },
             });
             return stub.invoke<O, unknown>(operation, input, invokeOptions);
           }

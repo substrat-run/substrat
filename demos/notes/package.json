@@ -61,6 +61,7 @@
       "ownerRole": "writer",
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
+      "refreshTokens": true,
       "people": {
         "resolve": "todo/resolve-person",
         "profile": "todo/person-profile"

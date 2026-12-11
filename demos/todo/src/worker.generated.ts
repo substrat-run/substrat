@@ -129,6 +129,9 @@ const door = workerDoor<Env>({
   envSpec: [],
   join: (scope, who) => scope.invoke('todo/join', { displayName: who.display }),
   world: WORLD,
+  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules
+  // declare it. The person is who this app's own directory knows, and the call only reads.
+  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
   // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
   refreshTokens: true,
 });
