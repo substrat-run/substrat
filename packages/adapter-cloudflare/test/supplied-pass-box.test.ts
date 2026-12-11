@@ -45,13 +45,16 @@ const launch = (runId: string, passDeadlineMs = 3_600_000) => ({
 
 function box(opts: { startThrows?: Error } = {}) {
   const data = new Map<string, unknown>();
-  const state = { alarm: null as number | null, monitors: [] as { resolve(): void; reject(err: unknown): void }[] };
+  const state = { alarm: null as number | null, keepFor: null as number | null, monitors: [] as { resolve(): void; reject(err: unknown): void }[] };
   const container = {
     running: false,
     images: { 'node24-ffmpeg': 'registry.cloudflare.com/a/substrat-pass-node24-ffmpeg@sha256:1' },
     start() {
       if (opts.startThrows) throw opts.startThrows;
       container.running = true;
+    },
+    setInactivityTimeout: async (ms: number) => {
+      state.keepFor = ms;
     },
     monitor: () => new Promise<void>((resolve, reject) => state.monitors.push({ resolve, reject })),
     destroy: async () => {
@@ -132,6 +135,20 @@ describe('the pass box watches its container start (#3995)', () => {
     state.monitors[1]!.resolve();
     await settled();
     expect(failed).toEqual([]);
+  });
+
+  it('keeps its container past the box going idle, for the deadline and the grace after it', async () => {
+    // The container talks to the door, not the box: without this the runtime stops it a minute or two
+    // into the pass, and a long encode dies with its ffmpeg killed.
+    const hour = box();
+    await hour.passBox.start(launch('r6'));
+    expect(hour.state.keepFor).toBe(3_600_000 + 15_000 + 60_000);
+    const short = box();
+    await short.passBox.start(launch('r7', 30_000));
+    expect(short.state.keepFor).toBe(120_000 + 15_000 + 60_000);
+    const longest = box();
+    await longest.passBox.start(launch('r8', 6 * 3_600_000));
+    expect(longest.state.keepFor).toBe(6 * 3_600_000);
   });
 
   it('turns a start the runtime refuses into a launch error naming the runtime and image', async () => {
