@@ -236,9 +236,9 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   proof in its committed transaction. The door then calls the host's store door on the routed scope
   as the same caller, which spends the proof before the store is reached, and answers what the store
   answered. The call is the store-call line on the request. What the app records about the
-  answer is a second operation of its own, invoked on `stub(c)`. The routed scope only: a child's
-  store is reached through its parent, and a mint that answers anything but a proof for this binding
-  and operation is refused before the door. Who the call is for (K-67) is the route's `onBehalf`;
+  answer is a second operation of its own, invoked on `stub(c)`. A mint that answers
+  anything but a proof for this binding and operation is refused before the door. With `child`, the
+  same call is made in a child of the routed scope (below). Who the call is for (K-67) is the route's `onBehalf`;
   naming none, an app that declares `runtimeNeeds.scopeStores` beside its routes has the entry
   write the door's `storeCalls` from the platform's `SUBSTRAT_STORE_CALL_PERSON`, bound `on` at
   upload only for an app the control plane's `VERTICAL_STORE_CALL_PERSON` names (exact app IDs,
@@ -250,6 +250,18 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor 
   path in workerd: a fixture's entry, rendered by the current `renderEntry` and run as the uploader
   ships it, mints, spends and records a call on the platform's hop, and shows neither the proof nor
   the mint's input.
+- **A child scope.** A route reaches a child of the routed scope with `door.child(c, childScopeId)`,
+  the signed-in person's stub there with their verified address, and the child's store with
+  `door.storeCall(c, { child, … })`, whose mint runs in the child too (#2995). Both open the host's own
+  child doors (`getChildScope`, `getChildScopeStore`) with the routed scope as the parent. The host
+  judges the link, so a route may take the child's ID from the request: a scope that is not this one's child is
+  `not_found`, and a child type that takes no calls from its parent is `forbidden`. The person holds
+  only what they were granted in the child, and the door seats nobody there: neither the join nor a
+  declared `self` shape runs in it. An exchange between the two is the route's: the parent's operation
+  commits first, then the call into the child, then a second operation in the parent records the
+  outcome. On a deployed app the store call leaves through the router, which refuses a child's until
+  it is set to admit one, and takes it as the app's only: naming no `onBehalf`, a child's call is the
+  app's whatever `storeCalls` says.
 - **How it is typed.** With `routes` declared, the entry exports the types `Env` and `EntryRoutes`,
   and the module's signature is written against them, so a mismatch is a compile error at the
   entry's call. The module imports a type from the entry and the entry imports the module, which

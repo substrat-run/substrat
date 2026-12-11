@@ -5,10 +5,13 @@
  * broker holding nothing arms nothing.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
+import { VerticalClient } from '@substrat-run/control-plane-api';
 import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
+import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { DELIVERY_BROKER_APP, deliveryBrokerTest, type TestDeliveryBrokerDO } from './worker.js';
@@ -187,5 +190,38 @@ describe('the broker on the Durable Object (K-74)', () => {
     }));
     expect(held.rows).toBe(1);
     expect(held.alarm).toBeGreaterThanOrEqual(before + BROKER_HELD_RETENTION_MS);
+  });
+
+  // The app's door holds the broker as an RPC stub, where any property read answers a remote method:
+  // vertical-host's own suite hands it a plain object, which cannot tell the two apart.
+  it('resends and discards a dead letter through the app\'s door, on the stub the platform binds', async () => {
+    const test = deliveryBrokerTest();
+    const { t, s, stub } = await scopeOn(env.BROKER_SCOPE);
+    const secret = 'broker-door-secret';
+    const app = new Hono<{ Bindings: Record<string, unknown> }>();
+    mountPlatformSurface(app, { platformSecret: () => secret, hostFor: () => ({}) as VerticalScopeHost, roles: [], ownerRoleKey: 'admin' });
+    const bindings = { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP };
+    const door = new VerticalClient({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init), bindings)) as typeof fetch,
+      platformSecret: secret,
+    });
+    const dead = async () => (((await door.brokerDeadLetters(t, {}, false)) as { entries: { messageId: string }[] }).entries).map((e) => e.messageId);
+    const delivered = () => test.received.filter((m: BrokerMessage) => m.scopeId === s).map((m) => m.id);
+
+    test.rejections = 2;
+    await stub.invoke('test/emit-event', {});
+    await stub.invoke('test/emit-event', {});
+    await drive(t);
+    const [first, second, ...more] = await dead();
+    expect(more).toEqual([]);
+
+    expect(await door.moveBrokerDeadLetter(t, 'resend', { messageId: first! })).toEqual({ moved: 1 });
+    await drive(t);
+    expect(delivered()).toEqual([first]);
+
+    expect(await door.moveBrokerDeadLetter(t, 'discard', { messageId: second! })).toEqual({ moved: 1 });
+    await drive(t);
+    expect(await dead()).toEqual([]);
+    expect(delivered()).toEqual([first]);
   });
 });

@@ -83,9 +83,12 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
  * credential on a scoped call (`bind`, `sweep`, `dispatch`): the platform sends those calls none
  * (`callConnectionFor`), their context has no `secret`, and each secret field is used by reference and
  * injected by the platform, so every one declares `injectAs`. Absent, the code is handed the credential
- * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it, since a
- * call that serves no scope has no caller the fence can inject for; so does `probeCandidate`, until
- * the platform runs those through the fence itself.
+ * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it unless the
+ * version also declares `injectsConnectionCalls` (#3476): its `probe` and `sweepConnection` name the
+ * credential by reference too, and the fence injects for the one connection the call was made for. It is
+ * its own opt-in, present only when true, because a version pushed with `credential: 'injected'` alone
+ * reads the credential in its probe. `probeCandidate` is always handed what the tenant typed: no
+ * connection exists yet for the fence to open.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -110,6 +113,7 @@ export const verticalConnectorDeclaration = z
     binds: z.boolean(),
     dispatches: z.boolean(),
     credential: z.literal('injected').optional(),
+    injectsConnectionCalls: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -123,6 +127,9 @@ export const verticalConnectorDeclaration = z
           });
         }
       }
+    }
+    if (d.injectsConnectionCalls && d.credential !== 'injected') {
+      ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
     }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
@@ -343,22 +350,27 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
-/** The roles whose call serves one scope: the only ones a credential can be injected for. */
+/** The roles whose call serves one scope, which the fence injects for. */
 const SCOPED_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['bind', 'sweep', 'dispatch']);
+/** The roles whose call is made for one stored connection and no scope: injected for when the version declares it. */
+const CONNECTION_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['probe', 'sweep-connection']);
 
 /**
  * The connection as one call carries it: with its opened credential, or, on a scoped call to a
  * connector its running version declares `credential: 'injected'`, with none. A connection-level call
- * (`probe`, `sweep-connection`) keeps it: it serves no scope, so the fence has no caller to inject for,
- * and without the credential the probe every connector must answer could never succeed. Decided per
- * call, from that call's own declaration, since one connection's bindings may run different versions.
+ * (`probe`, `sweep-connection`) keeps it unless the version also declares `injectsConnectionCalls`: a
+ * version pushed before that reads it in its probe. Decided per call, from that call's own
+ * declaration, since one connection's bindings may run different versions.
  */
 export function callConnectionFor(
-  declaration: Pick<VerticalConnectorDeclaration, 'credential'>,
+  declaration: Pick<VerticalConnectorDeclaration, 'credential' | 'injectsConnectionCalls'>,
   role: ConnectorCallRequest['role'],
   opened: ConnectorCallConnection,
 ): ConnectorCallConnection {
-  return declaration.credential === 'injected' && SCOPED_CONNECTOR_ROLES.has(role) ? { ...opened, secret: {} } : opened;
+  const injected =
+    declaration.credential === 'injected' &&
+    (SCOPED_CONNECTOR_ROLES.has(role) || (declaration.injectsConnectionCalls === true && CONNECTION_CONNECTOR_ROLES.has(role)));
+  return injected ? { ...opened, secret: {} } : opened;
 }
 
 /**

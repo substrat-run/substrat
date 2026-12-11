@@ -383,11 +383,15 @@ describe('vertical-defined connectors — the platform side', () => {
       binds: true,
       fields: [{ key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } }],
     });
-    // A probe serves no scope, so nothing could be injected for it: it carries the credential.
+    // A version that says nothing about its connection-level calls reads the credential in its probe.
     answer = async () => ok({ result: { ok: true, refused: false, accountRef: null, accountLabel: null, facts: [], error: null } });
     await inspector.probe(host, row);
     expect(calls.at(-1)!.request.role).toBe('probe');
     expect(Object.keys(secretSent())).toEqual(['token']);
+    // Unless the version says its probe names the credential by reference too.
+    declaration = { ...declaration, injectsConnectionCalls: true };
+    await inspector.probe(host, row);
+    expect(secretSent()).toEqual({});
     answer = async () => ok({ result: { options: {} } });
     await verticalConnectorBinder(deps()).bind(host, row, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'docs/land', permission: LAND });
     expect(calls.at(-1)!.request.role).toBe('bind');

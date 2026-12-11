@@ -247,6 +247,7 @@ export {
   type TenantDueEvidenceReading,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
 export {
   sendEmailHandler,
   sendFailureStatus,
@@ -328,6 +329,7 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,
