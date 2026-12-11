@@ -399,7 +399,7 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
-import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf } from './mail-quota.js';
+import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
 import type { EmailTransport, SendEmailBinding } from '@substrat-run/adapter-email';
@@ -6519,6 +6519,24 @@ export default {
         }
       }
 
+      // #4374, step D — the platform's mail against its daily quota, on every pass while a quota is set,
+      // and once a day at 80% an ops-failure row, so the digest below says it before apps start waiting
+      // rather than after a mail was given up on. Counts only. Contained: loud, never sunk.
+      try {
+        const mailQuota = await readMailQuota(env, true);
+        if (mailQuota) {
+          const { alert, ...counts } = mailQuota;
+          console.log('mail-quota', counts);
+          if (alert) {
+            await host.admin
+              .recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'mail.quota', code: null, message: mailQuotaAlertOf(counts) })
+              .catch((err: unknown) => console.error('mail-quota: recording the alert failed', err instanceof Error ? err.message : String(err)));
+          }
+        }
+      } catch (err) {
+        console.error('mail-quota: not read', err instanceof Error ? err.message : String(err));
+      }
+
       // #1416 — the one push in the observability stack. Everything above records; this
       // reads what was recorded since the previous pass (the ops-failure ledger plus the
       // pass's own errors) and mails ONE digest to the opted-in staff address. Unset
@@ -7710,6 +7728,19 @@ export default {
       const { owedApps: _named, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // #4374, step D: the platform's mail over the last 24 hours against its daily quota, the line where an
+    // app's mail waits and where staff are told. Counts only; `null` while no quota is set. Staff only,
+    // never the service token, like the reads beside it.
+    app.get('/api/mail-quota', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const reading = await readMailQuota(c.env);
+      if (!reading) return c.json(null);
+      const { alert: _read, ...counts } = reading;
+      return c.json(counts);
     });
 
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners
