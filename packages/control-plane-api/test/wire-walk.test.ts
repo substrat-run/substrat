@@ -435,7 +435,7 @@ describe('the fleet walk', () => {
     expect(((await res.json()) as { scripts: { action: string }[] }).scripts.map((s) => s.action)).toEqual(['no-nonce-store']);
   });
 
-  it('WIRE_CREDENTIAL_WITHDRAW: an app it names is served with values of its own; any other, a version’s own script, or a refused setting keeps the shared ones (K-58 step 7, W6)', async () => {
+  it('WIRE_CREDENTIAL_WITHDRAW: every script of an app it names, its version’s own included, holds values of its own; any other or a refused setting keeps the shared ones (K-58 step 7, W6; row 11 step 1)', async () => {
     workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
     const deployVertical = createWfpUploader({
@@ -444,8 +444,13 @@ describe('the fleet walk', () => {
     });
     const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
     const served = async (tenant: string, setting: (slug: string) => string) => {
-      const pushed = await push(appWith(fleet(), { deployVertical }), await tenantOf(tenant));
-      await promote(appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(pushed.verticalSlug) }), pushed.verticalSlug, pushed.id);
+      // The setting names the app by its registry slug, which the push mints: read it off a first push.
+      const t = await tenantOf(tenant);
+      const slug = (await push(appWith(fleet(), { deployVertical }), t)).verticalSlug;
+      const withdrawing = appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(slug) });
+      const pushed = await push(withdrawing, t);
+      expect(pushed.verticalSlug).toBe(slug);
+      await promote(withdrawing, pushed.verticalSlug, pushed.id);
       return { slug: pushed.verticalSlug, serving: stableDeploymentRefFor(pushed.verticalSlug), version: deploymentRefFor(pushed.verticalSlug, pushed.id) };
     };
 
@@ -456,9 +461,15 @@ describe('the fleet walk', () => {
       routerDigest: await deploymentCredentialDigest(own[0]!),
       platformDigest: await deploymentCredentialDigest(own[1]!),
     });
-    // The version's own script, uploaded at its push, keeps the shared ones and holds no values.
-    expect([secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
-    expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toBeUndefined();
+    // Row 11 step 1: the version's own script, uploaded at its push, holds values of its own too, and
+    // not the serving script's: no value is held by two scripts.
+    const version = [secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')];
+    expect(version).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
+    expect(new Set([...own, ...version]).size).toBe(4);
+    expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(version[0]!),
+      platformDigest: await deploymentCredentialDigest(version[1]!),
+    });
 
     // An app named, whose scope host keeps no nonces: a call that changes state would reach its own check
     // with the shared value and be refused against a value of its own, so it keeps the shared ones.
@@ -467,15 +478,18 @@ describe('the fleet walk', () => {
     const others: [string, (slug: string) => string][] = [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug) => `canary:${slug},x`]];
     for (const [tenant, setting] of others) {
       const other = await served(tenant, setting);
-      for (const script of [other, storeless]) {
-        expect([secret(script.serving, 'ROUTER_SECRET'), secret(script.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
-        expect((await recordsOf(script.slug))[script.serving]?.record.perDeployment, tenant).toBeUndefined();
+      for (const app of [other, storeless]) {
+        for (const script of [app.serving, app.version]) {
+          expect([secret(script, 'ROUTER_SECRET'), secret(script, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+          expect((await recordsOf(app.slug))[script]?.record.perDeployment, tenant).toBeUndefined();
+        }
       }
     }
     await new Promise((r) => setTimeout(r, 20));
     const refused = (await host.admin.listOpsFailures(person, {})).filter((f) => f.stage === 'credential-withdraw');
-    expect(refused).toHaveLength(1);
-    expect(refused[0]!.message).toContain('a canary names one app');
+    // One per upload the refused setting met: the version's own script at its push, then the serving one.
+    expect(refused).toHaveLength(2);
+    for (const f of refused) expect(f.message).toContain('a canary names one app');
     expect(JSON.stringify([refused, await host.admin.auditLog(person)])).not.toContain(own[1]!);
   });
 
