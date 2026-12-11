@@ -4,6 +4,8 @@ import {
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
   PASS_PUBLIC_READS_BINDING,
+  SCOPE_PROMPTS_BINDING,
+  SCOPE_PROMPTS_ENTRYPOINT,
   PASS_PUBLIC_READS_ENTRYPOINT,
   SUPERVISOR_RELAY_BINDING,
   SUPERVISOR_RELAY_ENTRYPOINT,
@@ -48,6 +50,7 @@ async function metadataOf(
     purgeDue?: 'event';
     cadenceDue?: 'alarm';
     passRecords?: 'on';
+    scopePrompts?: { service: string };
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string>;
@@ -77,6 +80,7 @@ async function metadataOf(
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
     ...(extra.cadenceDue !== undefined ? { cadenceDue: extra.cadenceDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
+    ...(extra.scopePrompts ? { scopePrompts: extra.scopePrompts } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
@@ -248,6 +252,19 @@ describe('createWfpUploader — version identity (#1242)', () => {
     }]);
     expect(await readsBinding(true, false)).toEqual([]);
     expect(await readsBinding(false)).toEqual([]);
+  });
+
+  it('#3374: gives every script the drain door, naming the upload’s own app, only with the service named', async () => {
+    const doorOf = async (options: { scopePrompts?: { service: string } }) => {
+      // A binding the bundle declares naming another app changes nothing.
+      const bindings = [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: 'APP', text: 'acme/billing' }];
+      const meta = await metadataOf({}, { bundle: { ...bundle, bindings }, ...options });
+      return (meta['bindings'] as { name: string }[]).filter((b) => b.name === SCOPE_PROMPTS_BINDING);
+    };
+    expect(await doorOf({ scopePrompts: { service: 'substrat-control-plane-test' } })).toEqual([
+      { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane-test', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: 'acme/shop' } },
+    ]);
+    expect(await doorOf({})).toEqual([]);
   });
 
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {

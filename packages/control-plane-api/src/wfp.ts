@@ -8,6 +8,9 @@ import {
   OUTBOX_LAKE_TRACE_ID_BINDING,
   PASS_PUBLIC_READS_BINDING,
   PASS_PUBLIC_READS_ENTRYPOINT,
+  SCOPE_PROMPTS_BINDING,
+  SCOPE_PROMPTS_ENTRYPOINT,
+  scopePromptsProps,
   passPublicReadsProps,
   PLATFORM_DOMAINS_VAR,
   PLATFORM_PASS_BOX_CLASS,
@@ -190,6 +193,15 @@ export interface WfpUploaderOptions {
    * kept by an in-place serve (only secrets are), so each upload follows the setting.
    */
   passPublicReads?: { service: string };
+  /**
+   * K-58 step 6 (#3374; owner decision 2026-12-11): the drain door. With this environment's
+   * control-plane service named, every script is given `SUBSTRAT_SCOPE_PROMPTS`, a service binding to
+   * the control plane's `ScopePrompts` whose `props` name the app, which only an upload can set; the
+   * script's scopes, sweeper and broker ask for their drains over it instead of with the shared
+   * credential. Undefined binds nothing. Not kept by an in-place serve (only secrets are), so each
+   * upload follows the setting.
+   */
+  scopePrompts?: { service: string };
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -512,6 +524,16 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
             service: opts.passPublicReads.service,
             entrypoint: PASS_PUBLIC_READS_ENTRYPOINT,
             props: passReadsProps,
+          }]
+        : []),
+      // The app is the upload's own reserved binding, never anything the bundle declared.
+      ...(opts.scopePrompts && relayApp !== undefined
+        ? [{
+            type: 'service',
+            name: SCOPE_PROMPTS_BINDING,
+            service: opts.scopePrompts.service,
+            entrypoint: SCOPE_PROMPTS_ENTRYPOINT,
+            props: scopePromptsProps.parse({ app: relayApp }),
           }]
         : []),
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),

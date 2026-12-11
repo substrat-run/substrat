@@ -255,6 +255,7 @@ import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayR
 import type { MeterDayFilter, MeterDayTakeFilter, MeterDayTakeInput, MeterDayTakeResult } from './meter-days.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
+import type { EnvironmentSettingWrite } from './app-environments.js';
 import type { OnSubjectErased } from './module-erasure.js';
 import type {
   SystemSwitchReassert,
@@ -3618,14 +3619,38 @@ export interface HostAdmin {
    * #3530, kernel `setEnvironmentSettingIn`): a choice a person makes per environment. `prod` and a name
    * that is no environment are `not_found`. Whether the app declares `key`, as neither a secret nor a model
    * choice, is the caller's to judge first. Audited (never the value) when it changed; `changed: false`
-   * writes nothing. Delivering it to the environment's scope is the caller's too.
+   * writes nothing. Delivering it to the environment's scope is the caller's too. A value set replaces a
+   * secret of the same key, and `null` takes away either kind (`hadSecret` says it was one).
    */
   setEnvironmentSetting(
     actor: PlatformActorId,
     input: { tenantId: TenantId; vertical: string; name: string },
     key: string,
     value: string | null,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: ScopeId | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * Give a named environment its own value for the SECRET setting `key` (D-83, #3530, kernel
+   * `setEnvironmentSecretIn`): sealed by the host's `SecretBox` before it reaches the directory, and never
+   * read back but by `openEnvironmentSecrets`. A host with no seal key refuses (`unavailable`) and stores
+   * nothing. Otherwise judged, audited (as `setEnvironmentSetting`, with `secret: true`) and delivered as
+   * `setEnvironmentSetting` is. Replaces a plain value of the same key. Always `changed`.
+   */
+  setEnvironmentSecret(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string,
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * The plaintext of the secrets `keys` names that the environment holds, to deliver into its own scope
+   * and for nothing else: no route may answer it. One that does not open under this host's key fails the
+   * read, naming the key (`unavailable`).
+   */
+  openEnvironmentSecrets(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    keys: readonly string[],
+  ): Promise<Record<string, string>>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given

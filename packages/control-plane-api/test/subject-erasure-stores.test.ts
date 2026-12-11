@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -556,16 +556,35 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
         describe("an erasure naming no sign-in finds the person's own: the recorded issuer, and each login the app binds to them", () => {
           const ISSUER = 'https://auth.example.test';
           let recorded: { issuer: string; clientId: string } | null = null;
+          /** The one scope `recorded` is the record of, or every scope's. */
+          let recordedAt: ScopeId | null = null;
           // The pure host records no sign-in (the hosted directory does): stand its read in.
-          beforeAll(() => void Object.assign(host.admin, { scopeSignIn: async () => recorded }));
+          beforeAll(() => void Object.assign(host.admin, { scopeSignIn: async (_a: unknown, _t: unknown, s: ScopeId) => (recordedAt === null || recordedAt === s ? recorded : null) }));
+          afterEach(() => void (recordedAt = null));
           afterAll(() => void delete (host.admin as { scopeSignIn?: unknown }).scopeSignIn);
 
           /** A scope bound to a version declaring GRAPH, whose deployment answers `logins` for the subject. */
-          const found = async (logins: () => Promise<string[]>, keys: () => Promise<readonly string[] | undefined> = async () => [NEXT, KEY]) => {
+          const found = async (
+            logins: () => Promise<string[]>,
+            keys: () => Promise<readonly string[] | undefined> = async () => [NEXT, KEY],
+            /** The scope becomes a child of another, the one scope a sign-in is recorded for. */
+            child = false,
+          ) => {
             const slug = await ownVertical();
             const scope = await sealedScope(slug);
             const version = await publish(stores, slug);
             await host.admin.bindScopeVersion(staff, t, scope.s, version.id);
+            const parent = child ? (await sealedScope(slug)).s : null;
+            if (parent) {
+              await host.admin.bindScopeVersion(staff, t, parent, version.id);
+              recordedAt = parent;
+              // A host that declares no scope types links nothing: stand the directory's link in.
+              const read = host.admin.getScopeRecord.bind(host.admin);
+              vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (actor, tenant, s) => {
+                const record = await read(actor, tenant, s);
+                return record && s === scope.s ? { ...record, parentScopeId: parent } : record;
+              });
+            }
             const driver = fakeStoreDriver();
             const asked: unknown[] = [];
             const deployment = { ...redactOnly, personLogins: async (input: unknown) => (asked.push(input), logins()) };
@@ -578,8 +597,9 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
               storeActorKeys: keys,
             });
             const res = await shred(api, scope.s, scope.subject);
+            vi.restoreAllMocks();
             const erased = driver.calls.filter((call) => call.operation === 'substrat.erase').map((call) => call.input);
-            return { ...scope, status: res.status, asked, erased };
+            return { ...scope, parent, status: res.status, asked, erased };
           };
 
           it('hands every store the actor of each login under every held key, at the issuer the directory records', async () => {
@@ -589,6 +609,15 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
             expect(asked).toEqual([{ tenantId: t, scopeId: s, principal: subject }]);
             const actors = [...(await storePersonActors([NEXT, KEY], ISSUER, 'user-1')), ...(await storePersonActors([NEXT, KEY], ISSUER, 'user-2'))];
             expect(erased).toEqual([{ subjectId: subject, actors }]);
+            expect(await keyKept()).toBe(false);
+          });
+
+          it("finds them at a child scope's parent, whose sign-in the router signs the child's store calls under (K-64)", async () => {
+            recorded = { issuer: ISSUER, clientId: 'app' };
+            const { subject, parent, status, asked, erased, keyKept } = await found(async () => ['user-1'], undefined, true);
+            expect(status).toBe(200);
+            expect(asked).toEqual([{ tenantId: t, scopeId: parent, principal: subject }]);
+            expect(erased).toEqual([{ subjectId: subject, actors: await storePersonActors([NEXT, KEY], ISSUER, 'user-1') }]);
             expect(await keyKept()).toBe(false);
           });
 
@@ -604,11 +633,11 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
             expect(await keyKept()).toBe(false);
           });
 
-          it('refuses before anything is erased when the deployment cannot say who the person signs in as', async () => {
+          it.each([false, true])('refuses before anything is erased when the deployment cannot say who the person signs in as (a child scope: %s)', async (child) => {
             recorded = { issuer: ISSUER, clientId: 'app' };
             const { status, erased, keyKept } = await found(async () => {
               throw new ControlPlaneError(501, "the deployment predates reading a person's logins");
-            });
+            }, undefined, child);
             expect(status).toBe(503);
             expect(erased).toEqual([]);
             expect(await keyKept()).toBe(true);

@@ -677,6 +677,12 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  ENVIRONMENT_SECRETS_DDL,
+  assertEnvironmentSetting,
+  environmentSecretsIn,
+  environmentSettingAudit,
+  openEnvironmentSecretRows,
+  setEnvironmentSecretIn,
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
@@ -967,6 +973,8 @@ import {
   entityVersionOf,
   assertIfMatch,
   OUTBOX_ENTITY_INDEX,
+  ENTITY_SEQ_SQL,
+  entitySeqParams,
   SCHEDULE_STATE_DDL,
   SCHEDULE_STATE_REBUILD,
   scheduleStateHasKind,
@@ -1822,6 +1830,10 @@ const KERNEL_DDL = `
     -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
     -- the row predates the column.
     trace_id TEXT,
+    -- K-75: the event's place in its entity's own stream, the count of the entity's events up to and
+    -- including this one (kernel entity-seq.ts). NULL = the row predates the column; an entity with
+    -- such rows is numbered from past them.
+    entity_seq INTEGER,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read — MAX(occurred_at) per type, every pass,
@@ -3202,6 +3214,7 @@ export class SqliteScopeHost implements ScopeHost {
       ${PEER_BINDINGS_DDL}
       -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
       ${APP_ENVIRONMENTS_DDL}
+      ${ENVIRONMENT_SECRETS_DDL}
       -- The hostname map (K-26). A single environment-wide router resolves against
       -- this before dispatching to the vertical's worker.
       --
@@ -12343,11 +12356,30 @@ export class SqliteScopeHost implements ScopeHost {
           const out = setEnvironmentSettingIn(switchSqlOf(this.directory), input, key, value);
           // Names the key and whether a value is held; never the value, which a person typed.
           if (out.changed) {
+            const row = environmentSettingAudit(input.vertical, key, out, { set: value !== null, secret: false });
             this.recordAdmin(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
-              { key, set: out.had }, { vertical: input.vertical, scopeId: out.scopeId, key, set: value !== null });
+              row.before, row.after);
           }
           return out;
         })(),
+      setEnvironmentSecret: async (actor, input, key, value) => {
+        assertEnvironmentSetting(key, value);
+        const sealed = await this.secretBox.seal(value);
+        return this.directory.transaction(() => {
+          const out = setEnvironmentSecretIn(switchSqlOf(this.directory), input, key, sealed, new Date().toISOString());
+          const row = environmentSettingAudit(input.vertical, key, out, { set: true, secret: true });
+          this.recordAdmin(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+            row.before, row.after);
+          return out;
+        })();
+      },
+      openEnvironmentSecrets: async (actor, input, keys) => {
+        const out = await openEnvironmentSecretRows(this.secretBox, input.name, environmentSecretsIn(switchSqlOf(this.directory), input), keys);
+        // The K-24 receipt: the app and the keys opened, never a value.
+        this.recordAccess(actor, 'openEnvironmentSecrets', { tenantId: input.tenantId },
+          { vertical: input.vertical, keys: Object.keys(out) }, Object.keys(out).length);
+        return out;
+      },
       setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) =>
         this.directory.transaction(() => {
           const caller = this.directory.prepare(
@@ -15100,6 +15132,7 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_peer_switches', // #2029: the peer switch's record, per scope
           'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
           'app_environments', // D-83: the names over the tenant's pinned previews
+          'environment_secrets', // D-83: and the secrets those environments hold of their own
           '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
           '_substrat_findings', // #1748: the tenant's findings
           '_substrat_finding_rules', // #1748: the tenant's suppress rules
@@ -17563,8 +17596,8 @@ export class SqliteScopeHost implements ScopeHost {
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, entity_seq, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${ENTITY_SEQ_SQL}, ?)`,
         )
         .run(
           full.id,
@@ -17595,6 +17628,8 @@ export class SqliteScopeHost implements ScopeHost {
           rt.invocationId,
           // §11: the call's trace, a fact about the call like the invocation above.
           rt.traceId,
+          // K-75: the event's place in its entity's own stream.
+          ...entitySeqParams(full.entity),
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       // #2358: type and entity only; the payload stays out of the trace.
@@ -18458,6 +18493,9 @@ export class SqliteScopeHost implements ScopeHost {
     // §11: the trace, on a scope DB built before the column. Rows already written keep NULL,
     // which honestly means "no trace was carried": a past call's trace cannot be recovered.
     this.ensureColumn(db, '_substrat_outbox', 'trace_id', 'trace_id TEXT');
+    // K-75: the sequence column on a scope file from before it. Nullable and not filled in: an entity's
+    // numbering starts at its next event, past the rows it has.
+    this.ensureColumn(db, '_substrat_outbox', 'entity_seq', 'entity_seq INTEGER');
     // #1288: not an ensureColumn, because `kind` joins the schedule-state PRIMARY KEY
     // and no ALTER can widen a key. Rebuilt instead, from the kernel's statements.
     this.ensureScheduleStateKind(db);

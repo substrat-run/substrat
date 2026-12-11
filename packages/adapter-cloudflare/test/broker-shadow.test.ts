@@ -23,6 +23,7 @@ import {
   type BrokerSql,
   type DeliveryMode,
 } from '@substrat-run/kernel';
+import { scopePromptOf } from '../src/scope-prompt.js';
 import { kickControlPlane } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, ScopeDO, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
@@ -242,7 +243,7 @@ describe('the delivery mode on the wake answer (A5)', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
       kickControlPlane(
-        { controlPlaneUrl: 'https://control-plane.mode.test', secret: 's' },
+        scopePromptOf({ CONTROL_PLANE_URL: 'https://control-plane.mode.test', PLATFORM_SECRET: 's' })!,
         { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope', brokerEnvironments: true },
       );
     expect(await kick()).toEqual({ platformRequests: 'pass', broker: 'live' });

@@ -243,7 +243,7 @@ import {
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
@@ -474,6 +474,7 @@ import {
   type ScheduledPassState,
 } from './scheduled-pass.js';
 import { lakePayloadSealOf } from './lake-seal.js';
+import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
@@ -1184,14 +1185,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   DIRECTORY_LAKE_CAPTURE?: string;
   /**
    * K-70: where history before the directory's window is read: `off` (the default) the directory
-   * only, `compare` the directory with the lake checked beside it, `on` the lake. Needs the lake's
-   * query engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
+   * only, `compare` the directory with the lake checked beside it, `on` the lake. One word speaks
+   * for every data set, so `on` alone is for a lake all of them are backfilled into; until then name each
+   * one with its mode (`ops_failures:on,model_usage:compare`), the rest `off`. Needs the lake's query
+   * engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
    */
   DIRECTORY_LAKE_READS?: string;
   /**
    * K-70: which data sets the pass prunes to the window once the lake holds them, spelled as
    * `DIRECTORY_LAKE_CAPTURE` is. Off by default. A data set is pruned only if its history readers
-   * read the lake and `DIRECTORY_LAKE_READS` is `on`, or it is the access log, windowed on its lake
+   * read the lake and `DIRECTORY_LAKE_READS` is `on` for it, or it is the access log, windowed on its lake
    * copy by the owner's decision of 2026-12-08 (`prunableDirectoryDatasets`); the others are logged
    * and left alone. Read the census (`GET /directory-lake/census`) before naming one. `all` leaves
    * the access log out: it is pruned only when named.
@@ -1256,6 +1259,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUPERVISOR_RELAY_SERVICE?: string;
   /**
+   * K-58 step 6 (#3374): this environment's control-plane Worker service name. Set, every upload and
+   * in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a binding to `ScopePrompts` with the app
+   * in its props, and a script whose kernel reads it asks for its drains over it instead of with the
+   * shared credential. Unset binds nothing. Cleared, each script loses it at its next upload and asks
+   * as before.
+   */
+  SCOPE_PROMPTS_SERVICE?: string;
+  /**
    * D-86 (owner decision 2026-12-09, option b): this environment's egress worker service name. Set,
    * every pushed script that carries the pass box is given a binding to the egress worker's
    * `PassPublicReads`, its app in the binding's props (`passPublicReads` on the uploader), and the box
@@ -1299,12 +1310,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_DRAIN_RETIRED?: string;
   /**
-   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes owe
+   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose scopes owe
    * their events to their app's relay as well (`wake.brokerRelay`), where the app is also live.
    * Told to no scope while `SUPERVISOR_RELAY_SERVICE` is unset, since no broker has a relay then.
    * Unset or `off` (the default): none, and events cross between apps only by #1705's sweep.
+   * Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is `on`.
    */
   DELIVERY_BROKER_RELAY?: string;
+  /**
+   * D-83, #3530 step 5: `on` lets a named environment's scope owe its events to the relay as well,
+   * where `DELIVERY_BROKER_RELAY` names its app. The router's switch of the same name carries them to
+   * the environment's pair, so it is turned on first. Unset or anything else (the default): an
+   * environment's event reaches no other app.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
   /**
    * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
    * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
@@ -1353,10 +1372,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   R2_SQL_TOKEN?: string;
   /**
-   * The lake's bucket — `bucket` in `scripts/lake/lakes.mjs`. Deliberately NOT a checked-in var
-   * yet: the R2 SQL client has not been run against the real lake, so the engine stays off (the
-   * events gateway 501s, directory history reads stay off) until a person has run
-   * `pnpm lake:smoke` and a reviewed PR sets it in prod's vars (`secrets/README.md`).
+   * The lake's bucket — `bucket` in `scripts/lake/lakes.mjs`. Set in prod's vars, so the query
+   * token above is what switches the engine on: without it, or where this is unset, the events
+   * gateway 501s and directory history reads stay off (`secrets/README.md`).
    */
   LAKE_BUCKET?: string;
   /** Shared secret a connected vertical presents (x-service-token) to register. */
@@ -1618,7 +1636,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
-   * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
+   * retried), and the unbind of a hostname whose scope was archived, from the scheduled pass to the
+   * tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
    */
   HOSTNAME_OWNER?: string;
   /**
@@ -2249,6 +2268,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...passPublicReadsUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
+    // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
+    ...scopePromptsUploadOptions(env),
   };
 }
 
@@ -2747,20 +2768,20 @@ export function cloudflareCostsFor(
 }
 
 /**
- * #3316: the scope-object phase's reader: the object id the script the DIRECTORY names as holding
+ * #3316: the scope-object phase's reader: the object ids the script the DIRECTORY names as holding
  * the scope's data derives for it (`/internal/scope-object-id`), never a script the deployment
  * ladder falls back to, whose namespace would derive another object's id. Undefined without script
  * dispatch: nothing else can reach a vertical's namespace.
  */
 export function scopeObjectsFor(
-  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectId'> | undefined>) | undefined,
+  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
 ): ScopeObjectsSweepOptions | undefined {
   if (!resolveRef) return undefined;
   return {
     read: async (target) => {
       const client = await resolveRef(target.script);
       if (!client) throw new Error(`no deployment resolves for script ${target.script}`);
-      return client.scopeObjectId(target.scopeId);
+      return client.scopeObjectIds(target.scopeId);
     },
   };
 }
@@ -3524,7 +3545,7 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
 }
 
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
-function directoryLakeReadsOf(env: Env): DirectoryLakeReads {
+function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
     return parseDirectoryLakeReads(env.DIRECTORY_LAKE_READS);
   } catch (err) {
@@ -4982,6 +5003,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
     | 'DELIVERY_BROKER_RELAY'
+    | 'ENVIRONMENT_BROKER_RELAY'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -5012,7 +5034,8 @@ export function deliveryOfScope(
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
   const lake = switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { lake: true as const } : {};
   // K-74: the relay is owed this scope's events where its tenant and app are switched on and the
-  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). Production's scopes only.
+  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). A named environment's
+  // scope needs its own opt-in as well (`ENVIRONMENT_BROKER_RELAY`, D-83).
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
   return { mode, ...named, ...lake, ...relay, ...retired };
@@ -5029,6 +5052,164 @@ function issuerMailBrokerFor(env: IssuerMailBrokerEnv): { app: string; service: 
   const service = env.AUTH_SERVER_MAIL_BROKER_SERVICE?.trim();
   if (!app.success || !service || !/^[a-z0-9][a-z0-9-]*$/.test(service) || !env.PLATFORM_DRAIN_KICK) return undefined;
   return { app: app.data, service };
+}
+
+/**
+ * What a drain ask is answered, whichever door it came through: `/internal/drain-scope` behind the
+ * platform credential, and `ScopePrompts` behind a binding that names the app. `known` is the scope's
+ * directory record when the door already read it, which spares the reads below.
+ */
+export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): Promise<Response> {
+  const body = raw as {
+    tenantId?: unknown;
+    scopeId?: unknown;
+    platformRequests?: unknown;
+    exports?: unknown;
+    events?: unknown;
+    namedScopeId?: unknown;
+    broker?: unknown;
+    brokerEnvironments?: unknown;
+    lake?: unknown;
+    source?: unknown;
+  };
+  const ids = tenantId.safeParse(body.tenantId);
+  const sids = scopeId.safeParse(body.scopeId);
+  if (!ids.success || !sids.success) {
+    return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  }
+  const kick = drainKickOf(body);
+  // Runs inline: the router backgrounds this call with `ctx.waitUntil`, so completing the
+  // drain here is what keeps the subrequest alive long enough to actually settle the intents.
+  // `attempted` is for the sweep's second drain (#2431); the router is answered as before.
+  // The routed scope's report is the answer, as it always was; a response-named scope's drain
+  // runs after it and is reported beside it.
+  let report: ScopeDrainReport & { named?: ScopeDrainReport } = { drained: 0, done: 0, failed: 0, pending: 0 };
+  let routedRec: Scope | undefined | null = null;
+  // K-69: who owns each phase, which a scope's own wake reads to decide whether to keep asking.
+  // The router ignores it.
+  const owners = scopeWakeAnswerFor(env);
+  const shipsLake = kick.events && owners.events === 'scope';
+  // A5 (#3471): the routed scope's delivery mode, which its wake learns from this answer, from the
+  // record the intent drain reads anyway (read here alone for a kick that drains no intents).
+  const intentScopes = !kick.intents
+    ? null
+    : known
+      ? [{ scopeId: sids.data, rec: known }]
+      : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId);
+  const modeRec =
+    known ??
+    (intentScopes
+      ? intentScopes[0]!.rec
+      : await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
+  routedRec = modeRec ?? null;
+  // #3639: a named environment's scope is told its environment, only when it can name that
+  // environment's broker; one from before is told `off`, as every preview was.
+  const reach = modeRec && kick.brokerEnvironments && !isPrimaryScope(modeRec)
+    ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, ids.data, sids.data).catch(() => 'none' as const)
+    : undefined;
+  const delivery = await effectiveDeliveryOfScope(env, modeRec, reach);
+  const broker = delivery.mode;
+  // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
+  // what its broker has not asked for within the hold, which is the backstop.
+  const wake = {
+    ...owners,
+    ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
+    broker,
+    ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
+    // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
+    ...(delivery.lake ? { brokerLake: true as const } : {}),
+    // K-74: and owed to the relay, which hands each event to the tenant's importing apps.
+    ...(delivery.relay ? { brokerRelay: true as const } : {}),
+  };
+  // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
+  if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return Response.json({ ...report, wake, broker: 'declined' });
+  // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
+  // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
+  // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503
+  // the broker retries: the pass hands this scope to the same object, so nothing else ships it.
+  if (kick.lake) {
+    if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return Response.json({ ...report, wake, brokerLake: 'declined' });
+    const queued = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK]);
+    if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
+    return Response.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
+  }
+  if (intentScopes) {
+    const [routed, named] = intentScopes;
+    const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
+      drainOneScope(env, ids.data, s.scopeId, { ...(s.rec ? { rec: s.rec } : {}), byBroker: kick.broker && s.scopeId === sids.data }).then(
+        withoutAttempted,
+      );
+    if (env.PLATFORM_DRAIN_KICK) {
+      // #3365: handed to the scope's drain object, which runs it from its alarm and again while
+      // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
+      // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
+      const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
+        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
+      // A scope's own wake that also asked for its lake gets both from the one pass.
+      const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
+        ...report,
+        drain: await queue(routed!, [
+          ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
+          ...(kick.broker ? ([BROKER_KICK] as const) : []),
+          // #3461: the scope's own wake asking for its intents, which its drain object remembers.
+          ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
+        ]),
+      };
+      // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
+      if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
+      if (named) answer.namedDrain = await queue(named, ['intents']);
+      report = answer;
+    } else {
+      report = await drain(routed!);
+      if (named) report.named = await drain(named);
+    }
+  }
+  // K-69: a scope asking for its lake shipment alone (`events`, no intents) is handed to the same
+  // drain object for its lake only, which ships it from its alarm and runs none of its intents,
+  // once the directory has it on record with a vertical (the #1737 rule: a secret-holder naming
+  // fresh ids mints nothing).
+  if (shipsLake && !kick.intents) {
+    const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
+    routedRec = rec ?? null;
+    const queued =
+      rec?.vertical && rec.status === 'active' ? await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']) : 'not-on-record';
+    report = { ...report, lake: queued } as typeof report;
+  }
+  // The scope's response committed an exported type: ask for THIS producer's outgoing edges.
+  // Through its coalescer, never inline: the flag is a header tenant code sets, and a pass
+  // per flagged response would let one vertical drive this worker and the directory as hard
+  // as it likes. The coalescer runs at most one pass per window for the producer, and a
+  // lost kick costs latency, never an event (the sweep is the backstop).
+  if (!kick.exports) return Response.json({ ...report, wake });
+  // The directory first, before any coalescer is touched (#1737 review). PLATFORM_SECRET
+  // proves only "a platform script", and every pushed vertical holds it. Without this, a
+  // secret-holder naming a fresh scope id per request would mint a new coalescer, and a
+  // pass, each time. Now a scope that is not an active, primary install of a vertical costs
+  // this one read and nothing else.
+  const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
+  if (!isKickableProducer(rec)) return Response.json({ ...report, wake, crossVertical: 'not-a-producer' });
+  return Response.json({ ...report, wake, crossVertical: await kickCrossVertical(env, { tenantId: ids.data, scopeId: sids.data }) });
+}
+
+/**
+ * K-58 step 6 (#3374; owner decision 2026-12-11): the door a script's Durable Objects ask for a drain
+ * through (`SCOPE_PROMPTS_BINDING`), instead of the credential every app shares. The app is the
+ * binding's props, which only an upload sets; the tenant and the scope are the script's claim, and are
+ * refused unless the directory has that scope on record as this app's, in that tenant. It answers the
+ * route's own request in the route's own words. Two of the router's asks are not a script's to make:
+ * another scope's drain (`namedScopeId`) and the cross-vertical edges (`exports`).
+ */
+export class ScopePrompts extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    return answerScopePrompt(
+      {
+        props: this.ctx.props,
+        record: (t, s) => hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
+        drain: (ask, rec) => drainScopeAnswer(this.env, ask, rec),
+      },
+      request,
+    );
+  }
 }
 
 /** Only the uploader gives a selected app this service, with its app pinned in binding props. */
@@ -6748,130 +6929,7 @@ export default {
     app.post('/internal/drain-scope', async (c) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw));
-      if (unauthorized) return unauthorized;
-      const body = raw as {
-        tenantId?: unknown;
-        scopeId?: unknown;
-        platformRequests?: unknown;
-        exports?: unknown;
-        events?: unknown;
-        namedScopeId?: unknown;
-        broker?: unknown;
-        brokerEnvironments?: unknown;
-        lake?: unknown;
-        source?: unknown;
-      };
-      const ids = tenantId.safeParse(body.tenantId);
-      const sids = scopeId.safeParse(body.scopeId);
-      if (!ids.success || !sids.success) {
-        return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
-      }
-      const kick = drainKickOf(body);
-      // Runs inline: the router backgrounds this call with `ctx.waitUntil`, so completing the
-      // drain here is what keeps the subrequest alive long enough to actually settle the intents.
-      // `attempted` is for the sweep's second drain (#2431); the router is answered as before.
-      // The routed scope's report is the answer, as it always was; a response-named scope's drain
-      // runs after it and is reported beside it.
-      let report: ScopeDrainReport & { named?: ScopeDrainReport } = { drained: 0, done: 0, failed: 0, pending: 0 };
-      let routedRec: Scope | undefined | null = null;
-      // K-69: who owns each phase, which a scope's own wake reads to decide whether to keep asking.
-      // The router ignores it.
-      const owners = scopeWakeAnswerFor(c.env);
-      const shipsLake = kick.events && owners.events === 'scope';
-      // A5 (#3471): the routed scope's delivery mode, which its wake learns from this answer, from the
-      // record the intent drain reads anyway (read here alone for a kick that drains no intents).
-      const intentScopes = kick.intents ? await intentScopesOf(c.env, ids.data, sids.data, body.namedScopeId) : null;
-      const modeRec = intentScopes
-        ? intentScopes[0]!.rec
-        : await hostFor(c.env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined);
-      routedRec = modeRec ?? null;
-      // #3639: a named environment's scope is told its environment, only when it can name that
-      // environment's broker; one from before is told `off`, as every preview was.
-      const reach = modeRec && kick.brokerEnvironments && !isPrimaryScope(modeRec)
-        ? await hostFor(c.env).admin.connectionReach(SWEEP_ACTOR, ids.data, sids.data).catch(() => 'none' as const)
-        : undefined;
-      const delivery = await effectiveDeliveryOfScope(c.env, modeRec, reach);
-      const broker = delivery.mode;
-      // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
-      // what its broker has not asked for within the hold, which is the backstop.
-      const wake = {
-        ...owners,
-        ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
-        broker,
-        ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
-        // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
-        ...(delivery.lake ? { brokerLake: true as const } : {}),
-        // K-74: and owed to the relay, which hands each event to the tenant's importing apps.
-        ...(delivery.relay ? { brokerRelay: true as const } : {}),
-      };
-      // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
-      if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return c.json({ ...report, wake, broker: 'declined' });
-      // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
-      // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
-      // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503
-      // the broker retries: the pass hands this scope to the same object, so nothing else ships it.
-      if (kick.lake) {
-        if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return c.json({ ...report, wake, brokerLake: 'declined' });
-        const queued = await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK]);
-        if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
-        return c.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
-      }
-      if (intentScopes) {
-        const [routed, named] = intentScopes;
-        const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
-          drainOneScope(c.env, ids.data, s.scopeId, { ...(s.rec ? { rec: s.rec } : {}), byBroker: kick.broker && s.scopeId === sids.data }).then(
-            withoutAttempted,
-          );
-        if (c.env.PLATFORM_DRAIN_KICK) {
-          // #3365: handed to the scope's drain object, which runs it from its alarm and again while
-          // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
-          // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
-          const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
-            s.rec?.vertical ? kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
-          // A scope's own wake that also asked for its lake gets both from the one pass.
-          const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
-            ...report,
-            drain: await queue(routed!, [
-              ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
-              ...(kick.broker ? ([BROKER_KICK] as const) : []),
-              // #3461: the scope's own wake asking for its intents, which its drain object remembers.
-              ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
-            ]),
-          };
-          // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
-          if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
-          if (named) answer.namedDrain = await queue(named, ['intents']);
-          report = answer;
-        } else {
-          report = await drain(routed!);
-          if (named) report.named = await drain(named);
-        }
-      }
-      // K-69: a scope asking for its lake shipment alone (`events`, no intents) is handed to the same
-      // drain object for its lake only, which ships it from its alarm and runs none of its intents,
-      // once the directory has it on record with a vertical (the #1737 rule: a secret-holder naming
-      // fresh ids mints nothing).
-      if (shipsLake && !kick.intents) {
-        const rec = routedRec ?? (await hostFor(c.env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
-        routedRec = rec ?? null;
-        const queued =
-          rec?.vertical && rec.status === 'active' ? await kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: sids.data }, ['events']) : 'not-on-record';
-        report = { ...report, lake: queued } as typeof report;
-      }
-      // The scope's response committed an exported type: ask for THIS producer's outgoing edges.
-      // Through its coalescer, never inline: the flag is a header tenant code sets, and a pass
-      // per flagged response would let one vertical drive this worker and the directory as hard
-      // as it likes. The coalescer runs at most one pass per window for the producer, and a
-      // lost kick costs latency, never an event (the sweep is the backstop).
-      if (!kick.exports) return c.json({ ...report, wake });
-      // The directory first, before any coalescer is touched (#1737 review). PLATFORM_SECRET
-      // proves only "a platform script", and every pushed vertical holds it. Without this, a
-      // secret-holder naming a fresh scope id per request would mint a new coalescer, and a
-      // pass, each time. Now a scope that is not an active, primary install of a vertical costs
-      // this one read and nothing else.
-      const rec = routedRec ?? (await hostFor(c.env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
-      if (!isKickableProducer(rec)) return c.json({ ...report, wake, crossVertical: 'not-a-producer' });
-      return c.json({ ...report, wake, crossVertical: await kickCrossVertical(c.env, { tenantId: ids.data, scopeId: sids.data }) });
+      return unauthorized ?? drainScopeAnswer(c.env, raw);
     });
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at
@@ -7714,6 +7772,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
@@ -7741,6 +7800,7 @@ export default {
         storeActorKeys: storeActorKeysFor(env),
         wireUpload: {
           rollout: env.WIRE_KEYS_ROLLOUT,
+          scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
           envelopeMin: env.WIRE_ENVELOPE_MIN,

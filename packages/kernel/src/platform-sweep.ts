@@ -1198,10 +1198,11 @@ export interface RequestRollupSweepReport {
  */
 export interface ScopeObjectsSweepOptions {
   /**
-   * The object id the target's data script derives for it: 64 lowercase hex characters. A throw
+   * The object id the target's data script derives for it: 64 lowercase hex characters. An app that
+   * runs both scope classes (#3466) has an object of each, and answers both. A throw
    * (a deployment built before the route, an unreachable script) is the target's failed attempt.
    */
-  read: (target: ScopeObjectTarget) => Promise<string>;
+  read: (target: ScopeObjectTarget) => Promise<string | readonly string[]>;
   /** The most scopes asked per pass. Default `SCOPE_OBJECTS_PER_PASS`. */
   batch?: number;
   /** How long a failed scope waits before it is asked again. Default `SCOPE_OBJECT_RETRY_MS`. */
@@ -4040,9 +4041,10 @@ async function sweepScopeObjects(
       out.asked += 1;
       const attemptedAt = new Date().toISOString();
       try {
-        const objectId = await options.read(target);
-        await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
-        out.recorded += 1;
+        for (const objectId of [await options.read(target)].flat()) {
+          await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
+          out.recorded += 1;
+        }
       } catch (err) {
         out.failed += 1;
         const error = message(err);

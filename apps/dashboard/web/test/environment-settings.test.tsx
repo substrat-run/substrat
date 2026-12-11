@@ -8,8 +8,8 @@ import { button, type } from './wa';
 
 /**
  * A named environment's own settings (#3530) on its Settings tab: each declared, non-secret setting
- * with production's value beside it, saved to the environment alone, and a secret one left as
- * production's. A refusal from the plane is shown in its words.
+ * with production's value beside it, saved to the environment alone, and a secret one as set or not,
+ * never its value. A refusal from the plane is shown in its words.
  */
 
 const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn() }));
@@ -20,7 +20,7 @@ vi.mock('../src/lib/api', async (original) => ({
 
 const staging = {
   name: 'staging', production: false, scopeId: 'staging-scope', versionId: 'v2', hostname: null, url: null,
-  effects: 'none', ownScript: false, settings: { PUBLIC_ORIGIN: 'https://staging.acme.com' }, createdAt: null,
+  effects: 'none', ownScript: false, settings: { PUBLIC_ORIGIN: 'https://staging.acme.com' }, secrets: [], createdAt: null,
 } satisfies AppEnvironmentRow;
 
 let container: HTMLDivElement, root: Root;
@@ -53,7 +53,7 @@ function Harness({ kept }: { kept: (key: string, value: string | null) => void }
 
 const row = (key: string) => container.querySelector<HTMLElement>(`[data-environment-setting="${key}"]`)!;
 
-it('saves an environment’s own value, follows production again, and leaves secrets to production', async () => {
+it('saves an environment’s own value, and follows production again', async () => {
   // Each write is reported to the page key by key, and the tab shows what the page's row holds (review on #4209).
   const kept = vi.fn();
   // EMAIL_FROM is declared with a default and has no stored value in production: production runs with the default.
@@ -72,8 +72,6 @@ it('saves an environment’s own value, follows production again, and leaves sec
   };
   expect(named('EMAIL_FROM')).toBe('Sender address');
   expect(named('PUBLIC_ORIGIN')).toBe('Public origin');
-  expect(row('SMTP_PASSWORD')).toBeNull();
-  expect(container.textContent).toContain('SMTP_PASSWORD is a secret or model setting');
 
   client.setAppEnvironmentSetting.mockResolvedValue({ key: 'EMAIL_FROM', changed: true, delivered: true });
   await act(async () => type(row('EMAIL_FROM').querySelector('wa-input')!, 'staging@acme.com'));
@@ -99,6 +97,27 @@ it('saves an environment’s own value, follows production again, and leaves sec
   expect(kept).toHaveBeenCalledTimes(2);
 });
 
+it('holds a secret of the environment’s own by name: typed into a password field, never shown back, and removed with the plane’s advice (#3530)', async () => {
+  pageReads();
+  await act(async () => root.render(page('settings/environment')));
+  const input = () => row('SMTP_PASSWORD').querySelector<HTMLElement & { value: string }>('wa-input')!;
+  expect(row('SMTP_PASSWORD').textContent).toContain('not set');
+  expect(input().getAttribute('type')).toBe('password');
+
+  client.setAppEnvironmentSetting.mockResolvedValue({ key: 'SMTP_PASSWORD', changed: true, secret: true, delivered: true });
+  await act(async () => type(input(), 'hunter2'));
+  await act(async () => button('Save', row('SMTP_PASSWORD'))!.click());
+  expect(client.setAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'SMTP_PASSWORD', value: 'hunter2' });
+  expect(row('SMTP_PASSWORD').textContent).toContain('own secret');
+  expect(input().value).toBe('');
+  expect(container.innerHTML).not.toContain('hunter2');
+
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'SMTP_PASSWORD', changed: true, note: 'revoke it at its provider' });
+  await act(async () => button('Remove', row('SMTP_PASSWORD'))!.click());
+  expect(row('SMTP_PASSWORD').textContent).toContain('not set');
+  expect(container.textContent).toContain('revoke it at its provider');
+});
+
 const pageApp = { app_scope_id: 'prod-scope', name: 'HR', vertical_slug: 'acme/hr', status: 'active', hostname: null } as AppRow;
 const page = (tab: string) => (
   <AppDetail teamId="team" app={pageApp} tab={tab} environment="staging" onTab={() => undefined} onDeleted={() => undefined} canRestore={false} canManageApp />
@@ -108,7 +127,7 @@ function pageReads() {
   const pending = new Proxy(client, { get: (t, k) => (k in t ? t[k as keyof typeof t] : () => new Promise(() => undefined)) });
   vi.mocked(teamApiStub).mockReturnValue(pending);
   (client as Record<string, unknown>).listAppEnvironments = vi.fn().mockResolvedValue([
-    { ...staging, name: 'prod', production: true, scopeId: 'prod-scope', settings: {} },
+    { ...staging, name: 'prod', production: true, scopeId: 'prod-scope', settings: {}, secrets: [] },
     staging,
   ]);
 }
