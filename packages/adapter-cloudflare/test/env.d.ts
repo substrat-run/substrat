@@ -45,6 +45,8 @@ declare namespace Cloudflare {
     LIVE_SCOPE: DurableObjectNamespace;
     /** #3466: the same class behind its listed RPC surface — listed-scope-object.test.ts. */
     LISTED_LIVE_SCOPE: DurableObjectNamespace;
+    /** #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts. */
+    SIGNALS_SCOPE: DurableObjectNamespace;
     /** #2055: the scope class carrying only `causedByMod` — the caused-by contract suite. */
     CAUSED_BY_SCOPE: DurableObjectNamespace;
     /** #1705: the cross-vertical suite's two deployments and their own directory. */
