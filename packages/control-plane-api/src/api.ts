@@ -228,7 +228,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentConnectorRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -345,6 +345,7 @@ import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreR
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
@@ -700,6 +701,12 @@ export interface ConnectionInspector {
    */
   prepareCandidate?: ConnectionCandidatePrepare;
   /**
+   * D-93 Q4: the half of `prepareCandidate` that asks the provider nothing, run in its place for an
+   * environment whose connector calls are answered from recordings (`relayConnectionUpsert`'s
+   * `prepareOffline`). Register it where the connector makes no call without what it adds.
+   */
+  prepareOffline?: ConnectionCandidatePrepare;
+  /**
    * #3211: this provider's connections are keyed on the account `probeCandidate` names, not on a
    * field of the pasted credential: a key for the same account rotates its connection, a key for
    * another account becomes a second one (`ConnectionAccountFromProbe`). Set only where the probe
@@ -997,6 +1004,12 @@ export interface ControlPlaneApiOptions {
    * so one made while it was on can always be undone.
    */
   environmentPeerPairs?: boolean;
+  /**
+   * D-93 Q4: let a person choose `recorded-connections` for a named environment, which answers its
+   * connector calls from its recordings. Absent ⇒ off: that choice is refused. Leaving it is never
+   * refused, and an environment that already has it keeps answering from its recordings.
+   */
+  environmentRecordedConnections?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -8577,6 +8590,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // version it reaches — never anything the vertical's own code names.
     const entityGrants =
       scope.vertical && ranAs ? await reviewedEntityGrants(c.var.admin, actor, scope.vertical, ranAs) : undefined;
+    const ownEnvironment = await isOwnEnvironmentScope(c.var.admin, actor, scope);
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
       const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, (carry) =>
@@ -8591,6 +8605,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // #2263: a vertical with no owner of record still seats what its version declares, and
           // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
           ownerless: 'seat',
+          // D-83: this is how an environment's own sealing keys are delivered again by hand.
+          ...(ownEnvironment ? { environment: true as const } : {}),
           ...carry,
           // Handed over exactly as at provision: a store minted HERE has never been migrated
           // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
@@ -19050,11 +19066,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // app's owner makes per environment, audited (`setEnvironmentEffects`). With it, the environment's
   // scope may make, bind and use connections owned by that scope, and never the tenant's, which are
   // production's; every other outside effect stays inert. Production's effects are not a choice.
+  // D-93 Q4: `recorded-connections` is the same, with each call answered from the environment's
+  // recording and none sent. Choosing it is off unless this control plane is switched on.
   app.put('/verticals/:slug/environments/:name/effects', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
     const parsed = setEnvironmentEffectsBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    if (parsed.data.effects === 'recorded-connections' && options.environmentRecordedConnections !== true) {
+      return refuseStatus(c, 422, 'this control plane does not answer connector calls from recordings yet: choose own-connections or none');
+    }
     const name = c.req.param('name');
     const out = await c.var.admin.setEnvironmentEffects(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, parsed.data.effects);
     return c.json({ name, effects: parsed.data.effects, changed: out.changed, before: out.before });
@@ -19082,6 +19103,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const target = c.req.param('target');
     const out = await c.var.admin.setEnvironmentPeerRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, target, null);
     return c.json({ name, target, recorded: false, changed: out.changed });
+  });
+
+  // D-93 Q3: keep a scrubbed recording of a connector's calls for a named environment, or take it away.
+  // A choice the app's builders make per environment, audited (`setEnvironmentConnectorRecording`)
+  // without the recording. Never production's. The environment's calls are answered from it once its effects
+  // are `recorded-connections` (D-93 Q4).
+  app.put('/verticals/:slug/environments/:name/connector-recordings/:provider', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const parsed = setEnvironmentConnectorRecordingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
+    const name = c.req.param('name');
+    const provider = c.req.param('provider');
+    const out = await c.var.admin.setEnvironmentConnectorRecording(
+      c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, provider, parsed.data.recording);
+    return c.json({ name, provider, recorded: true, calls: parsed.data.recording.calls.length, changed: out.changed });
+  });
+  app.delete('/verticals/:slug/environments/:name/connector-recordings/:provider', async (c) => {
+    const gate = await previewVertical(c);
+    if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const name = c.req.param('name');
+    const provider = c.req.param('provider');
+    const out = await c.var.admin.setEnvironmentConnectorRecording(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, provider, null);
+    return c.json({ name, provider, recorded: false, changed: out.changed });
   });
 
   // D-83 (#3530): pair a named environment's calls to `target` with `target`'s environment of another

@@ -726,6 +726,8 @@ export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from 
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
+// D-93 Q2: a platform connector in that run, against a recording or a mock.
+export type { DevPlatformBindTarget, DevPlatformConnector, DevPlatformConnectors, DevPlatformIo } from './dev-platform-connectors.js';
 
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
 export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';

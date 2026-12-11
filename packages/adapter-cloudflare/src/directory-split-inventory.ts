@@ -153,7 +153,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
-    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit'].map((m) =>
+    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentConnectorRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit'].map((m) =>
     row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +

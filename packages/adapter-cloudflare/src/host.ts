@@ -330,6 +330,8 @@ import {
   type ConnectionReach,
   environmentEffects as environmentEffectsSchema,
   connectionReach as connectionReachSchema,
+  type ConnectorRecording,
+  type RecordedConnector,
   type PeerRecording,
   verticalSlug,
   entityObjectRef,
@@ -594,6 +596,8 @@ import {
   globalFetch,
   fetchLikeOf,
   deadlineFetch,
+  openedRecorded,
+  recordedConnectorFetch,
   assertRedrainWindow,
   platformRequestOf,
   type PendingPlatformRequestRawPage,
@@ -1213,6 +1217,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerRecordingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; had: boolean }>;
+  /** D-93 Q3: a connector recording an environment holds; called through `reply`. */
+  setEnvironmentConnectorRecordingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, provider: string, recording: ConnectorRecording | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean }>;
   /** D-83 (#3530): an environment paired with an environment of another name of a target app; called through `reply`. */
   setEnvironmentPeerPairAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
@@ -1229,6 +1237,7 @@ export interface ControlPlaneStub {
   environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
+  recordedConnector(tenantId: string, scopeId: string, provider: string): Promise<RecordedConnector | null>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -1636,7 +1645,7 @@ export interface ControlPlaneStub {
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
   directoryOutbox(limit: number): Promise<DirectoryLakeRow[]>;
-  ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntry): Promise<number>;
+  ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntry): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
@@ -1916,6 +1925,19 @@ interface ScopeStubRpc {
     approvalPass: ProcessPass & { approval: string },
     requiredEntitlement?: string,
     options?: InvokeOptions,
+  ): ReturnType<ScopeStubRpc['invoke']>;
+  /** D-96: a call held to reads uses an RPC unavailable on scope objects that cannot hold it. */
+  invokeReadOnly(
+    operation: string,
+    input: unknown,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    delegation: ScopeDelegation & { readOnly: true },
+    requiredEntitlement?: string,
+    options?: InvokeOptions,
+    verifiedEmail?: string | null,
+    doorInstance?: string,
   ): ReturnType<ScopeStubRpc['invoke']>;
   invoke(
     operation: string,
@@ -2341,6 +2363,8 @@ interface ScopeStubRpc {
     switchOff?: RecordedOffCarry & { scopeId: string; at: string },
     /** #3721: refreshed in the same unit, only where the scope already enforces entitlements. */
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
+    /** D-83: a named environment's sealing keys, replaced in the same unit. */
+    connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
   /** App contracts step 5b: the scope's bound markers converged on the directory's contract
    *  bindings to it, and each bound contract's offered keys seated, in one unit. */
@@ -4305,7 +4329,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
         const open = options?.own
-          ? await admin.openConnection(tenantId, vertical, provider, undefined, scopeId)
+          ? await admin.openConnection(tenantId, vertical, provider, undefined, scopeId, { recorded: true })
           : await admin.openConnection(tenantId, vertical, provider);
         if (!open) {
           throw new Error(
@@ -4314,6 +4338,7 @@ export class CloudflareScopeHost implements ScopeHost {
               : `no live '${provider}' connection for tenant ${tenantId} / app '${vertical}'`,
           );
         }
+        const network = open.recorded ? recordedConnectorFetch(open.recorded, provider) : fetchImpl;
         return {
           ...open,
           // The outbound read (#711), on THIS connection — authorized as the
@@ -4344,7 +4369,7 @@ export class CloudflareScopeHost implements ScopeHost {
             // #1691: timed where the call is made, so the data point carries a duration.
             const started = Date.now();
             try {
-              const res = await fetchImpl(input, init);
+              const res = await network(input, init);
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
@@ -8958,6 +8983,7 @@ export class CloudflareScopeHost implements ScopeHost {
                 : verticalCaller !== undefined
                   ? 'vertical'
                   : undefined,
+      ...(delegation?.readOnly ? { readOnly: true as const } : {}),
       // #3360: a person's stub only. An impersonation session is another door.
       ...(principal !== undefined && sessionId === undefined
         ? {
@@ -9050,6 +9076,13 @@ export class CloudflareScopeHost implements ScopeHost {
             return stub.invokeApprovedProcess(
               operation, input, asPrincipalId, tenantId, scopeId,
               { ...processPass, approval: processPass.approval }, requiredKey, carried,
+            );
+          }
+          if (delegation?.readOnly) {
+            // D-96: nor the hold. An older object would commit the write and acknowledge the ceiling.
+            return stub.invokeReadOnly(
+              operation, input, asPrincipalId, tenantId, scopeId,
+              { ...delegation, readOnly: true }, requiredKey, carried, verifiedEmail, systemDoorInstance,
             );
           }
           return stub.invoke(
@@ -10649,6 +10682,14 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('setEnvironmentEffectsAndAudit', { ...input, vertical }, environmentEffectsSchema.parse(effects),
           this.adminEntry(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, vertical }, null, null));
       },
+      // D-93 Q3: a recording of a connector an environment holds.
+      setEnvironmentConnectorRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        provider: string, recording: ConnectorRecording | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Scrubbed and judged in the directory's write (kernel `setEnvironmentConnectorRecordingIn`), in the pure host's words.
+        return this.directory('setEnvironmentConnectorRecordingAndAudit', { ...input, vertical }, provider, recording,
+          this.adminEntry(actor, 'setEnvironmentConnectorRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
       // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
       setEnvironmentPeerRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
         target: string, recording: PeerRecording | null) => {
@@ -10692,6 +10733,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
+
+      recordedConnector: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, provider: string) =>
+        this.cp.recordedConnector(tenantId, scopeId, provider),
       resolveHostname: async (raw: string) =>
         // The router's per-request read. No actor, not logged — the same machine-path
         // carve-out resolveIdentity has (K-24). Shares its mapping with the router's
@@ -13031,6 +13075,7 @@ export class CloudflareScopeHost implements ScopeHost {
         provider: string,
         externalAccountRef?: string,
         ownerScopeId?: ScopeId,
+        options?: { recorded?: true },
       ) => {
         const row = await this.cp.readLiveConnection(tenantId, vertical, provider, externalAccountRef, ownerScopeId);
         if (!row) return undefined;
@@ -13039,14 +13084,16 @@ export class CloudflareScopeHost implements ScopeHost {
             await this.secretBox.open({ keyId: row.key_id, ciphertext: row.ciphertext }),
           ),
         );
-        return {
+        // D-93 Q4: read after the credential, so a choice made meanwhile is the one that holds.
+        const recorded = ownerScopeId === undefined ? null : await this.cp.recordedConnector(tenantId, ownerScopeId, provider);
+        return openedRecorded({
           id: row.id as ConnectionId,
           tenantId: row.tenant_id,
           vertical: row.vertical,
           provider: row.provider,
           secret,
           expiresAt: row.expires_at,
-        };
+        }, recorded, options);
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant) => {
@@ -13307,8 +13354,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
       },
-      ackDirectoryOutbox: async (actor, upToSeq, ref) =>
-        this.directory('ackDirectoryOutbox', upToSeq, ref,
+      // Rows to keep travel inside the first argument, never beside it. During a deploy this host can
+      // reach a directory object still on the code before it: that ignores an extra argument and would
+      // delete the refused rows, but refuses a position that is not a number, and then deletes nothing.
+      ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) =>
+        this.directory('ackDirectoryOutbox', keep.length > 0 ? { upToSeq, keep } : upToSeq, ref,
           this.adminEntry(actor, 'drainDirectoryOutbox', { tenantId: null }, null, null)),
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
         const page = await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit));
@@ -15672,6 +15722,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * fan-out is off. A scope still trusting upstream is left as it is, so enforcement is never
    * switched on here.
    *
+   * D-83: and a named environment's sealing keys, when the caller hands them over. The environment's
+   * script holds no owner record, so this is the only reconcile its scope gets, and a connection of its
+   * own is worth nothing to a scope that cannot seal to it. Full replace, as a full reconcile does.
+   *
    * Only a scope that serves `tenantId` is seated (K-3): this never provisions a scope, and never
    * writes into another tenant's. Like a full reconcile, it records the platform's tenant on a scope
    * that holds no receipt yet (`seatsTenant`, #2035), so a push converges an ownerless vertical's
@@ -15697,10 +15751,14 @@ export class CloudflareScopeHost implements ScopeHost {
      *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
+    /** D-83: a named environment's own sealing keys. Absent ⇒ untouched. */
+    connectionKeys?: ProjectedConnectionKey[];
   }): Promise<{
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: SkippedConnectionGrant[];
     contractBindings?: ContractBindingsApplied;
+    /** D-83: how many of `connectionKeys` the scope now holds. Absent when none were handed over. */
+    sealingKeys?: number;
   }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -15718,6 +15776,12 @@ export class CloudflareScopeHost implements ScopeHost {
         quota: e.quota,
         plan: e.plan,
       })),
+      input.connectionKeys?.map((k) => ({
+        connection_id: k.connectionId,
+        provider: k.provider,
+        key_id: k.keyId,
+        public_key: k.publicKey,
+      })),
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -15729,6 +15793,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(carry ? { switchedOff } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
       ...(contractBindings ? { contractBindings } : {}),
+      ...(input.connectionKeys ? { sealingKeys: input.connectionKeys.length } : {}),
     };
   }
 

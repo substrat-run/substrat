@@ -97,7 +97,7 @@ describe('renderEntry', () => {
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
     expect(out).toContain(
-      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;",
+      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'refreshTokens' | 'signUp'>;",
     );
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
@@ -136,9 +136,16 @@ describe('renderEntry', () => {
       ].join('\n'),
     );
     // A dependent owns no people, so its door module can name no invite or member verb: a compile error.
-    expect(out).toContain("| 'people' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
+    expect(out).toContain("| 'people' | 'delegations' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
     // No ttl declared is the door's ceiling, not a number written here.
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
+  });
+
+  it('hands an app that owns its people the delegations its modules declare (D-96)', () => {
+    expect(renderEntry(BASE)).not.toContain('delegations');
+    const out = renderEntry({ ...BASE, delegations: true });
+    expect(out).toContain('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),\n});');
+    expect(() => renderEntry({ ...BASE, delegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/delegations:/);
   });
 
   it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {

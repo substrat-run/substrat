@@ -545,6 +545,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  survivingChanges,
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
@@ -598,6 +599,7 @@ import {
   delegationCeilingOf,
   delegationStampOf,
   outsideCeiling,
+  assertDelegatedRead,
   parseScopeDelegation,
   type ScopeDelegation,
   statefulTablesOf,
@@ -1021,6 +1023,8 @@ type UnitJudgement = { judge: RoleJudge; loaded?: boolean };
 type ProjectedRoleRow = { role_key: string; permissions: string; source: string; holder?: 'person' | 'system' | null };
 /** One projected entitlement as `_substrat_entitlements` holds it (#304). */
 export type ProjectedEntitlementRow = { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null };
+/** One connection's public sealing key as the scope's `_substrat_connection_keys` holds it (#687). */
+export type ProjectedConnectionKeyRow = { connection_id: string; provider: string; key_id: string; public_key: string };
 
 /**
  * #2555: the directory's current permission state for one scope, as a fan-out projects it
@@ -1034,7 +1038,7 @@ export type LoadProjection = {
   tuples: { subject: string; relation: string; object: string; expires_at: string | null; revoked_at: string | null }[];
   entitlements: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[];
   identities: { provider: string; external_id: string; principal_id: string; scope_id: string | null }[];
-  connectionKeys: { connection_id: string; provider: string; key_id: string; public_key: string }[];
+  connectionKeys: ProjectedConnectionKeyRow[];
   judge: RoleJudge;
 };
 
@@ -2196,17 +2200,26 @@ function scopeClass(
     private readonly sql: SqlStorage;
     private continuationOrder = 0;
     /** DO storage KV is private to the adapter; neither module SQL nor dumps can read it. */
-    private continuationStore(writable: boolean): ContinuationStore {
+    private continuationStore(writable: boolean, tally?: ProcessAnswerTally): ContinuationStore {
       const positionKey = (id: string, expiresAt: number) =>
         `continuation:position:${String(expiresAt).padStart(13, '0')}:${id}`;
+      // The object's KV shares the connection module SQL writes on, so its rows are in the same count.
+      // They are the walk's own place, not a change the operation made (`survivingChanges`).
+      const own = async <T>(write: () => Promise<T>): Promise<T> => {
+        if (!tally) return write();
+        const before = totalChanges(doSpineSql(this.sql));
+        const done = await write();
+        tally.discarded = (tally.discarded ?? 0) + totalChanges(doSpineSql(this.sql)) - before;
+        return done;
+      };
       return {
         keys: async () => (await this.ctx.storage.get<ContinuationKeys>('continuation:keys')) ?? null,
-        setKeys: async (keys) => { await this.ctx.storage.put('continuation:keys', keys); },
+        setKeys: (keys) => own(() => this.ctx.storage.put('continuation:keys', keys)),
         position: async (id, expiresAt) => {
-          if (writable) await this.pruneContinuationPositions();
+          if (writable) await own(() => this.pruneContinuationPositions());
           return (await this.ctx.storage.get<ContinuationPosition>(positionKey(id, expiresAt))) ?? null;
         },
-        setPosition: async (id, position) => {
+        setPosition: (id, position) => own(async () => {
           // Several budget stops can land in one millisecond. Keep insertion
           // order explicit so the cap always evicts the first locator minted.
           this.continuationOrder = Math.max(Date.now() * 1_000, this.continuationOrder + 1);
@@ -2214,7 +2227,7 @@ function scopeClass(
             ...position, order: this.continuationOrder,
           });
           await this.pruneContinuationPositions();
-        },
+        }),
       };
     }
     private async pruneContinuationPositions(): Promise<void> {
@@ -3846,6 +3859,8 @@ function scopeClass(
        * switches enforcement on. Absent ⇒ untouched, as before.
        */
       entitlements?: ProjectedEntitlementRow[],
+      /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
+      connectionKeys?: ProjectedConnectionKeyRow[],
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
@@ -3854,6 +3869,7 @@ function scopeClass(
           if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
           const switchedOff = this.seatIn(tuples, switchOff);
           if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
+          if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
           this.sql.exec(`INSERT OR IGNORE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
           return { switchedOff };
         });
@@ -3884,6 +3900,27 @@ function scopeClass(
           });
         });
       });
+    }
+
+    /**
+     * The scope's connection sealing keys (#687), fully replaced, in the caller's unit: a revoked
+     * connection's key stops being projected and `sealToConnection` starts refusing, the same
+     * fail-closed direction an unlinked identity takes.
+     */
+    private replaceConnectionKeysIn(tenantId: string, connectionKeys: readonly ProjectedConnectionKeyRow[]): void {
+      this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
+      for (const k of connectionKeys) {
+        this.sql.exec(
+          `INSERT OR REPLACE INTO _substrat_connection_keys
+             (tenant_id, connection_id, provider, key_id, public_key)
+           VALUES (?, ?, ?, ?, ?)`,
+          tenantId,
+          k.connection_id,
+          k.provider,
+          k.key_id,
+          k.public_key,
+        );
+      }
     }
 
     /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
@@ -4232,6 +4269,31 @@ function scopeClass(
       return this.invoke(
         operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
         invokeOptions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, approvalPass,
+      );
+    }
+
+    /**
+     * A delegated call that may only read (`ScopeDelegation.readOnly`, D-96). A method of its own for
+     * `invokeApprovedProcess`'s reason: an object running older code drops the hold without a word and
+     * commits the write, so it has to refuse before it runs anything.
+     */
+    async invokeReadOnly(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      delegation: ScopeDelegation & { readOnly: true },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+      verifiedEmail?: string | null,
+      /** #2029: the instance the peer door's gate read, for a person acting through another app. */
+      doorInstance?: string,
+    ) {
+      if (delegation?.readOnly !== true) throw substratError('forbidden', 'a read-only invoke requires a read-only delegation');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, doorInstance, verifiedEmail, delegation,
       );
     }
 
@@ -4773,6 +4835,8 @@ function scopeClass(
             // #3540: a run of a due-by-event schedule's operation clears its date first, in this
             // transaction — the pure adapter's, through the same kernel function.
             if (this.dueSchedules.has(operation)) consumeScheduleDue(doSpineSql(this.sql), operation);
+            // D-96: a call for a person that may only read is held to the rows it changed.
+            const unchanged = delegated?.readOnly ? survivingChanges(doSpineSql(this.sql), answers) : undefined;
             await this.runGuards(operation, ctx, parsed);
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
@@ -4783,6 +4847,7 @@ function scopeClass(
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(doSpineSql(this.sql), answers) - unchanged);
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
             }
@@ -13333,7 +13398,7 @@ function scopeClass(
             { tenantId, scopeId, principal: person },
           ),
         pageContinuation: (list, query) => visibleContinuation(
-          this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy()),
+          this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy(), answers),
           { scopeId, principal: `${subject.kind}:${subject.id}`, operation: operation ?? 'kernel', list, query },
           Date.now,
           () => ctxRef.log.info('legacy filtered-list cursor accepted', { list }),
@@ -13879,7 +13944,7 @@ function scopeClass(
        *  (a role-only re-projection like the restore repair) leaves projected keys
        *  untouched; passing a list — even `[]` — full-replaces them, which is how a
        *  revoked connection stops being sealable to. */
-      connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
+      connectionKeys?: ProjectedConnectionKeyRow[],
       /** The directory's recorded-off modules (#1742), switched off in THIS unit right after the
        *  seat, so no sweep can run the grants the seat just re-created. `scopeId` is the scope
        *  this projection provisions (the object of `scopeTuples`), never another. */
@@ -13998,24 +14063,8 @@ function scopeClass(
           );
         }
       }
-      // #687: connection sealing keys ride the same snapshot. Full replace, so a
-      // revoked connection's key stops being projected and `sealToConnection` starts
-      // refusing — the same fail-closed direction an unlinked identity takes.
-      if (connectionKeys !== undefined) {
-        this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
-        for (const k of connectionKeys) {
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_connection_keys
-               (tenant_id, connection_id, provider, key_id, public_key)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId,
-            k.connection_id,
-            k.provider,
-            k.key_id,
-            k.public_key,
-          );
-        }
-      }
+      // #687: connection sealing keys ride the same snapshot.
+      if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
       // #332: scope-level grants (the owner's role tuple at provision) are written in the
       // SAME enqueued unit as the projection and the enforcement flip below. Additive upsert
       // — NOT a full replace — so existing scope tuples are preserved. This is what keeps a

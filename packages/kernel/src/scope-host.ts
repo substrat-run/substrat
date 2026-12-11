@@ -123,6 +123,8 @@ import type {
   EnvironmentEffects,
   PeerRecording,
   ConnectionReach,
+  ConnectorRecording,
+  RecordedConnector,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -1192,6 +1194,8 @@ export interface ScopeStub {
    * absent kind reads as unrecorded, never as a principal.
    */
   readonly subjectKind?: CheckSubject['kind'];
+  /** The host holds this stub to reads (`ScopeDelegation.readOnly`): a door that asked for it and is not told so calls nothing. */
+  readonly readOnly?: true;
   invoke<O = unknown, I = unknown>(
     operation: string,
     input?: I,
@@ -1267,7 +1271,8 @@ export interface PersonScopeOptions extends ScopeStubOptions {
    * empty `scope` admits nothing. Absent: the person acting directly, as before. A malformed one is
    * refused at `getScope` (`validation_failed`), never ignored. With `via`, the call also passes
    * the peer door's admission for that vertical (declared, switched on) on every invoke, and is
-   * refused `forbidden` as the peer itself would be.
+   * refused `forbidden` as the peer itself would be. With `readOnly`, an operation that changes a
+   * row is refused `forbidden` and rolled back.
    */
   delegation?: ScopeDelegation;
 }
@@ -3643,6 +3648,19 @@ export interface HostAdmin {
     recording: PeerRecording | null,
   ): Promise<{ changed: boolean; had: boolean }>;
   /**
+   * Give a named environment a scrubbed recording of the connector `provider`'s calls, or take it away
+   * with `null` (D-93 Q3, kernel `setEnvironmentConnectorRecordingIn`): a choice a person makes per
+   * environment. `prod` and a name that is no environment are `not_found`; a recording that is not
+   * scrubbed, or is over its limit, is `validation_failed`. Audited when it changed, naming the provider
+   * and never the recording; `changed: false` writes nothing.
+   */
+  setEnvironmentConnectorRecording(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    provider: string,
+    recording: ConnectorRecording | null,
+  ): Promise<{ changed: boolean; had: boolean }>;
+  /**
    * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
    * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
    * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
@@ -5077,6 +5095,10 @@ export interface HostAdmin {
    * tenant-owned connection is opened: a scope-owned one is never what a
    * tenant-level read meant, and counting it would make an unchanged caller throw
    * on "several live" the moment a scope connected the same account.
+   *
+   * A scope's own connection whose environment answers connector calls from recordings (D-93 Q4) is
+   * refused, unless `options.recorded` says the caller will: it is then handed on with `recorded` set,
+   * and no request may be sent with its credential (`recordedConnectorFetch`).
    */
   openConnection(
     tenantId: TenantId,
@@ -5084,7 +5106,15 @@ export interface HostAdmin {
     provider: string,
     externalAccountRef?: string,
     ownerScopeId?: ScopeId,
+    options?: { recorded?: true },
   ): Promise<OpenConnection | undefined>;
+
+  /**
+   * What answers calls to `provider` made through this scope's own connections (D-93 Q4): the recording
+   * of the named environment it is the scope of, when that environment answers connector calls from
+   * recordings; null when they go to the provider. Asked by a door before a connection exists.
+   */
+  recordedConnector(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, provider: string): Promise<RecordedConnector | null>;
 
   /**
    * Record that a connection worked, or did not (§3.7). Written by the connector
@@ -5712,8 +5742,9 @@ export interface HostAdmin {
   /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one
    * `drainDirectoryOutbox` admin row with `ref` in the same transaction when anything was deleted.
+   * `keep`: the rows among them the sink refused, which stay queued.
    */
-  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string): Promise<number>;
+  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string, keep?: readonly number[]): Promise<number>;
 
   /**
    * One page of the rows a data set held before its capture began, read by rowid after `after`,

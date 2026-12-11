@@ -573,12 +573,12 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
-      const shipped = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
+      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
-        return 0;
+        return false;
       });
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
-      if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+      if (full) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }) };
   },
@@ -814,7 +814,7 @@ function scopeWakeAnswerFor(env: Env) {
 
 /**
  * K-69: ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, when the
- * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers how many it shipped; 0
+ * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers whether more waits; false
  * where the phase is the pass's, so a kick never ships beside a pass that is shipping too.
  *
  * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`, and for a named
@@ -854,13 +854,13 @@ export async function lakeDrainOf(
   return { retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<number> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<boolean> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return 0;
+  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -869,7 +869,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
   if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
-  return stamped === 0 ? 0 : shipped;
+  return left !== undefined && stamped !== 0;
 }
 
 /**
@@ -1102,6 +1102,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * stays paired by name. Set in no environment.
    */
   ENVIRONMENT_PAIRED_PEER_CALLS?: string;
+  /**
+   * D-93 Q4: `on` lets a person have a named environment's connector calls answered from its recordings
+   * (`recorded-connections`, the API's `environmentRecordedConnections`). Unset, or anything else,
+   * refuses the choice. Set in no environment.
+   */
+  ENVIRONMENT_RECORDED_CONNECTIONS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /**
@@ -3075,6 +3081,7 @@ function connectionUpsertOptionsFor(
     },
     // #2100: the provider's own half of the credential (a generated keypair).
     prepareCandidate: (provider) => connectionInspectorsFor(env)[provider]?.prepareCandidate,
+    prepareOffline: (provider) => connectionInspectorsFor(env)[provider]?.prepareOffline,
     // #3211: a provider keyed on the account its probe names, the same on both doors.
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
@@ -3581,12 +3588,13 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
   if (!dl) return null;
   const changed = dl.capture !== null && (dl.capture.enabled.length > 0 || dl.capture.disabled.length > 0 || dl.capture.rebuilt > 0);
   const pruned = dl.pruned && Object.keys(dl.pruned).length > 0 ? dl.pruned : undefined;
-  if (!changed && dl.shipped === 0 && dl.acked === 0 && pruned === undefined) return null;
+  if (!changed && dl.shipped === 0 && dl.acked === 0 && pruned === undefined && !dl.refused) return null;
   return {
     capturing: dl.capture?.current.map((c) => c.dataset) ?? [],
     ...(changed ? { enabled: dl.capture!.enabled, disabled: dl.capture!.disabled, rebuilt: dl.capture!.rebuilt } : {}),
     shipped: dl.shipped,
     acked: dl.acked,
+    ...(dl.refused ? { refused: dl.refused } : {}),
     ...(dl.ref ? { ref: dl.ref } : {}),
     ...(pruned ? { pruned } : {}),
   };
@@ -7861,6 +7869,7 @@ export default {
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
+        ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

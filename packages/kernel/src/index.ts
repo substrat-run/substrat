@@ -486,7 +486,7 @@ export {
   withheldKeysFor,
 } from './entity-trash.js';
 export type { PurgeDue, PurgeDueSchedule, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
-export { capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
+export { assertDelegatedRead, capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
 export type { ScopeDelegation } from './delegation-ceiling.js';
 export type { EntityStateDeps, EntityStatePlan, EntityStateVerbs, StateColumns } from './entity-state.js';
 export { addUpdatedStampPlans, watchUpdatedStamps } from './entity-stamps.js';
@@ -1195,6 +1195,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
@@ -1221,14 +1222,18 @@ export {
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
+  environmentRecordedConnectorIn,
   environmentSecretsIn,
   environmentServedVersionIn,
   environmentSettingAudit,
   environmentsOf,
+  openedRecorded,
   openEnvironmentSecretRows,
   previewScopeSlug,
+  recordedConnectorFetch,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
@@ -1462,6 +1467,7 @@ export {
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  survivingChanges,
   totalChanges,
   watchHeldTarget,
 } from './process.js';
@@ -2021,8 +2027,11 @@ export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSum
 // K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
 export {
   createPipelinesEventSink,
+  OUTBOX_LAKE_COLUMNS,
   MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  pipelineMisfit,
   byteLength as pipelineRowBytes,
   sendPacked,
   type EventRowShape,
+  type PipelineColumn,
 } from './pipelines-sink.js';

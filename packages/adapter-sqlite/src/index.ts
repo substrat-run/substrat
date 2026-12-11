@@ -391,6 +391,7 @@ import {
   runPurgePass,
   withheldKeysFor,
   capCoverage,
+  assertDelegatedRead,
   delegationCeilingOf,
   delegationStampOf,
   outsideCeiling,
@@ -708,10 +709,14 @@ import {
   environmentBindRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentPeerPairIn,
   setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
+  environmentRecordedConnectorIn,
+  openedRecorded,
+  recordedConnectorFetch,
   sealingKeysForReach,
   deliveryEnvironmentIn,
   environmentOfScopeIn,
@@ -1075,6 +1080,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  survivingChanges,
   totalChanges,
   type ProcessPass,
   type ProcessPassHooks,
@@ -4039,7 +4045,7 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
         const open = options?.own
-          ? await admin.openConnection(rt.tenantId, vertical, provider, undefined, rt.scopeId)
+          ? await admin.openConnection(rt.tenantId, vertical, provider, undefined, rt.scopeId, { recorded: true })
           : await admin.openConnection(rt.tenantId, vertical, provider);
         if (!open) {
           throw new Error(
@@ -4048,6 +4054,7 @@ export class SqliteScopeHost implements ScopeHost {
               : `no live '${provider}' connection for tenant ${rt.tenantId} / app '${vertical}'`,
           );
         }
+        const network = open.recorded ? recordedConnectorFetch(open.recorded, provider) : fetchImpl;
         const readSurface = () =>
           this.buildAttachments(rt, { kind: 'connection', id: open.id }, this.attachmentStore(rt.tenantId, vertical), {
             reentrant: holdsActor,
@@ -4088,7 +4095,7 @@ export class SqliteScopeHost implements ScopeHost {
             // records beside the health line carries a duration.
             const started = Date.now();
             try {
-              const res = await fetchImpl(input, init);
+              const res = await network(input, init);
               // A 5xx is the provider failing; a 4xx is usually us. Both are
               // worth recording, because "the connection stopped working" is the
               // question a health view answers.
@@ -8147,6 +8154,7 @@ export class SqliteScopeHost implements ScopeHost {
           : authority.kind === 'vertical-peer'
             ? 'vertical'
             : authority.kind,
+      ...(delegation?.readOnly ? { readOnly: true as const } : {}),
       // #3360: a person's stub only. An impersonation session and a purge stub are other doors.
       ...(authority.kind === 'principal' && sessionId === undefined && !purge
         ? {
@@ -8465,6 +8473,8 @@ export class SqliteScopeHost implements ScopeHost {
             // transaction, and the handler writes the next one for what it leaves. A throw rolls the
             // clearing back with the rest, so the date it was due by is still there for the next try.
             if (this.dueSchedules.has(operation)) consumeScheduleDue(spineSql(rt.db), operation);
+            // D-96: a call for a person that may only read is held to the rows it changed.
+            const unchanged = delegation?.readOnly ? survivingChanges(spineSql(rt.db), answers) : undefined;
             // Manifest guards (K-17): pre-conditions, inside the operation's own
             // transaction, before the handler. A throw here blocks the operation
             // and rolls back exactly like a handler throw — fail closed.
@@ -8481,6 +8491,7 @@ export class SqliteScopeHost implements ScopeHost {
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(spineSql(rt.db), answers) - unchanged);
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
             // tenant status, a reclassification) do not take the scope's actor — so a hold could
@@ -12354,6 +12365,19 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed: out.changed, before: out.before };
         })(),
       connectionReach: async (_actor, tenantId, scopeId) => connectionReachIn(switchSqlOf(this.directory), tenantId, scopeId),
+
+      recordedConnector: async (_actor, tenantId, scopeId, provider) =>
+        environmentRecordedConnectorIn(switchSqlOf(this.directory), tenantId, scopeId, provider),
+      // D-93 Q3: a recording of a connector an environment holds.
+      setEnvironmentConnectorRecording: async (actor, input, provider, recording) =>
+        this.directory.transaction(() => {
+          const out = setEnvironmentConnectorRecordingIn(switchSqlOf(this.directory), input, provider, recording);
+          if (out.changed) {
+            this.recordAdmin(actor, 'setEnvironmentConnectorRecording', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
+              { recorded: out.had }, { vertical: input.vertical, scopeId: out.scopeId, provider, recorded: recording !== null });
+          }
+          return { changed: out.changed, had: out.had };
+        })(),
       // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
       setEnvironmentPeerRecording: async (actor, input, target, raw) => {
         // Scrubbed here, whatever the recording's mark says (`scrubbedPeerRecordingOf`), before the transaction.
@@ -15808,6 +15832,7 @@ export class SqliteScopeHost implements ScopeHost {
         provider: string,
         externalAccountRef?: string,
         ownerScopeId?: ScopeId,
+        options?: { recorded?: true },
       ) => {
         // #2732: a scope's own connection only when its owner is named; a tenant-level read
         // never counts one (scope-host.ts).
@@ -15843,14 +15868,17 @@ export class SqliteScopeHost implements ScopeHost {
         const secret = connectionSecret.parse(
           JSON.parse(await this.secretBox.open({ keyId: sealed.key_id, ciphertext: sealed.ciphertext })),
         );
-        return {
+        // D-93 Q4: read after the credential, so a choice made meanwhile is the one that holds.
+        const recorded =
+          ownerScopeId === undefined ? null : environmentRecordedConnectorIn(switchSqlOf(this.directory), tenantId, ownerScopeId, provider);
+        return openedRecorded({
           id: row.id as ConnectionId,
           tenantId: row.tenant_id,
           vertical: row.vertical,
           provider: row.provider,
           secret,
           expiresAt: row.expires_at,
-        };
+        }, recorded, options);
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
@@ -16229,12 +16257,12 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
       },
-      ackDirectoryOutbox: async (actor, upToSeq, ref) => {
+      ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;
         this.directoryWriteAndAudit(() => {
-          acked = ackDirectoryOutbox(redactionSqlOf(this.directory), upToSeq);
+          acked = ackDirectoryOutbox(redactionSqlOf(this.directory), upToSeq, keep);
           return acked > 0;
-        }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref }));
+        }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref, ...(keep.length > 0 ? { kept: keep.length } : {}) }));
         return acked;
       },
       directoryLakeBackfill: async (actor, dataset, after, limit) => {
@@ -17208,6 +17236,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
+    // D-93 Q3: the connector recordings an environment holds; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'connector_recordings', 'connector_recordings TEXT');
     // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or people binding.
     this.ensureColumn(this.directory, 'peer_bindings', 'contracts', 'contracts TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).

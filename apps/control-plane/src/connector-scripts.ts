@@ -697,7 +697,7 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
 
 /** How a first-party connection's `sweep-connection` calls are served: what `sweepFirstPartyConnection` is handed. */
 export interface PlacedConnectionSweep {
-  serve(request: ConnectorScriptCallRequest, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
+  serve(request: ConnectorScriptCallRequest, io: { fetch: FetchLike; recorded?: true }): Promise<ConnectorCallResponse>;
   /** Absent in process (as many as a call carries); 1 over a hop. */
   bindingsPerCall?: number;
 }
@@ -724,7 +724,9 @@ export function placedConnectionSweep(env: ConnectorScriptEnv, spec: ConnectorSc
   }
   return {
     bindingsPerCall: 1,
-    serve: async (request) => {
+    serve: async (request, io) => {
+      // D-93 Q4: the script would reach the provider, so a connection answered from a recording is served here.
+      if (io.recorded) return spec.serve(request, { fetch: io.fetch });
       if (request.role !== 'sweep-connection') throw new Error(`only a sweep-connection call is placed here, not ${request.role}`);
       const calls = env.CONNECTOR_CALLS;
       // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
@@ -813,7 +815,7 @@ export function placedDispatch(
     if (spec.events && !spec.events.includes(event.type)) return;
     if (deps.quietWithout?.includes(event.type)) {
       const live = deps.own
-        ? await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider, undefined, scopeIdSchema.parse(ctx.scopeId))
+        ? await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider, undefined, scopeIdSchema.parse(ctx.scopeId), { recorded: true })
         : await ctx.admin.openConnection(ctx.tenantId, ctx.vertical, spec.provider);
       if (!live) return;
     }
