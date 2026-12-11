@@ -11997,6 +11997,31 @@ function scopeClass(
     }
 
     /**
+     * Serve a scope nobody holds yet from the facet (`newScopes: 'supervised'` on the host), asked
+     * before its first provision or load writes anything. This object is sealed as a move seals it and
+     * the record written, so the scope is from then on a moved one in every respect: routed by the
+     * record, rolled back the same way, and refused, never served empty, by a release that runs the
+     * object form alone. An object that holds anything of a scope (a receipt, roles, rows, a carry's
+     * tombstone, a reap's) keeps it: the answer is then who serves it, and nothing is written.
+     */
+    async beginSupervisedHere(): Promise<{ class: ScopeClass }> {
+      this.assertObjectForm('beginSupervisedHere');
+      if (await this.isReaped()) return { class: 'object' };
+      // Sealed already: by a move, by an earlier call of this one, or by a carry to another script.
+      if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { class: await this.scopeClassHere() };
+      // From here to the seal nothing awaits, so no other call writes between the check and the seal.
+      if (this.provisionedFor() !== null || this.holdsRoles() || this.holdsData()) return { class: 'object' };
+      this.sql.exec(
+        'INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)',
+        CARRIED_AWAY_KEY,
+        JSON.stringify({ to: classMoveTarget('supervised'), at: new Date().toISOString() } satisfies CarriedAway),
+      );
+      this.carriedAwayCopy = true;
+      await this.recordSupervised();
+      return { class: 'supervised' };
+    }
+
+    /**
      * Record that the facet serves this scope: the record written (once), the move this scope's wake
      * still owed settled, and the live reads held here closed. A live read held here would hear nothing
      * again, whoever moved the scope: closed, so its client reconnects through the route. Again on a

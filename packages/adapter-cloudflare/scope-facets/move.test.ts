@@ -468,6 +468,60 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
 });
 
 /**
+ * `newScopes: 'supervised'`: in an app that runs both classes, a scope nobody holds yet starts in a
+ * facet, sealed and recorded as a moved one, and a scope that has rows stays where it is.
+ */
+describe('a new scope in an app that runs both classes starts in a facet', () => {
+  const placing = (() => {
+    const h = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, supervisedScope: e.SCOPE, newScopes: 'supervised', permissions });
+    for (const m of MODULES) h.registerModule(m);
+    return h;
+  })();
+  const provision = (h: CloudflareScopeHost, t: TenantId, s: ScopeId) =>
+    h.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  const fresh = () => ({ t: tenantId.parse(ulid()), s: scopeId.parse(ulid()) });
+
+  it('is provisioned in the facet, refused by a host that runs the object form alone, and can be rolled back', async () => {
+    const { t, s } = fresh();
+    await Promise.all([provision(placing, t, s), provision(placing, t, s)]);
+    expect(await placing.scopeClassLocal(s)).toBe('supervised');
+    await invoke(placing, t, s, 'facets/touch', { noteId: 'a' });
+    expect(await count(facetOnly, t, s)).toBe(1);
+    // A release without the second class neither serves the scope from the empty object nor seats it there.
+    await expect(invoke(objectOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/unknown scope/);
+    await expect(provision(objectOnly, t, s)).rejects.toThrow(/routed before the move/);
+
+    await placing.rollbackScopeFromFacetLocal(s);
+    expect(await count(objectOnly, t, s)).toBe(1);
+    // Reconciled again (the platform provisions idempotently), it stays where the rollback put it.
+    await provision(placing, t, s);
+    expect(await placing.scopeClassLocal(s)).toBe('object');
+    expect(await count(placing, t, s)).toBe(1);
+  });
+
+  it('leaves a scope the object form already holds where it is', async () => {
+    const { t, s } = await existingScope();
+    await provision(placing, t, s);
+    expect(await placing.scopeClassLocal(s)).toBe('object');
+    expect(await count(placing, t, s)).toBe(2);
+  });
+
+  it('loads a copy into a new scope in the facet, under the marker read before anything was placed', async () => {
+    const source = await existingScope();
+    const { s } = fresh();
+    const expectMarker = await placing.loadMarkerLocal(s);
+    const tables = await placing.exportScopeLocal(source.s);
+    await placing.restoreScopeLocal(s, tables, { tenantId: source.t, sourceScopeId: source.s, expect: expectMarker });
+    expect(await placing.scopeClassLocal(s)).toBe('supervised');
+    expect(await count(facetOnly, source.t, s)).toBe(2);
+  });
+
+  it('needs the supervisor class', () => {
+    expect(() => new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, newScopes: 'supervised' })).toThrow(/needs the scope supervisor class/);
+  });
+});
+
+/**
  * What else in the app's script addresses a scope by its id, without a host: the delivery broker, its
  * relay and the lake writer. Read in the object form, a moved scope is a tombstone: it refuses the
  * broker's reads, so a message would be retried until it was a dead letter, and holds no events to ship.
