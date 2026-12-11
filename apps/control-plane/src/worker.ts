@@ -1,4 +1,4 @@
-import { passRuntimeImagesIn, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
@@ -4146,6 +4146,7 @@ function retainedReapDepsFor(
     stores: platformStoresFor(env),
     ...(resolveRef ? { resolveRef } : {}),
     ...(resolveVersion ? { resolveVersion } : {}),
+    sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
   };
@@ -4693,6 +4694,8 @@ export async function reapRetainedScope(
      * retries it.
      */
     removeManagedSignIn?: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) => Promise<unknown>;
+    /** D-94: where a scope's studio workspace is deleted (`reapedWorkspaceOf`). A throw leaves the scope to the next pass. */
+    sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'scopeWorkspace'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -4709,6 +4712,8 @@ export async function reapRetainedScope(
     await reapRetainedScope(deps, tenantId, child.id, opts);
   }
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
+  // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
+  const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);
   else await assertNoUnreachableScopeCopies(host.admin, actor, tenantId, scopeId);
   // Past its retention it is archived, so the router no longer serves it, and reapScope below releases its names.
@@ -4732,6 +4737,7 @@ export async function reapRetainedScope(
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
+  await workspace?.remove(mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
   // (that guard stops the interactive per-scope mistake, not the aged-out sweep).
   await host.admin.reapScope(actor, tenantId, scopeId, { force: true });

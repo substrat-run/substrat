@@ -315,7 +315,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
-import { scopeBuildRefusal, scopePushTarget } from './scope-build.js';
+import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
@@ -3170,19 +3170,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : new ControlPlaneError(409, storesFencedRefusal(scope.id));
 
   /**
-   * A reap asked again on a scope an earlier try of it marked: a backup now would hold its stores
-   * wiped, and would stand as the reap's recorded copy in place of the one taken before the mark.
+   * A reap asked again on a family an earlier try of it marked: a backup now would hold the marked
+   * stores wiped, and would stand as the reap's recorded copy in place of the one taken before the
+   * mark (D-71). `backups` names the copies that earlier try took, and only when every scope of the
+   * family has one, so a caller that reads it can finish with backup=false and lose nothing.
    */
-  const refuseBackupOfFenced = async (c: ReqCtx, scope: Scope): Promise<ControlPlaneError | undefined> => {
-    const at = await c.var.admin.scopeStoresFencedAt(c.get('actor'), scope.tenantId, scope.id);
-    return at === null
-      ? undefined
-      : new ControlPlaneError(
-        409,
-        `scope ${scope.id} had its stores fenced at ${at} by an earlier try of this reap, so a backup now would hold them wiped. ` +
-          `The backup that try took, if it took one, is listed under GET /tenants/${scope.tenantId}/scopes/${scope.id}/backups. ` +
-          'Finish the reap with backup=false.',
-      );
+  const refuseBackupOfFenced = async (c: Context<{ Variables: Vars }>, family: readonly Scope[]): Promise<Response | undefined> => {
+    const marks = await Promise.all(family.map((m) => c.var.admin.scopeStoresFencedAt(c.get('actor'), m.tenantId, m.id)));
+    const first = marks.findIndex((at) => at !== null);
+    if (first === -1) return undefined;
+    const copies = await Promise.all(family.map((m, i) => backupSinceArchive(m.tenantId, m, marks[i] ?? undefined)));
+    const backups = copies.flatMap((b) => (b ? [{ scopeId: b.scopeId, capturedAt: b.capturedAt }] : []));
+    const whole = backups.length === family.length;
+    const { id, tenantId } = family[first]!;
+    return refuse(
+      c,
+      'conflict',
+      `scope ${id} had its stores fenced at ${marks[first]} by an earlier try of this reap, so a backup now would hold them wiped. ` +
+        (whole
+          ? `That try's backup, taken at ${copies[first]!.capturedAt}, is listed under GET /tenants/${tenantId}/scopes/${id}/backups. Finish the reap with backup=false.`
+          : `No backup holding all of its data, taken between its archive and that mark, is stored (GET /tenants/${tenantId}/scopes/${id}/backups). ` +
+            'Reap it with backup=false to accept an unrecoverable wipe.'),
+      { reason: 'reap_started', ...(whole ? { backups } : {}) },
+    );
   };
 
   /**
@@ -4055,6 +4065,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       for (const scope of childrenFirst(await c.var.admin.listScopes(actor, { tenantId }))) {
         if (scope.status === 'reaped') continue;
         if (scope.status !== 'archived') await c.var.admin.archiveScope(actor, tenantId, scope.id);
+        // Archived, so nobody is let in to build for it any more; asked before this scope's data goes (D-94).
+        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, scope);
         // A backup here is OPT-IN, the inverse of the per-scope reap's default (#493).
         // A scope reap is operational cleanup, so leaving a copy is the safe default; a
         // TENANT reap is the deletion of a customer, and §4.8 exists partly to serve an
@@ -4077,6 +4089,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         await fenceStores();
         if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
+        await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         // Tenant teardown reaps every scope and releases every name by design — force past
         // the bound-hostname guard (which fences the interactive per-scope reap route below).
         await c.var.admin.reapScope(actor, tenantId, scope.id, {
@@ -10284,15 +10297,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   };
 
-  /** The newest backup taken since `scope` was archived, if it holds the scope's data. */
-  const backupSinceArchive = async (tenantId: TenantId, scope: Scope): Promise<ScopeBackup | null> => {
+  /** The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data. */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
     const since = scope.archivedAt;
     if (!store || !since) return null;
     const key = { tenantId, scopeId: scope.id };
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
     const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
     if (!newest || !held) return null;
+    // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
+    if (scope.verticalVersionId === null) return newest;
     for (let at = 0; at < held.entries; at++) {
       if (holdsScopeData((await held.entry(at)).tables)) return newest;
     }
@@ -11440,11 +11455,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
     const backups = new Map<string, ScopeBackup>();
-    if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
-      for (const member of family) {
-        const fenced = await refuseBackupOfFenced(c, member);
-        if (fenced) return relayRefusal(c, fenced, { reason: 'backup_failed' });
+    // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
+    // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
+    const workspaces = new Map<string, ReapedWorkspace>();
+    for (const member of family) {
+      try {
+        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, member);
+        if (workspace) workspaces.set(member.id, workspace);
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e, e.status === 409 ? { reason: 'workspace_busy' } : undefined);
+        throw e;
       }
+    }
+    if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
+      const fenced = await refuseBackupOfFenced(c, family);
+      if (fenced) return fenced;
       for (const member of family) {
         try {
           backups.set(member.id, await backupScope(c, tenantId, member));
@@ -11471,6 +11496,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       for (const member of family) {
         if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
         const copy = backups.get(member.id);
+        await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
         await c.var.admin.reapScope(actor, tenantId, member.id, {
           ...(copy ? { backupRef: backupRefOf(copy) } : {}),
         });
