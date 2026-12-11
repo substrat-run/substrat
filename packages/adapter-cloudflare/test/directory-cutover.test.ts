@@ -2272,7 +2272,7 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
     // One serve at a time, and a version whose migrations differ is acknowledged, judged on digests only the directory holds.
     expect(await directory.claimEnvironmentServe(input, 'claim-1', 60_000)).toBe(true);
     expect(await directory.claimEnvironmentServe(input, 'claim-2', 60_000)).toBe(false);
-    const serving = (versionId: string) => ({ ref: 'script-staging', versionId, doClasses: ['ScopeDO'], migrationTag: null }) as never;
+    const serving = (versionId: string) => ({ ref: 'script-staging', versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' }) as never;
     const audit = () => entry(world.t, 'serveEnvironment') as never;
     expect(await directory.setEnvironmentServingAndAudit(input, serving(v1), null, audit(), 'claim-1')).toBe(true);
     expect(await directory.setEnvironmentServingAndAudit(input, serving(v2), null, audit(), 'claim-1')).toBe(false);
