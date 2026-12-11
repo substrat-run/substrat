@@ -145,6 +145,12 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     form.delete('buildResult');
     return { form, ...metadata.data };
   };
+  /**
+   * Where a build is sent to be accepted. One for a scope has a path of its own (D-94): a builder from
+   * before it keeps the scope would accept the build and hand its release over as the tenant's, outside
+   * the scope's bounds, and answers this path 404 instead.
+   */
+  const acceptPath = (builtForScope: string | undefined): string => (builtForScope ? 'scope-builds' : 'builds');
   /** The builder's answer to a build it was sent to accept. */
   const acceptedBy = async (tenantId: string, sent: Promise<Response>) => {
     const response = await reached(tenantId, sent);
@@ -191,15 +197,15 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       } as RequestInit, builtForScope);
       return release(tenantId, sent, undefined);
     },
-    accept(tenantId, slug, input) {
-      return acceptedBy(tenantId, request(tenantId, 'builds', {
+    accept(tenantId, slug, input, builtForScope) {
+      return acceptedBy(tenantId, request(tenantId, acceptPath(builtForScope), {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      }));
+      }, builtForScope));
     },
     // The snapshot streams through between a line naming the build and the byte that says it came
     // whole, which is written only once `snapshot` ends: one its caller refused midway never reads
     // as whole to the builder, which keeps it as it arrives and accepts nothing before that byte.
-    acceptStream(tenantId, slug, scalars, snapshot) {
+    acceptStream(tenantId, slug, scalars, snapshot, builtForScope) {
       const framed = snapshot.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ slug, scalars })}\n`));
@@ -208,11 +214,11 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
           controller.enqueue(new Uint8Array([SOURCE_STREAM_END]));
         },
       }));
-      return acceptedBy(tenantId, request(tenantId, 'builds', {
+      return acceptedBy(tenantId, request(tenantId, acceptPath(builtForScope), {
         method: 'POST', headers: { 'content-type': SOURCE_STREAM_TYPE }, body: framed,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit));
+      } as RequestInit, builtForScope));
     },
     async record(tenantId, buildId, builtForScope) {
       const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`, undefined, builtForScope);

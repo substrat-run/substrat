@@ -407,8 +407,11 @@ export interface SourceBuildService {
    * tree. Once built, the builder keeps the release and hands it to the control plane, which
    * publishes it as a deploy does and meters its minutes. Optional: a service from before it has
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
+   *
+   * A build `builtForScope` is kept with that scope and handed over naming it, so the release is
+   * judged within the scope's bounds (D-94). A builder that would lose the scope refuses the build.
    */
-  accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  accept?(tenantId: string, slug: string, request: SourceBuildRequest, builtForScope?: string): Promise<SourceBuildAccepted>;
   /**
    * `accept` for a snapshot the caller has not parsed, of any size the contract allows: `snapshot` is
    * its JSON as the client sent it, checked by the caller as it streams (one it refuses errors the
@@ -416,7 +419,7 @@ export interface SourceBuildService {
    * it arrives and parses it in the build, so a snapshot the contract refuses fails the build rather
    * than the accept. Optional: without it, only what `accept` takes is accepted.
    */
-  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>): Promise<SourceBuildAccepted>;
+  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>, builtForScope?: string): Promise<SourceBuildAccepted>;
   /**
    * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
    * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the

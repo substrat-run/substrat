@@ -270,7 +270,7 @@ describe('platform source releases', () => {
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     expect(accepted.headers.get('preference-applied')).toBe('respond-async');
     expect(await accepted.json()).toEqual({ buildId: 'b1', slug: 'acme/demo', status: '/verticals/acme%2Fdemo/deploy/b1' });
-    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.1' }));
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.1' }), undefined);
     // A pin is judged before anything is accepted, as it is before a build.
     expect((await push({ version: '1.0.2', revision, tenant: 'other' }, asked)).status).toBe(403);
     // Staff acting for a workspace are told where to read it with the workspace named.
@@ -409,16 +409,21 @@ describe('platform source releases', () => {
   });
 
   it('sends an accepted build to the builder once, and holds its answer to the contract (#2951)', async () => {
-    const sent: Array<{ url: string; tenant: string | null; body: unknown }> = [];
+    const sent: Array<{ url: string; tenant: string | null; scope?: string; body: unknown }> = [];
     const answering = (response: () => Response) => sourceBuildService({
       async fetch(request) {
-        sent.push({ url: request.url, tenant: request.headers.get('x-substrat-tenant'), body: await request.json() });
+        const scope = request.headers.get('x-substrat-built-for-scope') ?? undefined;
+        sent.push({ url: request.url, tenant: request.headers.get('x-substrat-tenant'), ...(scope ? { scope } : {}), body: await request.json() });
         return response();
       },
     }, 'token');
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     await expect(answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input)).resolves.toEqual({ buildId: 'b1' });
     expect(sent).toEqual([{ url: 'https://builder/internal/builds', tenant, body: { slug: 'acme/demo', request: input } }]);
+    // One for a scope (D-94) goes to a path a builder that would lose the scope does not have.
+    sent.length = 0;
+    await answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, 'scope-1');
+    expect(sent.map((s) => [s.url, s.scope])).toEqual([['https://builder/internal/scope-builds', 'scope-1']]);
     await expect(answering(() => Response.json({ detail: 'an accepted build pins a revision' }, { status: 400 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/pins a revision/);
     // A builder from before #2951 has no such route; one that answers 200 did not accept anything.
     await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 404 });

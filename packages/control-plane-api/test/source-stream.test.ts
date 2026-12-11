@@ -151,7 +151,7 @@ describe('a push sent with its snapshot last', () => {
 
     const accepted = await push([atBound], asked(atBound));
     expect(accepted.status, await accepted.clone().text()).toBe(202);
-    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: expect.objectContaining({ files: [expect.objectContaining({ base64: 'e30=' })] }) }));
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: expect.objectContaining({ files: [expect.objectContaining({ base64: 'e30=' })] }) }), undefined);
     expect(buildStream).not.toHaveBeenCalled();
 
     // A longer path, and it is past the bound: still streamed, its snapshot unread here, and built while its caller waits.
@@ -286,7 +286,7 @@ describe('a push sent with its snapshot last', () => {
       expect(response.status, await response.clone().text()).toBe(202);
       expect(await response.json()).toMatchObject({ buildId: 'b1' });
       expect(response.headers.get('preference-applied')).toBe('respond-async');
-      expect(acceptStream).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0' }), expect.any(ReadableStream));
+      expect(acceptStream).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0' }), expect.any(ReadableStream), undefined);
       expect(forwarded.map((text) => text.trim())).toEqual([snapshot]);
       // Nothing held or built it here, and nothing is published before the build hands over.
       for (const other of [accept, build, buildStream, deploy]) expect(other).not.toHaveBeenCalled();
