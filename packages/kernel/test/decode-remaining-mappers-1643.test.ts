@@ -37,7 +37,7 @@ const DDL = `
     id TEXT PRIMARY KEY, type TEXT NOT NULL, occurred_at TEXT NOT NULL, actor TEXT NOT NULL,
     entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, payload TEXT, authorization TEXT,
     impersonation TEXT, delegation TEXT, pii_class TEXT NOT NULL, subject_id TEXT, operation TEXT, version TEXT,
-    caused_by TEXT, invocation_id TEXT
+    caused_by TEXT, invocation_id TEXT, entity_seq INTEGER
   );
   CREATE TABLE _substrat_deliveries (
     event_id TEXT NOT NULL, consumer_module TEXT NOT NULL, delivered_at TEXT NOT NULL,

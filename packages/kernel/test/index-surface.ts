@@ -187,6 +187,7 @@ export const INDEX_VALUE_EXPORTS = [
   'EMITTED_REPORT_CAP',
   // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
   'ENTITY_HELD',
+  'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
@@ -779,6 +780,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
