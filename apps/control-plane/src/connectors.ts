@@ -3,6 +3,7 @@ import {
   globalFetch,
   type ConnectorHandler,
   type ConnectionBinder,
+  type ConnectionOfTenant,
   type ConnectorSweeper,
   type FetchLike,
   type MailSender,
@@ -609,9 +610,9 @@ const SCRIVE_RETURN_ACTOR = platformActorId.parse('01JZ00000000000000000000SE');
  * that one scope beside it; with `scrive` in `CONNECTOR_STATE_IN_CALL`, the call carries its row instead
  * and the writes it answers are applied here. The connector is handed no opener and no host.
  */
-function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, fetch: FetchLike): ScriveReturnDoor {
+function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, { fetch, of }: SweepIo): ScriveReturnDoor {
   return firstPartyReturnDoor<ScriveReconcileResult>(
-    environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
+    environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, of, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
     'scrive',
     scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),
   );
@@ -633,7 +634,7 @@ const SCRIVE: ConnectorRegistration = {
     // join whose connection cannot be opened degrades to it, as a provider failure does.
     activity: async (h, row, opts) => {
       const baseUrl = required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-      const ledger = () => scriveConnectionActivity({ state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch }).state }, { baseUrl });
+      const ledger = () => scriveConnectionActivity({ state: firstPartyConnectionDoor(h, row.id, 'scrive', { fetch: globalFetch, of: ofRow(row) }).state }, { baseUrl });
       if (opts.source !== 'provider' && !opts.live) return ledger();
       return placedActivity(scriveSpec(env), { timeoutMs: 15_000, ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) })(
         h,
@@ -651,7 +652,7 @@ const SCRIVE: ConnectorRegistration = {
   ownDispatch: (env) => scriveDispatch(env, { own: true }),
   sweep: (env) => async (h, id, o) => {
     required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o.fetch));
+    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o));
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -673,7 +674,7 @@ const SCRIVE: ConnectorRegistration = {
       required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
       let door: ScriveReturnDoor;
       try {
-        door = scriveDoor(env, host, ref.connectionId ?? '', globalFetch);
+        door = scriveDoor(env, host, ref.connectionId ?? '', { fetch: globalFetch });
       } catch {
         return { accepted: false, reason: 'malformed connection id' };
       }
@@ -733,6 +734,12 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   serve: (request, io) => runFortnoxCall(request, { fetch: io.fetch, options: fortnoxOptions(env) }),
 });
 
+/** What the platform's pass hands a sweeper: its egress, and the connection's tenant off the row it read. */
+type SweepIo = Parameters<ConnectorSweeper>[2];
+
+/** A connection row's tenant, as a directory call on that connection names it (K-68). */
+const ofRow = (row: Pick<Connection, 'tenantId'>): ConnectionOfTenant => ({ tenantId: row.tenantId });
+
 /**
  * Fortnox's scheduled sweep over the one call contract (D-73, #3377): every bound scope swept with one
  * call of the `sweep` role, opened where that scope's binding says the connection lives (the company it
@@ -743,8 +750,8 @@ const fortnoxSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
  * spend one budget of invoice details and one rate window between them, as one pass always did. One
  * scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike): Promise<FortnoxSweepResult> {
-  const door = firstPartyConnectionDoor(h, id, 'fortnox', { fetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
+async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<FortnoxSweepResult> {
+  const door = firstPartyConnectionDoor(h, id, 'fortnox', { fetch, of, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
   const pass = fortnoxSweepPass();
   const swept = await sweepFirstPartyScopes<{ swept: FortnoxSweepResult }>(
     // The plain door opens the tenant's or the owner the binding names, whatever scope the call is for.
@@ -767,15 +774,15 @@ async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, fetch: 
  * doors into its scopes beside it, in this process. Nothing is passed beside the call that the call
  * could carry. A binding whose connection cannot be opened there answers `failed`, as the poll did.
  */
-async function pollFortnox(env: ConnectorEnv, h: ScopeHost, connectionId: string, scopeId: string): Promise<FortnoxScopePoll> {
+async function pollFortnox(env: ConnectorEnv, h: ScopeHost, row: Pick<Connection, 'id' | 'tenantId'>, scopeId: string): Promise<FortnoxScopePoll> {
   const swept = await sweepFirstPartyScope(
     h,
-    connectionId,
+    row.id,
     'fortnox',
     scopeId,
-    { fetch: globalFetch, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') },
+    { fetch: globalFetch, of: ofRow(row), timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') },
     {
-      binding: (state) => fortnoxScopeBinding(connectionId, state, scopeId),
+      binding: (state) => fortnoxScopeBinding(row.id, state, scopeId),
       config: fortnoxCallConfig(fortnoxOptions(env)),
       serve: (request, io) => runFortnoxCall(request, io),
     },
@@ -803,22 +810,22 @@ const FORTNOX: ConnectorRegistration = {
       // #2316: the company rides on the binding, so the sweep opens THIS company's credential when a
       // bureau has several connected.
       bindScope: (h, row, target) =>
-        bindFortnoxScope(connectionBindingDoor(h, row.id), {
+        bindFortnoxScope(connectionBindingDoor(h, row.id, ofRow(row)), {
           ...target,
           connectionId: row.id,
           externalAccountRef: row.externalAccountRef,
           ownerScopeId: row.ownerScopeId,
         }),
-      bindings: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id).state),
-      unbindScope: (h, row, scopeId) => unbindFortnoxScope(connectionBindingDoor(h, row.id).state, scopeId),
+      bindings: (h, row) => listFortnoxBindings(connectionBindingDoor(h, row.id, ofRow(row)).state),
+      unbindScope: (h, row, scopeId) => unbindFortnoxScope(connectionBindingDoor(h, row.id, ofRow(row)).state, scopeId),
       probe: inspection.probe,
-      activity: async (h, row) => fortnoxConnectionActivity(connectionBindingDoor(h, row.id).state),
+      activity: async (h, row) => fortnoxConnectionActivity(connectionBindingDoor(h, row.id, ofRow(row)).state),
       credential: async (h, row) => fortnoxCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
     };
   },
-  sweep: (env) => async (h, id, o) => sweepFortnox(env, h, id, o.fetch),
-  syncScope: (env) => (h, row, scopeId) => pollFortnox(env, h, row.id, scopeId),
+  sweep: (env) => async (h, id, o) => sweepFortnox(env, h, id, o),
+  syncScope: (env) => (h, row, scopeId) => pollFortnox(env, h, row, scopeId),
   consent: { startPath: '/api/integrations/fortnox/connect' },
 };
 
@@ -875,10 +882,10 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
  * scope whose read failed is its call's failure, which the platform already counts.
  */
-async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], fetch: FetchLike): Promise<PlanimaSweepResult> {
+async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of }: SweepIo): Promise<PlanimaSweepResult> {
   const placed = placedConnectionSweep(env, planimaSpec(env), host);
   type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
-  const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, guard: guardFor(env, 'planima') }, {
+  const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, of, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
     config: planimaConfig(env),
     serve: placed.serve,
@@ -915,14 +922,14 @@ const PLANIMA: ConnectorRegistration = {
   sweepEveryMinutes: 120,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
-    bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id), target),
-    bindings: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id).state),
-    unbindScope: (h, row, scopeId) => unbindPlanimaScope(connectionBindingDoor(h, row.id).state, scopeId),
-    activity: async (h, row) => planimaConnectionActivity(connectionBindingDoor(h, row.id).state),
+    bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id, ofRow(row)), target),
+    bindings: (h, row) => listPlanimaBindings(connectionBindingDoor(h, row.id, ofRow(row)).state),
+    unbindScope: (h, row, scopeId) => unbindPlanimaScope(connectionBindingDoor(h, row.id, ofRow(row)).state, scopeId),
+    activity: async (h, row) => planimaConnectionActivity(connectionBindingDoor(h, row.id, ofRow(row)).state),
     credential: async (h, row) =>
       planimaCredentialSummary((await openFirstPartyConnection(h, { tenantId: row.tenantId, vertical: row.vertical, provider: 'planima', connectionId: row.id }, { fetch: globalFetch, guard: guardFor(env, 'planima') })).secret),
   }),
-  sweep: (env) => async (h, id, o) => sweepPlanima(env, h, id, o.fetch),
+  sweep: (env) => async (h, id, o) => sweepPlanima(env, h, id, o),
 };
 
 /**
@@ -975,10 +982,10 @@ const WOOCOMMERCE: ConnectorRegistration = {
       accountFromProbe: true,
       bindScope: (h, row, target) => WOOCOMMERCE_BINDINGS.bind(h, row, target),
       // Each with its health (#3241), which a scope's `listBindings` reads.
-      bindings: async (h, row) => asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: woocommerceBindingHealth(b) })),
-      unbindScope: (h, row, scopeId) => WOOCOMMERCE_BINDINGS.unbind(h, row.id, scopeId),
+      bindings: async (h, row) => asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id, ofRow(row))).map((b) => ({ ...b, health: woocommerceBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => WOOCOMMERCE_BINDINGS.unbind(h, row.id, scopeId, ofRow(row)),
       probe: inspection.probe,
-      activity: async (h, row) => woocommerceConnectionActivity(asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id))),
+      activity: async (h, row) => woocommerceConnectionActivity(asWooCommerce(await WOOCOMMERCE_BINDINGS.list(h, row.id, ofRow(row)))),
       credential: async (h, row) => woocommerceCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its store. A key for another store than a connection made before #3219 holds
@@ -1041,10 +1048,10 @@ const SHOPIFY: ConnectorRegistration = {
     return {
       accountFromProbe: true,
       bindScope: (h, row, target) => SHOPIFY_BINDINGS.bind(h, row, target),
-      bindings: async (h, row) => asShopify(await SHOPIFY_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: shopifyBindingHealth(b) })),
-      unbindScope: (h, row, scopeId) => SHOPIFY_BINDINGS.unbind(h, row.id, scopeId),
+      bindings: async (h, row) => asShopify(await SHOPIFY_BINDINGS.list(h, row.id, ofRow(row))).map((b) => ({ ...b, health: shopifyBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => SHOPIFY_BINDINGS.unbind(h, row.id, scopeId, ofRow(row)),
       probe: inspection.probe,
-      activity: async (h, row) => shopifyConnectionActivity(asShopify(await SHOPIFY_BINDINGS.list(h, row.id))),
+      activity: async (h, row) => shopifyConnectionActivity(asShopify(await SHOPIFY_BINDINGS.list(h, row.id, ofRow(row)))),
       credential: async (h, row) => shopifyCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
       prepareCandidate: async (candidate, previous) => {
@@ -1106,8 +1113,8 @@ const ICS: ConnectorRegistration = {
     const inspection = keyedInspection(icsSpec(env), { fetch: globalFetch });
     return {
       bindScope: (h, row, target) => ICS_BINDINGS.bind(h, row, target),
-      bindings: async (h, row) => asIcs(await ICS_BINDINGS.list(h, row.id)).map((b) => ({ ...b, health: icsBindingHealth(b) })),
-      unbindScope: (h, row, scopeId) => ICS_BINDINGS.unbind(h, row.id, scopeId),
+      bindings: async (h, row) => asIcs(await ICS_BINDINGS.list(h, row.id, ofRow(row))).map((b) => ({ ...b, health: icsBindingHealth(b) })),
+      unbindScope: (h, row, scopeId) => ICS_BINDINGS.unbind(h, row.id, scopeId, ofRow(row)),
       probe: inspection.probe,
       credential: async (h, row) => icsCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
@@ -1174,10 +1181,10 @@ const STRIPE: ConnectorRegistration = {
       // the account and mode it names, on every door a key comes in by.
       accountFromProbe: true,
       bindScope: (h, row, target) => inspection.bind(h, row, target),
-      bindings: (h, row) => STRIPE_BINDINGS.list(h, row.id),
-      unbindScope: (h, row, scopeId) => STRIPE_BINDINGS.unbind(h, row.id, scopeId),
+      bindings: (h, row) => STRIPE_BINDINGS.list(h, row.id, ofRow(row)),
+      unbindScope: (h, row, scopeId) => STRIPE_BINDINGS.unbind(h, row.id, scopeId, ofRow(row)),
       probe: inspection.probe,
-      activity: async (h, row) => stripeConnectionActivity(connectionBindingDoor(h, row.id).state),
+      activity: async (h, row) => stripeConnectionActivity(connectionBindingDoor(h, row.id, ofRow(row)).state),
       credential: async (h, row) => stripeCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its account and mode. A key for another one than a connection made before
@@ -1200,7 +1207,7 @@ const STRIPE: ConnectorRegistration = {
   // what it lands and the rows it holds, and this process lands it once they still hold.
   sweep: (env) => async (h, id, o) => {
     const pass = stripeSweepPass(stripeOptions(env));
-    const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+    const door = firstPartyConnectionDoor(h, id, 'stripe', { fetch: o.fetch, of: o.of, timeoutMs: STRIPE_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
     // Carried, each landing re-reads its scope's binding from the live ledger just before it lands;
     // answered, the platform checks the rows the call holds instead.
     const calls = stripeReturnCalls(
@@ -1212,11 +1219,11 @@ const STRIPE: ConnectorRegistration = {
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
-      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
       if (checksOutByCall(env, 'stripe')) {
         // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
-        if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId))) {
+        if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId, ofRow(row)))) {
           throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
         }
         const { reference, currency, lines, successUrl, cancelUrl, customerEmail, expiresInMinutes } = request;
@@ -1263,7 +1270,7 @@ const STRIPE: ConnectorRegistration = {
 export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
   const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
     try {
-      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
+      const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
       return await run({ connectionId: door.connectionId, state: door.state, open: () => door.open(at) });
     } catch (err) {
@@ -1290,7 +1297,7 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
     // The connection's own record, read from its state: nothing is opened, so a connection the billing
     // app has moved off still answers.
     chargeRecords: (h, row, holder, period) =>
-      stripeOverageRecords(firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') }).state, holder, period),
+      stripeOverageRecords(firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') }).state, holder, period),
   };
 }
 
@@ -1393,10 +1400,10 @@ const BOLAGSVERKET: ConnectorRegistration = {
       if (row.ownerScopeId && row.ownerScopeId !== target.scopeId) {
         throw new Error(`connection ${row.id} is scope ${row.ownerScopeId}'s own, and binds that scope alone, not ${target.scopeId}`);
       }
-      return BOLAGSVERKET_BINDINGS.bind(h, row.id, target);
+      return BOLAGSVERKET_BINDINGS.bind(h, row.id, target, ofRow(row));
     },
-    bindings: (h, row) => BOLAGSVERKET_BINDINGS.list(h, row.id),
-    unbindScope: (h, row, scopeId) => BOLAGSVERKET_BINDINGS.unbind(h, row.id, scopeId),
+    bindings: (h, row) => BOLAGSVERKET_BINDINGS.list(h, row.id, ofRow(row)),
+    unbindScope: (h, row, scopeId) => BOLAGSVERKET_BINDINGS.unbind(h, row.id, scopeId, ofRow(row)),
   }),
   environmentOwned: true,
   dispatch: (env, host) => bolagsverketDispatch(env, host),
@@ -1512,13 +1519,13 @@ const MICROSOFT365: ConnectorRegistration = {
       // Each provider call of the folder lookup is bounded, as a person is waiting on the form.
       const bind = placedBind(microsoft365Spec(env), { timeoutMs: 15_000 });
       return bindMicrosoft365Scope(
-        { ...connectionBindingDoor(h, row.id), folder: async (path) => microsoft365FolderOf(await bind(h, row, target.scopeId, { folder: path })) },
+        { ...connectionBindingDoor(h, row.id, ofRow(row)), folder: async (path) => microsoft365FolderOf(await bind(h, row, target.scopeId, { folder: path })) },
         { ...target, folder: target.folder, connectionId: row.id },
         microsoft365Options(env),
       );
     },
-    bindings: (h, row) => listMicrosoft365Bindings(connectionBindingDoor(h, row.id).state),
-    unbindScope: (h, row, scopeId) => unbindMicrosoft365Scope(connectionBindingDoor(h, row.id).state, scopeId),
+    bindings: (h, row) => listMicrosoft365Bindings(connectionBindingDoor(h, row.id, ofRow(row)).state),
+    unbindScope: (h, row, scopeId) => unbindMicrosoft365Scope(connectionBindingDoor(h, row.id, ofRow(row)).state, scopeId),
     credential: async (h, row) => {
       const conn = await openMicrosoft365(env, h, row);
       return microsoft365CredentialSummary(conn.secret, conn.state);
@@ -1545,7 +1552,7 @@ const MICROSOFT365: ConnectorRegistration = {
   // tenant's connection opens as before; an environment's own opens for the scope its binding names,
   // while that scope may make effects (#3530 step 6). Over the contract (#3377): one `sweep` call per
   // bound scope, carrying the deployment's sign-in and Graph hosts in its `config`.
-  sweep: (env) => async (h, id, o) => sweepMicrosoft365(env, h, id, o.fetch),
+  sweep: (env) => async (h, id, o) => sweepMicrosoft365(env, h, id, o),
   mail: (env) => {
     const mail = microsoft365Mail();
     // Each provider call of a send is bounded, as it always was. Over the contract (#3377): a `send` call.
@@ -1575,7 +1582,7 @@ const MAIL_IN: ConnectorRegistration = {
   // #3377: the probes are contract calls in this process, each handed the one address's state; the
   // sweep is no role of the contract and is handed that address's door. Never the host.
   inspector: () => mailInProbes(),
-  sweep: (env) => async (h, id) => sweepMailIn(mintedConnectionDoor(h, id), mailInInboundDeps(env)),
+  sweep: (env) => async (h, id, o) => sweepMailIn(mintedConnectionDoor(h, id, o.of), mailInInboundDeps(env)),
 };
 
 /**
@@ -1617,9 +1624,10 @@ const LOOPBACK_MAIL: ConnectorRegistration = {
  * connection's state live, the call's scope and its attachments, and the unrecorded egress with the use
  * recorder. One scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, fetch: FetchLike): Promise<Microsoft365SweepResult> {
+async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<Microsoft365SweepResult> {
   const door = environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
     fetch,
+    of,
     timeoutMs: SYNC_TIMEOUT_MS,
     guard: guardFor(env, MICROSOFT365_PROVIDER),
     actor: MICROSOFT365_SWEEP_ACTOR,

@@ -130,6 +130,7 @@ import type {
   OrgMembership,
   PermissionKey,
   PlatformActorId,
+  StudioBuilderAdmission,
   ChannelName,
   ExportBreak,
   ChannelHistoryEntry,
@@ -266,6 +267,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
@@ -1202,6 +1204,18 @@ export interface ScopeStub {
    * Not counted as a check (#2387).
    */
   heldPermissions?(): Promise<PermissionKey[]>;
+  /**
+   * Many declared reads over one moment of the scope, each answered or refused on its own
+   * (`read-together.ts` holds the rules). Everything runs in one transaction that is rolled back, so
+   * a read that writes is not answered here: it is told to use `invoke`.
+   *
+   * The caller names which operations are reads. The host does not know, and needs not: what a
+   * write would leave behind is rolled back either way.
+   *
+   * Present only on a stub minted for a person, impersonated or delegated ones included. Absent on
+   * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
+   */
+  readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
 }
 
 /**
@@ -2991,6 +3005,13 @@ export interface HostAdmin {
    * same one. Audited.
    */
   recordMigrationsExtracted?(actor: PlatformActorId, verticalSlug: string, versionId: string, digest: string): Promise<void>;
+  /**
+   * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
+   * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
+   * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
+   * Optional: a host without it admits nobody.
+   */
+  admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
   /**
    * Record what one upload gave the script it went to (RFC wire-signing §7, Q8): the capability
    * record, written by the uploader from what it built and injected, never declared by the
@@ -4959,8 +4980,10 @@ export interface HostAdmin {
    * exactly as before). Each host hands the call, alongside the line, to its
    * `ConnectorCallRecorder` — one data point per call, fire-and-forget; see
    * `connector-calls.ts`.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68), as on the connector state calls below.
    */
-  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome): Promise<void>;
+  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * Durable, connection-scoped state a connector keeps for itself — the home a

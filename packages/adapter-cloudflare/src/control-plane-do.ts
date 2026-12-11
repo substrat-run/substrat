@@ -8463,8 +8463,9 @@ export class ControlPlaneDO extends DurableObject {
     id: string,
     error: string | null,
     at: string,
+    tenantId?: string,
   ): { tenantId: string; vertical: string; provider: string } | null | Promise<{ tenantId: string; vertical: string; provider: string } | null> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, tenantId, 'recordConnectionUse');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'recordConnectionUse', id, error, at }).then((r) => {
         if (!('identity' in r)) throw new Error(`tenant object answered recordConnectionUse with ${JSON.stringify(r)}`);

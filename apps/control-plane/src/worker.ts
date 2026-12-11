@@ -1878,11 +1878,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BILLING_GATE?: string;
   /**
-   * D-80: `on` lets a manager list the tenants it provisioned (`managedTenantList` in
-   * control-plane-api). Unset, that route answers 501.
-   */
-  MANAGED_TENANT_LIST?: string;
-  /**
    * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
    * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
    * in control-plane-api). Unset, that route answers 501. The hostname is the setting's, never the
@@ -7689,11 +7684,11 @@ export default {
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
+        managedTenantList: 'on' as const,
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),

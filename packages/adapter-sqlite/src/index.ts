@@ -298,6 +298,7 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  studioBuilderAdmission,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -376,6 +377,13 @@ import {
   checkHeldOperationsOf,
   countChecks,
   noteUncheckedCompletion,
+  assertReadsTogether,
+  READ_TOGETHER_LIMITS,
+  runReadsTogether,
+  type HeldCursors,
+  type ReadTogetherOptions,
+  type TogetherAnswer,
+  type TogetherRead,
   type CheckTally,
   registerTrashTargets,
   runPurgePass,
@@ -1457,6 +1465,8 @@ interface ScopeRuntime {
   actor: ScopeActor;
   /** `module@version` → the SQL digest its journal row recorded, null for a row from before #2066. */
   appliedMigrations: Map<string, string | null>;
+  /** Rows module SQL and the kernel's own lists returned since a batched read began; null outside one. */
+  rowTally: { rows: number } | null;
   /**
    * #2090: this runtime has checked and repaired what the kernel derived onto the scope's tables
    * — on its first migration pass, or the last migration of one. Unset again by `migrateScope`,
@@ -4064,12 +4074,14 @@ export class SqliteScopeHost implements ScopeHost {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
+                { tenantId: rt.tenantId },
               );
               return res;
             } catch (err) {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { error: err }),
+                { tenantId: rt.tenantId },
               );
               throw err;
             }
@@ -8125,6 +8137,12 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      ...(authority.kind === 'principal' && !purge && processPass === undefined
+        ? {
+            readTogether: (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions) =>
+              this.readTogether(rt, authority, reads, readOptions, { sessionId, verifiedEmail, delegation }),
+          }
+        : {}),
       invoke: async <O, I>(
         operation: string,
         input?: I,
@@ -8564,6 +8582,108 @@ export class SqliteScopeHost implements ScopeHost {
         return invoked;
       },
     };
+  }
+
+  /**
+   * `ScopeStub.readTogether`: the kernel's `runReadsTogether` over this scope's one connection. A run
+   * here is `invoke`'s run without what only a write needs: no idempotency, no `If-Match`, no drain.
+   */
+  private readTogether(
+    rt: ScopeRuntime,
+    subject: CheckSubject,
+    reads: readonly TogetherRead[],
+    options: ReadTogetherOptions | undefined,
+    caller: { sessionId?: ImpersonationSessionId; verifiedEmail: string | null; delegation?: ScopeDelegation },
+  ): Promise<TogetherAnswer[]> {
+    const { tenantId, scopeId } = rt;
+    const { delegation } = caller;
+    const limits = { ...READ_TOGETHER_LIMITS, ...options?.limits };
+    return rt.actor.enqueue(async () => {
+      assertReadsTogether(reads, limits);
+      rt.invocationId = options?.invocationId ?? null;
+      rt.traceId = callTraceIdOf(options?.traceId);
+      const tally = { rows: 0 };
+      rt.rowTally = tally;
+      try {
+        // The caller's own door, once for the batch: nothing can withdraw it while this task runs.
+        const session = caller.sessionId === undefined ? undefined : this.readImpersonation(caller.sessionId);
+        if (session) assertSessionUsable(session, this.clock(), { tenantId, scopeId });
+        if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+        const at = this.clock();
+
+        const run = async (operation: string, input: unknown, cursors: HeldCursors): Promise<unknown> => {
+          const handler = this.operations.get(operation);
+          if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
+          const gate = this.operationEntitlement.get(operation);
+          if (gate !== undefined && !this.runsOn(scopeId, gate.moduleId)) {
+            throw operationNotInScopeType(operation, this.scopeTypeOf(scopeId));
+          }
+          if (session) assertImpersonationAdmitted(session, operation, this.operationImpersonationRefused);
+          const requiredKey = requiredEntitlementFor(operation, gate, undefined);
+          if (requiredKey && !this.tenantHoldsEntitlement(tenantId, requiredKey)) {
+            throw refuseEntitlement({
+              operation, requiredKey, held: this.heldEntitlements(tenantId), tenantId, scopeId, requestId: options?.invocationId,
+            });
+          }
+          const checks: CheckTally = { calls: 0 };
+          const ctx = this.operationContext(
+            rt, subject, undefined, { platformRequests: 0 }, session, operation, [], at, undefined, undefined, checks,
+            caller.verifiedEmail, delegationCeilingOf(delegation), delegation,
+          );
+          ctx.pageContinuation = () => cursors;
+          const cloned = structuredClone(input);
+          const schema = this.operationInput.get(operation) as { parse(v: unknown): unknown } | undefined;
+          const parsed = schema ? schema.parse(cloned) : cloned;
+          await refuseTrashedTarget(
+            { sql: spineSql(rt.db), plans: this.statePlans, check: ctx.check, now: ctx.now() },
+            operation, this.operationTarget.get(operation), parsed,
+          );
+          await this.runGuards(operation, ctx, parsed);
+          checks.calls = 0;
+          const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+          noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
+          return structuredClone(result);
+        };
+
+        rt.db.exec('BEGIN IMMEDIATE');
+        let done: Awaited<ReturnType<typeof runReadsTogether>>;
+        try {
+          done = await runReadsTogether(
+            {
+              discard: async (fn) => {
+                rt.db.exec('SAVEPOINT substrat_read');
+                try {
+                  return await fn();
+                } finally {
+                  rt.db.exec('ROLLBACK TO substrat_read');
+                  rt.db.exec('RELEASE substrat_read');
+                }
+              },
+              run,
+              rowsRead: () => tally.rows,
+              rowsChanged: () => totalChanges(spineSql(rt.db)),
+            },
+            reads,
+            limits,
+          );
+        } finally {
+          rt.db.exec('ROLLBACK');
+        }
+        // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
+        for (const { operation, error } of done.failures) {
+          if (error instanceof PermissionDenied) {
+            this.recordDenial(rt, subject, operation, error, rt.invocationId, session, delegation);
+          }
+          this.recordRefusal(rt, subject, operation, error, rt.invocationId, session);
+        }
+        return done.answers;
+      } finally {
+        forgetInvocationTrace(rt.invocationId);
+        rt.invocationId = null;
+        rt.traceId = null;
+        rt.rowTally = null;
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -13399,6 +13519,22 @@ export class SqliteScopeHost implements ScopeHost {
           return true;
         }, () => this.recordAdmin(actor, 'recordMigrationsExtracted', { tenantId: null, vertical: verticalSlug }, null, { vertical: verticalSlug, versionId, digest }));
       },
+      admitStudioBuilder: async (actor, input) => {
+        const admission = studioBuilderAdmission.parse(input);
+        const scope = this.directory.prepare('SELECT tenant_id FROM scopes WHERE scope_id = ?').get(admission.scopeId) as
+          | { tenant_id: string }
+          | undefined;
+        if (!scope || scope.tenant_id !== admission.tenantId) {
+          throw substratError('not_found', `unknown scope ${admission.scopeId} in tenant ${admission.tenantId}`);
+        }
+        this.recordAdmin(
+          actor,
+          'admitStudioBuilder',
+          { tenantId: admission.tenantId, scopeId: admission.scopeId, vertical: admission.vertical },
+          null,
+          { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
+        );
+      },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
         const written = this.directoryWriteAndAudit(() => writeDeploymentWireAuth(switchSqlOf(this.directory), row), () => this.recordAdmin(
@@ -17436,6 +17572,10 @@ export class SqliteScopeHost implements ScopeHost {
     };
     // #2192: the call's invocation id, one reader for `ctx.log` and `ctx.requestId`.
     const requestIdNow = (): string | null => rt.invocationId ?? delivery?.invocationId ?? null;
+    const seen = <T>(rows: T[]): T[] => {
+      if (rt.rowTally) rt.rowTally.rows += rows.length;
+      return rows;
+    };
     const ctxRef: OperationContext = {
       tenantId: rt.tenantId,
       scopeId: rt.scopeId,
@@ -17460,6 +17600,7 @@ export class SqliteScopeHost implements ScopeHost {
               derivesAnything(this.derivedPlans(rt.scopeId))
                 ? () => afterRuntimeDdl(spineSql(rt.db), (ddl) => execSqlStatements(rt.db, ddl), this.derivedPlans(rt.scopeId))
                 : undefined,
+              seen,
             ),
           ),
           minted,
@@ -17588,7 +17729,7 @@ export class SqliteScopeHost implements ScopeHost {
           // #119: active rows unless the archive is asked for.
           searchStateWhere(statePlans, entityType, options?.view),
         );
-        return (rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
+        return seen(rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
           (row) => ({ entityType, id: row.id, rank: row.rank }),
         );
       },
@@ -17612,10 +17753,7 @@ export class SqliteScopeHost implements ScopeHost {
           // #119: the bin is the checked reader's, never this one's.
           view: uncheckedView('ctx.page', entityType, params.view),
         });
-        const rows = rt.db.prepare(q.sql).all(...(q.params as never[])) as Record<
-          string,
-          unknown
-        >[];
+        const rows = seen(rt.db.prepare(q.sql).all(...(q.params as never[])) as Record<string, unknown>[]);
         // `pageOf`'s rule — a FULL page may have more, a short one is the end — with the
         // cursor minted from the row's COLUMN (plus the tie-break), and each row's own
         // cursor when asked (#2073: `pageVisible` may stop at a visible row mid-page).
@@ -18391,6 +18529,7 @@ export class SqliteScopeHost implements ScopeHost {
       invocationId: null,
       traceId: null,
       logTally: null,
+      rowTally: null,
     };
     this.scopes.set(key, created);
     this.scopesById.set(scopeId, created);
@@ -18524,6 +18663,8 @@ function scopedSql(
   statefulTables?: ReadonlySet<string>,
   /** #119: the kernel's integrity check, run after any runtime DDL — see `guardSpine`. */
   afterDdl?: () => void,
+  /** Passes on what a query returned, counting it for a batched read (`rowTally`). */
+  seen: <T>(rows: T[]) => T[] = (rows) => rows,
 ): ScopedSql {
   // #1811: a Durable Object refuses a result set over its column cap, `exec` of a SELECT included.
   // The driver knows the width, so it is read off the prepared statement rather than parsed out
@@ -18539,7 +18680,7 @@ function scopedSql(
   };
   return guardSpine({
     query: <T>(sql: string, params: readonly SqlValue[] = []): T[] =>
-      prepare(sql).all(...params) as T[],
+      seen(prepare(sql).all(...params) as T[]),
     exec: (sql: string, params: readonly SqlValue[] = []) => {
       const stmt = prepare(sql);
       // Runtime DDL (a module's own `CREATE TABLE` / `ADD COLUMN` outside a migration) is judged
