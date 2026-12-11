@@ -785,7 +785,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */
-  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean }>;
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; note?: string }>;
 
   /**
    * Delete one archive fork belonging to this app
@@ -1170,7 +1170,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
    */
-  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; createdAt: string | null })[]>;
+  listAppEnvironments(input: { scopeId: string }): Promise<({ name: string; production: boolean; scopeId: string | null; versionId: string | null; hostname: string | null; url: string | null; effects: string | null; ownScript: boolean; settings: Record<string, string>; secrets: string[]; createdAt: string | null })[]>;
 
   /**
    * One page of an app's lifecycle trail (Activity panel), newest first
@@ -1655,7 +1655,7 @@ export interface DashboardClient {
    *
    * `PUT /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/set-app-environment-setting`
    */
-  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; delivered: boolean; note?: string }>;
+  setAppEnvironmentSetting(input: { scopeId: string; name: string; key: string; value: string }): Promise<{ key: string; changed: boolean; secret?: boolean; delivered: boolean; note?: string }>;
 
   /**
    * Request, rotate or revoke one app's mail-in address; an allowlist replaces the address's senders

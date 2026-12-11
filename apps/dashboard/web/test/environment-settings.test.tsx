@@ -100,9 +100,9 @@ it('saves an environment’s own value, and follows production again', async () 
 it('holds a secret of the environment’s own by name: typed into a password field, never shown back, and removed with the plane’s advice (#3530)', async () => {
   pageReads();
   await act(async () => root.render(page('settings/environment')));
-  const input = () => row('SMTP_PASSWORD').querySelector<HTMLElement & { value: string; type: string }>('wa-input')!;
+  const input = () => row('SMTP_PASSWORD').querySelector<HTMLElement & { value: string }>('wa-input')!;
   expect(row('SMTP_PASSWORD').textContent).toContain('not set');
-  expect(input().type).toBe('password');
+  expect(input().getAttribute('type')).toBe('password');
 
   client.setAppEnvironmentSetting.mockResolvedValue({ key: 'SMTP_PASSWORD', changed: true, secret: true, delivered: true });
   await act(async () => type(input(), 'hunter2'));
