@@ -74,6 +74,12 @@ import { DeliveryFailure, type DeliveryPolicyInput } from './delivery-policy.js'
 
 // -- the seams ---------------------------------------------------------------------------------
 
+/** An app that subscribes, and every type it imports from the calling app, where the answer says. */
+export interface RelaySubscription {
+  app: string;
+  types?: readonly string[];
+}
+
 /**
  * The router, as a sending broker reaches it. Who is calling is the transport's to name, from the
  * dispatch it runs under, never an argument: neither method takes the calling app.
@@ -86,7 +92,7 @@ export interface RelayRouter {
    * router holds it to its directory. Absent only where no message is in hand (the pure host's
    * eligibility read); a transport that needs it refuses such a call.
    */
-  subscribers(input: { tenantId: string; scopeId?: string; type: string }): Promise<readonly string[]>;
+  subscribers(input: { tenantId: string; scopeId?: string; type: string }): Promise<readonly RelaySubscription[]>;
   /** Carry one message to one app's broker. A throw is a failure, retried; an answer is final. */
   forward(tenantId: string, handoff: RelayHandoff): Promise<RelayAnswer>;
 }
@@ -101,7 +107,14 @@ export type ExportOutcome =
   | { outcome: 'paused'; missing: readonly string[] };
 
 export interface RelayExports {
-  exportOne(input: { tenantId: string; scopeId: string; consumer: string; message: BrokerMessage }): Promise<ExportOutcome>;
+  exportOne(input: {
+    tenantId: string;
+    scopeId: string;
+    consumer: string;
+    message: BrokerMessage;
+    /** Every type the consumer imports from this app (`ExportReadInput.due`). Absent: not known. */
+    due?: readonly string[];
+  }): Promise<ExportOutcome>;
 }
 
 /**
@@ -445,8 +458,11 @@ export class BrokerRelay {
   }
 
   private async relayEvent(message: BrokerMessage): Promise<void> {
+    const subscriptions = () => this.opts.router.subscribers({ tenantId: message.tenantId, scopeId: message.scopeId, type: message.type });
+    let asked: readonly RelaySubscription[] | undefined;
     if (!this.resolved(message.id)) {
-      const apps = await this.opts.router.subscribers({ tenantId: message.tenantId, scopeId: message.scopeId, type: message.type });
+      asked = await subscriptions();
+      const apps = asked.map((s) => s.app);
       const at = this.now();
       this.sql.transaction(() => {
         this.sql.run(
@@ -467,11 +483,15 @@ export class BrokerRelay {
     const failures: string[] = [];
     for (const hop of this.hops(message.id).filter((h) => h.state === 'owed')) {
       try {
+        // A retry owes the hops it resolved, and asks again only for what each app imports now.
+        asked ??= await subscriptions();
+        const due = asked.find((s) => s.app === hop.app)?.types;
         const exported = await this.opts.exports.exportOne({
           tenantId: message.tenantId,
           scopeId: message.scopeId,
           consumer: hop.app,
           message,
+          ...(due ? { due } : {}),
         });
         if (exported.outcome === 'unexported') {
           this.settleHop(message.id, hop.app, 'unexported');
@@ -1009,6 +1029,7 @@ export function exportOneVia(
     consumer: string;
     after: string | null;
     wants: { type: string; schemaVersion: number }[];
+    due: string[] | null;
   }) => Promise<{
     events: readonly ExportedEvent[];
     withheld: readonly WithheldEvent[];
@@ -1016,14 +1037,14 @@ export function exportOneVia(
     paused: { missing: readonly string[] } | null;
   }>,
 ): RelayExports['exportOne'] {
-  return async ({ tenantId, scopeId, consumer, message }) => {
+  return async ({ tenantId, scopeId, consumer, message, due }) => {
     const row = JSON.parse(message.body) as { schema_version?: unknown };
     const schemaVersion = Number(row.schema_version);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1) {
       // The decode the export read would fail on, named the way it names it.
       return { outcome: 'withheld', withheld: withheldOf(message, 'undecodable') };
     }
-    const batch = await read({ tenantId, scopeId, consumer, after: idJustBefore(message.id), wants: [{ type: message.type, schemaVersion }] });
+    const batch = await read({ tenantId, scopeId, consumer, after: idJustBefore(message.id), wants: [{ type: message.type, schemaVersion }], due: due ? [...due] : null });
     if (batch.paused) return { outcome: 'paused', missing: batch.paused.missing };
     if (batch.unexported.length > 0) return { outcome: 'unexported' };
     const event = batch.events.find((e) => e.id === message.id);

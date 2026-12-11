@@ -122,6 +122,28 @@ handler. Cause chains are bounded at eight cross-app hops.
 The PII label is a producer declaration, not a sanitizer. Export a deliberately non-personal
 fact, such as the business category used for a count, rather than a copied customer profile.
 
+### Keeping a copy of an entity
+
+An exported event carries its place in its entity's own stream, `event.sequence`: `number` is the
+kernel's count of that entity's events, and `previous` the number of the last one before it that your app
+was due, or `null` for the first. Store `number` beside the copy and compare `previous` with it:
+
+```ts
+const [held] = ctx.sql.query<{ seen: number | null }>('SELECT seen FROM accounts WHERE id = ?', [event.entity.entityId]);
+const previous = event.sequence?.previous ?? null;
+if (previous !== null && (!held || (held.seen !== null && held.seen < previous))) {
+  // Something about this account did not arrive: leave the event out and read the account again.
+}
+```
+
+A row that came from the offering app's list has no number yet (`seen` is null) and takes the first
+event's. Compare with `previous`, not with `number - 1`. Your app is sent only the types it subscribes to, so the
+count has steps that are no loss. An event that was withheld from your app counts as due, because it is a
+loss. `sequence` is absent when the platform cannot say, as for an event written before the count existed.
+
+Subscribe with `delivery: { ordered: true }` to get one entity's events in order. An app that offers an
+entity keys those events on it (`delivery: { key: 'entity' }`), and its manifest is refused without that.
+
 The consumer owns a **watermark**: the producer event ID up to which it has read. Its
 delivery journal records the handlers already run. Each handler's database writes commit
 with its delivery record; the watermark advances after the batch. This makes normal

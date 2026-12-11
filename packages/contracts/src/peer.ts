@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { eventType } from './events.js';
 import { auditOperationId, instant, permissionKey, platformActorId, scopeId, tenantId, verticalSlug } from './ids.js';
 
 /**
@@ -88,6 +89,9 @@ export type PeerSpec = z.infer<typeof peerSpec>;
  *
  * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
  * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
+ * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
  */
 export const offerSpec = z.object({
   contract: z.string().min(1),
@@ -100,6 +104,7 @@ export const offerSpec = z.object({
     .array(permissionKey)
     .max(PEER_PERMISSIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
+  copied: z.array(eventType).min(1).optional(),
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 

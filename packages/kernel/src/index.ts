@@ -973,6 +973,7 @@ export type {
   RelayRequest,
   RelayResume,
   RelayRouter,
+  RelaySubscription,
   ResumeResult,
   ResumeTarget,
   WaitRecord,
@@ -1875,6 +1876,7 @@ export type {
 export {
   VERTICAL_EVENTS_DDL,
   EXPORT_HOPS_SQL,
+  EXPORT_PREVIOUS_SQL,
   emptyImportResult,
   IMPORT_CURSORS_SQL,
   IMPORT_CURSOR_OF_SQL,
@@ -1887,6 +1889,7 @@ export {
   importCursorSourceOf,
   exportedSinceQuery,
   exportReadQuery,
+  exportDue,
   exportReadPlan,
   planExportBatch,
   withheldNote,

@@ -856,13 +856,13 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
   });
 
   it('the manifest takes one entry per contract, spelled canonically', () => {
-    const manifest = (offers: unknown) =>
+    const manifest = (offers: unknown, emits: unknown[] = []) =>
       moduleManifest.safeParse({
         id: '@test/target',
         version: '1.0.0',
         kernelContract: '^0.0.1',
         permissions: [],
-        events: { emits: [], consumes: [] },
+        events: { emits, consumes: [] },
         migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
         attachmentTargets: [],
         entitlementKey: 'target',
@@ -873,6 +873,13 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
     expect(manifest([entry, entry]).success).toBe(false);
     expect(manifest([{ ...entry, contract: 'directory.person' }]).success).toBe(false);
     expect(manifest([{ ...entry, operations: [] }]).success).toBe(false);
+    // K-75: what carries an offered entity on is sent in order per entity.
+    const copied = [{ ...entry, copied: ['person.changed'] }];
+    const changed = { type: 'person.changed', schemaVersion: 1 };
+    expect(manifest(copied, [{ ...changed, delivery: { key: 'entity' } }]).success).toBe(true);
+    for (const emits of [[], [changed], [{ ...changed, delivery: { key: { field: 'id' } } }]]) {
+      expect(manifest(copied, emits).error?.issues.map((i) => i.message)).toEqual([expect.stringMatching(/follow person\.changed — declare/)]);
+    }
   });
 });
 

@@ -689,6 +689,39 @@ export function verticalEventsContractSuite(
       expect(direct).toMatchObject({ events: [], withheld: [], unexported: [{ type: 'crm.customer-noted', schemaVersion: 1 }] });
     });
 
+    it('each event names the number of the last one before it this receiver was due (K-75)', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      await install(t, BOARD_VERTICAL);
+      const id = await create(t, p, 'Numbered');
+      await crm(t, p, 'crm/note', { id }); // not exported: never due
+      await crm(t, p, 'crm/touch', { id });
+      const kept = await create(t, p, 'A Person', { pii: 'direct' }); // due, and withheld
+      await crm(t, p, 'crm/touch', { id: kept });
+
+      const created = { type: 'crm.customer-created', schemaVersion: 1 };
+      const touched = { type: 'crm.customer-touched', schemaVersion: 1 };
+      const sequences = async (wants: (typeof created)[], due?: string[] | null) =>
+        (
+          await fx.producer.admin.readExportedEvents(staff, t, p, {
+            consumer: BOARD_VERTICAL,
+            after: null,
+            wants,
+            limit: 100,
+            ...(due === undefined ? {} : { due }),
+          })
+        ).events.map((e) => e.sequence);
+      expect(await sequences([created, touched])).toEqual([
+        { number: 1, previous: null },
+        { number: 3, previous: 1 },
+        { number: 2, previous: 1 },
+      ]);
+      // A receiver of the one type was due nothing before it. The relay reads one type and says the rest.
+      expect((await sequences([touched]))[0]).toEqual({ number: 3, previous: null });
+      expect((await sequences([touched], [created.type, touched.type]))[0]).toEqual({ number: 3, previous: 1 });
+      expect(await sequences([touched], null)).toEqual([undefined, undefined]);
+    });
+
     it('only piiClass none crosses: a classified instance is withheld, named at the consumer, never carried', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);
