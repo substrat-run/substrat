@@ -62,7 +62,7 @@ const OUTBOX_DDL = `
     actor TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
     pii_class TEXT NOT NULL, subject_id TEXT, payload TEXT, authorization TEXT,
     impersonation TEXT, delegation TEXT, operation TEXT, version TEXT, caused_by TEXT, invocation_id TEXT,
-    trace_id TEXT, drained_at TEXT
+    trace_id TEXT, entity_seq INTEGER, drained_at TEXT
   );
   CREATE TABLE _substrat_deliveries (
     event_id TEXT NOT NULL, consumer_module TEXT NOT NULL, delivered_at TEXT NOT NULL,
@@ -155,6 +155,7 @@ function strictHistoryOf(row: RawOutboxRow): HistoryEntry {
     version: row.version,
     causedBy: row.caused_by as EventId | null,
     invocationId: row.invocation_id,
+    entitySeq: row.entity_seq ?? null,
   };
 }
 

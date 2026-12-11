@@ -16,7 +16,8 @@
  *    first has loaded, sealed and served since: the load is refused in its own transaction, and the
  *    attempt starts again, where it finds the source sealed.
  * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
- *    id on both sides (`moveCheck`).
+ *    id on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
+ *    and so in no dump (`ScopeWorkState`): the target takes the source's, and wakes for it.
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
  *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
  *    and the source keeps that write as a kept copy. The kept marker is released and the order starts
@@ -38,7 +39,7 @@
  *
  * Off by default, twice: a host routes and moves only when given the supervised namespace
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
- * with `SUBSTRAT_SCOPE_SUPERVISED` bound. No environment sets either.
+ * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
 import type {
   ScopeDumpChange,
@@ -49,7 +50,10 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, metaValueIn, ulid, type CarriedAway, type KeptCopy, type LoadMarker } from '@substrat-run/kernel';
+import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
+import type { PurgeAlarmState } from './scope-do.js';
+import type { ScopeWakeState } from './scope-wake.js';
 
 /** Which class serves a scope in an app that runs both. */
 export type ScopeClass = 'object' | 'supervised';
@@ -57,7 +61,7 @@ export type ScopeClass = 'object' | 'supervised';
 /** The switch a scope's own wake reads before it moves itself: `on`, or nothing moves. */
 export const SCOPE_FACET_MOVE_SWITCH = 'SUBSTRAT_SCOPE_FACET_MOVE';
 /** The binding naming the supervisor class a scope moves into, in an app that runs both. */
-export const SCOPE_SUPERVISED_BINDING = 'SUBSTRAT_SCOPE_SUPERVISED';
+export const SCOPE_SUPERVISED_BINDING = 'SCOPE_SUPERVISED';
 
 /** The object form's key-value key holding the record of the class. */
 export const SCOPE_CLASS_KEY = 'substrat:scope-class';
@@ -123,6 +127,36 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
 }
 
+/**
+ * The stub of the object that serves a scope: how everything in the script that holds the scope
+ * namespace addresses one (the scope host, the delivery broker, the lake writer). `supervised` is the
+ * supervisor class's namespace in an app that runs both (`SCOPE_SUPERVISED_BINDING`). Without it the
+ * answer is the plain stub of the one class there is. With it, every call first asks the object form's
+ * object which class serves the scope and is made there, so a stub never outlives a move or a
+ * rollback. Never thenable, so it can be returned from an async function as itself.
+ */
+export function servingScopeStub<T extends object>(
+  scopes: DurableObjectNamespace,
+  scopeId: string,
+  supervised: DurableObjectNamespace | undefined,
+): T {
+  const objectForm = scopes.get(scopes.idFromName(scopeId)) as unknown as T & { scopeClassHere(): Promise<ScopeClass> };
+  if (!supervised) return objectForm;
+  return new Proxy(
+    {},
+    {
+      get(_target, method) {
+        if (typeof method !== 'string' || method === 'then') return undefined;
+        return async (...args: unknown[]) => {
+          const target =
+            (await objectForm.scopeClassHere()) === 'supervised' ? supervised.get(supervised.idFromName(scopeId)) : objectForm;
+          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
+        };
+      },
+    },
+  ) as T;
+}
+
 /** How long a wake waits after a failed move before it tries again, by attempts so far, ms. */
 export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000];
 export const facetMoveBackoffMs = (attempts: number): number =>
@@ -161,6 +195,18 @@ type CheckedLoadAnswer =
   | { refused: false; tables?: number };
 
 /**
+ * What a scope keeps of its own unfinished work in key-value storage, which no dump carries: what the
+ * control plane last told it about delivery, how far its broker handoff got and when it retries, and
+ * the wakes it armed. Read and written whole (`scopeWorkState`, `takeScopeWorkState`). Null: not held.
+ */
+export interface ScopeWorkState {
+  deliveryMode: DeliveryModeState | null;
+  handoff: HandoffState | null;
+  wake: ScopeWakeState | null;
+  dueAlarm: PurgeAlarmState | null;
+}
+
+/**
  * The scope RPC a move needs of each side: the object form's object, the supervisor's (which
  * forwards each to its facet), or the object form itself when its own wake runs the move.
  */
@@ -196,6 +242,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  scopeWorkState(): Promise<ScopeWorkState>;
+  takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
 }
@@ -417,6 +465,12 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
       throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
     }
+
+    // The scope's unfinished work goes along before the seal, so a run that stops anywhere after it
+    // leaves a target that knows what is still owed. What the source's own alarm does meanwhile moves
+    // only its marks, and a handoff sent again from an older mark is one the broker already holds.
+    const taken = await to.takeScopeWorkState(await from.scopeWorkState(), input.fence);
+    if ('refused' in taken) throw new FacetMoveError(`${SUPERSEDED_TRANSITION_REFUSAL}`);
 
     // 3. Tombstone the source, fenced on what the copy read.
     const sealed = await from.wipeCarried(

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.10.0",
   "description": "A test fixture, pushed to TEST by hand: a named environment given connections of its own stores a loopback mail connection and sends queued and relayed mail through it (D-83, #3530). Not a workspace member, and not an example to copy",
   "substrat": {
     "slug": "environment-effects",
@@ -45,17 +46,17 @@
     "push": "substrat entry && substrat push"
   },
   "dependencies": {
-    "@substrat-run/adapter-cloudflare": "^0.254.0",
-    "@substrat-run/attachment-extractors": "^0.2.115",
-    "@substrat-run/contracts": "^0.248.0",
-    "@substrat-run/kernel": "^0.254.0",
-    "@substrat-run/vertical-host": "^0.254.0",
+    "@substrat-run/adapter-cloudflare": "^0.259.0",
+    "@substrat-run/attachment-extractors": "^0.2.120",
+    "@substrat-run/contracts": "^0.253.0",
+    "@substrat-run/kernel": "^0.259.0",
+    "@substrat-run/vertical-host": "^0.259.0",
     "hono": "^4.12.30"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261023.1",
-    "@substrat-run/cli": "^0.86.1",
-    "@substrat-run/model-emit": "^0.24.4",
+    "@substrat-run/cli": "^0.88.0",
+    "@substrat-run/model-emit": "^0.26.0",
     "@types/node": "^22.0.0",
     "typescript": "^7.0.0",
     "wrangler": "^4.151.0"

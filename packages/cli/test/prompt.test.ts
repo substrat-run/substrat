@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { ask } from '../src/prompt.js';
+import { ask, readHidden } from '../src/prompt.js';
 
 /** A stand-in terminal: what the person types goes into `input`, the prompt comes out of `output`. */
 function io(terminal: boolean) {
@@ -37,5 +37,26 @@ describe('ask — every way a prompt can end is an answer the caller sees', () =
     expect(t.onInterrupt).toHaveBeenCalledOnce();
     // Not resolved as `undefined`, which a caller would take as "no answer" and carry on.
     expect(settled).toBe('pending');
+  });
+});
+
+describe('readHidden — a value that may be a secret', () => {
+  it('is asked for on a terminal and never written back to it', async () => {
+    const t = io(true);
+    let shown = '';
+    t.output.on('data', (d: Buffer) => (shown += d.toString()));
+    const value = readHidden('API_KEY (not shown): ', t);
+    t.input.write('s3cret\r');
+    await expect(value).resolves.toBe('s3cret');
+    expect(shown).toBe('API_KEY (not shown): \n');
+  });
+
+  it('is read whole from piped stdin, less its last newline, and nothing piped is no value', async () => {
+    const piped = io(false);
+    piped.input.end('line one\nline two\n');
+    await expect(readHidden('', piped)).resolves.toBe('line one\nline two');
+    const empty = io(false);
+    empty.input.end();
+    await expect(readHidden('', empty)).resolves.toBeUndefined();
   });
 });

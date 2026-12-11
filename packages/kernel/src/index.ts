@@ -661,7 +661,7 @@ export {
 } from './scope-work-bindings.js';
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
-export { createUlid, ulid, ulidTime, type UlidMint } from './ulid.js';
+export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
   personaPrincipal,
   seatWorld,
@@ -819,6 +819,7 @@ export {
   type RoleState,
   type StoredRoles,
 } from './reserved-roles.js';
+export { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,
@@ -1200,6 +1201,7 @@ export {
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENT_SETTINGS_COLUMNS,
   APP_ENVIRONMENTS_DDL,
+  assertEnvironmentSetting,
   checkpointSideIn,
   claimEnvironmentServeIn,
   connectionReachIn,
@@ -1208,6 +1210,7 @@ export {
   deliveryEnvironmentIn,
   deliveryEnvironmentOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  ENVIRONMENT_SECRETS_DDL,
   environmentBindRefusalIn,
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
@@ -1217,20 +1220,26 @@ export {
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
+  environmentSecretsIn,
   environmentServedVersionIn,
+  environmentSettingAudit,
   environmentsOf,
+  openEnvironmentSecretRows,
   previewScopeSlug,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentSecretIn,
   setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   type CheckpointSide,
   type DefineEnvironmentInput,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
 } from './app-environments.js';
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
@@ -1748,6 +1757,8 @@ export {
   REQUEST_ROLLUP_LIMIT_MAX,
   RequestRollupSaturated,
   listRequestDayRows,
+  requestDayOfRow,
+  type RequestDayRow,
   listRequestRollupDayRows,
   pruneRequestDayRows,
   recordRequestDayRows,
@@ -1766,6 +1777,10 @@ export {
   COST_ROLLUP_LIMIT_MAX,
   attributeCostDay,
   listCostDayRows,
+  costDayOfRow,
+  costDayTotaller,
+  type CostDayRow,
+  type CostTotalRow,
   listCostRollupDayRows,
   pruneCostDayRows,
   readCostDirectory,
@@ -1803,6 +1818,8 @@ export {
   METER_DAYS_LIMIT_DEFAULT,
   METER_DAYS_LIMIT_MAX,
   listMeterDayRows,
+  meterDayOfRow,
+  type MeterDayRow,
   listMeterDayTakeRows,
   pruneMeterDayRows,
   recordMeterDayRows,
@@ -1910,6 +1927,7 @@ export {
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_DDL,
   DIRECTORY_LAKE_WINDOW_DAYS,
+  directoryLakeWindowStart,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
   advanceDirectoryLakeBackfill,

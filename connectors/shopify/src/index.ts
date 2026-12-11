@@ -94,7 +94,8 @@ export { runShopifyCall, shopifyCallOptionsOf, type ShopifyCallDeps } from './ca
  * behind the walk and is met again rather than shifting another out of sight. A pass that stops at
  * its page budget keeps the GraphQL cursor it stopped at (`resume`), so a bulk edit that saves
  * thousands of products in one second is walked in order across passes instead of re-read from the
- * top each time.
+ * top each time. The cursor is also saved every {@link SHOPIFY_SAVE_EVERY_ROWS} records, so a pass
+ * that dies part-way loses the last few of them rather than everything it landed.
  *
  * **A change younger than {@link SHOPIFY_SETTLE_MS} is left for the next pass.** Shopify answers a
  * filtered list from its search index, which can lag a write by seconds. A walk that landed a row
@@ -116,7 +117,10 @@ export { runShopifyCall, shopifyCallOptionsOf, type ShopifyCallDeps } from './ca
  * As WooCommerce's (#3224), with Shopify's simpler ground truth: there is no trash, and `nodes(ids:)`
  * answers `null` for an id the shop does not hold, so once per {@link SHOPIFY_RECONCILE_EVERY_MS}
  * the connector asks about every id it delivered, a hundred at a time, and reports each missing one
- * as `removed` / `deleted`. **Orders are reconciled only when the app holds `read_all_orders`**:
+ * as `removed` / `deleted`. The ids are settled lowest first, products before orders, and the last
+ * one settled is kept (`lastSync.reconciling`): a round a pass cannot finish (it asks about at most
+ * {@link SHOPIFY_RECONCILE_CHUNKS_PER_SYNC} hundreds, and its time may run out first) goes on from
+ * there on the next pass. **Orders are reconciled only when the app holds `read_all_orders`**:
  * without it an order turns invisible at 60 days old, which `nodes` cannot tell from a delete, and
  * reporting it would tell a vertical that a real order was deleted.
  *
@@ -132,7 +136,7 @@ export { runShopifyCall, shopifyCallOptionsOf, type ShopifyCallDeps } from './ca
  *
  * All as WooCommerce's: the platform's binding names the scope, the operation and its permission
  * and refuses a binding whose connection lacks it; a record that cannot land is waited at for
- * {@link SHOPIFY_ROW_ATTEMPTS} passes then skipped, and retried on the reconcile cadence; a
+ * {@link SHOPIFY_ROW_ATTEMPTS} passes then skipped, and retried as each reconcile round starts; a
  * connection is keyed on the shop its probe names (`<handle>.myshopify.com`), and a scope may own
  * its shop's connection (`owner: 'scope'`, #3201).
  */
@@ -152,6 +156,12 @@ export const SHOPIFY_RECONCILE_EVERY_MS = 60 * 60 * 1000;
  */
 export const SHOPIFY_PAGES_PER_SYNC = 40;
 
+/** How many records a walk lands between two saves of its cursor. */
+export const SHOPIFY_SAVE_EVERY_ROWS = 25;
+
+/** How many batches (of {@link SHOPIFY_NODES_PAGE} delivered ids) one pass's reconcile asks about at most. */
+export const SHOPIFY_RECONCILE_CHUNKS_PER_SYNC = 20;
+
 /** Changes younger than this are left for the next pass, for Shopify's search index to catch up. */
 export const SHOPIFY_SETTLE_MS = 2 * 60 * 1000;
 
@@ -166,6 +176,13 @@ export interface ShopifyCursor {
   at: string | null;
   landedAt: string[];
   resume?: { from: string | null; after: string };
+}
+
+/** A reconcile round under way: when it started, and the last delivered id it has settled. */
+export interface ShopifyReconcileRound {
+  startedAt: string;
+  resource: ShopifyResource;
+  after: number;
 }
 
 /**
@@ -199,6 +216,8 @@ export interface ShopifySync {
   landed: { products: number; orders: number; removed: number };
   /** When the delivered ids were last reconciled in full; absent until the first time. */
   reconciledAt?: string;
+  /** The reconcile round a pass left unfinished; the next pass goes on with it. Absent between rounds. */
+  reconciling?: ShopifyReconcileRound;
   /** False when the app lacks `read_all_orders`, so deleted orders are not reported. */
   ordersReconciled?: boolean;
   stalled?: ShopifyRowFailure[];
@@ -220,6 +239,8 @@ export interface ShopifyConnectorOptions {
   pagesPerSync?: number;
   /** How often delivered ids are reconciled; {@link SHOPIFY_RECONCILE_EVERY_MS} by default. */
   reconcileEveryMs?: number;
+  /** Batches of delivered ids one pass reconciles; {@link SHOPIFY_RECONCILE_CHUNKS_PER_SYNC} by default. */
+  reconcileChunksPerSync?: number;
   /** How young a change is left for the next pass; {@link SHOPIFY_SETTLE_MS} by default. */
   settleMs?: number;
 }
@@ -319,6 +340,8 @@ async function walkChanged<T extends { id: string; updatedAt: string }>(
   pages: number,
   until: string,
   customers: boolean,
+  /** Called each time the cursor has moved. */
+  moved: () => Promise<void>,
 ): Promise<void> {
   const resume = walk.cursor.resume;
   const from = resume ? resume.from : walk.cursor.at === null ? null : secondBefore(walk.cursor.at);
@@ -354,6 +377,7 @@ async function walkChanged<T extends { id: string; updatedAt: string }>(
       const { at } = r;
       walk.cursor = { ...walk.cursor, ...(walk.cursor.at === at ? { landedAt: [...walk.cursor.landedAt, id] } : { at, landedAt: [id] }) };
       if (landed) walk.landed += 1;
+      await moved();
     }
     if (!page.hasNextPage || page.endCursor === null) {
       walk.cursor = withoutResume(walk.cursor);
@@ -374,39 +398,47 @@ function withoutResume(cursor: ShopifyCursor): ShopifyCursor {
 }
 
 /**
- * Reconcile one resource's delivered ids against the shop: every one `nodes` answers `null` for is
- * reported deleted, and forgotten only once its removal has landed. A removal that fails for its own
- * record (the app's operation refused that one) is kept, so the next reconcile reports it again, and
- * the walk goes on to the next id: one refused removal must not hold back every id after it. A
- * failure that says nothing about the record (the credential, the landing permission) ends it, as it
- * ends the walk.
+ * Settle one resource's delivered ids against the shop, from the one after `round.after`, moving it
+ * on as each is settled: every one `nodes` answers `null` for is reported deleted, and forgotten only
+ * once its removal has landed. A removal that fails for its own record (the app's operation refused
+ * that one) is kept and handed to `refused`, so the next round reports it again, and this one goes on
+ * to the next id: one refused removal must not hold back every id after it. A failure that says
+ * nothing about the record (the credential, the landing permission) ends it, as it ends the walk.
+ * Answers false when `budget` stopped it before the last id.
  */
 async function reconcile(
   api: ShopifyApi,
   seen: SeenIds,
-  land: (id: number) => Promise<void>,
-): Promise<{ removed: number; failed: { id: number; error: unknown }[] }> {
+  round: ShopifyReconcileRound,
+  /** How many batches the pass may still ask about. */
+  budget: { chunks: number },
+  remove: (id: number) => Promise<void>,
+  refused: (id: number, error: unknown) => void,
+  /** Called after each batch, with `round` standing at its last id. */
+  settled: () => Promise<void>,
+): Promise<boolean> {
   await seen.loadAll();
-  const tracked = seen.all();
-  let removed = 0;
-  const failed: { id: number; error: unknown }[] = [];
-  for (let i = 0; i < tracked.length; i += SHOPIFY_NODES_PAGE) {
-    const chunk = tracked.slice(i, i + SHOPIFY_NODES_PAGE);
+  const due = seen.all().filter((id) => id > round.after);
+  for (let i = 0; i < due.length; i += SHOPIFY_NODES_PAGE) {
+    if (budget.chunks <= 0) return false;
+    budget.chunks -= 1;
+    const chunk = due.slice(i, i + SHOPIFY_NODES_PAGE);
     const present = await api.presentIds(seen.resource, chunk);
     for (const id of chunk) {
-      if (present.has(id)) continue;
-      try {
-        await land(id);
-      } catch (error) {
-        if (verdictOf(error) === 'pass') throw error;
-        failed.push({ id, error });
-        continue;
+      if (!present.has(id)) {
+        try {
+          await remove(id);
+          await seen.forget(id);
+        } catch (error) {
+          if (verdictOf(error) === 'pass') throw error;
+          refused(id, error);
+        }
       }
-      await seen.forget(id);
-      removed += 1;
+      round.after = id;
     }
+    await settled();
   }
-  return { removed, failed };
+  return true;
 }
 
 /** The scopes the app holds, as the shop reports them. Refuses a shop that lacks a required one. */
@@ -464,39 +496,45 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
   const seenProducts = new SeenIds(ctx.state, 'products');
   const seenOrders = new SeenIds(ctx.state, 'orders');
   const lastReconciled = lastSync?.reconciledAt;
-  const reconcileDue = lastReconciled === undefined || now() - Date.parse(lastReconciled) >= (options.reconcileEveryMs ?? SHOPIFY_RECONCILE_EVERY_MS);
+  let reconciling = lastSync?.reconciling;
+  const reconcileDue = reconciling !== undefined || lastReconciled === undefined || now() - Date.parse(lastReconciled) >= (options.reconcileEveryMs ?? SHOPIFY_RECONCILE_EVERY_MS);
   let reconciledAt = lastReconciled;
   let removed = 0;
   const failures = new RowFailures(lastSync, () => new Date(now()).toISOString());
+  /** What a save is for: everything but when it was made and how much the pass landed. */
+  const position = (sync: ShopifySync | undefined): string | undefined => sync && JSON.stringify({ ...sync, syncedAt: undefined, landed: undefined });
+  let saved = position(lastSync);
   const save = async (): Promise<void> => {
     // The ids first: a pass that dies between the two writes lands its rows again, which is safe.
     await seenProducts.flush();
     await seenOrders.flush();
-    const caughtUp = products.caughtUp && orders.caughtUp;
-    const same = (a: ShopifyCursor | undefined, b: ShopifyCursor): boolean => JSON.stringify(a) === JSON.stringify(b);
-    const moved =
-      !same(lastSync?.products, products.cursor) ||
-      !same(lastSync?.orders, orders.cursor) ||
-      reconciledAt !== lastReconciled ||
-      lastSync?.ordersReconciled !== allOrders ||
-      removed > 0 ||
-      failures.changed;
-    // An idle pass writes nothing: most passes find a shop nobody has touched.
-    if (!moved && lastSync?.caughtUp === caughtUp) return;
     const synced: ShopifySync = {
       syncedAt: new Date(now()).toISOString(),
       products: products.cursor,
       orders: orders.cursor,
-      caughtUp,
+      caughtUp: products.caughtUp && orders.caughtUp,
       landed: { products: products.landed, orders: orders.landed, removed },
       ...(reconciledAt === undefined ? {} : { reconciledAt }),
+      // A copy: the platform holds what it was handed to compare its next write against, and the round moves on.
+      ...(reconciling === undefined ? {} : { reconciling: { ...reconciling } }),
       ordersReconciled: allOrders,
       ...(failures.stalledRows.length === 0 ? {} : { stalled: failures.stalledRows }),
       ...(failures.skipped.length === 0 ? {} : { skipped: failures.skipped }),
     };
+    // An idle pass writes nothing: most passes find a shop nobody has touched.
+    const at = position(synced);
+    if (at === saved) return;
     // The platform writes it only over the binding this pass started from: a scope unbound while
     // the pass ran keeps its tombstone, rather than being bound again by the pass's write.
     await ctx.state.put(SHOPIFY_SYNC_STATE, synced);
+    saved = at;
+  };
+  let unsavedRows = 0;
+  const moved = async (): Promise<void> => {
+    unsavedRows += 1;
+    if (unsavedRows < SHOPIFY_SAVE_EVERY_ROWS) return;
+    unsavedRows = 0;
+    await save();
   };
 
   const landProduct = async (row: ShopifyProduct): Promise<boolean> => {
@@ -553,33 +591,44 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
       }
     }
   };
-  await step(() => walkChanged(api, 'products', parseProduct, landProduct, failures, operation, products, pages, until, customers));
-  await step(() => walkChanged(api, 'orders', parseOrder, landOrder, failures, operation, orders, pages, until, customers));
+  await step(() => walkChanged(api, 'products', parseProduct, landProduct, failures, operation, products, pages, until, customers, moved));
+  await step(() => walkChanged(api, 'orders', parseOrder, landOrder, failures, operation, orders, pages, until, customers, moved));
   if (reconcileDue) {
+    // Skipped records are tried again as a round starts: slowly, since each costs a read.
+    if (reconciling === undefined) {
+      await step(async () => {
+        await retrySkipped('products', parseProduct, landProduct, products);
+        await retrySkipped('orders', parseOrder, landOrder, orders);
+      });
+    }
+    const refused: { id: number; error: unknown }[] = [];
     await step(async () => {
-      const startedAt = new Date(now()).toISOString();
-      const report = (resource: ShopifyResource) => async (id: number) => {
-        const key = resource === 'products' ? { record: 'product', productId: String(id) } : { record: 'order', orderId: String(id) };
-        await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal: 'deleted', observedAt: new Date(now()).toISOString() }));
-      };
-      const results = [await reconcile(api, seenProducts, report('products'))];
-      // Without read_all_orders an old order is invisible, which no answer tells from a delete.
-      if (allOrders) results.push(await reconcile(api, seenOrders, report('orders')));
-      removed += results.reduce((n, r) => n + r.removed, 0);
-      reconciledAt = startedAt;
-      // Kept and reported again next hour; said on the pass, without stopping what comes after.
-      const refused = results.flatMap((r) => r.failed);
-      if (refused.length > 0) {
-        removalFailure = new Error(
-          `${refused.length} removal(s) did not land and are reported again next reconcile; first: ${refused[0]!.id}: ${refused[0]!.error instanceof Error ? refused[0]!.error.message : String(refused[0]!.error)}`,
-          { cause: refused[0]!.error },
-        );
+      const round: ShopifyReconcileRound = { ...(reconciling ?? { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 }) };
+      reconciling = round;
+      const budget = { chunks: options.reconcileChunksPerSync ?? SHOPIFY_RECONCILE_CHUNKS_PER_SYNC };
+      for (const seen of round.resource === 'products' ? [seenProducts, seenOrders] : [seenOrders]) {
+        // Without read_all_orders an old order is invisible, which no answer tells from a delete.
+        if (seen.resource === 'orders' && !allOrders) continue;
+        if (round.resource !== seen.resource) Object.assign(round, { resource: seen.resource, after: 0 });
+        const remove = async (id: number): Promise<void> => {
+          const key = seen.resource === 'products' ? { record: 'product', productId: String(id) } : { record: 'order', orderId: String(id) };
+          await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal: 'deleted', observedAt: new Date(now()).toISOString() }));
+          removed += 1;
+        };
+        // Out of budget: the round stays where it is, and the next pass goes on with it.
+        if (!(await reconcile(api, seen, round, budget, remove, (id, error) => refused.push({ id, error }), save))) return;
       }
+      reconciling = undefined;
+      reconciledAt = round.startedAt;
     });
-    await step(async () => {
-      await retrySkipped('products', parseProduct, landProduct, products);
-      await retrySkipped('orders', parseOrder, landOrder, orders);
-    });
+    // Kept and reported again next round; said on the pass, without stopping what comes after.
+    if (refused.length > 0) {
+      const { id, error } = refused[0]!;
+      removalFailure = new Error(
+        `${refused.length} removal(s) did not land and are reported again next reconcile; first: ${id}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
   }
   await save();
   failure ??= removalFailure;

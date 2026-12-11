@@ -464,6 +464,8 @@ export const appEnvironmentRow = z.object({
    * what production carries onto it. Empty for production, and for an environment that holds none.
    */
   settings: z.record(z.string(), z.string()),
+  /** The declared keys of the secrets a named environment holds of its own: names only, a value is never read back. */
+  secrets: z.array(z.string()),
   createdAt: z.string().nullable(),
 });
 
@@ -1962,7 +1964,8 @@ export const dashboardRoutes = defineRoutes({
   // #3530: a named environment's own value for one declared setting, saved by the vertical's owner
   // and delivered to the environment at once. Gated like the app's other owner settings (email
   // sender, trace rates): whoever may manage apps, on a vertical this team owns. The plane judges
-  // the key against the version the environment serves and refuses a secret or a model setting.
+  // the key against the version the environment serves, seals one it declares secret, and refuses a
+  // model setting.
   'dashboard/set-app-environment-setting': {
     summary: "Give a named environment its own value for one declared setting, delivered over production's at once",
     input: z.object({
@@ -1971,13 +1974,13 @@ export const dashboardRoutes = defineRoutes({
       key: z.string().min(1),
       value: z.string(),
     }),
-    output: z.object({ key: z.string(), changed: z.boolean(), delivered: z.boolean(), note: z.string().optional() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), secret: z.boolean().optional(), delivered: z.boolean(), note: z.string().optional() }),
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
     summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ key: z.string(), changed: z.boolean() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/list-app-hostnames': {

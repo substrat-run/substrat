@@ -301,6 +301,13 @@ Five additions to the general mechanism, each usable by later kinds:
   quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
   that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
   from a tenant's own address keep the ten attempts.
+- **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
+  control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
+  and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the
+  service's own code for a spent quota, so it waits as above; the synchronous relay answers `429`. Mail of
+  an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
+  other workers of the account send is not counted. Off by default, and a count that cannot be read never
+  stops a mail.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
@@ -594,6 +601,11 @@ counts it as failed: five in a row pause the app's other intents, and after eigh
 loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
 running an intent older than the hold, the pass hands it to the same object. That covers one no broker
 was told of: raised before the app was live, or by a new install before it first heard that it is.
+
+A scope learns that its app is live from the answer to its own wake, and hands its broker only what it
+commits after that. So the wake that hears it asks once more, as a broker would, for the intents still
+pending. Without that ask a new install's first intent waits out the hold (`BROKER_LIVE_HOLD_MS`, ten
+minutes) and then the next kick or pass.
 
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A

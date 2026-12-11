@@ -118,8 +118,10 @@ Each pass, for each bound install:
    and land each one the shop no longer has as a removal. **Orders are checked only when the app
    holds `read_all_orders`**: without it, Shopify hides an order once it is 60 days old, which looks
    exactly like a deleted one. A removal your app refuses is reported again at the next check, and
-   the others are reported meanwhile.
-5. Remember how far it got, and which ids it has delivered.
+   the others are reported meanwhile. A pass asks about at most 2,000 of them; the next goes on from
+   there.
+5. Remember how far it got, and which ids it has delivered. That is saved along the way too, so a
+   pass cut short does not start over.
 
 Giving the app `read_all_orders` later makes the next pass read every order again from the start,
 once, so the older ones arrive too (with the recent ones again, as upserts).

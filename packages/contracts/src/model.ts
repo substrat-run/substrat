@@ -33,6 +33,7 @@ import {
   type SubjectErasureDeclaration,
 } from './subject-erasure.js';
 import { permissionKey } from './ids.js';
+import { oneSchemaShape } from './schema-shape.js';
 import { emittedAppContractFields, pluginWithoutUse, type EmittedAppContracts } from './app-contracts.js';
 
 /**
@@ -671,10 +672,9 @@ export function emitModel<T extends Record<string, EntityDef>>(
   for (const name of Object.keys(entities).sort()) {
     const e = entities[name];
     if (!e) continue;
-    const { $schema: _drop, ...fields } = z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }) as Record<
-      string,
-      unknown
-    >;
+    const { $schema: _drop, ...fields } = oneSchemaShape(
+      z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }),
+    ) as Record<string, unknown>;
     out[name] = {
       table: e.table,
       fields,

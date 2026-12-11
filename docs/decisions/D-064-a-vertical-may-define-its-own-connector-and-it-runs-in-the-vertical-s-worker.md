@@ -17,6 +17,10 @@ tracking: ["#2614"]
 > non-goal"), and both carry the narrowing. The design is
 > [vertical-connectors.md](../architecture/vertical-connectors.md). What is not built, the listed
 > tier among it, is in **Limits and follow-ups** below.
+>
+> **Owner decision 2026-12-11.** The listed tier is built when an app asks for it, and the target
+> document does not count it as missing. The credential's plaintext is
+> [D-91](./D-091-a-credential-is-injected-only-at-the-platform-s-exit-app-code-names-it-and-never-reads-it-and-a-connector-is-structure-not-a-security-boundary.md)'s to remove.
 
 **A vertical may declare its own connectors and ship them with `substrat push`, with no change to
 this repository.** A vertical-defined provider is named `<namespace>.<name>`; first-party slugs never
@@ -65,11 +69,12 @@ binding carries, and handed a vertical's provider code unrestricted network.
 
 ## Limits and follow-ups
 
-- The listed tier is not built: whether a listed connector's connection is keyed on the consumer, and
+- The listed tier is not built, and waits for an app that asks for it: whether a listed connector's connection is keyed on the consumer, and
   how a consumer's permission diff shows writes from another vertical's code, are open.
 - OAuth consent rounds, webhook ingress, mail senders and standing-grant healing are first-party only.
 - State travels with each call and is capped (512 KiB, 2 000 keys); a provider whose index is larger
   is a first-party connector's job.
-- The first-party connectors are not yet moved onto `ConnectionContext`.
+- The first-party connectors have since moved onto the call contract and `ConnectionContext`, and none is
+  handed a `HostAdmin` ([D-73](./D-073-a-connector-is-its-own-deployable-unit-with-one-call-contract.md)).
 - Connector standing grants move the permission digest but are not yet rendered in `PERMISSIONS.md`.
 - Policy-free egress (Durable Objects, the control plane's own dispatches) is a follow-up.

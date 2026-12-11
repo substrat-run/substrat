@@ -36,10 +36,19 @@ async function verified(more?: (sql: SqlStorage, w: World) => void): Promise<{ d
     sql.exec(`DELETE FROM directory_mirror_outbox`);
     return w;
   });
-  await directory.settleDirectoryBackfill();
+  await refilled(directory);
   await compareAgain(directory);
   await directory.settleDirectoryMirror();
   return { directory, world };
+}
+
+/** The backfill settled until it has nothing left to do: one settle stops early where a pass defers. */
+async function refilled(directory: Directory): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if ((await directory.settleDirectoryBackfill())?.length === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the backfill did not finish');
 }
 
 /**
@@ -232,7 +241,10 @@ describe('directory cut-over (K-68 step 3e)', () => {
       refused: expect.stringMatching(/finished in an earlier run.*compare again$/),
     });
 
-    // Compared again, every family read: admitted, and every one frozen in.
+    // Compared again, every family read: admitted, and every one frozen in. The moved `since` starts a new
+    // backfill run from the directory's alarm, and a comparison that began before it refilled the tenant is refused.
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
   });
@@ -962,6 +974,9 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     expect(await directory.getConnectorState(world.connection, 'named', world.t)).toBe('"mine"');
     expect(await directory.listConnectorState(world.connection, 'named', world.t)).toEqual([{ key: 'named', value: '"mine"' }]);
     expect(await directory.recordConnectionUse(world.connection, null, NOW, world.t)).toMatchObject({ tenantId: world.t });
+    const key = { connectionId: world.connection, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };
+    expect(await directory.insertConnectionKey(key, world.t)).toEqual({ key_id: 'sk-1', public_key: 'pub-1' });
+    await directory.updateConnectionSecret(world.connection, 'k1', 'sealed-mine', null, NOW, entry(world.t, 'reconnect') as never);
     for (const call of [
       () => directory.recordConnectionUse(world.connection, 'boom', NOW, world.other),
       () => directory.putConnectorState(world.connection, 'named', '"theirs"', NOW, world.other),
@@ -969,11 +984,17 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
       () => directory.putConnectorStateFenced(world.connection, 'named', '"mine"', [{ key: 'named', value: '"theirs"' }], NOW, world.other),
       () => directory.getConnectorState(world.connection, 'named', world.other),
       () => directory.listConnectorState(world.connection, undefined, world.other),
+      () => directory.readConnection(world.connection, world.other),
+      () => directory.readConnectionKeys(world.connection, world.other),
+      () => directory.insertConnectionKey({ ...key, keyId: 'sk-2' }, world.other),
+      () => directory.updateConnectionSecret(world.connection, 'k2', 'sealed-theirs', FAR, NOW, entry(world.other, 'reconnect') as never),
+      () => directory.revokeConnection(world.connection, NOW, entry(world.other, 'disconnect') as never),
     ]) {
       await expect(call).rejects.toThrow(/does not belong to tenant/);
     }
     expect(await directory.getConnectorState(world.connection, 'named')).toBe('"mine"');
-    expect(await directory.readConnection(world.connection)).toMatchObject({ last_error: null });
+    expect(await directory.readConnection(world.connection, world.t)).toMatchObject({ last_error: null, expires_at: null, revoked_at: null });
+    expect((await directory.readConnectionKeys(world.connection, world.t)).map((k) => k.key_id)).toEqual(['sk-1']);
   });
 
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {

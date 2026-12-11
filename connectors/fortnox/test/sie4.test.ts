@@ -133,6 +133,11 @@ describe('parseSie4', () => {
     expect(a12.transactions[1]!.amount).toBe('50000.00');
   });
 
+  it('ends a voucher at its brace, at the next #VER and at the end of the file, and keeps its rows', () => {
+    const rows = parseSie4('#VER A 1 20260101\n{\n#TRANS 1 {} 1\n}\n#TRANS 9 {} 9\n#VER A 2 20260102\n{\n#TRANS 2 {} 2\n#VER A 3 20260103\n{\n#TRANS 3 {} 3').vouchers;
+    expect(rows.map((v) => [v.number, v.transactions.map((t) => t.account)])).toEqual([['1', ['1']], ['2', ['2']], ['3', ['3']]]);
+  });
+
   it('ignores #IB / #UB / #RES — including them double-counts every figure', () => {
     // The fixture carries an #IB and #UB on 3010 and a #RES on 4160. If any leaked in
     // as a transaction, these totals would be wrong.
