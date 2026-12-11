@@ -3113,6 +3113,10 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)');
     // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving). See setServingHold.
     this.addColumn('tenants', 'serving_held_until TEXT');
+    // D-88's serving ceiling, on the payer only: when its check last ran (the 15-minute throttle) and
+    // the notice its owners were last sent ('YYYY-MM:warn' or 'YYYY-MM:stop', once a month each).
+    this.addColumn('tenants', 'serving_checked_at TEXT');
+    this.addColumn('tenants', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -4056,6 +4060,43 @@ export class ControlPlaneDO extends DurableObject {
       audit && { ...audit, tenantId: payer, before: { until: before }, after: { until, tenants: tenants.length } },
     );
     return { payer, tenants };
+  }
+
+  /**
+   * D-88's serving ceiling check, its throttle (`HostAdmin.claimServingCheck`): one statement claims
+   * the payer's check unless it ran after `notBefore`. Bookkeeping, not audited.
+   */
+  claimServingCheck(tenantId: string, at: string, notBefore: string): { payer: string; notice: string | null; heldUntil: string | null } | null {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const claimed = this.sql.exec(
+      'UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)',
+      at, payer, notBefore,
+    ).rowsWritten > 0;
+    if (!claimed) return null;
+    const row = this.sql.exec('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?', payer)
+      .toArray()[0] as { notice: string | null; heldUntil: string | null };
+    return { payer, notice: row.notice, heldUntil: row.heldUntil };
+  }
+
+  /**
+   * D-88's serving ceiling: the payers a check is due for, the longest unchecked first
+   * (`HostAdmin.servingPayersDue`). The ids are one JSON parameter, since a Durable Object binds 100 at
+   * most, and SQLite sorts a NULL, a payer never checked, before any date.
+   */
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): string[] {
+    return (this.sql.exec(
+      `SELECT tenant_id FROM tenants
+        WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
+          AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
+        ORDER BY serving_checked_at, tenant_id`,
+      JSON.stringify(tenantIds), notBefore,
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+  }
+
+  /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
+  recordServingNotice(payer: string, notice: string): boolean {
+    return this.sql.exec('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?', notice, payer, notice).rowsWritten > 0;
   }
 
   /** The serving hold on a tenant's own row (`setServingHold`), or null. */
@@ -7959,8 +8000,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** This connection's key rows — every one, current and retired (#687). */
-  readConnectionKeys(connectionId: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
-    const cut = this.connectionCutOverTenant(connectionId);
+  readConnectionKeys(connectionId: string, tenantId?: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
+    const cut = this.connectionCutOverTenant(connectionId, tenantId, 'readConnectionKeys');
     if (cut !== null) return this.connectionRead<ConnectionKeyRow[]>(cut, { kind: 'connectionKeys', id: connectionId });
     return readConnectionKeysIn(this.sql, connectionId);
   }
@@ -7974,8 +8015,8 @@ export class ControlPlaneDO extends DurableObject {
    * against the partial-unique index makes losing silent, and the re-read makes
    * it correct.
    */
-  insertConnectionKey(row: ConnectionKeyInsert): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
-    const cut = this.connectionCutOverTenant(row.connectionId);
+  insertConnectionKey(row: ConnectionKeyInsert, tenantId?: string): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
+    const cut = this.connectionCutOverTenant(row.connectionId, tenantId, 'insertConnectionKey');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'insertConnectionKey', row }).then((r) => {
         if (!('key' in r)) throw new Error(`tenant object answered insertConnectionKey with ${JSON.stringify(r)}`);
@@ -7996,8 +8037,8 @@ export class ControlPlaneDO extends DurableObject {
     return listConnectionsIn(this.sql, filter);
   }
 
-  readConnection(id: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
-    const cut = this.connectionCutOverTenant(id);
+  readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'readConnection');
     if (cut !== null) return this.connectionRead<ConnectionDoRow | null>(cut, { kind: 'connection', id }).then((r) => r ?? undefined);
     return readConnectionIn(this.sql, id);
   }
@@ -8028,7 +8069,7 @@ export class ControlPlaneDO extends DurableObject {
     at: string,
     audit?: AdminEntryInput,
   ): void | Promise<void> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'updateConnectionSecret');
     if (cut !== null) {
       return this.connectionFirst(cut, {
         kind: 'updateConnectionSecret', id, keyId, ciphertext, expiresAt, at, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null,
@@ -8049,7 +8090,7 @@ export class ControlPlaneDO extends DurableObject {
    * records (this directory's) tombstone with the fallback.
    */
   revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'revokeConnection');
     if (cut !== null) {
       const auditRow = (audit ?? null) as unknown as ConnectionAdminEntry | null;
       // The eighth family: the grant records tombstone with it in the object; before it, here, carried.

@@ -222,7 +222,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     const object = side(e.OBJECT_SCOPE, s);
     const facet = side(e.SCOPE, s);
     // Attempt A claims, and its lease lapses at once: it stands for one paused past its lease.
-    const a = await objectStub(s).claimScopeTransition(ulid(), 'supervised', 1);
+    const a = await objectStub(s).claimScopeTransition(ulid(), 'supervised', 0);
     if (!('claimed' in a)) throw new Error('A was not claimed');
     let paused = 0;
     const stale = copyAndSeal({

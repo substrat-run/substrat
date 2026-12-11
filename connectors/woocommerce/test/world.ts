@@ -60,8 +60,9 @@ function stateDoor(host: Host, id: ConnectionId, binding: WooCommerceBinding): C
     get: async (key) => (key === 'sync' ? row.lastSync : ((await host.admin.getConnectorState(id, raw(key).raw)) ?? undefined)),
     put: async (key, value) => {
       if (key !== 'sync') return host.admin.putConnectorState(id, raw(key).raw, value);
-      row = { ...row, lastSync: value as WooCommerceBinding['lastSync'] };
-      await host.admin.putConnectorState(id, `${BINDINGS}${binding.scopeId}`, row);
+      // Only over the row as last read or written, as the platform can write it.
+      const next = { ...row, lastSync: value as WooCommerceBinding['lastSync'] };
+      if (await host.admin.swapConnectorState(id, `${BINDINGS}${binding.scopeId}`, row, next)) row = next;
     },
     list: async (prefix = '') => {
       const { base, raw: p, ns } = raw(prefix);

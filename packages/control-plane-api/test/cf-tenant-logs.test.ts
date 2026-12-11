@@ -659,7 +659,7 @@ describe('cf tenant metrics', () => {
     const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't', routerDataset: 'substrat_router_test' });
     const rows = await reader.tenantMetrics!({ tenantId: '01TENANT', hours: 24 });
 
-    expect(sql).toContain('sum(if(double4 = 1, double3 * _sample_interval, 0)) AS responseBytes');
+    expect(sql).toContain('sum(double3 * if(double4 = 1, _sample_interval, 0)) AS responseBytes');
     expect(sql).toContain('sum(if(double4 = 1, _sample_interval, 0)) AS sizedRequests');
     expect(sql).toContain('sum(if(double4 = 2, _sample_interval, 0)) AS unsizedRequests');
     // The 8 requests left over were routed before sizes were measured, and are in neither.
