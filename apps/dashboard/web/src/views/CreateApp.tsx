@@ -4,7 +4,7 @@ import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
 import { PeopleMasterPicker, peopleChoiceOwed } from '../components/PeopleMasterPicker';
-import { ContractPicker, contractChoiceComplete, contractChoiceSent } from '../components/ContractPicker';
+import { ContractPicker, contractChoiceComplete, contractChoiceSent, peopleFromHost } from '../components/ContractPicker';
 import { ModelSettingPicker } from './ModelSettingPicker';
 import { ENV_OPTS, verticalMeta } from '../lib/demo';
 import { Ic } from '../lib/icons';
@@ -309,6 +309,8 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   }, [loadContractChoices, source.verticalSlug]);
   const contractsBlocked = contractChoices?.refusal != null || !contractChoiceComplete(contractChoices, contracts);
   const contractsSent = contractChoiceSent(contractChoices, contracts);
+  // A plugin whose host its people can come from is asked once: the host answers both.
+  const hostPeople = peopleFromHost(contractChoices, contracts, peopleChoices);
   const requiredMissing = source.envSpec.filter((s) => s.required && !(config[s.key] ?? '').trim());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
@@ -375,7 +377,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
         name: name.trim() || source.defaultName,
         auth: authChoice(),
         ...(Object.keys(filled).length > 0 ? { config: filled } : {}),
-        ...(peopleChoiceOwed(peopleChoices) && peopleMaster ? { peopleMaster } : {}),
+        ...(peopleChoiceOwed(peopleChoices) && (hostPeople ?? peopleMaster) ? { peopleMaster: hostPeople ?? peopleMaster } : {}),
         ...(contractsSent ? { contracts: contractsSent } : {}),
       });
     } catch (e) {
@@ -480,7 +482,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
           </div>
         )}
 
-        {peopleChoiceOwed(peopleChoices) && (
+        {peopleChoiceOwed(peopleChoices) && hostPeople === null && (
           <PeopleMasterPicker choices={peopleChoices} value={peopleMaster} onChange={setPeopleMaster} />
         )}
 

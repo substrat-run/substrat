@@ -1,5 +1,5 @@
 import { Select } from '@substrat-run/ui/wa';
-import type { ContractChoice, ContractChoices } from '../lib/api';
+import type { ContractChoice, ContractChoices, PeopleMasterChoices } from '../lib/api';
 
 /**
  * App-contracts §5 guard 2: whether the install form owes a contract choice. A plugin's host when
@@ -24,6 +24,19 @@ export function contractChoiceSent(choices: ContractChoices | null | undefined, 
   if (choices.plugin) return value.host ? { host: value.host } : undefined;
   const uses = Object.fromEntries(Object.entries(value.uses ?? {}).filter(([, v]) => v));
   return Object.keys(uses).length > 0 ? { uses } : undefined;
+}
+
+/**
+ * The people question, where a plugin's host answers it: the host is one of the installs its people can come
+ * from, and an install is bound to one install of each app. The host's id, '' while it is still to be chosen,
+ * or null where the people are a question of their own.
+ */
+export function peopleFromHost(choices: ContractChoices | null | undefined, value: ContractChoice, people: PeopleMasterChoices | null | undefined): string | null {
+  if (!choices?.plugin || choices.refusal !== null || !people) return null;
+  const master = (scopeId: string) => people.candidates.some((c) => c.scopeId === scopeId);
+  const host = choices.hosts.length === 1 ? choices.hosts[0]!.scopeId : value.host;
+  if (host) return master(host) ? host : null;
+  return choices.hosts.some((h) => master(h.scopeId)) ? '' : null;
 }
 
 /** Each install's label: its name, with the tail of its id where two installs share a name. */
