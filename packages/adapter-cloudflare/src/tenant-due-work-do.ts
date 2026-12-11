@@ -34,10 +34,13 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
  * bookkeeping, so the run then finds nothing owed. `gauge` (#3540) is one scope's storage-gauge reading
  * (#1524), its unit the scope, handed over by the pass right after its drain woke the scope: before
- * the reaps too, so a scope reaped in the same alarm is not read.
+ * the reaps too, so a scope reaped in the same alarm is not read. `reconcile` is one install's
+ * provision reconcile, its unit the scope: for an install the on-wake ask does not reach (no receipt
+ * yet, a receipt that left something open, a wake that was lost or never asks). Before the reading of
+ * its storage, and before the reaps for the gauge's reason.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'gauge', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
@@ -118,6 +121,20 @@ export function tenantDueWorkName(tenantId: string): string {
   return `tenant-due:${tenantId}`;
 }
 
+/** The bindings that decide who runs an install's owed provision reconcile ({@link reconcileOwnedByTenant}). */
+export interface ReconcileOwnerEnv {
+  TENANT_DUE_WORK?: unknown;
+  /** `'tenant'`: an install the on-wake ask does not reach is reconciled from its tenant's alarm. */
+  RECONCILE_OWNER?: string;
+  DISPATCH?: unknown;
+  PLATFORM_SECRET?: string;
+}
+
+/** Whether installs' owed reconciles run from their tenants' alarms (K-69): the one rule the directory and the control plane read. */
+export function reconcileOwnedByTenant(env: ReconcileOwnerEnv): boolean {
+  return env.RECONCILE_OWNER === 'tenant' && !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+}
+
 /** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
 export interface ScopeCopyOwnerEnv {
   TENANT_DUE_WORK?: unknown;
@@ -195,9 +212,14 @@ export const TENANT_DUE_OVERDUE_MS = 60 * 60_000;
 /** Rows one alarm runs; the rest run on an alarm armed at once after it. */
 export const TENANT_DUE_ROWS_PER_ALARM = 10;
 
-/** The retry back-off after a failed run: 1, 2, 4, 8 minutes, then the pass's 15. */
-export function tenantDueBackoffMs(attempts: number): number {
-  return Math.min(15 * 60_000, 60_000 * 2 ** Math.max(0, attempts - 1));
+/**
+ * The retry back-off after a failed run: 1, 2, 4, 8 minutes, then the pass's 15. A `reconcile` goes on
+ * doubling to six hours: one that stays open past an hour needs a new version of its app, not another
+ * wake of the install, and a version that cannot say it finished stays open until then.
+ */
+export function tenantDueBackoffMs(attempts: number, kind?: TenantDueKind): number {
+  const ceiling = kind === 'reconcile' ? 6 * 60 * 60_000 : 15 * 60_000;
+  return Math.min(ceiling, 60_000 * 2 ** Math.max(0, attempts - 1));
 }
 
 /** Coalesce already-due work and avoid immediately re-delivering an alarm backed by a past deadline. */
@@ -218,7 +240,7 @@ export interface TenantDueWorkConfig<Env> {
   /** Default {@link TENANT_DUE_ROWS_PER_ALARM}. */
   rowsPerAlarm?: number;
   /** Default {@link tenantDueBackoffMs}. */
-  backoffMs?(attempts: number): number;
+  backoffMs?(attempts: number, kind?: TenantDueKind): number;
   onError?(err: unknown, env: Env, row: TenantDueRow): void;
   /**
    * A handoff's receipt (#3540): called once `ensure` has kept the items and armed (or noted) for
@@ -467,7 +489,7 @@ export function defineTenantDueWorkDO<Env>(
           if (!current) return;
           if (run === 'retry') {
             const attempts = row.attempts + 1;
-            await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts) });
+            await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
           } else if (current.generation !== row.generation) {
             // The new handoff may have arrived after the directory read that produced this result.
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });

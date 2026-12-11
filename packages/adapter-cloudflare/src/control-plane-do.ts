@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -2202,6 +2202,13 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
+/**
+ * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
+ * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
+ * install somebody is using, whose own ask settles it first.
+ */
+const RECONCILE_DUE_AFTER_MS = 2 * 60_000;
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
@@ -2214,7 +2221,8 @@ export class ControlPlaneDO extends DurableObject {
     const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
-    if (items[0]!.kind !== 'copies' && env.REAP_OWNER !== 'tenant') return;
+    // Each caller of these two kinds has asked its own owner rule; the rest are the reaps.
+    if (items[0]!.kind !== 'copies' && items[0]!.kind !== 'reconcile' && env.REAP_OWNER !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2242,6 +2250,34 @@ export class ControlPlaneDO extends DurableObject {
     if (probe?.tenantId === tenantId && probe.scopeId === scopeId) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: probe.unit, dueAt }]);
     }
+  }
+
+  /**
+   * K-69 (`RECONCILE_OWNER`): `result` once the write behind it has made an install's reconcile due on
+   * its tenant's alarm, where the write happened (`wrote`). In the same RPC, as the copy handoff is:
+   * a detached one can be lost once the caller's RPC ends. Switched off, `result` as it came.
+   *
+   * The alarm judges the install again with the reconcile's own rule, so a row armed for an install
+   * that is up to date by then reads one directory row and wakes nothing. `open` narrows a write that
+   * records a receipt to the ones that leave something owed, so a finished reconcile arms nothing.
+   */
+  private armingReconcile<T>(result: T | Promise<T>, scopeId: string, when: { wrote?: (result: T) => boolean; open?: boolean } = {}): T | Promise<T> {
+    if (!reconcileOwnedByTenant(this.env as ReconcileOwnerEnv)) return result;
+    const arm = async (settled: T): Promise<T> => {
+      if (when.wrote && !when.wrote(settled)) return settled;
+      const row = this.sql.exec<{ tenant_id: string; kind: string | null; forked_from: string | null; open: number }>(
+        `SELECT tenant_id, kind, forked_from,
+                (provisioned_version_id IS NULL OR retirements_finished_version_id IS NOT provisioned_version_id OR bound_shapes IS NULL) AS open
+           FROM scopes WHERE scope_id = ? AND status = 'active' AND vertical IS NOT NULL
+            AND (vertical_version_id IS NOT NULL OR serving_ref IS NOT NULL)`,
+        scopeId,
+      ).toArray()[0];
+      if (row && isPrimaryScopeRow(row) && (!when.open || row.open === 1)) {
+        await this.handOverTenantDueWork(row.tenant_id, [{ kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS }]);
+      }
+      return settled;
+    };
+    return result instanceof Promise ? result.then(arm) : arm(result);
   }
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
@@ -4785,12 +4821,15 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
   ): TransitionOutcome | Promise<TransitionOutcome> {
     const at = new Date().toISOString();
+    // K-69: an install that became active may have been bound before it was, or have slept through promotes.
+    const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
+      to === 'active' ? this.armingReconcile(outcome, scopeId, { wrote: (o) => o.ok }) : outcome;
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at }));
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at })));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
-    return this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at));
+    return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
   }
 
   /**
@@ -6692,7 +6731,7 @@ export class ControlPlaneDO extends DurableObject {
     judge?: (tenantId: string | undefined) => void,
   ): Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
-    if (cut !== null) return this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge);
+    if (cut !== null) return this.armingReconcile(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), scopeId, { wrote: (moved) => moved });
     const now = new Date().toISOString();
     const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
     let confirmedTenant: string | undefined;
@@ -6731,7 +6770,7 @@ export class ControlPlaneDO extends DurableObject {
       // RPC ends, leaving the copy in the directory until the next reserve pass.
       await this.handOverScopeCopy(confirmedTenant, scopeId, Date.parse(now));
     }
-    return written;
+    return this.armingReconcile(written, scopeId, { wrote: (moved) => moved });
   }
 
   /**
@@ -7161,16 +7200,17 @@ export class ControlPlaneDO extends DurableObject {
     const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
-      return this.scopeStep(cut, () => {
+      return this.armingReconcile(this.scopeStep(cut, () => {
         const receipt = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
-      }).then(() => undefined);
+      }).then(() => undefined), scopeId, { open: true });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null), audit);
+    return this.armingReconcile(undefined, scopeId, { open: true });
   }
 
   /**
@@ -8370,12 +8410,12 @@ export class ControlPlaneDO extends DurableObject {
     // mark here, in one exclusive step. A receipt cleared with no record after it costs one more reconcile; a
     // record and mark with the receipt standing would leave a mark nothing settles.
     if (this.scopesCutOver(row.tenantId)) {
-      return this.scopeStep(row.tenantId, async () => {
+      return this.armingReconcile(this.scopeStep(row.tenantId, async () => {
         await this.scopeFirst<null>(row.tenantId, { kind: 'clearReceipt', scopeId: row.scopeId });
         return intent(false);
-      });
+      }), row.scopeId, { open: true });
     }
-    return intent(true);
+    return this.armingReconcile(intent(true), row.scopeId, { open: true });
   }
 
   /**

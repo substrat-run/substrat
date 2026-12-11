@@ -421,6 +421,14 @@ export interface PlatformSweepOptions {
    */
   provisionReconcileWakeOnly?: string;
   /**
+   * K-69: who reconciles the installs this phase selects, when the pass does not. Handed the window the
+   * phase would have reconciled, it makes each install due on its tenant's alarm, whose run judges the
+   * install again. An install whose handoff throws, or that is still open, is behind on the next pass
+   * too and is handed over again, so this is how installs behind from before the owner took over reach
+   * it. Unset, the pass reconciles the window itself, as before.
+   */
+  provisionReconcileOwner?: { handOver(installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<void> };
+  /**
    * Where the #1172 window starts, as a number in [0, 1) — `Math.random` unless given.
    *
    * The behind scopes are ordered by id and the pass takes a contiguous window of
@@ -703,7 +711,8 @@ export interface MigrationSweepReport extends MigrationProgress {
 export interface ProvisionReconcileReport {
   /**
    * Scopes whose running version differed from the one their provision last ran against
-   * this pass. Always `reconciled + failed + unsupported + deferred`.
+   * this pass. Always `reconciled + failed + unsupported + deferred`, plus `handedOver` and
+   * `leftToWake` where those are set.
    */
   behind: number;
   /** Of those, the ones whose reconcile succeeded and were marked. */
@@ -718,6 +727,8 @@ export interface ProvisionReconcileReport {
   unsupported: { count: number; scopeIds: string[] };
   /** Of those, the ones past this pass's `provisionReconcileBatch`. Next pass's work. */
   deferred: number;
+  /** K-69: of those, the ones handed to `provisionReconcileOwner` instead of reconciled here. Present only when set. */
+  handedOver?: number;
   /**
    * #3540: of those, the ones `provisionReconcileWakeOnly` left to the on-wake reconcile. Not in
    * `deferred`, since no later pass takes them while it names their vertical. Present only when set.
@@ -2173,7 +2184,16 @@ async function runPlatformSweepPass(
     const first = reconcileWindow(receiptBehind, batch - owed, rng);
     const window = [...first, ...reconcileWindow(retirementsOnly, batch - first.length, rng)];
     provisionReconcile.deferred = behind.length - window.length;
-    await mapBounded(window, concurrency, async (s) => {
+    const owner = options.provisionReconcileOwner;
+    if (owner) {
+      provisionReconcile.handedOver = window.length;
+      try {
+        if (window.length > 0) await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
+      } catch (err) {
+        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
+      }
+    }
+    await mapBounded(owner ? [] : window, concurrency, async (s) => {
       try {
         const outcome = await reconcile(s.tenantId, s.id, s.target);
         if (outcome === 'unsupported') {

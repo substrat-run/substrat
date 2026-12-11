@@ -154,6 +154,7 @@ import {
   defineKickCoalescerDO,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
+  reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
@@ -323,6 +324,8 @@ import {
   reconcileWakeOnlyOf,
   reconcileWarmupEnabled,
   reconcileWarmupPlan,
+  runOwnedReconcile,
+  RECONCILE_ALARM_ACTOR,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
@@ -483,6 +486,7 @@ import {
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GAUGE_HANDOFF_FRESH_MS,
+  RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
@@ -686,12 +690,18 @@ export async function scopeWokeAtFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>, t: T
 /**
  * K-69 (rfc/tenant-scale.md §7.5): one object per vertical, where a promote's warm-up steps from its
  * alarm (`reconcile-warmup.ts`). A woken install is one kick of its own drain object: the drain's pull
- * runs the migration pass, which writes the reconcile ask the same drain then settles.
+ * runs the migration pass, which writes the reconcile ask the same drain then settles. Under
+ * `RECONCILE_OWNER` the wake also leaves a check on the tenant's alarm, which reconciles an install whose
+ * kick was lost or whose package never asks.
  */
 export const ReconcileWarmupDO = defineReconcileWarmupDO<Env>({
   plan: (env, vertical) => reconcileWarmupPlan(hostFor(env).admin, SWEEP_ACTOR, vertical),
   wake: async (env, target) => {
     const kicked = await kickPlatformDrain(env, target);
+    if (tenantOwnsDueWork(env, 'reconcile')) {
+      await ensureTenantDueWork(env, target.tenantId, [{ kind: 'reconcile', unit: target.scopeId, dueAt: Date.now() + RECONCILE_WARMUP_CHECK_MS }])
+        .catch((err: unknown) => console.error('reconcile warm-up: no check was left on the tenant alarm', { ...target, err }));
+    }
     return kicked === 'lost' || kicked === 'unwired' ? 'lost' : 'woken';
   },
 });
@@ -1561,6 +1571,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   TENANT_DUE_INDEX_NOTE_FIRST_TENANT?: string;
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
+  /**
+   * K-69 (rfc/tenant-scale.md §7.5): 'tenant' runs the provision reconciles no scope asks for from the
+   * tenant's alarm: an install with no receipt, one whose receipt left something open, and one the
+   * warm-up woke that did not ask. The directory write that leaves an install so makes it due, and the
+   * batched phase hands its window over instead of reconciling it, which brings the installs behind
+   * from before the switch. Unset, the batched phase reconciles them, as before; unsetting it is the
+   * restore (a row still held is dropped unrun, and the next pass takes the install back).
+   */
+  RECONCILE_OWNER?: string;
   /**
    * K-69 (#3540): 'tenant' runs every tenant's copy cleanup from its tenant's alarm, and the pass
    * only hands it over (`checkTenantCopyAlarms`) instead of sweeping the ledger itself.
@@ -4091,6 +4110,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
 }
@@ -4180,6 +4200,23 @@ async function handOverHostnames(
   const failures = await handOverTenantDueWork(env, kind, byTenant, (tenant, err) =>
     console.error('hostname alarm check failed', { tenantId: tenant, kind, err }));
   if (failures) throw new Error(`could not arm hostname alarms for ${failures} tenants`);
+}
+
+/**
+ * K-69 (`RECONCILE_OWNER`): the installs the batched phase selects, made due now on their tenants' alarms.
+ * A tenant whose object cannot be reached throws after the rest are handed over, which is the pass's error.
+ */
+async function handOverReconciles(env: Env, installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<void> {
+  const dueAt = Date.now();
+  const byTenant = new Map<string, TenantDueItem[]>();
+  for (const install of installs) {
+    const items = byTenant.get(install.tenantId) ?? [];
+    items.push({ kind: 'reconcile', unit: install.scopeId, dueAt });
+    byTenant.set(install.tenantId, items);
+  }
+  const failures = await handOverTenantDueWork(env, 'reconcile', byTenant, (tenant, err) =>
+    console.error('reconcile alarm check failed', { tenantId: tenant, err }));
+  if (failures) throw new Error(`could not arm reconcile alarms for ${failures} tenants`);
 }
 
 async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
@@ -4489,6 +4526,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // the deployment that serves it now; the directory's back-off says when the next is.
       const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
       return next === null ? 'done' : { at: next };
+    }
+    if (row.kind === 'reconcile') {
+      return runOwnedReconcile({
+        admin,
+        actor: RECONCILE_ALARM_ACTOR,
+        reconcile: (tenantOf, scope, target) => reconcileOneScope(env, tenantOf, scope, target),
+      }, t, scopeId.parse(row.unit));
     }
     if (row.kind === 'gauge') {
       // One scope's storage reading, handed over by the pass right after its drain woke the scope.
@@ -5918,6 +5962,10 @@ export default {
         provisionReconcileBatch: parseReconcileBatch(env.PROVISION_RECONCILE_BATCH),
         // #3540 — one app left to its installs' own asks, when the setting names one.
         provisionReconcileWakeOnly: reconcileWakeOnlyOf(env.PROVISION_RECONCILE_WAKE_ONLY, reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE)),
+        // K-69: the installs the phase selects, made due on their tenants' alarms instead.
+        ...(tenantOwnsDueWork(env, 'reconcile')
+          ? { provisionReconcileOwner: { handOver: (installs) => handOverReconciles(env, installs) } }
+          : {}),
         // K-24 §4.4 — ship the staff access log to Tier 2, then prune what was shipped.
         // Rides the DIRECTORY backup bucket rather than a binding of its own: this is the
         // platform's own record (no tenant owns it), the `access-log/` prefix cannot collide

@@ -161,13 +161,13 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
   const sweep = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) => sweepAs(host, async (t, s, e) => (await fn(t, s, e)) ?? DONE, extra);
 
   const sweepAs = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) =>
     runPlatformSweep(host, {
       actor: ACTOR,
@@ -347,6 +347,25 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
     const restored = await sweep(host, async () => undefined);
     expect(marked.slice(3)).toEqual([{ id: left.id, versionId: 'v2' }]);
     expect(restored.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
+  });
+
+  it('hands its window to the owner when one is set, reconciling nothing, and reports a handoff that failed', async () => {
+    const behind: FakeScope[] = [1, 2, 3].map(() => ({ id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: 'v1' }));
+    const { host, marked } = hostWithScopes(behind);
+    const never = async () => {
+      throw new Error('the pass must not reconcile what it handed over');
+    };
+    const handed: string[] = [];
+    const report = await sweep(host, never, {
+      provisionReconcileBatch: 2,
+      provisionReconcileOwner: { handOver: async (installs) => void handed.push(...installs.map((i) => i.scopeId)) },
+    });
+    expect(handed).toHaveLength(2);
+    expect(report.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 0 }), deferred: 1, handedOver: 2 });
+
+    const failed = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => { throw new Error('unreachable'); } } });
+    expect(failed.errors).toEqual([expect.objectContaining({ kind: 'provision-reconcile', error: 'unreachable' })]);
+    expect(marked).toEqual([]);
   });
 
   /**

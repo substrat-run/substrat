@@ -18,7 +18,8 @@ import {
 } from '@substrat-run/contracts';
 import { ulid, type ReconcileOutcome } from '@substrat-run/kernel';
 import { drainScopePlatformRequests, type PlatformDrainContext } from '../src/platform-drain.js';
-import { provisionReconcileHandler, reconcileOnWakeEnabled } from '../src/provision-reconcile-intent.js';
+import { provisionReconcileHandler, reconcileOnWakeEnabled, runOwnedReconcile } from '../src/provision-reconcile-intent.js';
+import type { InstallReconcileDeps } from '../src/provision-reconcile-intent.js';
 
 const T = tenantId.parse(ulid());
 const S = scopeId.parse(ulid());
@@ -62,21 +63,25 @@ function world(over: Partial<Scope> = {}, reach: (target: string) => Promise<'un
     boundShapes: { versionId: 'v1', types: [] },
     ...over,
   } as unknown as Scope;
-  const handler = (enabled = true, deliveryPath?: ProvisionReconcileResult['deliveryPath']) =>
-    provisionReconcileHandler({
-      actor: ACTOR,
-      enabled,
-      ...(deliveryPath ? { deliveryPath } : {}),
-      admin: {
-        getScopeRecord: async () => (calls.push('read'), rec),
-        verticalServing: async () => ({ ref: 'acme-live', versionId: 'v4', doClasses: [], migrationTag: 't' }),
-        markScopeProvisioned: async (_a, _t, _s, version, outcome) => {
-          calls.push(`mark ${version} ${JSON.stringify(outcome)}`);
-        },
+  const deps: InstallReconcileDeps = {
+    actor: ACTOR,
+    admin: {
+      getScopeRecord: async () => (calls.push('read'), rec),
+      verticalServing: async () => ({ ref: 'acme-live', versionId: 'v4', doClasses: [], migrationTag: 't' }),
+      markScopeProvisioned: async (_a, _t, _s, version, outcome) => {
+        calls.push(`mark ${version} ${JSON.stringify(outcome)}`);
+        Object.assign(rec, {
+          provisionedVersionId: version,
+          retirementsFinishedVersionId: outcome?.retirementsFinished ? version : null,
+          boundShapes: outcome?.boundShapes ? { versionId: version, types: outcome.boundShapes } : null,
+        });
       },
-      reconcile: async (_t, _s, target) => (calls.push(`reconcile ${target}`), reach(target)),
-    });
-  return { calls, handler };
+    },
+    reconcile: async (_t, _s, target) => (calls.push(`reconcile ${target}`), reach(target)),
+  };
+  const handler = (enabled = true, deliveryPath?: ProvisionReconcileResult['deliveryPath']) =>
+    provisionReconcileHandler({ ...deps, enabled, ...(deliveryPath ? { deliveryPath } : {}) });
+  return { calls, handler, deps };
 }
 
 describe('the provision-reconcile intent handler (K-69)', () => {
@@ -139,5 +144,17 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     expect(report).toMatchObject({ done: 1, pending: 0, failed: 0 });
     expect(settled).toEqual([{ outcome: 'up-to-date', versionId: 'v4', deliveryPath }]);
     expect(current.calls).toEqual(['read']);
+  });
+});
+
+describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', () => {
+  it('asks again while the reconcile leaves something open, and is done once nothing is owed', async () => {
+    const answers: ReconcileOutcome[] = [{ retirementsFinished: false, boundShapes: [] }, { retirementsFinished: true, boundShapes: [] }];
+    const open = world({}, async () => answers.shift()!);
+    await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('retry');
+    await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('done');
+    open.calls.length = 0;
+    await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('done');
+    expect(open.calls).toEqual(['read']);
   });
 });
