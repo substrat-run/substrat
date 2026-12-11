@@ -390,6 +390,8 @@ Dropping a copy is dropping the *only* recoverable form of a reaped scope's data
 window is a deliberate choice, never a shipped TTL. (Erasure does not wait for it: #37
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
+`GET /platform/retention` answers this window and the archive's (§4.4) to staff, so the console can
+say until when a deleted scope can be restored; `null` there is a window nobody set.
 Jurisdiction-pinned scopes are refused outright until a per-jurisdiction store exists
 (K-32), because the reap must not wipe what the platform may not legally copy.
 

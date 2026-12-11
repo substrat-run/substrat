@@ -1,4 +1,15 @@
 /**
+ * How long this platform keeps what a delete leaves behind, so a surface that offers a delete can say
+ * until when it can be undone. `null` means no window is set, and nothing is erased by age.
+ */
+export interface PlatformRetention {
+  /** Days an archived scope keeps its data before the sweep erases it. That erase takes no backup. */
+  archivedScopeDays: number | null;
+  /** Days a stored scope backup is kept before the sweep drops it. */
+  scopeBackupDays: number | null;
+}
+
+/**
  * Where this platform's compute and per-tenant stores physically live (#537-adjacent ops
  * ergonomics): the coordinates a staff surface turns into a link into the provider's own
  * console — this scope's serving script, this tenant's database, this tenant's bucket.
