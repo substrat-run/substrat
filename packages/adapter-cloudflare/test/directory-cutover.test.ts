@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
-import { recordOwedIn } from '../src/directory-cutover.js';
+import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 
 /**
@@ -319,7 +319,7 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
   it('a verified tenant writes its memberships, grants and removals first to its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withOwner);
     const t = world.t;
-    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: ['_substrat_roles', '_substrat_tenant_tuples', '_substrat_membership_fences', 'orgs', '_substrat_entitlements', '_substrat_identities', '_substrat_connect_links', '_substrat_connections', '_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state', '_substrat_connection_grants', 'scopes', 'hostnames'] });
+    expect(await flip(directory, t, 'on')).toMatchObject({ state: 'on', tables: CUTOVER_TABLES });
 
     // A grant, a membership with its org, and a removal: each decided and written in the object first.
     const grant = entry(t, 'grant');
@@ -1335,16 +1335,19 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await directory.markScopeStoresFenced(t, a, false);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
 
-    // A provisioning fork removed, with what the directory holds of it. Its receipt and its failed object-id
-    // read reach the tenant's object first (routed there through the scope's row), so their removal must too
-    // (#4128): applied after the scope's row went, it found no tenant and never left the directory.
+    // A provisioning fork removed, with what is held of it. Its receipt and its count of transitions (#1713)
+    // are the object's; its failed object-id read is still the directory's, and reaches the object routed
+    // through the scope's row, so its removal must too (#4128): applied after the scope's row went, it found
+    // no tenant and never left the directory.
     expect(await directory.provisionScope(t, gone, scopeRecord('gone'), NOW)).toBe(true);
-    await runInDurableObject(directory, (_i, state) => {
-      insertOf(state.storage.sql, 'scope_lifecycle_receipts', { scope_id: gone });
-      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' });
-      // A scope that ever moved through a state counts its transitions (#1713), routed to its tenant through its row too.
-      insertOf(state.storage.sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
-    });
+    const held = (sql: SqlStorage) => {
+      insertOf(sql, 'scope_lifecycle_receipts', { scope_id: gone });
+      insertOf(sql, 'lifecycle_revisions', { subject: `scope:${gone}`, revision: 1 });
+    };
+    await runInDurableObject(tenantObject(t), (_i, state) => held(state.storage.sql));
+    await asFallback(directory, held);
+    await runInDurableObject(directory, (_i, state) =>
+      insertOf(state.storage.sql, '_substrat_scope_object_reads', { scope_id: gone, script: 'script-gone', attempted_at: NOW, error: 'no answer' }));
     await directory.settleDirectoryMirror();
     const heldOf = (stub: DurableObjectStub) =>
       runInDurableObject(stub, (_i, state) =>
