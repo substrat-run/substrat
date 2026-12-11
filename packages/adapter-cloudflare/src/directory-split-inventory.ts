@@ -84,7 +84,10 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('deleteScopeDirectory', TENANT, 'tenant'),
   row('backfillScopeScriptCopy', TENANT, 'tenant'),
   row('claimExpiredScopeScriptCopies', TENANT, 'tenant', 'none', 'Stops being a fleet-wide claim: each tenant object claims its own (K-69).'),
-  row('settleScopeScriptCopyRow', TENANT, 'tenant'),
+  row('settleScopeScriptCopy', TENANT, 'tenant'),
+  row('environmentWrite', TENANT, 'tenant', 'none',
+    'D-83 (#3530): every write of an environment, with its admin row. It reads the app’s scopes, which are the same tenant’s; the two ' +
+    'versions a serve is judged between are G’s, read before the object is asked.'),
   row('applyMembership', TENANT, 'tenant'),
   row('revokeAndFence', TENANT, 'tenant'),
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
@@ -152,9 +155,6 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
-  ...['defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit', 'claimEnvironmentServe',
-    'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentConnectorRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit'].map((m) =>
-    row(m, 'writeAndAudit → D', 'tenant', 'none', 'D-83 (#3530 step 3): an environment and the preview scope it reads are the same tenant’s, in one object.')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
     '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction. For a cut-over tenant (step 3e, #4133) ' +

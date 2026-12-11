@@ -126,41 +126,24 @@ import {
   APP_ENVIRONMENTS_DDL,
   ENVIRONMENT_SECRETS_DDL,
   environmentSecretsIn,
-  environmentSettingAudit,
-  setEnvironmentSecretIn,
   type EnvironmentSecretRow,
   type EnvironmentSettingWrite,
   type SealedSecret,
-  claimEnvironmentServeIn,
-  defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
   secondHomeRefusal,
-  releaseEnvironmentServeIn,
-  removeEnvironmentIn,
-  setEnvironmentServingIn,
-  environmentServeChangeAudit,
   environmentBindRefusalIn,
-  setEnvironmentEffectsIn,
-  setEnvironmentPeerRecordingIn,
-  setEnvironmentConnectorRecordingIn,
-  setEnvironmentPeerPairIn,
-  setEnvironmentSettingIn,
+  environmentServedVersionIn,
+  checkpointSideIn,
   scrubbedPeerRecordingOf,
   connectionReachIn,
   environmentRecordedConnectorIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
-  DEPENDENT_ERASURE_HOLD_SQL,
-  DEPENDENT_ERASURE_OWE_SQL,
-  DEPENDENT_ERASURE_SETTLE_SQL,
-  nextDependentErasureAt,
-  clearSwitchOwed,
-  markSwitchOwed,
   scopeOwesSwitch,
   switchesOwedOf,
   SWITCH_KINDS,
@@ -168,12 +151,7 @@ import {
   OLDEST_WRAPPED_SECRET_SQL,
   SECRET_BOX_CANARY_DDL,
   SECRET_BOX_CANARY_ID,
-  forgetSwitchesOf,
   listSystemSwitchRecords,
-  recordSwitchedOff,
-  recordSwitchedOn,
-  recordWriteSuperseded,
-  restoreSwitchRecord,
   scopesSwitchedOffFor,
   switchRecordStatesOf,
   switchRecordsOf,
@@ -311,8 +289,8 @@ import {
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
-  SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
+  expiredScopeCopiesQuery, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
+  copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
@@ -374,6 +352,20 @@ import {
   type LifecycleStore,
 } from './directory-tenant-lifecycle.js';
 import {
+  clearSwitchOwedIn,
+  forgetSwitchesIn,
+  holdDependentErasuresIn,
+  recordDependentErasuresIn,
+  restoreSwitchRecordIn,
+  SWITCH_OWED,
+  writeSwitchIntentIn,
+  type SwitchAdminEntry,
+  type SwitchOp,
+  type SwitchOpResult,
+  type SwitchRead,
+  type SwitchStore,
+} from './directory-tenant-switches.js';
+import {
   endImpersonationIn,
   IMPERSONATIONS,
   impersonationTenantOf,
@@ -403,6 +395,33 @@ import {
   type SubjectKeyRow,
   type SubjectShred,
 } from './directory-tenant-records.js';
+import {
+  backfillScopeCopyIn,
+  claimExpiredScopeCopiesIn,
+  confirmCopyMoveIn,
+  listScopeCopiesIn,
+  nextScopeCopyDueIn,
+  recordScopeCopyIn,
+  renewScopeCopyIn,
+  SCOPE_COPIES,
+  settleScopeCopyIn,
+  touchScopeCopyIn,
+  type CopyClaimInput,
+  type CopyOp,
+  type CopyOpResult,
+  type CopyRead,
+  type CopyRecorded,
+  type CopyStore,
+} from './directory-tenant-copies.js';
+import {
+  APP_ENVIRONMENTS,
+  environmentRefusalError,
+  runEnvironmentOp,
+  type EnvironmentAnswers,
+  type EnvironmentOp,
+  type EnvironmentOpResult,
+  type EnvironmentRead,
+} from './directory-tenant-environments.js';
 import {
   archiveScopeFamilyIn,
   childScopeIdsIn,
@@ -4966,7 +4985,7 @@ export class ControlPlaneDO extends DurableObject {
     const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
       this.armingReconciles(outcome, [to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId])], { wrote: (o) => o.ok });
     if (this.scopesCutOver(tenantId)) {
-      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, lifecycle: this.lifecycleCutOver(tenantId) })));
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, lifecycle: this.lifecycleCutOver(tenantId), switches: this.switchesCutOver(tenantId) })));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
@@ -4996,7 +5015,7 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, lifecycle: this.lifecycleCutOver(tenantId) })).then(armArchived);
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, lifecycle: this.lifecycleCutOver(tenantId), switches: this.switchesCutOver(tenantId) })).then(armArchived);
     }
     return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
@@ -5015,9 +5034,10 @@ export class ControlPlaneDO extends DurableObject {
    * cut-over tenant's object): a peer binding to an archived or reaped scope invalidated; a reaped scope's
    * switch records (#1674), lifecycle deliveries and storage window (#2515: its measured days are kept for
    * the invoice); and the lifecycle revision (#1713), with the status it counts. `lifecycle`: the object
-   * counted it and forgot the deliveries itself (the eleventh family), and those rows ride its write.
+   * counted it and forgot the deliveries itself (the eleventh family), and those rows ride its write; `switches`
+   * likewise for the switch records (the thirteenth).
    */
-  private scopeTransitionSides(tenantId: string, scopeId: string, to: ScopeStatus, lifecycle: boolean): void {
+  private scopeTransitionSides(tenantId: string, scopeId: string, to: ScopeStatus, own: { lifecycle?: true; switches?: true }): void {
     if (to === 'archived' || to === 'reaped') {
       this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
     }
@@ -5026,11 +5046,11 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec('UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?', scopeId);
       this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
       this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
-      forgetSwitchesOf(this.kernelSql, scopeId);
-      if (!lifecycle) forgetLifecycleDeliveriesIn(this.lifecycleStore, scopeId);
+      if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
+      if (!own.lifecycle) forgetLifecycleDeliveriesIn(this.lifecycleStore, scopeId);
       retireScopeStorage(doRedactionSql(this.sql), scopeId);
     }
-    if (!lifecycle) bumpLifecycleRevisionIn(this.lifecycleStore, `scope:${scopeId}`);
+    if (!own.lifecycle) bumpLifecycleRevisionIn(this.lifecycleStore, `scope:${scopeId}`);
   }
 
   // -- K-68 step 3e, the ninth family: a cut-over tenant's scopes -------------------
@@ -5375,7 +5395,9 @@ export class ControlPlaneDO extends DurableObject {
   ): string[] | Promise<string[]> {
     if (this.tuplesCutOver(tenantId)) {
       return this.exclusive(async () => {
-        const off = scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
+        const off = this.switchesCutOver(tenantId)
+          ? await this.switchRead<string[]>(tenantId, { kind: 'switchedOffFor', moduleId })
+          : scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
         if (off.length > 0) return off;
         await this.directoryCutover!.tupleWrite(tenantId, {
           kind: 'write', subject: `system:${moduleId}`, relation, object: `tenant:${tenantId}`, expiresAt,
@@ -5491,13 +5513,45 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
-  homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null {
+  homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null | Promise<ScopeId | null> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'homeScope', vertical, environment: environment ?? null });
     return homeScopeIn(this.kernelSql, tenantId, vertical, environment);
   }
 
   /** D-83 (#3530 step 3): the app's environments in the tenant, production first (kernel `environmentsOf`). */
-  listEnvironments(tenantId: TenantId, vertical: string): AppEnvironment[] {
+  listEnvironments(tenantId: TenantId, vertical: string): AppEnvironment[] | Promise<AppEnvironment[]> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'environments', vertical });
     return environmentsOf(this.kernelSql, tenantId, vertical);
+  }
+
+  // -- K-68 step 3e, the fifteenth family: an app's named environments (`directory-tenant-environments.ts`) --
+
+  /** Whether the tenant's environments are read from, and first written to, its own object. */
+  private environmentsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, APP_ENVIRONMENTS) ?? false;
+  }
+
+  private environmentRead<T>(tenantId: string, q: EnvironmentRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'environmentRead', q });
+  }
+
+  /**
+   * One environment write with its admin row, in one transaction: here, or first in a cut-over tenant's
+   * object, in a scope step, since the object's unit reads the app's scopes and this copy judges a bind on
+   * the environment. `op` is built inside the step, so what it reads here is level with the object.
+   */
+  private environmentWrite<K extends EnvironmentOp['kind']>(
+    tenantId: string, op: () => Extract<EnvironmentOp, { kind: K }>,
+  ): EnvironmentAnswers[K] | Promise<EnvironmentAnswers[K]> {
+    if (this.environmentsCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        const { environment } = await this.directoryCutover!.scopeWrite<EnvironmentOpResult>(tenantId, { kind: 'environment', op: op() });
+        if ('refused' in environment) throw environmentRefusalError(environment.refused);
+        return environment.answer as EnvironmentAnswers[K];
+      });
+    }
+    return this.ctx.storage.transactionSync(() =>
+      runEnvironmentOp({ sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) }, op()) as EnvironmentAnswers[K]);
   }
 
   /**
@@ -5509,23 +5563,13 @@ export class ControlPlaneDO extends DurableObject {
     input: { tenantId: TenantId; vertical: string; name: string },
     by: string,
     audit: AdminEntryInput,
-  ): { environment: AppEnvironment; created: boolean } {
-    let out: { environment: AppEnvironment; created: boolean; scopeId: string } | undefined;
-    this.writeAndAudit(() => {
-      out = defineEnvironmentIn(this.kernelSql, input, { at: new Date().toISOString(), by });
-      return out.created;
-    }, () => ({ ...audit, scopeId: out!.scopeId, after: { vertical: input.vertical, scopeId: out!.scopeId } }));
-    return { environment: out!.environment, created: out!.created };
+  ): EnvironmentAnswers['define'] | Promise<EnvironmentAnswers['define']> {
+    return this.environmentWrite<'define'>(input.tenantId, () => ({ kind: 'define', input, at: new Date().toISOString(), by, audit: entryOf(audit) }));
   }
 
   /** Take an environment's name off its preview, with its admin row; the preview stays. */
-  removeEnvironmentAndAudit(input: { tenantId: TenantId; vertical: string; name: string }, audit: AdminEntryInput): { removed: boolean } {
-    let out: { removed: boolean; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = removeEnvironmentIn(this.kernelSql, input);
-      return out.removed;
-    }, () => ({ ...audit, scopeId: out!.scopeId, before: { vertical: input.vertical, scopeId: out!.scopeId } }));
-    return { removed: out!.removed };
+  removeEnvironmentAndAudit(input: { tenantId: TenantId; vertical: string; name: string }, audit: AdminEntryInput): { removed: boolean } | Promise<{ removed: boolean }> {
+    return this.environmentWrite<'remove'>(input.tenantId, () => ({ kind: 'remove', input, audit: entryOf(audit) }));
   }
 
   /**
@@ -5543,42 +5587,30 @@ export class ControlPlaneDO extends DurableObject {
     acknowledge?: EnvironmentServeAcknowledgement,
     /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
     change?: EnvironmentServeChange,
-  ): boolean {
-    let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim, acknowledge, change);
-      return out.moved;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: out!.before ? { ref: out!.before.ref, versionId: out!.before.versionId } : null,
-      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId, ...(acknowledge ? { acknowledged: acknowledge } : {}),
-        ...environmentServeChangeAudit(change) },
+  ): boolean | Promise<boolean> {
+    return this.environmentWrite<'serving'>(input.tenantId, () => ({
+      kind: 'serving', input, next, expected, claim: claim ?? null, acknowledge: acknowledge ?? null, change: change ?? null,
+      digests: [next.versionId, environmentServedVersionIn(this.kernelSql, input)]
+        .flatMap((id) => (id === null ? [] : checkpointSideIn(this.kernelSql, id) ?? [])),
+      audit: entryOf(audit),
     }));
-    return out!.moved;
   }
 
   /**
    * #3530 step 4: take an environment's serve lease (kernel `claimEnvironmentServeIn`), so its serves
    * run one at a time. Unaudited: it moves nothing a reader sees, and the serve it guards is audited.
    */
-  claimEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string, leaseMs: number): boolean {
-    let held = false;
-    this.writeAndAudit(() => {
+  claimEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string, leaseMs: number): boolean | Promise<boolean> {
+    return this.environmentWrite<'claimServe'>(input.tenantId, () => {
       const now = Date.now();
-      held = claimEnvironmentServeIn(this.kernelSql, input, claim,
-        { now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() });
-      return held;
+      return { kind: 'claimServe', input, claim, now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() };
     });
-    return held;
   }
 
   /** #3530 step 4: give the lease back, if `claim` still holds it. */
-  releaseEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string): void {
-    this.writeAndAudit(() => {
-      releaseEnvironmentServeIn(this.kernelSql, input, claim);
-      return true;
-    });
+  releaseEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string): void | Promise<void> {
+    const released = this.environmentWrite<'releaseServe'>(input.tenantId, () => ({ kind: 'releaseServe', input, claim }));
+    if (released) return released.then(() => undefined);
   }
 
   /**
@@ -5589,18 +5621,8 @@ export class ControlPlaneDO extends DurableObject {
     input: { tenantId: TenantId; vertical: string; name: string },
     effects: EnvironmentEffects,
     audit: AdminEntryInput,
-  ): { changed: boolean; before: EnvironmentEffects } {
-    let out: { changed: boolean; before: EnvironmentEffects; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentEffectsIn(this.kernelSql, input, effects);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: { effects: out!.before },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, effects },
-    }));
-    return { changed: out!.changed, before: out!.before };
+  ): EnvironmentAnswers['effects'] | Promise<EnvironmentAnswers['effects']> {
+    return this.environmentWrite<'effects'>(input.tenantId, () => ({ kind: 'effects', input, effects, audit: entryOf(audit) }));
   }
 
   /**
@@ -5616,17 +5638,7 @@ export class ControlPlaneDO extends DurableObject {
     audit: AdminEntryInput,
   ): Promise<{ changed: boolean; had: boolean }> {
     const recording = await scrubbedPeerRecordingOf(raw);
-    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentPeerRecordingIn(this.kernelSql, input, target, recording);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: { recorded: out!.had },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, target, recorded: recording !== null },
-    }));
-    return { changed: out!.changed, had: out!.had };
+    return this.environmentWrite<'peerRecording'>(input.tenantId, () => ({ kind: 'peerRecording', input, target, recording, audit: entryOf(audit) }));
   }
 
   /**
@@ -5639,18 +5651,8 @@ export class ControlPlaneDO extends DurableObject {
     provider: string,
     recording: ConnectorRecording | null,
     audit: AdminEntryInput,
-  ): { changed: boolean; had: boolean } {
-    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentConnectorRecordingIn(this.kernelSql, input, provider, recording);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: { recorded: out!.had },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, provider, recorded: recording !== null },
-    }));
-    return { changed: out!.changed, had: out!.had };
+  ): { changed: boolean; had: boolean } | Promise<{ changed: boolean; had: boolean }> {
+    return this.environmentWrite<'connectorRecording'>(input.tenantId, () => ({ kind: 'connectorRecording', input, provider, recording, audit: entryOf(audit) }));
   }
 
   /**
@@ -5662,18 +5664,8 @@ export class ControlPlaneDO extends DurableObject {
     target: string,
     pair: string | null,
     audit: AdminEntryInput,
-  ): { changed: boolean; before: string | null } {
-    let out: { changed: boolean; before: string | null; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentPeerPairIn(this.kernelSql, input, target, pair);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: { paired: out!.before !== null, pair: out!.before },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, target, paired: pair !== null, pair },
-    }));
-    return { changed: out!.changed, before: out!.before };
+  ): EnvironmentAnswers['peerPair'] | Promise<EnvironmentAnswers['peerPair']> {
+    return this.environmentWrite<'peerPair'>(input.tenantId, () => ({ kind: 'peerPair', input, target, pair, audit: entryOf(audit) }));
   }
 
   /**
@@ -5686,17 +5678,8 @@ export class ControlPlaneDO extends DurableObject {
     key: string,
     value: string | null,
     audit: AdminEntryInput,
-  ): EnvironmentSettingWrite {
-    let out: EnvironmentSettingWrite | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentSettingIn(this.kernelSql, input, key, value);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      ...environmentSettingAudit(input.vertical, key, out!, { set: value !== null, secret: false }),
-    }));
-    return out!;
+  ): EnvironmentSettingWrite | Promise<EnvironmentSettingWrite> {
+    return this.environmentWrite<'setting'>(input.tenantId, () => ({ kind: 'setting', input, key, value, audit: entryOf(audit) }));
   }
 
   /**
@@ -5709,26 +5692,19 @@ export class ControlPlaneDO extends DurableObject {
     sealed: SealedSecret,
     at: string,
     audit: AdminEntryInput,
-  ): EnvironmentSettingWrite {
-    let out: EnvironmentSettingWrite | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentSecretIn(this.kernelSql, input, key, sealed, at);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      ...environmentSettingAudit(input.vertical, key, out!, { set: true, secret: true }),
-    }));
-    return out!;
+  ): EnvironmentSettingWrite | Promise<EnvironmentSettingWrite> {
+    return this.environmentWrite<'secret'>(input.tenantId, () => ({ kind: 'secret', input, key, sealed, at, audit: entryOf(audit) }));
   }
 
   /** D-83 (#3530): a named environment's secrets, sealed as they are held; the coordinator opens them to deliver. */
-  environmentSecrets(input: { tenantId: TenantId; vertical: string; name: string }): EnvironmentSecretRow[] {
+  environmentSecrets(input: { tenantId: TenantId; vertical: string; name: string }): EnvironmentSecretRow[] | Promise<EnvironmentSecretRow[]> {
+    if (this.environmentsCutOver(input.tenantId)) return this.environmentRead(input.tenantId, { kind: 'secrets', input });
     return environmentSecretsIn(this.kernelSql, input);
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
-  connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach {
+  connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach | Promise<ConnectionReach> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'reach', scopeId });
     return connectionReachIn(this.kernelSql, tenantId, scopeId);
   }
 
@@ -6986,7 +6962,7 @@ export class ControlPlaneDO extends DurableObject {
         }
       }
       if (cond.confirmMove) {
-        this.confirmCopyMove(tenant!, scopeId, cond.confirmMove, now);
+        confirmCopyMoveIn(this.copyStore(), tenant!, scopeId, cond.confirmMove, now);
         if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant;
       }
       return true;
@@ -7002,7 +6978,8 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * A cut-over tenant's move, in one exclusive step: what this directory holds judged here (a named
    * environment's checkpoints, the copy move's lease on this ledger, the lineage's serving script), then
-   * the row's compare-and-set in the tenant's object, the copy move's confirmation riding its fallback.
+   * the row's compare-and-set in the tenant's object, which settles the copy move with it (or, flipped before
+   * its copies were cut over, leaves the confirmation riding its fallback).
    */
   private async moveScopeRowFirst(
     tenantId: string, set: ScopeMoveSet, scopeId: string,
@@ -7034,7 +7011,7 @@ export class ControlPlaneDO extends DurableObject {
           ...(cond.expectedVersionId === undefined ? {} : { expectedVersionId: cond.expectedVersionId }),
           ...(cond.expectedErasureEpoch === undefined ? {} : { expectedErasureEpoch: cond.expectedErasureEpoch }),
         },
-        confirm: cond.confirmMove ? { move: cond.confirmMove, at: now } : null,
+        confirm: cond.confirmMove ? { move: cond.confirmMove, at: now, ...(this.copiesCutOver(tenantId) ? { copies: true as const } : {}) } : null,
         audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
       });
     });
@@ -7042,10 +7019,25 @@ export class ControlPlaneDO extends DurableObject {
     return moved;
   }
 
-  /** A bind that routed the scope onto a copy move's destination settles the move's entries (#1722), in its transaction. */
-  private confirmCopyMove(tenantId: string, scopeId: string, confirm: ScopeCopyMoveConfirmation, now: string): void {
-    this.sql.exec(COPY_MOVE_CONFIRM_SQL, ...copyMoveConfirmParams(confirm, tenantId, scopeId, now));
-    this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
+  // -- K-68 step 3e, the fourteenth family: the ledger of script copies (`directory-tenant-copies.ts`) --
+
+  /** Whether the tenant's copy ledger is read from, and first written to, its own object. */
+  private copiesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SCOPE_COPIES) ?? false;
+  }
+
+  /**
+   * A cut-over tenant's copy unit, first in its object, in a scope step: the unit reads the scope's row,
+   * and a move, a keep-alive and a reap claim are judged on this copy of the ledger.
+   */
+  private copyFirst<T extends CopyOpResult['copy']>(tenantId: string, op: CopyOp): Promise<T> {
+    return this.scopeStep(tenantId, () =>
+      this.directoryCutover!.scopeWrite<CopyOpResult>(tenantId, { kind: 'copy', op }).then((r) => r.copy as T));
+  }
+
+  /** This directory as a `CopyStore`. */
+  private copyStore(): CopyStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
   }
 
   /**
@@ -7126,17 +7118,13 @@ export class ControlPlaneDO extends DurableObject {
    * K-63 (#3624): what an erasure did at a master's dependents. An `erased` dependent leaves the
    * ledger, an `outstanding` one is kept with its next try; one admin row, in the same unit.
    */
-  recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void {
+  recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void | Promise<void> {
     if (outcomes.length === 0) return;
+    if (this.switchesCutOver(tenantId)) {
+      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } }).then(() => undefined);
+    }
     this.writeAndAudit(() => {
-      for (const o of outcomes) {
-        if (o.outcome === 'erased') {
-          this.sql.exec(DEPENDENT_ERASURE_SETTLE_SQL, tenantId, subjectId, o.scopeId);
-        } else {
-          this.sql.exec(DEPENDENT_ERASURE_OWE_SQL, tenantId, subjectId, o.scopeId, o.vertical, o.attempts,
-            nextDependentErasureAt(audit.at, o.attempts), o.error, audit.at);
-        }
-      }
+      recordDependentErasuresIn(this.switchStore(), tenantId, subjectId, outcomes, audit.at);
       return true;
     }, audit);
   }
@@ -7145,12 +7133,15 @@ export class ControlPlaneDO extends DurableObject {
    * K-63 (#3624): hold each dependent as owed, before the master's erasure runs. The statements run
    * in one synchronous call, so the object commits them together. A row already owed is kept.
    */
-  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void {
+  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void | Promise<void> {
     const now = new Date().toISOString();
-    for (const d of dependents) this.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
+    if (this.switchesCutOver(tenantId)) {
+      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now }).then(() => undefined);
+    }
+    holdDependentErasuresIn(this.switchStore(), tenantId, subjectId, dependents, now);
   }
 
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first. */
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's: from this copy. */
   dueDependentErasures(now: string, limit: number): OwedDependentErasure[] {
     return this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit).toArray().map((r) => ({
       tenantId: r.tenant_id as OwedDependentErasure['tenantId'],
@@ -7191,32 +7182,20 @@ export class ControlPlaneDO extends DurableObject {
     role: ScopeCopyRole | null = null, loadStamp: string | null = null, leaseMs: number = SCOPE_COPY_LEASE_MS,
   ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
     if (!scriptRef || !moveId) return 'invalid';
-    // K-68 step 3e: the entry is fenced on the scope's reap claim, read from this copy; a cut-over tenant's
-    // is first brought level with its object.
-    if (this.directoryCutover && this.scopesCutOver(tenantId)) await this.directoryCutover.catchUpScopes(tenantId);
     const dueAt = Date.now() + leaseMs;
-    if (this.insertPendingScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, role, loadStamp, dueAt)) {
-      await this.handOverScopeCopy(tenantId, scopeId, dueAt);
-      return 'recorded';
+    const key = { scopeId, scriptRef, moveId };
+    let recorded: CopyRecorded;
+    if (this.copiesCutOver(tenantId)) {
+      recorded = await this.copyFirst<CopyRecorded>(tenantId, { kind: 'record', key, role, loadStamp, dueAt });
+    } else {
+      // K-68 step 3e: the entry is fenced on the scope's reap claim, read from this copy; a cut-over tenant's
+      // is first brought level with its object.
+      if (this.directoryCutover && this.scopesCutOver(tenantId)) await this.directoryCutover.catchUpScopes(tenantId);
+      recorded = recordScopeCopyIn(this.copyStore(), tenantId, key, role, loadStamp, dueAt);
     }
-    const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
-      .toArray()[0] as { reap_claimed_at: string | null } | undefined;
-    if (!scope) return 'missing';
-    if (scope.reap_claimed_at !== null) return 'reaping';
-    return 'recorded'; // idempotent retry of this move
-  }
-
-  private insertPendingScopeScriptCopy(
-    tenantId: string, scopeId: string, scriptRef: string, moveId: string,
-    role: ScopeCopyRole | null, loadStamp: string | null, dueAt: number,
-  ): boolean {
-    return this.sql.exec(
-      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
-       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
-       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
-       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
-      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
-    ).rowsWritten > 0;
+    if (recorded !== 'written') return recorded;
+    await this.handOverScopeCopy(tenantId, scopeId, dueAt);
+    return 'recorded';
   }
 
   /**
@@ -7224,45 +7203,55 @@ export class ControlPlaneDO extends DurableObject {
    * carries the erasure epoch read here, which the backfill orders erasures by, so an entry with no
    * row (an audit write lost after the insert) would let a later run compare against an older epoch.
    */
-  backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntryInput): ScopeCopyBackfillResult {
+  backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntryInput): ScopeCopyBackfillResult | Promise<ScopeCopyBackfillResult> {
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<ScopeCopyBackfillResult>(tenantId, { kind: 'backfill', scopeId, scriptRef, audit: entryOf(audit) });
     // K-68 step 3e: fenced on the scope's reap claim and erasure epoch, read from this copy.
     this.refuseWhileScopesBehind(tenantId);
-    return this.ctx.storage.transactionSync(() => {
-      const written = this.sql.exec(COPY_BACKFILL_SQL, ...copyBackfillParams(tenantId, scopeId, scriptRef)).rowsWritten > 0;
-      const scope = this.sql.exec(COPY_BACKFILL_SCOPE_SQL, tenantId, scopeId).toArray()[0] as CopyBackfillScopeRow | undefined;
-      if (!written) return copyBackfillRefusal(scope);
-      this.recordAdmin({ ...audit, before: { erasureEpoch: scope!.erasure_epoch } });
-      return 'recorded';
-    });
+    return this.ctx.storage.transactionSync(() => backfillScopeCopyIn(this.copyStore(), tenantId, scopeId, scriptRef, entryOf(audit)));
   }
 
   /** #2450: renew every entry of a move at once, or none (`COPY_MOVE_RENEW_SQL`). */
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs: number = SCOPE_COPY_LEASE_MS):
-    { renewedAt: number; leaseUntil: string } | null {
+    { renewedAt: number; leaseUntil: string } | null | Promise<{ renewedAt: number; leaseUntil: string } | null> {
     const renewedAt = Date.now();
     const leaseUntil = new Date(renewedAt + leaseMs).toISOString();
-    const renewed = this.sql.exec(COPY_MOVE_RENEW_SQL,
-      ...copyMoveRenewParams(tenantId, scopeId, moveId, leaseUntil, new Date(renewedAt).toISOString())).rowsWritten > 0;
-    return renewed ? { renewedAt, leaseUntil } : null;
+    const answer = (renewed: boolean) => (renewed ? { renewedAt, leaseUntil } : null);
+    const now = new Date(renewedAt).toISOString();
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<boolean>(tenantId, { kind: 'renew', scopeId, moveId, leaseUntil, now }).then(answer);
+    return answer(renewScopeCopyIn(this.copyStore(), tenantId, scopeId, moveId, leaseUntil, now));
   }
 
-  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): ScopeScriptCopyRow[] {
-    const query = expiredScopeCopiesQuery(input, assertRowLimit('limit', input.limit));
-    return this.ctx.storage.transactionSync(() => {
-      const due = this.sql.exec(query.sql, ...query.params).toArray() as
-        { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
+  claimExpiredScopeScriptCopies(input: CopyClaimInput): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    const limit = assertRowLimit('limit', input.limit);
+    const here = (tenantId: string | undefined, max: number) => this.ctx.storage.transactionSync(() =>
+      claimExpiredScopeCopiesIn(this.copyStore(), { ...input, limit: max, ...(tenantId === undefined ? {} : { tenantId }) }));
+    const { now, leaseUntil, owner } = input;
+    const first = (tenantId: string, max: number) =>
+      this.copyFirst<ScopeScriptCopyRow[]>(tenantId, { kind: 'claim', now, leaseUntil, owner, limit: max, scopeId: input.scopeId ?? null });
+    if (input.tenantId !== undefined) return this.copiesCutOver(input.tenantId) ? first(input.tenantId, limit) : here(input.tenantId, limit);
+    // The fleet's claim: a cut-over tenant's is its object's to make, so the tenants due are claimed one by one.
+    // Each tenant's claim commits on its own, so one that fails (its object unreachable or mid-flip, or its
+    // scopes not caught up) is logged and skipped: the rows already claimed still reach the caller, which
+    // holds their leases, and the tenants after it are still claimed. Its own rows wait for the next pass.
+    const query = expiredScopeCopiesQuery(input, limit);
+    const due = [...new Set((this.sql.exec(query.sql, ...query.params).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id))];
+    if (!due.some((t) => this.copiesCutOver(t))) return here(undefined, limit);
+    return (async () => {
       const claimed: ScopeScriptCopyRow[] = [];
-      for (const r of due) {
-        if (this.sql.exec(COPY_CLAIM_SQL, input.owner, input.leaseUntil,
-          r.tenant_id, r.scope_id, r.script_ref, r.move_id, input.now).rowsWritten === 0) continue;
-        claimed.push(this.sql.exec(
-          `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies
-           WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?`,
-          r.tenant_id, r.scope_id, r.script_ref, r.move_id,
-        ).one() as unknown as ScopeScriptCopyRow);
+      for (const t of due) {
+        if (claimed.length >= limit) break;
+        if (!this.copiesCutOver(t)) {
+          claimed.push(...here(t, limit - claimed.length));
+          continue;
+        }
+        try {
+          claimed.push(...(await first(t, limit - claimed.length)));
+        } catch (err) {
+          console.error('directory: a cut-over tenant’s expired copies could not be claimed; skipped this pass', { tenantId: t, err });
+        }
       }
       return claimed;
-    });
+    })();
   }
 
   /** `HostAdmin.markScopeStoresFenced`: read and written in one synchronous step, so an unarchive is before or after. */
@@ -7335,48 +7324,29 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): Promise<boolean> {
-    const written = this.settleScopeScriptCopyRow(tenantId, scopeId, scriptRef, moveId, state, loadStamp, revision, claimedBy);
+    const key = { scopeId, scriptRef, moveId };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null };
+    const written = this.copiesCutOver(tenantId)
+      ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
+      : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
     if (written && state === 'eligible') {
       await this.handOverScopeCopy(tenantId, scopeId, Date.now());
     }
     return written;
   }
 
-  private settleScopeScriptCopyRow(
-    tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string,
-  ): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const settled = this.sql.exec(
-        `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
-           last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-           AND (state <> 'done' OR ? = 'done')
-           ${claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-        state, loadStamp, revision, tenantId, scopeId, scriptRef, moveId, state,
-        ...(claimedBy === undefined ? [] : [claimedBy]),
-      ).rowsWritten > 0;
-      if (settled && state === 'done') this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
-      return settled;
-    });
+  touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void | Promise<void> {
+    const key = { scopeId, scriptRef, moveId };
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<null>(tenantId, { kind: 'touch', key }).then(() => undefined);
+    touchScopeCopyIn(this.copyStore(), tenantId, key);
   }
 
-  touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void {
-    this.sql.exec(
-      `UPDATE scope_script_copies SET last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-       WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ? AND state = 'eligible'`,
-      tenantId, scopeId, scriptRef, moveId,
-    );
+  nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null | Promise<string | null> {
+    if (this.copiesCutOver(tenantId)) return this.copyRead(tenantId, { kind: 'nextDue', now, scopeId: scopeId ?? null });
+    return nextScopeCopyDueIn(this.sql, tenantId, now, scopeId);
   }
 
-  nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null {
-    return this.sql.exec<{ dueAt: string | null }>(
-      `SELECT MIN(CASE WHEN state = 'eligible' THEN ? ELSE COALESCE(lease_until, ?) END) AS dueAt
-       FROM scope_script_copies WHERE tenant_id = ? AND state IN ('eligible', 'pending')${scopeId === undefined ? '' : ' AND scope_id = ?'}`,
-      now, now, tenantId, ...(scopeId === undefined ? [] : [scopeId]),
-    ).one().dueAt;
-  }
-
+  /** Which tenants have a copy due, from this copy; each one's own rows are its object's where it is cut over. */
   listDueScopeCopyTenants(input: { after: string; by: string; now: string; limit: number }): { tenantId: string; dueAt: string }[] {
     return this.sql.exec<{ tenantId: string; dueAt: string }>(
       `SELECT tenant_id AS tenantId,
@@ -7389,24 +7359,16 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray();
   }
 
+  private copyRead<T>(tenantId: string, q: CopyRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'copyRead', q });
+  }
+
+  /** The fleet's list, from this copy; one tenant's, when cut over, from its object. */
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] {
-    const where: string[] = [];
-    const args: (string | number)[] = [];
-    if (filter.tenantId) { where.push('tenant_id = ?'); args.push(filter.tenantId); }
-    if (filter.scopeId) { where.push('scope_id = ?'); args.push(filter.scopeId); }
-    if (filter.state) { where.push('state = ?'); args.push(filter.state); }
-    if (filter.after) {
-      if (!filter.tenantId || !filter.scopeId) throw substratError('validation_failed', 'copy cursor requires tenant and scope');
-      where.push('(script_ref > ? OR (script_ref = ? AND move_id > ?))');
-      args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
-    }
-    const limit = assertRowLimit('limit', filter.limit ?? 100);
-    const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
-    return this.sql.exec(
-      `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       ORDER BY ${order} LIMIT ?`, ...args, limit,
-    ).toArray() as unknown as ScopeScriptCopyRow[];
+    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    const bounded = { ...filter, limit: assertRowLimit('limit', filter.limit ?? 100) };
+    if (filter.tenantId && this.copiesCutOver(filter.tenantId)) return this.copyRead(filter.tenantId, { kind: 'copies', filter: bounded });
+    return listScopeCopiesIn(this.sql, bounded);
   }
 
   /**
@@ -7453,18 +7415,18 @@ export class ControlPlaneDO extends DurableObject {
   deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): boolean | Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'deleteScopeDirectory', tenantId);
     if (cut !== null) {
-      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), lifecycle: this.lifecycleCutOver(cut) }));
+      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), lifecycle: this.lifecycleCutOver(cut), switches: this.switchesCutOver(cut) }));
     }
     return this.ctx.storage.transactionSync(() => deleteScopeIn(this.scopeStore(), scopeId, onlyWhile));
   }
 
   /** What this directory holds of a removed fork (`scopeDeleted`): its peer and hostname bindings, switch records, deliveries and storage window. */
-  private scopeDeletionSides(scopeId: string, lifecycle: boolean): void {
+  private scopeDeletionSides(scopeId: string, own: { lifecycle?: true; switches?: true }): void {
     this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE target_scope_id = ?', scopeId);
     this.sql.exec('DELETE FROM hostnames WHERE scope_id = ?', scopeId);
-    forgetSwitchesOf(this.kernelSql, scopeId);
-    // #1713: its deliveries and its transitions' count, which the object removed itself when they are its own.
-    if (!lifecycle) forgetScopeLifecycleIn(this.lifecycleStore, scopeId);
+    // These and (#1713) its deliveries and its transitions' count: the object removed them itself when they are its own.
+    if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
+    if (!own.lifecycle) forgetScopeLifecycleIn(this.lifecycleStore, scopeId);
     forgetScopeStorage(doRedactionSql(this.sql), scopeId);
     this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
     // #4128: a removed scope's object id is never read again, so its failed attempts go with it. Kept, the
@@ -8563,9 +8525,9 @@ export class ControlPlaneDO extends DurableObject {
    */
   private applyCarried(write: CarriedWrite): void {
     // The ninth family: what this directory writes beside a scope's row.
-    if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write.lifecycle ?? false);
-    if (write.kind === 'copyMoveConfirmed') return this.confirmCopyMove(write.tenantId, write.scopeId, write.confirm, write.at);
-    if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write.lifecycle ?? false);
+    if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write);
+    if (write.kind === 'copyMoveConfirmed') return confirmCopyMoveIn(this.copyStore(), write.tenantId, write.scopeId, write.confirm, write.at);
+    if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write);
     if (write.kind === 'tenantStatusSet') {
       this.writeTenantStatus(write.tenantId, write.status, write.deletingAt);
       return;
@@ -8629,43 +8591,64 @@ export class ControlPlaneDO extends DurableObject {
 
   /** OFF's write, before the scope's switch moves (#1823). Answers the row as it was. */
   recordSwitchedOff(row: SwitchRecordWrite): SwitchRecordPrior | Promise<SwitchRecordPrior> {
-    return this.writeSwitchIntent(row, recordSwitchedOff);
+    return this.writeSwitchIntent(row, 'off');
   }
 
   /** ON's write, before the scope moves. Answers the row as it was, for a call that held nothing to restore. */
   recordSwitchedOn(row: SwitchRecordWrite): SwitchRecordPrior | Promise<SwitchRecordPrior> {
-    return this.writeSwitchIntent(row, recordSwitchedOn);
+    return this.writeSwitchIntent(row, 'on');
   }
 
   /**
-   * #2045 (Codex r3): a switch call's record write is also its write-ahead intent, in ONE
-   * transaction: the record, the subject's owed mark under this call's id, and the scope's reconcile
-   * receipt cleared, so the sweep reconciles it and its re-assert settles the mark. Nothing that
-   * happens to the move after this (a throw, a lost answer, a failed clear) can leave the scope
-   * apart from its record with no mark to repair it. A write a newer call's row refuses writes
-   * nothing at all.
+   * #2045 (Codex r3): a switch call's record, its owed mark and the scope's cleared receipt, in ONE
+   * transaction (`writeSwitchIntentIn`). Nothing that happens to the move after this (a throw, a lost
+   * answer, a failed clear) can leave the scope apart from its record with no mark to repair it.
    */
-  private writeSwitchIntent(
-    row: SwitchRecordWrite,
-    write: (db: SwitchSql, row: SwitchRecordWrite) => SwitchRecordPrior,
-  ): SwitchRecordPrior | Promise<SwitchRecordPrior> {
-    const intent = (clearsReceipt: boolean) => this.ctx.storage.transactionSync(() => {
-      const prior = write(this.kernelSql, row);
-      if (recordWriteSuperseded(prior, row)) return prior;
-      markSwitchOwed(this.kernelSql, row.kind, row.tenantId, row.scopeId, row.key, row.operationId);
-      if (clearsReceipt) clearScopeReceiptIn(this.scopeStore(), row.scopeId);
-      return prior;
-    });
-    // K-68 step 3e: a cut-over tenant's receipt is its object's, cleared there FIRST, then the record and its
-    // mark here, in one exclusive step. A receipt cleared with no record after it costs one more reconcile; a
-    // record and mark with the receipt standing would leave a mark nothing settles.
-    if (this.scopesCutOver(row.tenantId)) {
-      return this.armingReconcile(this.scopeStep(row.tenantId, async () => {
-        await this.scopeFirst<null>(row.tenantId, { kind: 'clearReceipt', scopeId: row.scopeId });
+  private writeSwitchIntent(row: SwitchRecordWrite, to: 'on' | 'off'): SwitchRecordPrior | Promise<SwitchRecordPrior> {
+    const { tenantId, scopeId } = row;
+    if (this.switchesCutOver(tenantId)) return this.armingReconcile(this.scopeStep(tenantId, () => this.switchFirst(tenantId, { kind: 'intent', row, to })), scopeId);
+    const intent = (clearsReceipt: boolean) => this.ctx.storage.transactionSync(() =>
+      writeSwitchIntentIn(this.switchStore(), row, to, (scope) => {
+        if (clearsReceipt) clearScopeReceiptIn(this.scopeStore(), scope);
+      }));
+    // K-68 step 3e: a tenant flipped when only its scopes were its object's: the receipt is cleared there FIRST,
+    // then the record and its mark here, in one exclusive step. A receipt cleared with no record after it costs
+    // one more reconcile; a record and mark with the receipt standing would leave a mark nothing settles.
+    if (this.scopesCutOver(tenantId)) {
+      return this.armingReconcile(this.scopeStep(tenantId, async () => {
+        await this.scopeFirst<null>(tenantId, { kind: 'clearReceipt', scopeId });
         return intent(false);
       }), row.scopeId);
     }
     return this.armingReconcile(intent(true), row.scopeId);
+  }
+
+  // -- K-68 step 3e, the thirteenth family: switch records and owed work (`directory-tenant-switches.ts`) --
+
+  /** Whether the tenant's switch records and owed work are read from, and first written to, its own object. */
+  private switchesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SWITCH_OWED) ?? false;
+  }
+
+  /**
+   * Run a unit first in the tenant's object. A switch call's leaves this copy behind until it lands
+   * (`scopeWrite`), since a provision's receipt is judged on the marks read here (`markScopeProvisioned`).
+   */
+  private switchFirst(tenantId: string, op: SwitchOp): Promise<SwitchRecordPrior> {
+    const write: TupleOp = { kind: 'switch', op };
+    const ran = op.kind === 'intent'
+      ? this.directoryCutover!.scopeWrite<SwitchOpResult>(tenantId, write)
+      : this.directoryCutover!.tupleWrite<SwitchOpResult>(tenantId, write);
+    return ran.then((r) => r.prior);
+  }
+
+  private switchRead<T>(tenantId: string, q: SwitchRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'switchRead', q });
+  }
+
+  /** This directory as a `SwitchStore`. */
+  private switchStore(): SwitchStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
   }
 
   /**
@@ -8679,11 +8662,12 @@ export class ControlPlaneDO extends DurableObject {
     key: { kind: SwitchKind; tenantId: string; scopeId: string; key: string; operationId: string },
     prior: SwitchRecordPrior,
     clearOwed = false,
-  ): void {
-    this.ctx.storage.transactionSync(() => {
-      restoreSwitchRecord(this.kernelSql, key, prior);
-      if (clearOwed) clearSwitchOwed(this.kernelSql, key.kind, key.tenantId, key.scopeId, key.key, key.operationId);
-    });
+  ): void | Promise<void> {
+    if (this.switchesCutOver(key.tenantId)) {
+      const { kind, tenantId, scopeId, operationId } = key;
+      return this.switchFirst(tenantId, { kind: 'restore', call: { kind, tenantId, scopeId, key: key.key, operationId }, prior, clearOwed }).then(() => undefined);
+    }
+    this.ctx.storage.transactionSync(() => restoreSwitchRecordIn(this.switchStore(), key, prior, clearOwed));
   }
 
   /**
@@ -8697,29 +8681,37 @@ export class ControlPlaneDO extends DurableObject {
     return tenantHeldOf(this.kernelSql, kind, tenantId, keys, now);
   }
 
-  /** The fleet read. */
-  listSystemSwitches(filter?: SystemSwitchRecordFilter): SystemSwitchRecordRow[] {
+  /** The fleet read, from this copy; one tenant's, when cut over, from its object. */
+  listSystemSwitches(filter?: SystemSwitchRecordFilter): SystemSwitchRecordRow[] | Promise<SystemSwitchRecordRow[]> {
+    if (filter?.tenantId && this.switchesCutOver(filter.tenantId)) return this.switchRead(filter.tenantId, { kind: 'list', filter });
     return listSystemSwitchRecords(this.kernelSql, filter);
   }
 
   /** One scope's recorded positions of one kind, by subject — the status read's `recorded` join. */
-  switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, 'on' | 'off'][] {
+  switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, 'on' | 'off'][] | Promise<[string, 'on' | 'off'][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'records', switchKind: kind, scopeId });
     return [...switchRecordsOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: each record row's position and fence, by subject, read together — `switchRecordStatesOf`. */
-  switchRecordStatesOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, { position: 'on' | 'off'; fence: string }][] {
+  switchRecordStatesOf(
+    kind: SwitchKind, tenantId: string, scopeId: string,
+  ): [string, { position: 'on' | 'off'; fence: string }][] | Promise<[string, { position: 'on' | 'off'; fence: string }][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'states', switchKind: kind, scopeId });
     return [...switchRecordStatesOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: the subjects of one kind owed a re-assert on one scope. */
-  switchesOwedOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, string][] {
+  switchesOwedOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, string][] | Promise<[string, string][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'owed', switchKind: kind, scopeId });
     return [...switchesOwedOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: the scope confirmed a move of this subject under `fence` — `clearSwitchOwed`. */
-  clearSwitchOwed(kind: SwitchKind, tenantId: string, scopeId: string, key: string, fence: string): void {
-    clearSwitchOwed(this.kernelSql, kind, tenantId, scopeId, key, fence);
+  clearSwitchOwed(kind: SwitchKind, tenantId: string, scopeId: string, key: string, fence: string): void | Promise<void> {
+    const subject = { kind, tenantId, scopeId, key };
+    if (this.switchesCutOver(tenantId)) return this.switchFirst(tenantId, { kind: 'clearOwed', subject, fence }).then(() => undefined);
+    clearSwitchOwedIn(this.switchStore(), subject, fence);
   }
 
   /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
@@ -10200,6 +10192,9 @@ type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorde
 function detachedClearAudit(audit: AdminEntryInput, before: ScopeSignIn): AdminEntryInput {
   return { ...detachedClearEntry(audit), before: { signIn: before }, after: { signIn: null } };
 }
+
+/** An admin row as a tenant unit hands it on (`directory-tenant-*.ts`). */
+const entryOf = (audit: AdminEntryInput): { id: string; [field: string]: unknown } => audit as unknown as { id: string; [field: string]: unknown };
 
 /** The same row before it knows the record: a cut-over tenant's object fills `before` and `after` (`moveScopeIn`). */
 function detachedClearEntry(audit: AdminEntryInput): AdminEntryInput {
