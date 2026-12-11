@@ -6,6 +6,7 @@ import {
   PEER_CALL_URL,
   PLATFORM_SECRET_HEADER,
   TRACEPARENT_HEADER,
+  namedScopeRefusedMessage,
   scopeId,
   tenantId,
   undeclaredCallMessage,
@@ -49,7 +50,7 @@ function world(door: (sent: Sent) => Promise<Response> | Response, verticals: Lo
 describe('localPeerRouter', () => {
   it("dispatches a declared call to the target's door behind its secret, as the vertical this process serves", async () => {
     const { sent, call } = world(() => Response.json({ result: { principal: 'p1' } }));
-    const res = await call('notes', { vertical: 'todo', operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });
+    const res = await call('notes', { vertical: 'todo', scopeId: node.scopeId, operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ result: { principal: 'p1' } });
     expect(sent).toHaveLength(1);
@@ -69,6 +70,7 @@ describe('localPeerRouter', () => {
     ['a body that names its caller', 'notes', { vertical: 'todo', operation: 'x', caller: { vertical: 'todo' } }, 400, 'names a target app and an operation'],
     ['an undeclared target', 'notes', { vertical: 'shop', operation: 'x' }, 403, undeclaredCallMessage('notes', 'shop')],
     ['a call to itself', 'todo', { vertical: 'todo', operation: 'x' }, 403, "'todo' cannot peer-call itself"],
+    ['a scope this run does not hold (D-96)', 'notes', { vertical: 'todo', operation: 'x', scopeId: '01JZ0000000000000000000000' }, 404, namedScopeRefusedMessage('todo')],
     ['a target nobody serves', 'todo', { vertical: 'notes-two', operation: 'x' }, 404, "app 'notes-two' is not installed in this tenant"],
   ])('refuses %s before any target runs', async (_, from, body, status, words) => {
     const { sent, call } = world(() => Response.json({ result: null }));

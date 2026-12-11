@@ -1237,7 +1237,7 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical);
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,

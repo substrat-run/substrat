@@ -5775,23 +5775,27 @@ export class ControlPlaneDO extends DurableObject {
    *
    * `recorded` (D-83, #3530) is a router switched to answer a named environment with no pair from its
    * recording (`ENVIRONMENT_RECORDED_PEER_CALLS`): only it is handed the recording, on that answer alone.
+   *
+   * `scopeId` (D-96) is the scope the call names: the target is that scope, or the answer is
+   * `not-installed`. A directory from before ignores it, so the router checks the target it is given.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
+      ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
     });
     if (opts?.publish === true && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.
       // This method's own return starts the flush (`kickRouteReadModelAfterEveryCall`).
       try {
-        this.routePublisher.requestPeerPublish({ tenantId, callerScopeId, callerVertical, vertical }, read);
+        this.routePublisher.requestPeerPublish({ tenantId, callerScopeId, callerVertical, vertical, ...(opts.scopeId === undefined ? {} : { scopeId: opts.scopeId }) }, read);
       } catch (err) {
         console.error('route read model: could not queue a peer-call miss for publishing', err);
       }

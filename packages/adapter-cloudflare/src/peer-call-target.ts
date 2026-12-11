@@ -9,6 +9,7 @@ import {
   peerBindingFor,
   peerVerticalSpellings,
   type HeldPeerBinding,
+  resolveNamedPeerScopeFrom,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
@@ -130,6 +131,12 @@ export function readPeerCallTarget(
      * it, such a caller is refused as before, so a directory or a router from before answers nothing new.
      */
     recorded?: boolean;
+    /**
+     * D-96: the scope the call names. The answer is that scope or `not-installed`, never another one:
+     * a named environment's caller may name its pair and nothing else, so no environment reaches
+     * production by naming it.
+     */
+    scopeId?: string;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -213,16 +220,24 @@ export function readPeerCallTarget(
     createdAt: r.created_at,
   }));
   const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as (HeldPeerBinding & { contracts: string | null })[], scopes, tenant, vertical);
-  const resolution = perEnvironment ?? resolvePeerInstanceFrom(
-    scopes,
-    tenant,
-    vertical,
-    (binding?.targetScopeId as ScopeId | undefined) ?? null,
-    binding?.invalidated,
-    contractListOf(binding?.contracts).length > 0,
-  );
+  const named = opts?.scopeId;
+  const resolution = named === undefined
+    ? perEnvironment ?? resolvePeerInstanceFrom(
+        scopes,
+        tenant,
+        vertical,
+        (binding?.targetScopeId as ScopeId | undefined) ?? null,
+        binding?.invalidated,
+        contractListOf(binding?.contracts).length > 0,
+      )
+    : perEnvironment === null
+      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated)
+      : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
+        ? perEnvironment
+        : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
-  const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
+  // Never for a call that names a scope: a recording is the answer of no scope at all.
+  const recorded = opts?.recorded === true && named === undefined && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
     ? environmentPeerRecordingIn(readSql(sql), tenant, callerScopeId, vertical)
     : null;
   const resolved =
