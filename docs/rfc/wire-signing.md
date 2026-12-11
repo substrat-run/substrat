@@ -694,8 +694,7 @@ time. It holds when, over the window:
 - the untouched vertical's script counts `legacy-accepted`, every one with `reason` `missing`, and
   zero lines with any other `reason`, zero `refused` and zero `dual-mismatch`;
 - every script counts zero `fault`, except `no-nonce-store` on a call that keeps nonces from a
-  version built before the store (follow-on 5), and `unscoped` on a call that keeps nonces and
-  names no scope, which follow-on 5 leaves open.
+  version built before the store (follow-on 5).
 
 The person who checks records the query and its counts on the step's pull request.
 Follow-on 4 replaces this reading with the report's own query, over the same lines; from step 3 on,
@@ -813,8 +812,11 @@ or on a kernel from before it, asks on the shared credential as it did.
      a version that routes them worker-first.
    - **Calls that name a scope alone.** Several platform calls name only a `scopeId` (the drain's
      event reads and marks, a scope's table reads), and a platform envelope names its tenant with
-     its scope or neither, so they are signed naming neither. The ones that change state keep
-     nonces with no scope to spend them in: follow-on 5 decides where their nonces are spent.
+     its scope or neither, so they were signed naming neither. **Answered:** the control plane's client
+     is resolved for a scope the caller holds, and its signer completes the pair from that scope: the
+     tenant of a call that names a scope alone, the scope of a call that names a tenant alone (the
+     delivery broker's reads and moves), both for one that names neither (a snapshot names its source
+     and its copy). What a call names itself wins, and a call naming another tenant is not completed.
 3. **The uploader** injects the key lists (standby keys included), the deployment's name and the
    state, and writes the capability record. It refuses a list `wireVerificationKeys` refuses before
    injecting it, and gives an environment's lists to one canary deployment first. A list that
@@ -941,7 +943,7 @@ or on a kernel from before it, asks on the shared credential as it did.
      claim, so the store fills the seam without moving it;
    - a call that names a scope whose own object may not exist (a preview client's, or a configure
      call naming a preview or its parent) needs an explicit answer for where its nonce is spent, and
-     so does a call that names a scope alone, which its signer cannot name in the envelope
+     so did a call that names a scope alone, until its signer could complete the pair
      (follow-on 2's note).
    It also counts an unscoped call that keeps nonces under a fault kind of its own (§4).
    The store for calls pinned to a scope lands first, and decided:
@@ -970,9 +972,9 @@ or on a kernel from before it, asks on the shared credential as it did.
      that had such a call in their window, and no record says yet which versions carry it.
    - **Store-local and short** (§4): no dump carries it, a claim advances no write revision, and a
      load, restore, wipe or delete empties it, and a rewind returns it to the bookmark.
-   Left open, for this item's next PR: calls that keep nonces and name no scope (a call naming a
-   scope alone, the configure call naming a preview or its parent), counted `unscoped`, and the
-   streamed upload, since answered (§3.6, Q5).
+   Left open here and answered since: the streamed upload (§3.6, Q5), and the platform's calls that
+   keep nonces and named a scope alone, a tenant alone or neither, counted `unscoped`, which its
+   signer now completes from the scope the call's client is resolved for (follow-on 2's note).
 6. **The up-channel removals**, one PR each (§9, step 6). On the critical path: they can start
    now, in parallel with 1 to 5, and the credential cannot be withdrawn until all are merged and
    live. Under §9's proposed amendment the order becomes: the spike; then the two transports (the
