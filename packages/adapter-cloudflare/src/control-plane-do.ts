@@ -4802,6 +4802,14 @@ export class ControlPlaneDO extends DurableObject {
    * until then a call that names none is logged once per method in this instance.
    */
   private scopeCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
+    this.holdScopeToTenant(scopeId, method, named);
+    if (!this.directoryCutover) return null;
+    const tenantId = scopeTenantIn(this.sql, scopeId);
+    return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** The check half of {@link scopeCutOverTenant}, for a scope's rows no tenant is cut over for yet. */
+  private holdScopeToTenant(scopeId: string, method: string, named: string | null | undefined): void {
     if (named) {
       const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id
         ?? (this.directoryCutover ? scopeTenantIn(this.sql, scopeId) : null);
@@ -4810,12 +4818,9 @@ export class ControlPlaneDO extends DurableObject {
       this.unnamedScopeCalls.add(method);
       console.warn(JSON.stringify({ msg: 'directory: a scope call named no tenant', method }));
     }
-    if (!this.directoryCutover) return null;
-    const tenantId = scopeTenantIn(this.sql, scopeId);
-    return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
   }
 
-  /** The scope methods that were called naming no tenant in this instance (`scopeCutOverTenant`). */
+  /** The scope methods that were called naming no tenant in this instance (`holdScopeToTenant`). */
   private readonly unnamedScopeCalls = new Set<string>();
 
   /** This directory as a `ScopeStore`: its rows, its admin log, and what it writes beside a scope's row, at once. */
@@ -8694,7 +8699,9 @@ export class ControlPlaneDO extends DurableObject {
   readSubjectKey(
     scopeId: string,
     subjectId: string,
+    tenantId?: string,
   ): { keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined {
+    this.holdScopeToTenant(scopeId, 'readSubjectKey', tenantId);
     const row = (
       this.sql
         .exec(
@@ -8721,7 +8728,9 @@ export class ControlPlaneDO extends DurableObject {
   readSubjectKeys(
     scopeId: string,
     subjectIds: readonly string[],
+    tenantId?: string,
   ): { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] {
+    this.holdScopeToTenant(scopeId, 'readSubjectKeys', tenantId);
     const out: { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] = [];
     for (let i = 0; i < subjectIds.length; i += SUBJECT_KEY_READ_CHUNK) {
       const chunk = subjectIds.slice(i, i + SUBJECT_KEY_READ_CHUNK);
@@ -8830,9 +8839,11 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** One session by id, or undefined. The door's lookup and every invoke's re-read. */
-  readImpersonation(id: string): ImpersonationRow | undefined {
+  /** K-68: with `tenantId`, another tenant's session answers as one that does not exist, as it will from that tenant's own object. */
+  readImpersonation(id: string, tenantId?: string): ImpersonationRow | undefined {
     const q = impersonationByIdQuery(id);
-    return this.sql.exec(q.sql, ...q.params).toArray()[0] as ImpersonationRow | undefined;
+    const row = this.sql.exec(q.sql, ...q.params).toArray()[0] as ImpersonationRow | undefined;
+    return tenantId !== undefined && row?.tenant_id !== tenantId ? undefined : row;
   }
 
   /** Close a session. Idempotent — a row already ended keeps its first `ended_at`. */
@@ -9065,7 +9076,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #2016: note that the heal asked these scopes for their tenant record at `at`, before it asks. */
-  recordTenantAsks(scopeIds: string[], at: string): void {
+  recordTenantAsks(scopeIds: string[], at: string, tenantOf?: Readonly<Record<string, string>>): void {
+    for (const scopeId of scopeIds) this.holdScopeToTenant(scopeId, 'recordTenantAsks', tenantOf?.[scopeId]);
     for (const scopeId of scopeIds) {
       this.sql.exec(
         `INSERT OR REPLACE INTO scope_tenant_asks (scope_id, asked_at) SELECT ?, ? WHERE ${STILL_DELIVERED}`,
@@ -9079,7 +9091,8 @@ export class ControlPlaneDO extends DurableObject {
   /** #1713: record what a scope's deployment acknowledged holding (`lifecycleReceipt`), #2016:
    *  whether it answered that the scope holds a record of its tenant, and K-69 (#3540): which
    *  deployment that was (`LifecycleTargetRow.deployment` as the delivery read it), null when unknown. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null): void {
+  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null, tenantId?: string): void {
+    this.holdScopeToTenant(scopeId, 'recordLifecycleReceipt', tenantId);
     this.sql.exec(
       `INSERT OR REPLACE INTO scope_lifecycle_receipts (scope_id, delivered, at, tenant_recorded, deployment)
        SELECT ?, ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
@@ -9112,7 +9125,9 @@ export class ControlPlaneDO extends DurableObject {
     deployment: string,
     error: string,
     at: string,
+    tenantId?: string,
   ): { failures: number; news: boolean; retryAt: string } {
+    this.holdScopeToTenant(scopeId, 'recordLifecycleFailure', tenantId);
     const text = error.slice(0, 1000);
     const prev = this.sql
       .exec('SELECT wanted, deployment, error, failures, first_at FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId)

@@ -891,9 +891,9 @@ export interface ControlPlaneStub {
     limit?: number;
   }): Promise<LifecycleTargetRow[]>;
   /** #1713: what a scope's deployment acknowledged holding; K-69 (#3540): and which deployment that was. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded?: boolean, deployment?: string | null): Promise<void>;
+  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded?: boolean, deployment?: string | null, tenantId?: string): Promise<void>;
   /** #2016: note the heal's tenant-record asks, success or failure, so the walk rotates. */
-  recordTenantAsks(scopeIds: string[], at: string): Promise<void>;
+  recordTenantAsks(scopeIds: string[], at: string, tenantOf?: Readonly<Record<string, string>>): Promise<void>;
   /** #3119: count a failed delivery; `news` says whether it earns an ops-failure row. */
   recordLifecycleFailure(
     scopeId: string,
@@ -901,6 +901,7 @@ export interface ControlPlaneStub {
     deployment: string,
     error: string,
     at: string,
+    tenantId?: string,
   ): Promise<{ failures: number; news: boolean; retryAt: string }>;
   /** #1713: raise the directory's epoch to at least this; answers the epoch now. */
   raiseLifecycleEpoch(atLeast: number): Promise<number>;
@@ -1568,7 +1569,7 @@ export interface ControlPlaneStub {
   // the admin log and for the same reason — it is a platform record about a
   // tenant, not tenant data, and a scope DO must not be able to mint one.
   writeImpersonation(values: (string | null)[], audit?: AdminEntry): Promise<void>;
-  readImpersonation(id: string): Promise<ImpersonationRow | undefined>;
+  readImpersonation(id: string, tenantId?: string): Promise<ImpersonationRow | undefined>;
   endImpersonation(id: string, endedAt: string, audit?: AdminEntry): Promise<void>;
   listImpersonations(filter: unknown, now: string): Promise<ImpersonationRow[]>;
   recordAccess(entry: {
@@ -1607,11 +1608,13 @@ export interface ControlPlaneStub {
   readSubjectKey(
     scopeId: string,
     subjectId: string,
+    tenantId?: string,
   ): Promise<{ keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined>;
   /** #3464: several subjects' rows at once; a subject with no row is absent. */
   readSubjectKeys(
     scopeId: string,
     subjectIds: readonly string[],
+    tenantId?: string,
   ): Promise<{ subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[]>;
   /** Tombstoned subjects, in subject-id order. `cursor` is the last id already returned. */
   listShreddedSubjects(
@@ -7763,7 +7766,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<ImpersonationSession> {
-    const row = await this.cp.readImpersonation(String(session));
+    const row = await this.cp.readImpersonation(String(session), tenantId);
     if (!row) throw new ImpersonationRefused(`unknown impersonation session: ${session}`);
     const record = mapImpersonationRow(row);
     assertSessionUsable(record, new Date().toISOString() as Instant, { tenantId, scopeId });
@@ -13592,7 +13595,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // the drift neither delivers nor hands over (an acknowledged hold) is handed over for its ask.
     const askOwner = new Set<string>();
     // K-69 (#3540): deliveries that landed without the tenant's record, each now an ask the owner repeats.
-    const askedNow: string[] = [];
+    const askedNow: { tenantId: TenantId; scopeId: ScopeId }[] = [];
     try {
       targets = await this.cp.lifecycleTargets(filter);
       if (filter.drift) {
@@ -13605,7 +13608,13 @@ export class CloudflareScopeHost implements ScopeHost {
         // Noted before asking (or handing the ask over), so an ask that fails (or a deployment that
         // never answers, or a handoff that is lost) rotates behind the scopes not asked yet, and the
         // next pass reaches them.
-        if (unrecorded.length > 0) await this.cp.recordTenantAsks(unrecorded.map((u) => u.scope_id), new Date().toISOString());
+        if (unrecorded.length > 0) {
+          await this.cp.recordTenantAsks(
+            unrecorded.map((u) => u.scope_id),
+            new Date().toISOString(),
+            Object.fromEntries(unrecorded.map((u) => [u.scope_id, u.tenant_id])),
+          );
+        }
         const seen = new Set(targets.map((t) => t.scope_id));
         for (const u of unrecorded) {
           if (owner) {
@@ -13725,7 +13734,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (foreign) {
           await this.cp.raiseLifecycleEpoch(held!.epoch + 1);
-          const [again] = await this.cp.lifecycleTargets({ scopeId });
+          const [again] = await this.cp.lifecycleTargets({ tenantId, scopeId });
           const next = again ? this.lifecycleOfTarget(again) : null;
           if (again && next) {
             t = again;
@@ -13741,12 +13750,13 @@ export class CloudflareScopeHost implements ScopeHost {
           new Date().toISOString(),
           answer.tenantRecorded === true,
           t.deployment,
+          tenantId,
         );
         report.delivered += 1;
         // K-69 (#3540), #2016: an answer without the tenant's record is the event that makes the next
         // ask due on the owner, a re-look on. The owner's own run answers when its next ask is instead.
         if (owner && answer.tenantRecorded !== true) {
-          askedNow.push(scopeId);
+          askedNow.push({ tenantId, scopeId });
           handOver.push({ tenantId, scopeId, dueAt: Date.now() + LIFECYCLE_TENANT_ASK_RELOOK_MS });
         }
       } catch (err) {
@@ -13755,7 +13765,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // #3119: a repeat of the last failure is counted, not filed. If the count cannot be kept,
         // the row is filed: a missed failure is worse than a repeated one.
         const counted = await this.cp
-          .recordLifecycleFailure(scopeId, lifecycleReceipt(lifecycle), t.deployment, text, new Date().toISOString())
+          .recordLifecycleFailure(scopeId, lifecycleReceipt(lifecycle), t.deployment, text, new Date().toISOString(), tenantId)
           .catch((e: unknown) => {
             console.error('substrat: could not count a lifecycle delivery failure (#3119)', e);
             return null;
@@ -13787,7 +13797,11 @@ export class CloudflareScopeHost implements ScopeHost {
     if (askedNow.length > 0) {
       // Noted as asked, as the sweep notes its own, so its rotation does not hand the ask over again within a re-look.
       await this.cp
-        .recordTenantAsks(askedNow, new Date().toISOString())
+        .recordTenantAsks(
+          askedNow.map((a) => a.scopeId),
+          new Date().toISOString(),
+          Object.fromEntries(askedNow.map((a) => [a.scopeId, a.tenantId])),
+        )
         .catch((err: unknown) => console.error('substrat: could not note tenant-record asks (#2016)', err));
     }
     if (owner && handOver.length > 0) {
@@ -13843,7 +13857,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const [owed] = await this.cp.lifecycleTargets({ tenantId, scopeId });
     if (!owed || !owedToOwner(owed)) return null;
     // #2016: noted before asking, as the sweep notes its own, so the sweep's rotation leaves it to this owner.
-    if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString());
+    if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString(), { [scopeId]: tenantId });
     const report = await this.deliverLifecycles(actor, { tenantId, scopeId, retry: true });
     if (report.failed === 0) {
       if (report.delivered === 0) return null;
@@ -13911,10 +13925,10 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private subjectKeysFor(tenantId: TenantId, scopeId: ScopeId): SubjectKeys {
     return createSubjectKeys(this.secretBox, {
-      read: (subjectId) => this.cp.readSubjectKey(scopeId, subjectId),
+      read: (subjectId) => this.cp.readSubjectKey(scopeId, subjectId, tenantId),
       // One directory call per sealed batch rather than one per subject (#3464).
       readMany: async (subjectIds) =>
-        new Map((await this.cp.readSubjectKeys(scopeId, subjectIds)).map(({ subjectId, ...row }) => [subjectId, row])),
+        new Map((await this.cp.readSubjectKeys(scopeId, subjectIds, tenantId)).map(({ subjectId, ...row }) => [subjectId, row])),
       insert: (subjectId, row) =>
         this.cp.insertSubjectKey({ scopeId, subjectId, tenantId, ...row }),
       tombstone: (subjectId, at) =>
