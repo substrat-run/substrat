@@ -218,11 +218,10 @@ describe('a person reaches a store as themselves, verified at the router (K-67)'
 });
 
 describe('a vertical reaches only its own scope store (#2207)', () => {
-  it('the rebuilt store entry gives the driver the signed app actor and still accepts v1', async () => {
+  it('the store entry gives the driver the signed app actor', async () => {
     expect(await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'actor', proof: PROOF })).toEqual({
       status: 200, text: JSON.stringify({ result: 'app' }),
     });
-    expect(await direct(scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH'), 'actor')).toBe('200 {"result":null}');
   }, 20_000);
 
   it('the router signs a call the store entry admits, and another scope is refused before the store', async () => {

@@ -305,7 +305,9 @@ describe('the counter behind the store entry (#2289)', () => {
         {
           headers: (i) => {
             const lines = new TextDecoder().decode(base64UrlToBytes(i.header)).split('\n');
-            lines[0] = '2';
+            // The retired version 1: nine lines, no actor (K-67).
+            lines[0] = '1';
+            lines.splice(6, 1);
             return { 'x-substrat-store-envelope': bytesToBase64Url(new TextEncoder().encode(lines.join('\n'))), 'x-substrat-store-signature': i.signature };
           },
         },
@@ -628,7 +630,7 @@ describe('a fenced object', () => {
     const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))]
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    const canonical = ['1', aud, callerKid, SCRIPT, name, op, digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
+    const canonical = ['2', aud, callerKid, SCRIPT, name, op, 'app', digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
     const signingKey = await crypto.subtle.importKey('pkcs8', base64UrlToBytes(callerKey)! as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['sign']);
     const signature = bytesToBase64Url(new Uint8Array(await crypto.subtle.sign('Ed25519', signingKey, new TextEncoder().encode(canonical))));
     const res = await (await mf.getWorker('store')).fetch('https://store/invoke', {
