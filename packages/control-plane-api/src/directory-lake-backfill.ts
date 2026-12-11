@@ -93,7 +93,7 @@ export async function backfillDirectoryLake(
   if (page.rows.length > 0) {
     const { ref, refused } = await sink!.ship(page.rows);
     // No outbox keeps a backfilled row, so moving past one the lake cannot hold would leave a hole.
-    if (refused) throw new DirectoryLakeBackfillRefused('unfit', `the lake cannot hold ${refused.length} ${input.dataset} row(s) after rowid ${input.after}; the backfill stays there`);
+    if (refused && refused.length > 0) throw new DirectoryLakeBackfillRefused('unfit', `the lake cannot hold ${refused.length} ${input.dataset} row(s) after rowid ${input.after}; the backfill stays there`);
     answer.ref = ref;
   }
   const state = await admin.advanceDirectoryLakeBackfill(actor, input.dataset, { after: input.after, next: page.next, done: page.done });

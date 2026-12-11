@@ -101,7 +101,7 @@ export function pipelineMisfit(
   row: Record<string, unknown>,
   columns: Readonly<Record<string, PipelineColumn>>,
 ): string | null {
-  for (const name of Object.keys(row)) if (!(name in columns)) return `the stream has no column ${name}`;
+  for (const name of Object.keys(row)) if (!Object.hasOwn(columns, name)) return `the stream has no column ${name}`;
   for (const [name, column] of Object.entries(columns)) {
     const value = row[name];
     if (value === undefined || value === null) {

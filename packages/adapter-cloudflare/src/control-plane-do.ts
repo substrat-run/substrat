@@ -8866,7 +8866,9 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryOutbox(doRedactionSql(this.sql), limit);
   }
 
-  ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntryInput, keep: readonly number[] = []): number {
+  /** `upTo` is an object when the sink refused rows: see the host's `ackDirectoryOutbox`. */
+  ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntryInput): number {
+    const { upToSeq, keep } = typeof upTo === 'number' ? { upToSeq: upTo, keep: [] } : upTo;
     let acked = 0;
     this.writeAndAudit(() => {
       acked = ackDirectoryOutbox(doRedactionSql(this.sql), upToSeq, keep);

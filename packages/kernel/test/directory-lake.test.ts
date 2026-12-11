@@ -119,6 +119,10 @@ describe('the directory outbox (K-70)', () => {
     setDirectoryLakeCapture(d.sql, ['access_log'], NOW);
     d.access('A1');
     d.access('A2');
+    // The hosted adapter relies on this during a deploy: an object on older code must refuse the
+    // `{ upToSeq, keep }` form, and delete nothing, rather than ignore the rows to keep.
+    expect(() => ackDirectoryOutbox(d.sql, { upToSeq: 2, keep: [1] } as never)).toThrow('whole number');
+    expect(readDirectoryOutbox(d.sql, 10)).toHaveLength(2);
     expect(ackDirectoryOutbox(d.sql, 1)).toBe(1);
     expect(ackDirectoryOutbox(d.sql, 2)).toBe(1);
     expect(ackDirectoryOutbox(d.sql, 2)).toBe(0);
