@@ -5157,6 +5157,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
+    await this.placeNewScope(destScopeId);
     const source = this.scopeStub(sourceScopeId);
     const dest = this.scopeStub(destScopeId);
     const size = opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
@@ -6292,6 +6293,7 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       new Date().toISOString(),
     );
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
     // first pass lays down only its type's tables. A host with no declared types asks nothing. A
     // coordinator judging by a vertical's types (part 4) does not either: the vertical's own

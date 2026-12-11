@@ -9,8 +9,8 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { brokerName, ulid, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
+import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { brokerName, ulid, webCryptoSecretBox, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
 import { platformBrokerRelay } from '../src/delivery-broker-platform.js';
 import { CloudflareScopeHost } from '../src/host.js';
 import { shipLakeFromScript } from '../src/lake-writer.js';
@@ -553,6 +553,33 @@ describe('a new scope in an app that runs both classes starts in a facet', () =>
     await placing.restoreScopeLocal(s, tables, { tenantId: source.t, sourceScopeId: source.s, expect: expectMarker });
     expect(await placing.scopeClassLocal(s)).toBe('supervised');
     expect(await count(facetOnly, source.t, s)).toBe(2);
+  });
+
+  it("snapshots a facet's scope into a new scope in a facet of its own", async () => {
+    const source = fresh();
+    await provision(placing, source.t, source.s);
+    await invoke(placing, source.t, source.s, 'facets/touch', { noteId: 'a' });
+    const { s } = fresh();
+    await placing.snapshotScopeLocal(source.s, s, source.t);
+    expect(await placing.scopeClassLocal(s)).toBe('supervised');
+    expect(await count(facetOnly, source.t, s)).toBe(1);
+  });
+
+  it('is provisioned in the facet through the directory too', async () => {
+    const h = new CloudflareScopeHost({
+      scope: e.OBJECT_SCOPE,
+      supervisedScope: e.SCOPE,
+      newScopes: 'supervised',
+      controlPlane: e.FACET_DIRECTORY,
+      permissions,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    });
+    for (const m of MODULES) h.registerModule(m);
+    const staff = platformActorId.parse(ulid());
+    const { t, s } = fresh();
+    await h.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Placed' });
+    await h.provisionScope(staff, { tenantId: t, scopeId: s });
+    expect(await h.scopeClassLocal(s)).toBe('supervised');
   });
 
   it('needs the supervisor class', () => {
