@@ -268,6 +268,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
@@ -1204,6 +1205,18 @@ export interface ScopeStub {
    * Not counted as a check (#2387).
    */
   heldPermissions?(): Promise<PermissionKey[]>;
+  /**
+   * Many declared reads over one moment of the scope, each answered or refused on its own
+   * (`read-together.ts` holds the rules). Everything runs in one transaction that is rolled back, so
+   * a read that writes is not answered here: it is told to use `invoke`.
+   *
+   * The caller names which operations are reads. The host does not know, and needs not: what a
+   * write would leave behind is rolled back either way.
+   *
+   * Present only on a stub minted for a person, impersonated or delegated ones included. Absent on
+   * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
+   */
+  readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
 }
 
 /**
@@ -2057,6 +2070,15 @@ export interface ConnectionOfTenant {
  * store, so the contract is async everywhere. (`registerModule`/`defineOperation`
  * stay sync — they are code-time bookkeeping, not control-plane state.)
  */
+/** `HostAdmin.claimServingCheck`'s answer: the payer it claimed, and what the check reads first. */
+export interface ServingCheckClaim {
+  payer: TenantId;
+  /** The notice the payer's owners were last sent (`'YYYY-MM:warn'` or `'YYYY-MM:stop'`), or null. */
+  notice: string | null;
+  /** The payer's serving hold (`setServingHold`), or null. */
+  heldUntil: string | null;
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -3678,6 +3700,27 @@ export interface HostAdmin {
   setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
   /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
   servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
+   * D-88's serving ceiling check, its throttle: claim the check for the PAYER of `tenantId` at `at`,
+   * unless it last ran after `notBefore`. One statement, so two writers of one team's usage in the
+   * same window run one check between them. Answers the payer, the notice its owners were last sent
+   * (`recordServingNotice`) and its hold, or null when the claim lost (checked too recently).
+   * Optional, as `setServingHold`. Unknown tenant: `not_found`.
+   */
+  claimServingCheck?(actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string): Promise<ServingCheckClaim | null>;
+  /**
+   * D-88's serving ceiling: the payers of `tenantIds`, each once, that a check is due for (none since
+   * `notBefore`), the longest unchecked first and one never checked before any other. A walk that stops
+   * early therefore starts the next one where it stopped, since each claim moves its payer to the back.
+   * Reads only. An id no tenant has is left out. Optional, as `setServingHold`.
+   */
+  servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
+  /**
+   * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
+   * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
+   * goes once a month however many checks see it. Not audited: the hold it accompanies is.
+   */
+  recordServingNotice?(actor: PlatformActorId, payer: TenantId, notice: string): Promise<boolean>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory

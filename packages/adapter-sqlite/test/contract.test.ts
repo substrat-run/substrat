@@ -83,6 +83,7 @@ import {
   listContractSuite,
   migrationDigestContractSuite,
   inputParseContractSuite,
+  readTogetherContractSuite,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
   entityTrashContractSuite,
@@ -1369,6 +1370,19 @@ migrationFenceContractSuite('adapter-sqlite', async () => {
 // the subject, which is a structured actor.
 inputParseContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-parse-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #4361: many reads over one moment. The DEFAULT checker, for the refusal among them.
+readTogetherContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-together-'));
   const host = new SqliteScopeHost({ dir });
   return {
     host,

@@ -361,6 +361,13 @@ export const sourceBuilderToolchain = z.object({
 });
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 
+/**
+ * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
+ * The studio keeps such a person's projects apart from their tenant's, in a workspace of the scope's
+ * own, so the builder has to be told which one holds the source.
+ */
+export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
+
 export interface SourceBuildService {
   /**
    * The package versions the builder builds with; null when the builder does not say (one from
@@ -379,8 +386,11 @@ export interface SourceBuildService {
    * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
    * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
    * encoded all at once went over its isolate's memory limit on a push.
+   *
+   * `builtForScope` (here and on the reads below) names the scope whose workspace holds the source,
+   * for a caller that may build for that scope alone (D-94).
    */
-  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string): Promise<BuiltSource>;
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string, builtForScope?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
@@ -398,10 +408,10 @@ export interface SourceBuildService {
    * a request whose scalars differ from these. Optional: a service without it is sent the body read
    * whole (`build`).
    */
-  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>): Promise<BuiltSource>;
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
-  /** Null when the tenant's builder holds no record of that build. */
-  record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;
+  /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
+  record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
   /**

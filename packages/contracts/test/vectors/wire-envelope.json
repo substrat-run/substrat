@@ -398,8 +398,8 @@
     },
     {
       "name": "a scope-store envelope, signed by the router's wire key under its own kid",
-      "header": "MQpjYWxsZXIKSWY0eDM2RlVvbUUKdG9kbwp0ZW5hbnQvdG9kby9zY29wZS9ncmFwaApyZWFkCmQwOWVjMWQ3NDFhZDlhYTgzNzY1YTE5YWU2ZmE0YjM3MzdiMDAxM2FmZGFjNDczNjU1ZjA1MWRmM2ViNDJiNWYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
-      "signature": "Ow1owxt8pUDZewUSZKAcDzVG6do9jL87tTwlF-laOl2tdnZm2UdbKgqcy6yYjS8shpVPiWCMizNgJxdrmZj8Aw",
+      "header": "MgpjYWxsZXIKSWY0eDM2RlVvbUUKdG9kbwp0ZW5hbnQvdG9kby9zY29wZS9ncmFwaApyZWFkCmFwcApkMDllYzFkNzQxYWQ5YWE4Mzc2NWExOWFlNmZhNGIzNzM3YjAwMTNhZmRhYzQ3MzY1NWYwNTFkZjNlYjQyYjVmCjE3MDAwMDAwMDAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "dgqkYOrcYRoOkrLxEo6rbWzm66gAahXDII-xN2ixQQSTyBAVwfZDjrULiCRzZbM91-UweyNMsy_4B8p-mmexBw",
       "expected": {
         "iss": "router",
         "kind": "route",

@@ -98,6 +98,8 @@ export {
   PROFILED_PRINCIPAL,
   MALFORMED_PROFILE_PRINCIPAL,
 } from './person-profile-suite.js';
+export { readTogetherContractSuite } from './read-together-suite.js';
+export { readTogetherMod } from './read-together-module.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';

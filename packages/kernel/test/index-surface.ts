@@ -353,6 +353,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PURGE_DUE_BY_EVENT',
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
+  // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
+  'READ_TOGETHER_LIMITS',
   'REDACTED_DELIVERY_NOTE',
   'REDACTED_FAILURE_NOTE',
   'REDACTED_INTENT_MARKER',
@@ -547,6 +549,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
+  // #4361: what a batch may not be, judged by a host before it opens anything.
+  'assertReadsTogether',
   'assertRebindReviewCurrent',
   'assertRedrainWindow',
   'assertRowLimit',
@@ -1362,6 +1366,8 @@ export const INDEX_VALUE_EXPORTS = [
   'runMigrationStatements',
   'runPlatformSweep',
   'runPurgePass',
+  // #4361: the rules of a batched read, written once for both adapters.
+  'runReadsTogether',
   'runningVersionOf',
   // #2514: the runtime's running digest where it has one; the platform's client reads streams with it.
   'runtimeSha256',
