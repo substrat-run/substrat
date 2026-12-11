@@ -5720,7 +5720,7 @@ async function drainOneScope(
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
       // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
       // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
-      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR, enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -5926,12 +5926,11 @@ function connectorSweepOptionsFor(
     // reference, and the text is staff's ledger row under it (`recordFailure` below).
     sweepers: connectorSweepersFor(env),
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
-    // calling into its vertical: one call per bound scope, to that scope's own deployment. #3376:
-    // with each connection swept from its own alarm, a connector that sweeps whole connections is
-    // called once for all of them instead, and the platform lands its answer in each scope.
+    // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
+    // connector that declares it, one for the whole connection, landed here in each scope (#3376).
     sweeperFor: (c) =>
       isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: ownsConnectionSweep(owner, c.id) }, c)
+        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
         : undefined,
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running

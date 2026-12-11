@@ -15,6 +15,7 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
   DeclaredOperationOutput,
@@ -111,6 +112,28 @@ import {
 
 // One class, owned by the package that throws it from its own client (#971).
 export { ControlPlaneError };
+
+/** The `reason` slug in a plane problem body (text), when it carries one. */
+export function problemReasonOf(body: string | undefined): string | undefined {
+  try {
+    const reason = (JSON.parse(body ?? 'null') as { reason?: unknown } | null)?.reason;
+    return typeof reason === 'string' ? reason : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the plane refused to wipe an app that is already offline, by the `reason` its reap names. */
+const WIPE_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
+  ['backup_empty', 'The backup made before the delete came out empty, so the data was kept: it may still be in an earlier version of the app.'],
+  ['kept_copy', 'An earlier version of the app holds data that the backup does not include, so the data was kept.'],
+  ['backup_failed', 'No backup could be made before the delete, so the data was kept.'],
+]);
+
+/** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
+export const wipeRefusal = (e: ControlPlaneError, scopeId: string): string =>
+  `${WIPE_REFUSALS.get(problemReasonOf(e.body)) ?? 'Deleting the data did not finish.'} ` +
+  `Contact Substrat support to finish it, and quote this app id: ${scopeId}`;
 
 /**
  * Bytes of `&service=…` params one bucketed-metrics request may carry (#1236). A Workers
@@ -830,6 +853,17 @@ export class TenantNarrowedControlPlane {
   /** Revoke a connection (terminal — the sealed secret is deleted, grants tombstone). */
   revokeConnection(connectionId: string): Promise<void> {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}`, { method: 'DELETE' });
+  }
+
+  /**
+   * Take one app off a connection, attributed to `removedBy`: its landing key and binding there. The
+   * connection, its credential and its other apps stay, and so does what the app was delivered.
+   */
+  removeConnectionBinding(connectionId: string, scopeId: ScopeId, removedBy: string): Promise<ConnectionUnbindResult> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
+      { method: 'DELETE' },
+    );
   }
 
   /**
@@ -2506,10 +2540,12 @@ export class TenantNarrowedControlPlane {
    * directory has been 'active' all along). Carries the scope's `vertical` too — a
    * rebind-vertical moves a scope onto a different lineage and only the
    * directory knows (#389); the read-path reconcile heals the row's slug from it.
-   * `null` when the scope can't be read — callers treat that as "unknown, change nothing".
+   * `null` when the scope can't be read — callers treat that as "unknown, change nothing". `strict`
+   * throws a failed read instead, so `null` is then only a scope the directory does not hold (404).
    */
   async scopeStatus(
     scopeId: ScopeId,
+    options: { strict?: boolean } = {},
   ): Promise<{ status: string; servingRef: string | null; vertical: string | null } | null> {
     try {
       const record = await this.call<
@@ -2518,7 +2554,8 @@ export class TenantNarrowedControlPlane {
       return record
         ? { status: record.status, servingRef: record.servingRef ?? null, vertical: record.vertical ?? null }
         : null;
-    } catch {
+    } catch (e) {
+      if (options.strict && !(e instanceof ControlPlaneError && e.status === 404)) throw e;
       return null;
     }
   }

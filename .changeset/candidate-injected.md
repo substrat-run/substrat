@@ -4,4 +4,4 @@
 '@substrat-run/vertical-host': minor
 ---
 
-A connector can try a typed credential without holding it: `injectsCandidate: true` on an `injectedConnector` hands `probeCandidate` only the fields that are not secret, and the platform injects the rest for that one call. Opt-in, and it needs credential injection, which is off in every environment.
+A connector field that declares `injectAs` is never handed to the app's code, in any call, a typed credential's trial included. A field without it still is, and the install review says that the app sees it. `injectsConnectionCalls` is accepted and has no effect. `callConnectionFor` no longer takes the role, and `connectCredentialDrainHandler` takes the host and the actor, so a credential that was stored is never reported to the app as refused.

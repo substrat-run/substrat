@@ -870,9 +870,11 @@ export const peerBindingAudit = z.object({
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
-/** Intent and outcome of an explicit poll-connector landing binding. */
+/** Intent and outcome of an explicit poll-connector landing binding, or of taking one off. */
 export const connectionBindingAudit = z.object({
   phase: z.enum(['intent', 'applied', 'refused', 'failed', 'unknown']),
+  /** Set when the binding was taken off: `operation` and `permission` are what it held. */
+  removed: z.literal(true).optional(),
   tenantId,
   scopeId,
   operationId: auditOperationId,
