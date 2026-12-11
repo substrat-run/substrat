@@ -383,7 +383,7 @@ export function assertPartition(selection, shards) {
 export const BUILD_READS = [
   {
     reader: '@substrat-run/cli',
-    packages: ['@substrat-run/demo-tock', '@substrat-run/demo-ticket0'],
+    packages: ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'],
     suite: 'packages/cli/test/push-attachment-store.test.ts',
   },
   // The store hops bundle the router's store-call source, which imports the adapter's built

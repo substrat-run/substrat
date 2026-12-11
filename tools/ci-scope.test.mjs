@@ -427,10 +427,10 @@ test('a shard builds the apps nested under the packages it tests', () => {
 });
 
 test('a CLI shard builds the demos its push suite reads and their engine dependencies', () => {
-  const demoNames = ['@substrat-run/demo-tock', '@substrat-run/demo-ticket0'];
+  const demoNames = ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'];
   const all = [{ name: '@substrat-run/cli', dir: 'packages/cli' },
-    { name: demoNames[0], dir: 'demos/tock' },
-    { name: demoNames[1], dir: 'demos/ticket0' }];
+    { name: demoNames[0], dir: 'demos/ticket0' },
+    { name: demoNames[1], dir: 'demos/tock' }];
   const names = buildNames(['@substrat-run/cli'], all);
   assert.deepEqual(names, ['@substrat-run/cli', ...demoNames]);
   const selected = JSON.parse(execFileSync('pnpm', ['-r', ...names.map((name) => `--filter=${name}...`), 'list', '--depth', '-1', '--json'], {

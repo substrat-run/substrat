@@ -203,7 +203,7 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     const platform = devConnectorPlatform({
       host,
       actor: staff,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       declarations: [],
       outbound: [],
       call: async () => Promise.reject(new Error('no connector of the app is called')),
