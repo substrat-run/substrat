@@ -661,7 +661,7 @@ export {
 } from './scope-work-bindings.js';
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
-export { createUlid, ulid, ulidTime, type UlidMint } from './ulid.js';
+export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
   personaPrincipal,
   seatWorld,

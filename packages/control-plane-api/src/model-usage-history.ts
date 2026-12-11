@@ -54,9 +54,14 @@ export function modelUsageReads(deps: DirectoryHistoryDeps, walkPage = WALK_PAGE
   };
 
   const wholeWindow = async (actor: PlatformActorId, window: ModelUsageWindow): Promise<ModelUsageEntry[]> => {
-    const lines = await walk(actor, { ...window, order: 'asc' }, walkMax + 1, 'on');
-    if (lines.length > walkMax) {
-      throw new RangeError(`the window ${window.since} to ${window.until} holds more than ${walkMax} model usage lines; a sum over part of them is refused`);
+    // The halves are split by time and a walk follows ids, so each is walked by itself, with its own cursor.
+    const halves = canonical(window.until) <= windowStart ? [window] : [{ ...window, until: windowStart }, { ...window, since: windowStart }];
+    const lines: ModelUsageEntry[] = [];
+    for (const half of halves) {
+      lines.push(...(await walk(actor, { ...half, order: 'asc' }, walkMax + 1 - lines.length, 'on')));
+      if (lines.length > walkMax) {
+        throw new RangeError(`the window ${window.since} to ${window.until} holds more than ${walkMax} model usage lines; a sum over part of them is refused`);
+      }
     }
     return lines;
   };

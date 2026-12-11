@@ -20,6 +20,7 @@ import {
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_PROJECTED,
   directoryLakeWindowStart,
+  ulidFloor,
   type AuditLogFilter,
   type DirectoryLakeDataset,
   type HostAdmin,
@@ -36,8 +37,8 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  *
  * **The split.** A read is cut at the window's start (`directoryLakeWindowStart`, 35 days before now):
  * rows from then on come from the directory, as today, and rows before it from the lake. The two
- * halves are disjoint by the row's own time, and walked in the read's order, so one page may hold
- * rows from both and its cursor (the last row's id) continues across the seam.
+ * halves are disjoint by the row's own time and merged by id, so one page may hold rows from both and
+ * its cursor (the last row's id) continues across the seam.
  *
  * **The switch** (`DirectoryLakeReads`), off by default, because the prune is what makes the lake
  * the only copy and it is not on yet:
@@ -318,6 +319,13 @@ export interface DirectoryHistoryPage<E> {
 export const DIRECTORY_LAKE_SCAN_PAGE = 200;
 export const DIRECTORY_LAKE_SCAN_PAGES = 4;
 
+/**
+ * How long after it happened a row may be recorded and still be found by a page of rows inside the window:
+ * a page whose ids are all this much newer than the window's start asks the directory alone, so a list of
+ * the newest rows costs no lake query. A sum does not rest on this (`model-usage-history.ts`).
+ */
+export const DIRECTORY_LAKE_LATE_MS = 7 * 86_400_000;
+
 const later = (a: string | undefined, b: string): string => (a !== undefined && a > b ? a : b);
 const earlier = (a: string | undefined, b: string): string => (a !== undefined && a < b ? a : b);
 
@@ -426,25 +434,23 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
     return { entries: answer, resume: null };
   }
 
-  // `on`: the window from the directory, the rest from the lake, walked in the read's order.
-  const fromDirectory = async (need: number, cursor: string | undefined): Promise<DirectoryHistoryPage<E>> =>
-    filter.until !== undefined && filter.until <= ws
-      ? { entries: [], resume: null }
-      : { entries: await read({ ...filter, since: later(filter.since, ws), limit: need, ...(cursor !== undefined ? { cursor } : {}) }), resume: null };
-  const fromLake = (need: number, cursor: string | undefined) => lakeSegment(deps, lake, spec, filter, ws, need, cursor, false);
-  const segments = order === 'asc' ? [fromLake, fromDirectory] : [fromDirectory, fromLake];
-  const entries: E[] = [];
-  let cursor = filter.cursor;
-  for (const segment of segments) {
-    const got = await segment(filter.limit - entries.length, cursor);
-    entries.push(...got.entries);
-    if (entries.length >= filter.limit) break;
-    // The lake was not read to its end: the next page starts where the scan stopped, before the
-    // directory's half (ascending) or after it (descending, where this is the last segment).
-    if (got.resume !== null) return { entries, resume: got.resume };
-    if (entries.length > 0) cursor = spec.idOf(entries[entries.length - 1]!);
-  }
-  return { entries, resume: null };
+  // `on`: the window from the directory, the rest from the lake. The two are split by a row's own time and
+  // paged by its id, and the two orders differ: a row recorded late has a newer id than rows that happened
+  // after it. So both are read from the page's own cursor and merged by id, never one after the other.
+  if (filter.until !== undefined && filter.until <= ws) return lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  const inWindow = await read({ ...filter, since: later(filter.since, ws) });
+  const last = inWindow.at(-1);
+  const lowest = order === 'asc' ? filter.cursor : inWindow.length >= filter.limit && last ? spec.idOf(last) : undefined;
+  if (lowest !== undefined && lowest >= ulidFloor(Date.parse(ws) + DIRECTORY_LAKE_LATE_MS)) return { entries: inWindow, resume: null };
+  const held = await lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  const { resume } = held;
+  const follows = (a: string, b: string): boolean => (order === 'asc' ? a > b : a < b);
+  // Past where a bounded scan stopped, the lake may hold rows this page has not seen: the next page reads on.
+  const entries = [...inWindow, ...held.entries]
+    .filter((e) => resume === null || !follows(spec.idOf(e), resume))
+    .sort((a, b) => (follows(spec.idOf(a), spec.idOf(b)) ? 1 : -1))
+    .slice(0, filter.limit);
+  return { entries, resume: entries.length >= filter.limit ? null : resume };
 }
 
 /** A history page as the list routes answer it: `pageOf`'s cursor, or `resume` on a short page. */

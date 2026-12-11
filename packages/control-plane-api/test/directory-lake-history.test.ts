@@ -37,6 +37,10 @@ let queries: string[];
 let reads: unknown[];
 let admin: HostAdmin;
 let pairReference: string;
+/** Ships every row the directory's outbox queued since the last call. */
+let ship: () => Promise<void>;
+/** One ledger line, as a vertical reports it. */
+let line: (tenant: TenantId, vertical: string, model: string, at?: number) => ModelUsageLine;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'substrat-lake-history-'));
@@ -63,11 +67,11 @@ beforeAll(async () => {
     await host.admin.recordSweepRun({ kind: 'schedule', unit: 'nightly', outcome: 'ok', tenantId: T2, vertical: 'acme/shop' });
   }
 
-  const line = (tenant: TenantId, vertical: string, model: string): ModelUsageLine => ({
+  line = (tenant, vertical, model, at = Date.now()) => ({
     attribution: { tenant, scope: S1, vertical, version: '0.1.0', operation: 'x/ask' },
     model, provider: model.split(':')[0]!, modelId: model.split(':')[1]!, reported: true,
     inputTokens: 10, outputTokens: 2, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '0.01', elapsedMs: 5,
-    at: instant.parse(new Date().toISOString()),
+    at: instant.parse(new Date(at).toISOString()),
   });
   for (let i = 0; i < 3; i++) {
     await host.admin.recordModelUsage({ requestId: ulid(), line: line(T1, 'acme/crm', 'anthropic:claude-opus-5') });
@@ -81,9 +85,15 @@ beforeAll(async () => {
     CREATE TABLE kernel.directory (seq INTEGER, dataset TEXT, row_key TEXT, tenant_id TEXT, scope_id TEXT, at TEXT,
       kind TEXT, actor TEXT, captured_at TEXT, row TEXT)`);
   const insert = db.prepare(`INSERT INTO kernel.directory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const r of await host.admin.directoryOutbox!(staff, 10_000)) {
-    insert.run(r.seq, r.dataset, r.rowKey, r.tenantId, r.scopeId, r.at, r.kind, r.actor, r.capturedAt, r.row);
-  }
+  let shipped = 0;
+  ship = async () => {
+    for (const r of await host.admin.directoryOutbox!(staff, 10_000)) {
+      if (r.seq <= shipped) continue;
+      insert.run(r.seq, r.dataset, r.rowKey, r.tenantId, r.scopeId, r.at, r.kind, r.actor, r.capturedAt, r.row);
+      shipped = r.seq;
+    }
+  };
+  await ship();
   queries = [];
   lake = { query: async (sql) => (queries.push(sql), db.prepare(sql).all() as Record<string, unknown>[]) };
   reads = [];
@@ -228,6 +238,33 @@ describe('history from the lake equals the directory (K-70)', () => {
       const short = { query: async (sql: string) => (await lake.query(sql)).slice(1) };
       expect((await modelUsageReads(deps('compare', { report, lake: short })).summarizeModelUsage(staff, window, 20)).totals.calls).toBe(6);
       expect(reported).toEqual([expect.objectContaining({ compare: 'model_usage', sum: true, directory: expect.objectContaining({ calls: 6 }), lake: expect.objectContaining({ calls: 5 }) })]);
+    });
+
+    it("keeps both lines at the window's start when the older one was recorded last", async () => {
+      const day = 86_400_000;
+      const T3 = tenantId.parse(ulid());
+      const start = Date.now() - 2 * day;
+      const on = deps('on', { nowMs: start + 35 * day });
+      // What happened a minute after the window's start is recorded first, so it has the lower id.
+      const [newer, older] = [line(T3, 'acme/crm', 'anthropic:claude-opus-5', start + 60_000), line(T3, 'acme/crm', 'anthropic:claude-opus-5', start - 60_000)];
+      for (const l of [newer, older]) await host.admin.recordModelUsage({ requestId: ulid(), line: l });
+      await ship();
+      const filter = { tenantId: T3, since: new Date(start - day).toISOString(), until: new Date(start + day).toISOString() };
+      const whole = await usage({ ...filter, order: 'asc' });
+      expect(whole.map((e) => e.at)).toEqual([newer.at, older.at]);
+
+      expect((await modelUsageReads(on).summarizeModelUsage(staff, filter, 20)).totals.calls).toBe(2);
+      expect(await modelUsageReads(on).listModelUsage(staff, { ...filter, order: 'asc', limit: 100 })).toEqual(whole);
+      for (const order of ['asc', 'desc'] as const) {
+        expect(await walk(on, MODEL_USAGE_HISTORY, { ...filter, order, limit: 1 }, usage)).toEqual(await usage({ ...filter, order }));
+      }
+    });
+
+    it('asks the lake nothing for a page of rows much newer than the window', async () => {
+      queries.length = 0;
+      const recent = deps('on', { nowMs: Date.now() });
+      expect((await readDirectoryHistory(recent, MODEL_USAGE_HISTORY, { limit: 2 }, usage)).entries).toHaveLength(2);
+      expect(queries).toEqual([]);
     });
   });
 });
