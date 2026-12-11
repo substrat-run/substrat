@@ -20,6 +20,11 @@ tracking: ["#3476", "#3786"]
 > built is in [target-architecture.md](../target-architecture.md) §8, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Amended 2026-12-11 by the owner: Q3's wait is the rebuild, not 90 days.** The value stops being
+> handed to app-defined connectors once injection is on in production and every app that defines a
+> connector has been rebuilt on a version that has it. The owner controls every app on the platform
+> today, so a notice period would protect nobody. The rest of this record stands.
 
 **Traffic to the internet leaves through one exit, in two parts.**
 
@@ -123,6 +128,6 @@ The owner took each recommendation as the answer, ratifying on 2026-12-10.
 |---|---|---|
 | Q1 | Which scheme beyond a bearer token or a header does the platform implement first? | OAuth refresh: most providers an app connects to use it, and it is the case where the app would otherwise hold a long-lived refresh token. Request signing (HMAC) next; SigV4 and mTLS only when an app needs them |
 | Q2 | May an app capture a credential in its own form? | Yes, declared as "sees the credential at capture" and shown at install and in the permission diff. The platform's form is the default and the generated screens use it |
-| Q3 | When does `ConnectionContext.secret` go away for app-defined connectors? | At the next major of `@substrat-run/vertical-host` after injection is on in production, announced 90 days ahead (K-65). Until then it is optional, and absent for a connector that declares injection |
+| Q3 | When does `ConnectionContext.secret` go away for app-defined connectors? | At the next major of `@substrat-run/vertical-host` after injection is on in production and every app that defines a connector has been rebuilt (amended 2026-12-11; first answered as 90 days' notice, K-65). Until then it is optional, and absent for a connector that declares injection |
 | Q4 | Who writes a tenant's egress policy? | The tenant's admin, on the dashboard, as a narrowing list per app. Empty by default, which changes nothing |
 | Q5 | Do the platform's own connectors move onto injection too? | Not as a goal. They never hand the value to app code, and D-81's binding already holds them. They move when they become scripts of their own (D-73) and the fence is their exit |
