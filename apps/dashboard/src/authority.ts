@@ -986,6 +986,18 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * The host each of the tenant's plugin installs is bound to, by the plugin's scope (D-84). A plane
+   * without the read (404) binds no plugin this way, so the map is empty.
+   */
+  async pluginHosts(): Promise<Map<string, string>> {
+    const { plugins } = await this.call<{ plugins: { scopeId: string; hostScopeId: string }[] }>(`/tenants/${this.tenantId}/plugin-hosts`).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { plugins: [] };
+      throw e;
+    });
+    return new Map(plugins.map((p) => [p.scopeId, p.hostScopeId]));
+  }
+
+  /**
    * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
    * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
    * (the plane writes a binding for an active caller only) does not stop the rest.

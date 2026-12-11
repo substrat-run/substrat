@@ -24,6 +24,7 @@ import {
   peopleOfManifestJson,
   type PlatformActorId,
   type Scope,
+  type ScopeId,
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -104,7 +105,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -188,8 +189,13 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES))) : null,
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
   };
+}
+
+/** The one scope `app` was built for (D-94, `Vertical.builtForScope`), or null: built for no one scope. */
+export async function builtForScopeOf(admin: Pick<HostAdmin, 'listVerticals'>, actor: PlatformActorId, app: string): Promise<ScopeId | null> {
+  return (await admin.listVerticals(actor)).find((v) => v.slug === app)?.builtForScope ?? null;
 }
 
 /** Whether a declaration binds anything at install: a plugin (to its host), or an app with a use. */
@@ -299,6 +305,30 @@ async function contractsBoundTo(
 ): Promise<string[]> {
   const rows = await deps.admin.peerBindings(deps.actor, caller.tenantId, caller.id);
   return rows.filter((b) => !b.invalidated && targets.has(b.targetScopeId)).flatMap((b) => b.contracts ?? []);
+}
+
+/** A plugin's install and the install it is bound to, its host. */
+export interface PluginHost {
+  readonly scopeId: string;
+  readonly hostScopeId: string;
+}
+
+/**
+ * The tenant's plugin installs with the host each is bound to (D-84: an installed plugin is shown under
+ * its host). A plugin has one host, the install its live binding carries a contract for; one bound to
+ * nothing is left out, as is every app that is not a plugin, whatever it uses.
+ */
+export async function pluginHostsOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
+  tenantId: TenantId,
+): Promise<PluginHost[]> {
+  const plugins = (await contractInstallsOf(deps, tenantId, LIVE_INSTALL_STATUSES)).filter((i) => i.declared.plugin === true);
+  const held = await Promise.all(plugins.map(async ({ scope }) => {
+    const rows = await deps.admin.peerBindings(deps.actor, tenantId, scope.id);
+    const host = rows.find((b) => !b.invalidated && (b.contracts?.length ?? 0) > 0);
+    return host ? [{ scopeId: scope.id, hostScopeId: host.targetScopeId }] : [];
+  }));
+  return held.flat();
 }
 
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */

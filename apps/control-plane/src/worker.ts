@@ -364,6 +364,7 @@ import {
 import {
   ControlPlaneError,
   VerticalClient,
+  type ClientScope,
   platformSignedFetch,
   isRouteMiss,
   isScopeNotHeld,
@@ -2813,12 +2814,12 @@ export function cloudflareCostsFor(
  * dispatch: nothing else can reach a vertical's namespace.
  */
 export function scopeObjectsFor(
-  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
+  resolveRef: ((deploymentRef: string, on: ClientScope | null) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
 ): ScopeObjectsSweepOptions | undefined {
   if (!resolveRef) return undefined;
   return {
     read: async (target) => {
-      const client = await resolveRef(target.script);
+      const client = await resolveRef(target.script, { tenantId: target.tenantId, id: target.scopeId });
       if (!client) throw new Error(`no deployment resolves for script ${target.script}`);
       return client.scopeObjectIds(target.scopeId);
     },
@@ -2914,22 +2915,22 @@ export function staleScopesLogOf(stale: StaleScopeSweepReport | null | undefined
  */
 function resolveVerticalFor(
   env: Env,
-): ((slug: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>) | undefined {
+): ((slug: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
   const secret = env.PLATFORM_SECRET;
   if (!dispatch || !secret) return undefined;
-  return async (slug, actor) => {
+  return async (slug, actor, on) => {
     const host = hostFor(env);
     // A vertical serving in place (#286) provisions into its stable serving script —
     // that's where a new scope's data DO must be born, or the router (which resolves
     // scopes to the serving script) would serve empty storage.
     const serving = await host.admin.verticalServing(actor, slug).catch(() => null);
-    if (serving) return verticalClientAt(env, dispatch, serving.ref, secret);
+    if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
     const version = await host.admin.getVersion(actor, prod.versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret);
+    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
   };
 }
 
@@ -2937,11 +2938,12 @@ function resolveVerticalFor(
  * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: while the
  * control plane's `WIRE_SIGN` is on, every call carries a `call` envelope for that same `ref`,
  * beside the legacy header; off, which is the default, the client is exactly what it was. Every
- * call the control plane makes to a deployment is made through a client from here.
+ * call the control plane makes to a deployment is made through a client from here. `on` is the scope it
+ * was resolved for: what a call leaves out of its tenant and scope is signed for that one.
  */
-function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string): VerticalClient {
+function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY, version: env.WIRE_SIGN_VERSION }, ref, fetcher.fetch.bind(fetcher));
+  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY, version: env.WIRE_SIGN_VERSION }, ref, fetcher.fetch.bind(fetcher), on);
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 
@@ -2949,11 +2951,11 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
  *  serving script are reached directly; no channel or version lookup can disagree. */
 function resolveVerticalRefFor(
   env: Env,
-): ((deploymentRef: string) => Promise<VerticalClient | undefined>) | undefined {
+): ((deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
   const secret = env.PLATFORM_SECRET;
   if (!dispatch || !secret) return undefined;
-  return async (deploymentRef) => verticalClientAt(env, dispatch, deploymentRef, secret);
+  return async (deploymentRef, on) => verticalClientAt(env, dispatch, deploymentRef, secret, on);
 }
 
 /**
@@ -2965,15 +2967,15 @@ function resolveVerticalRefFor(
  */
 function resolveVerticalVersionFor(
   env: Env,
-): ((slug: string, versionId: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>) | undefined {
+): ((slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
   const secret = env.PLATFORM_SECRET;
   if (!dispatch || !secret) return undefined;
-  return async (slug, versionId, actor) => {
+  return async (slug, versionId, actor, on) => {
     const host = hostFor(env);
     const version = await host.admin.getVersion(actor, versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret);
+    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
   };
 }
 
@@ -3187,7 +3189,7 @@ export function parseOrphanSweepMode(raw: string | undefined): 'dry-run' | 'dele
 export function orphanAttachmentSweepFor(
   env: Pick<Env, 'ORPHAN_ATTACHMENT_SWEEP' | 'ORPHAN_ATTACHMENT_SWEEP_BATCH'>,
   admin: HostAdmin,
-  resolveRef: ((ref: string) => Promise<VerticalClient | undefined>) | undefined,
+  resolveRef: ((ref: string, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined,
 ): OrphanAttachmentSweepOptions | undefined {
   const mode = parseOrphanSweepMode(env.ORPHAN_ATTACHMENT_SWEEP);
   if (!mode || !resolveRef) return undefined;
@@ -3681,12 +3683,12 @@ function socialRelayDepsFor(env: Env, relay: SocialRelayOptions): ScopeReconcile
 export function capabilityDelegationOver(
   clientFor: (
     actor: PlatformActorId,
-    scope: { tenantId: TenantId } & Parameters<CapabilityDelegation['revoke']>[0]['served'],
+    scope: ClientScope & Parameters<CapabilityDelegation['revoke']>[0]['served'],
   ) => Promise<Pick<VerticalClient, 'revokeCapability'> | undefined>,
 ): CapabilityDelegation {
   return {
     revoke: async (a) => {
-      const client = await clientFor(a.actor, { tenantId: a.tenantId, ...a.served });
+      const client = await clientFor(a.actor, { tenantId: a.tenantId, id: a.scopeId, ...a.served });
       // Nothing was sent, so the answer is one that proves nothing changed (501, as an
       // undelegated verb's): audited `refused`, never left `unknown`.
       if (!client) {
@@ -3979,7 +3981,7 @@ function wireSettingsFor(env: Env) {
  */
 export function resolveVerticalForScopeFor(
   env: Env,
-): (scope: {
+): (scope: ClientScope & {
   vertical: string | null;
   verticalVersionId: string | null;
   servingRef?: string | null;
@@ -3995,7 +3997,7 @@ export function resolveVerticalForScopeFor(
  */
 function deploymentForScopeFor(
   env: Env,
-): (scope: {
+): (scope: ClientScope & {
   vertical: string | null;
   verticalVersionId: string | null;
   servingRef?: string | null;
@@ -4007,14 +4009,14 @@ function deploymentForScopeFor(
     const slug = scope.vertical;
     if (!slug) return undefined;
     if (scope.servingRef && resolveRef) {
-      const serving = await resolveRef(scope.servingRef);
+      const serving = await resolveRef(scope.servingRef, scope);
       if (serving) return { client: serving, via: 'serving-script' };
     }
     if (scope.verticalVersionId && resolveVersion) {
-      const bound = await resolveVersion(slug, scope.verticalVersionId, SWEEP_ACTOR);
+      const bound = await resolveVersion(slug, scope.verticalVersionId, SWEEP_ACTOR, scope);
       if (bound) return { client: bound, via: 'bound-version' };
     }
-    const bySlug = resolveSlug ? await resolveSlug(slug, SWEEP_ACTOR) : undefined;
+    const bySlug = resolveSlug ? await resolveSlug(slug, SWEEP_ACTOR, scope) : undefined;
     return bySlug ? { client: bySlug, via: 'slug' } : undefined;
   };
 }
@@ -4717,8 +4719,8 @@ export async function reapExpiredSnapshot(
     host: Pick<ScopeHost, 'admin' | 'deleteSnapshot'>;
     stores: PlatformScopeStores;
     issuerClient: PreviewAuthDeps['issuerClient'];
-    resolveRef?: (deploymentRef: string) => Promise<VerticalClient | undefined>;
-    resolveVersion?: (slug: string, versionId: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>;
+    resolveRef?: (deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+    resolveVersion?: (slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
     drivers?: readonly StoreDriverRegistration[];
   },
   tenantId: TenantId,
@@ -4744,7 +4746,7 @@ export async function reapExpiredSnapshot(
     const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
     if (storageStranded) console.warn(`snapshot reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
-    const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor);
+    const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
   await host.deleteSnapshot(actor, tenantId, scopeId);
@@ -4761,8 +4763,8 @@ export async function reapRetainedScope(
   deps: {
     host: Pick<ScopeHost, 'admin'>;
     stores: PlatformScopeStores;
-    resolveRef?: (deploymentRef: string) => Promise<VerticalClient | undefined>;
-    resolveVersion?: (slug: string, versionId: string, actor: PlatformActorId) => Promise<VerticalClient | undefined>;
+    resolveRef?: (deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+    resolveVersion?: (slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
     drivers?: readonly StoreDriverRegistration[];
     /**
      * #3261, D-72: remove a managed tenant's client and place at its manager's auth-servers
@@ -4810,7 +4812,7 @@ export async function reapRetainedScope(
     const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
     if (storageStranded) console.warn(`retention reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
-    const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor);
+    const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
   await workspace?.remove(mark);
@@ -6801,7 +6803,7 @@ export default {
         personas: async (e, tenantId, scopeId) => {
           const preview = await seededPreview(e, tenantId, scopeId);
           if (!preview?.vertical || !preview.verticalVersionId) return null;
-          const client = await resolveVerticalVersionFor(e)?.(preview.vertical, preview.verticalVersionId, PERSONA_ISSUER_ACTOR);
+          const client = await resolveVerticalVersionFor(e)?.(preview.vertical, preview.verticalVersionId, PERSONA_ISSUER_ACTOR, { tenantId, id: scopeId });
           return client ? await client.personas({ tenantId, scopeId }) : null;
         },
       });
