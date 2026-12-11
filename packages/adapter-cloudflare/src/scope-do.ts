@@ -4215,6 +4215,31 @@ function scopeClass(
       );
     }
 
+    /**
+     * A delegated call that may only read (`ScopeDelegation.readOnly`, D-96). A method of its own for
+     * `invokeApprovedProcess`'s reason: an object running older code drops the hold without a word and
+     * commits the write, so it has to refuse before it runs anything.
+     */
+    async invokeReadOnly(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      delegation: ScopeDelegation & { readOnly: true },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+      verifiedEmail?: string | null,
+      /** #2029: the instance the peer door's gate read, for a person acting through another app. */
+      doorInstance?: string,
+    ) {
+      if (delegation?.readOnly !== true) throw substratError('forbidden', 'a read-only invoke requires a read-only delegation');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, doorInstance, verifiedEmail, delegation,
+      );
+    }
+
     async invoke(
       operation: string,
       input: unknown,

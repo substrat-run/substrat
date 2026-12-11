@@ -22,7 +22,12 @@ import {
 
 const ACTOR = 'client-todo';
 
-export function delegationCeilingContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+export function delegationCeilingContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  /** Runs `fn` with a scope whose object has no RPC for a read-only call, as one on older code. */
+  options?: { withoutReadOnlyRpc(fn: () => Promise<void>): Promise<void> },
+): void {
   describe(`delegated call ceiling (#3161): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -280,6 +285,16 @@ export function delegationCeilingContractSuite(adapterName: string, makeFixture:
         expect(await codeOf(stub.invoke('ceiling/note', { id }))).toBe('forbidden');
         expect((await host.admin.entityHistory(staff, t, s, { entityType: CEILING_NOTE_ENTITY, entityId: id })).entries).toEqual([]);
       });
+
+      if (options) {
+        it('a scope that cannot hold a call to reads runs none of it', async () => {
+          const before = await rows();
+          await options.withoutReadOnlyRpc(async () => {
+            await expect((await reader()).invoke('ceiling/mark')).rejects.toThrow(/does not implement/);
+          });
+          expect(await rows()).toBe(before);
+        });
+      }
     });
 
     it('a malformed delegation is refused at the door, never ignored', async () => {
