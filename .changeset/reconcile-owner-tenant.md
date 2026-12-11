@@ -1,4 +1,5 @@
 ---
+"@substrat-run/contracts": patch
 "@substrat-run/kernel": minor
 "@substrat-run/adapter-cloudflare": minor
 "@substrat-run/control-plane-api": minor
