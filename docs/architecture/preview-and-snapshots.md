@@ -716,8 +716,11 @@ wipes the earlier deployment's scope data but does not clear its per-scope confi
 that call carries no tenant ID for the tenant identity store. The earlier copy is then
 settled as done, so a later reap does not visit it. Carry-specific rows left there hold
 only values declared non-secret and opted in by both versions, in the tenant's own store
-under the preview's scope ID. After reap, that ID no longer routes. A later retention
-need, or an app carrying sensitive but non-secret values, would justify either
+under the preview's scope ID. A named environment's own settings were delivered there too, so
+its secrets stay there as well, as the preview's own login does: an environment served from its
+own script moves once, and one served through its preview moves on each push. Nothing routes to
+that copy, and revoking the credential at its provider is what ends it. After reap, that ID no
+longer routes. Clearing those rows with the wipe would take either
 carrying the tenant ID on the wipe call or reading the scope's provision receipt through
 the host; those changes extend the wire or adapter surface respectively.
 
