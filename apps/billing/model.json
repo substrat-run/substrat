@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "team_card": {
+      "table": "billing_team_cards",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "has_card": {
+            "type": "number"
+          },
+          "brand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exp_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exp_year": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "live": {
+            "type": "number"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "reported_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "connection_id",
+          "customer_id",
+          "has_card",
+          "brand",
+          "last4",
+          "exp_month",
+          "exp_year",
+          "live",
+          "observed_at",
+          "reported_at"
+        ],
+        "additionalProperties": false
+      },
+      "key": [
+        "holder"
+      ]
+    }
+  },
+  "handlers": {
+    "billing/list-cards": {
+      "derive": "list"
+    }
+  }
+}

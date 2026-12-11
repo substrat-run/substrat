@@ -58,6 +58,17 @@ describe('the wire nonce store in the scope object (RFC wire-signing §4)', () =
     expect(await host.claimWireNonceLocal(t, s, a, until())).toBe(false);
   });
 
+  it('a deleted scope whose object is still running takes a claim, so a repeated delete reaches it', async () => {
+    const s = await newScope();
+    const a = nonce();
+    expect(await host.claimWireNonceLocal(t, s, a, until())).toBe(true);
+    await host.deleteScopeLocal(s, t);
+    const b = nonce();
+    expect(await host.claimWireNonceLocal(t, s, b, until())).toBe(true);
+    expect(await host.claimWireNonceLocal(t, s, b, until())).toBe(false);
+    await host.deleteScopeLocal(s, t);
+  });
+
   it('a store at its cap fails the claim through the RPC, never accepts it', async () => {
     const s = await newScope();
     await runInDurableObject(raw(s), (_o, state) => {
