@@ -56,6 +56,9 @@ export const PROCESS_MODULE_ID = '@test/process';
 export const PROCESS_WRITE_KEY = 'pdoc:write';
 export const PROCESS_START_KEY = 'pdoc:approve';
 export const PROCESS_SIGN_KEY = 'pdoc:sign';
+/** K-77 as amended 2026-12-11: the app a person's peer call may start a process through. */
+export const PROCESS_PEER = 'process-peer';
+export const PROCESS_PEER_KEY = 'pdoc:peer';
 /**
  * `proc-unheld-late`'s deadline, in milliseconds: long enough that a drive started at once passes the
  * step's re-check, short enough that the step waiting it out keeps the test under its budget.
@@ -228,10 +231,12 @@ export const processMod: ModuleRegistration = {
         [PROCESS_WRITE_KEY]: 'write documents',
         [PROCESS_START_KEY]: 'start a rename process',
         [PROCESS_SIGN_KEY]: 'sign off a rename process',
+        [PROCESS_PEER_KEY]: 'the declared peer\'s seat, which its switch moves; no operation checks it',
       },
       consumes: [],
     }),
     ...manifestEntities(entities, {}),
+    peers: [{ vertical: PROCESS_PEER, operations: [], permissions: [PROCESS_PEER_KEY] }],
     entitlementKey: 'process',
   }),
   jobs: {

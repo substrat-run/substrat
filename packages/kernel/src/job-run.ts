@@ -254,7 +254,11 @@ export const JOB_RUN_DDL = `
     -- §6 row 30: the W3C trace id of the call that started the run (ctx.jobs.start). Stamped on the
     -- events the run's end writes (job.run-ended, job.step-recorded), so a trace read follows the
     -- call into the steps it set off. NULL = started outside a call, or before the column.
-    trace_id TEXT
+    trace_id TEXT,
+    -- K-77 as amended 2026-12-11: the delegation a process started by a peer call carrying the person
+    -- runs under, as JSON {actor, scope, via}; every step's starter door re-applies it. NULL = the
+    -- starter started it directly, or not a process.
+    started_under TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -1099,6 +1103,8 @@ export interface JobRunRow {
   readonly hold_terms?: string | null;
   /** §6 row 30: the trace of the call that started the run. Optional for the same reason. */
   readonly trace_id?: string | null;
+  /** K-77 as amended 2026-12-11: the delegation a process runs under (`ProcessDelegation` JSON). Optional for the same reason. */
+  readonly started_under?: string | null;
 }
 
 /**

@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-175 decisions · 96 plan · 79 kernel
+176 decisions · 96 plan · 80 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -180,9 +180,10 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-93](decisions/D-093-a-local-run-speaks-the-hosted-contract-network-parts-go-through-the-hosted-call-contract-held-to-the-declared-hosts-and-answer-from-recordings.md) | 2026-12-09 | plan | A local run speaks the hosted contract: network parts go through the hosted call contract, held to the declared hosts, and answer from recordings | #3379, #3420 |
 | [K-75](decisions/K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md) | 2026-12-09 | kernel | An entity offered to other apps carries lifecycle events, a start-up list that hands out its position, and a per-entity sequence the kernel stamps | #4168 |
 | [K-76](decisions/K-076-the-kernel-runs-one-segment-at-a-time-per-scope-not-one-operation-and-a-read-waits-for-another-app-outside-the-queue.md) | 2026-12-09 | kernel | The kernel runs one segment at a time per scope, not one operation, and a read waits for another app outside the queue <br>*amends K-6, K-62* | #3475 |
-| [K-77](decisions/K-077-a-write-that-waits-on-an-outside-answer-is-a-kernel-process-that-holds-the-entity-it-addresses-and-runs-each-step-as-the-person-who-started-it.md) | 2026-12-09 | kernel | A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it <br>*amends K-62* | #3475, #4030, #4032 |
+| [K-77](decisions/K-077-a-write-that-waits-on-an-outside-answer-is-a-kernel-process-that-holds-the-entity-it-addresses-and-runs-each-step-as-the-person-who-started-it.md) | 2026-12-09 | kernel | A write that waits on an outside answer is a kernel process that holds the entity it addresses and runs each step as the person who started it <br>*amends K-62* <br>*amended by K-80* | #3475, #4030, #4032 |
 | [D-94](decisions/D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) | 2026-12-10 | plan | A person builds in the studio with their sign-in at an app, for each scope the app says they may build <br>*amends D-80, D-84* | #3439, #3535 |
 | [D-95](decisions/D-095-the-browser-client-is-generated-for-every-app-and-is-part-of-the-surface-a-release-is-held-to.md) | 2026-12-10 | plan | The browser client is generated for every app, and is part of the surface a release is held to <br>*amends D-76* | #4361 |
 | [K-78](decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md) | 2026-12-10 | kernel | A live page asks again when told, and it is told only when its own answer changed | #4361 |
 | [D-96](decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md) | 2026-12-11 | plan | A call between two apps runs as the signed-in person in either direction, and may name the scope it means <br>*amends D-90, K-63* | #3161, #3436 |
 | [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* | #286, #3314 |
+| [K-80](decisions/K-080-a-person-s-peer-call-may-start-a-process-which-keeps-that-call-s-ceiling-and-calling-app-at-every-step.md) | 2026-12-11 | kernel | A person's peer call may start a process, which keeps that call's ceiling and calling app at every step <br>*amends K-77* | #3475 |
