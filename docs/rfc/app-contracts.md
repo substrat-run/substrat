@@ -225,6 +225,9 @@ The row is keyed by (tenant, caller install, app) and names one target install.
   decision first, so an install the binding would refuse is refused before anything is made; a
   refusal at the step itself (something moved since, or a resume) is recorded on the step and the
   install completes, as the people step's does.
+- **The people master and the contract choice are one choice where they come from one app**, since both are
+  the one row: at install and at resume the dashboard answers either from the other, and refuses two
+  installs of that app before anything is made (`oneInstallChoice`).
 - The offering install converges on the directory's rows. A binding records its contracts on its row,
   and every reconcile and provision of an install carries the live bindings to it: its deployment
   writes or revives a marker for each, tombstones every other, and seats the offered keys. A seated key

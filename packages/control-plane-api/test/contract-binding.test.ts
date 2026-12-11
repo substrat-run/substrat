@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EmittedAppContracts, EmittedContractOffer } from '@substrat-run/contracts';
-import { contractBindingPlan, contractBindingTargets, useMisfits, type OfferingInstall } from '../src/contract-binding.js';
+import { contractBindingPlan, contractBindingTargets, oneInstallChoice, useMisfits, type OfferingInstall } from '../src/contract-binding.js';
 
 /**
  * App-contracts §4–§6 (D-84, D-89), step 3's read: which live install each use would bind to, and
@@ -128,5 +128,42 @@ describe('contractBindingTargets — the rows an install writes, from its plan a
     ],
   ] as const)('refuses %s', (_, declared, installs, choice, code) => {
     expect(targets(declared, [...installs], choice)).toMatchObject({ refused: { code } });
+  });
+});
+
+describe("oneInstallChoice — the people master and the contract choice, where both come from one app", () => {
+  const both = { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) };
+  const plugin: EmittedAppContracts = { plugin: true, uses: both };
+  const todoC = install('s-todo-c', 'todo', todoA.offers);
+  const old = install('s-todo-old', 'todo', {});
+  const pinned = install('s-pinned', 'acme/todo', todoA.offers);
+  const choose = (declared: EmittedAppContracts, installs: OfferingInstall[], choice?: Parameters<typeof oneInstallChoice>[1], chosen?: string) =>
+    oneInstallChoice(contractBindingPlan(declared, installs), choice, {
+      master: 'todo',
+      installs: installs.filter((i) => i.app === 'todo' || i.app === 'acme/todo').map(({ scopeId, app }) => ({ scopeId, app })),
+      ...(chosen ? { chosen } : {}),
+    });
+
+  it.each([
+    ["takes the people's install as a plugin's host", plugin, [todoA, todoC], undefined, 's-todo-c', { contracts: { host: 's-todo-c' }, peopleMaster: 's-todo-c' }],
+    ["takes it for each use only its app's installs fit", { uses: both }, [todoA, todoC], undefined, 's-todo-c', { contracts: { uses: { [PERSON]: 's-todo-c', [LISTS]: 's-todo-c' } }, peopleMaster: 's-todo-c' }],
+    ["takes the people from the plugin's host", plugin, [todoA, todoC], { host: 's-todo-c' }, undefined, { contracts: { host: 's-todo-c' }, peopleMaster: 's-todo-c' }],
+    ['takes the people from the one install that fits, beside an older one', plugin, [todoA, old], undefined, undefined, { contracts: {}, peopleMaster: 's-todo-a' }],
+    ['leaves the people with the app named exactly, when the host is another app of that name', plugin, [old, pinned], undefined, undefined, { contracts: {} }],
+    ['keeps two apps apart: people from one, contracts from the other', plugin, [old, pinned], undefined, 's-todo-old', { contracts: {}, peopleMaster: 's-todo-old' }],
+  ] as const)('%s', (_, declared, installs, choice, chosen, expected) => {
+    expect(choose(declared, [...installs], choice, chosen)).toEqual(expected);
+  });
+
+  it.each([
+    ['a host and a people install of one app that differ', [todoA, todoC], { host: 's-todo-a' }, 's-todo-c'],
+    ['people from an install of the app that cannot be the host', [todoA, old], undefined, 's-todo-old'],
+    ["people from the workspace's own app, where the host is the app named exactly: one name, two installs", [todoA, install('s-pinned', 'acme/todo', {})], undefined, 's-pinned'],
+  ] as const)('refuses %s', (_, installs, choice, chosen) => {
+    expect(choose(plugin, [...installs], choice, chosen)).toMatchObject({ refused: { code: 'people_elsewhere' } });
+  });
+
+  it('asks for a use two apps offer, whichever install the people come from', () => {
+    expect(choose({ uses: { [LISTS]: use({ id: 'string' }) } }, [todoA, crm], undefined, 's-todo-a')).toMatchObject({ refused: { code: 'choice_required' } });
   });
 });

@@ -18923,14 +18923,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * The name `scope`'s binding to an install of `app` is written under: the kernel's one rule
    * (`peerBindingName`), over the `calls` of the version the scope runs. Every route that writes a
-   * peer binding names its row here.
+   * peer binding names its row here. A name that already means another app to the scope is not this
+   * app's: one it holds a row for, or one of `alongside`, the apps the same request binds. Except the name
+   * `asked` by itself, which a person picks an install for and so decides what it means.
    */
-  const bindingNameOf = async (c: ReqCtx, scope: Scope, app: string, how: { asked?: string; elsewhere?: readonly string[] } = {}): Promise<string> => {
+  const bindingNameOf = async (c: ReqCtx, scope: Scope, app: string, how: { asked?: string; alongside?: readonly string[] } = {}): Promise<string> => {
     const [admin, actor] = [c.var.admin, c.get('actor')];
     const { versionId } = await runningVersionOf(admin, actor, scope);
     const declared = scope.vertical && versionId ? callsOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId)) : null;
     const tenantSlug = (await admin.getTenant(actor, scope.tenantId))?.slug ?? null;
-    return peerBindingName({ app, tenantSlug, declared: declared ?? [], ...how });
+    const others = await heldBindingsOf(admin, actor, { tenantId: scope.tenantId, scopeId: scope.id });
+    const elsewhere = [...others.filter((o) => o.app !== app).map((o) => o.vertical), ...(how.alongside ?? [])].filter((n) => n !== how.asked);
+    return peerBindingName({ app, tenantSlug, declared: declared ?? [], elsewhere, ...(how.asked !== undefined ? { asked: how.asked } : {}) });
   };
 
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own
@@ -19052,6 +19056,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // held to the same install is written again only to record contracts it does not carry yet (a
     // people binding made before the contract binding, say): the target is never moved here.
     const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
+    // Each row stands under the name the app's calls use (`bindingNameOf`).
     const toWrite = [];
     for (const target of decision.bind) {
       const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
@@ -19063,10 +19068,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (other) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${other.targetScopeId} (${other.app}) for a contract ${target.app} would be bound for; change it on the app's peers panel`);
       }
-      // The row stands under the name the app's calls use (`bindingNameOf`), never one that already means
-      // another app to it: one it holds a row for, or one this same binding is about to write.
-      const elsewhere = [...rows.filter((b) => b.app !== target.app).map((b) => b.vertical), ...decision.bind.filter((t) => t !== target).map((t) => t.app)];
-      const name = await bindingNameOf(c, scope, target.app, { elsewhere });
+      const name = await bindingNameOf(c, scope, target.app, { alongside: decision.bind.filter((t) => t !== target).map((t) => t.app) });
       // Also the same install whose row stopped working when that install was archived, or stands under the
       // app's other name.
       if (!held || held.invalidated || held.vertical !== name || !sameContracts(held.contracts, target.contracts)) toWrite.push({ ...target, name });
