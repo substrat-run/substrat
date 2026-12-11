@@ -2337,14 +2337,18 @@ async function fleetHealthIn({ c, host, node }: TeamContext) {
   // Beside them, what each app's running version DECLARES for the sweeper: an app
   // that declares nothing is never swept by design, and its silence is not a
   // finding. Resolved per distinct vertical and version, not per app.
-  const [failures, failedSweeps, sweeps, sweepable] = await Promise.all([
+  //
+  // And which of them are plugins, with the app each is bound to: the list shows a plugin under its
+  // host (D-84). A read that fails leaves every app a row of its own.
+  const [failures, failedSweeps, sweeps, sweepable, hosts] = await Promise.all([
     cp.readOpsFailures({ since, limit: FLEET_HEALTH_ROW_MAX }),
     cp.readSweepRuns({ since, outcome: 'failed', limit: FLEET_HEALTH_ROW_MAX }),
     cp.readSweepRuns({ since, limit: FLEET_HEALTH_ROW_MAX }),
     resolveSweepable(cp, named),
+    cp.pluginHosts().catch(() => new Map<string, string>()),
   ]);
   const setups = await signInSetupsFor(host, cp, dash, apps).catch(() => new Map<string, UnmetSetup>());
-  const fleet = named.map((a) => ({ ...a, sweepable: sweepable.get(a.scopeId) ?? null, setup: setups.get(a.scopeId) ?? null }));
+  const fleet = named.map((a) => ({ ...a, sweepable: sweepable.get(a.scopeId) ?? null, setup: setups.get(a.scopeId) ?? null, hostScopeId: hosts.get(a.scopeId) ?? null }));
 
   // The failed rows come from the narrow read; the broad read contributes its clean
   // firings — `lastSweepAt`, and the later `ok` that marks a failed unit recovered —

@@ -210,6 +210,10 @@ describe('the install preflight (#3611)', () => {
     expect(await (await boundInstalls(shelf)).json()).toEqual({ installs: [label], refusal: expect.stringContaining(`install_bound: ${label} is bound`) });
     expect(await (await boundInstalls(other)).json()).toEqual({ installs: [], refusal: null });
     expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
+    // The same binding from the plugin's side: the dashboard shows it under its host.
+    const pluginHosts = (headers: Record<string, string>) => app.request(`/tenants/${installer}/plugin-hosts`, { headers });
+    expect(await (await pluginHosts(asInstaller)).json()).toEqual({ plugins: [{ scopeId: label, hostScopeId: shelf }] });
+    expect((await pluginHosts(asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     // Nor by the app's own request to archive an install of itself, nor moved onto another app.

@@ -1447,6 +1447,8 @@ export const dashboardRoutes = defineRoutes({
       lastSweepAt: z.string().nullable(),
       // #3462: a setting the app cannot run without and does not have, beside the verdict.
       setup: z.object({ setting: z.enum(['sign-in']), reason: z.string(), remedy: z.string() }).nullable(),
+      // D-84: the app this one is a plugin of, which the list shows it under.
+      hostScopeId: z.string().nullable(),
     })) }),
     http: { method: 'GET', path: '/fleet-health' },
   },
