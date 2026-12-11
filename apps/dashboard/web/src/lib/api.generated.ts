@@ -1602,7 +1602,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/retry` — `dashboard/retry-app`
    */
-  retryApp(input: { scopeId: string }): Promise<AppRow>;
+  retryApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
 
   /**
    * What moving the chosen installs onto another of this team's verticals would apply, and the binding to acknowledge it with
