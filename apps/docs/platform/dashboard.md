@@ -164,7 +164,8 @@ the receiver is paused or slowed, then each pending delivery with the reason it 
 admin can **resume** a paused receiver (its next send is still a single probe) and **send now** a
 message waiting on its backoff. Below it, **Dead letter** lists the messages the broker gave up on,
 kept for 14 days: **Show message** opens one with the receiver's error, and **Resend** and
-**Discard** each confirm first and move only a dead delivery, so a repeat moves nothing.
+**Discard** each confirm first and move only a dead delivery, so a repeat moves nothing. A resend also
+ends the receiver's pause, so the message does not wait it out; the next send is still one probe.
 
 ### Deployments
 

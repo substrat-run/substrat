@@ -1,8 +1,13 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { wireSignerOf } from '@substrat-run/contracts/wire-signing';
+import { createScopeLinkReader, RouteMemoryCache } from '@substrat-run/adapter-cloudflare/routing';
+import { rememberedScopeLink } from './child-store-scope.js';
 import { handleStoreCall, type StoreCallCaller, type StoreCallOutcome } from './store-calls.js';
 import { routerCall, routerWireVersionOf } from './wire-version.js';
 import type { Env } from './worker.js';
+
+/** K-64: one isolate's memory of child links, plain data only, kept across requests as the routes' is. */
+const childLinks = new RouteMemoryCache();
 
 /**
  * The scope-store transport's entrypoint (#2207). Only the egress worker binds
@@ -23,6 +28,8 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
         // B5: the ask whether the call's proof is live, signed as every call the router makes into a
         // deployment for the platform (K-66's platform row), beside the platform credential.
         STORE_PROOF_CONFIRM: env.STORE_PROOF_CONFIRM,
+        CHILD_STORE_CALLS: env.CHILD_STORE_CALLS,
+        scopeLink: rememberedScopeLink(createScopeLinkReader(env.CONTROL_PLANE), childLinks),
         PLATFORM_SECRET: env.PLATFORM_SECRET,
         signCall: (unsigned, claims) =>
           routerCall({
