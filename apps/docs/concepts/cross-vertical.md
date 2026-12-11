@@ -113,6 +113,21 @@ A refusal is not retried: the same call would be refused the same way. A call th
 be delivered (the CRM's deployment was down, say) is tried again and reads as accepted until it
 is delivered, or until the platform gives up, which reads as refused.
 
+You need not poll. When the call ends, the platform writes an event into your scope: `peer-call.done`, or
+`peer-call.refused` with the code. Declare it under `events.consumes` and act on it in a consumer:
+
+```ts
+consumers: {
+  [PEER_CALL_REFUSED]: async (ctx, event) => {
+    const { request, operation, code, gaveUp } = peerCallOutcomePayload.parse(event.payload);
+    // Undo what your own operation assumed, or tell somebody.
+  },
+},
+```
+
+The event names the call and not its answer, which can hold personal data: read that from the request,
+as above. Every queued call your app makes ends in one of the two, so check `request` or `operation`.
+
 For the manifests, host call and runnable two-host example, follow
 [peer setup](/guide/architecture#calling-another-vertical-the-peer-door). The same page
 lists [refusals and their remedies](/guide/architecture#the-refusals-and-what-each-means).
