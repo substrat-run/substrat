@@ -196,7 +196,7 @@ How the platform works **today** — present tense. A document here may not open
 | [signature-contact-carrier.md](architecture/signature-contact-carrier.md) | `built` | Reaching a signatory without putting them in the spine. |
 | [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the module seam: ctx.atomic. |
 | [vertical-auth-detach.md](architecture/vertical-auth-detach.md) | `built` | Pick your issuer at install. All four phases implemented. |
-| [vertical-connectors.md](architecture/vertical-connectors.md) | `building` | An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker. |
+| [vertical-connectors.md](architecture/vertical-connectors.md) | `built` | An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker. |
 
 ### `architecture/builder/`
 
