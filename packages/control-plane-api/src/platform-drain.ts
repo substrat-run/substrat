@@ -27,6 +27,11 @@ import {
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
+  type PeerInvokePayload,
+  PEER_CALL_DONE,
+  PEER_CALL_REFUSED,
+  PLATFORM_REQUEST_ENTITY_TYPE,
+  type PeerCallOutcomeEvent,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerCallRequest,
@@ -181,6 +186,11 @@ export interface PlatformRequestOutcome {
    * on a terminal outcome — the scope refuses one on `pending`.
    */
   event?: PlatformOutcomeEvent;
+  /**
+   * D-90: on a `pending` outcome, the event to write if the drain's attempt ceiling ends the intent on
+   * this pass. The drain decides that, after the handler has answered.
+   */
+  gaveUpEvent?: PlatformOutcomeEvent;
   /**
    * WHO refused (#841) — journaled beside `error` so a reader never has to infer it from the
    * message. A handler that does not attribute leaves this undefined and the column stays
@@ -649,6 +659,7 @@ export async function drainScopePlatformRequests(
         // refused a hundred times is what refused on the last attempt.
         failure: outcome.failure,
         ...(withheld === undefined ? {} : { withheld }),
+        ...(outcome.gaveUpEvent ? { event: outcome.gaveUpEvent } : {}),
       };
       const reference = ulid();
       journaled = withheld === undefined ? outcome.error! : `${gaveUp} — last error: ${withheld} (reference ${reference})`;
@@ -694,12 +705,18 @@ export async function drainScopePlatformRequests(
     // Never `deferred` here (it `continue`d above); said again because the ceiling's
     // reassignments widen what the compiler can see.
     const status = outcome.status === 'deferred' ? 'pending' : outcome.status;
-    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, {
+    const settle: Parameters<typeof client.settlePlatformRequest>[3] = {
       status,
       result: outcome.result,
       lastError: journaled,
       failure: withheld === undefined ? (outcome.failure ?? null) : withheldAttribution(outcome.failure),
-      ...(outcome.event ? { event: outcome.event } : {}),
+    };
+    const { event } = outcome;
+    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, event ? { ...settle, event } : settle).catch((e: unknown) => {
+      // A deployment built before this event type refuses the whole settle (400). Settled without it, the
+      // outcome is still on the row; left as it is, the work would run again on every pass.
+      if (!event || (e as { status?: unknown } | null)?.status !== 400) throw e;
+      return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, settle);
     });
     if (status !== 'pending') settledHere.add(id);
     report[status]++;
@@ -1373,10 +1390,36 @@ function doorRefusalAttribution(e: unknown): PlatformRequestFailure {
  *
  * At-least-once, with the intent id as the idempotency key: a redelivery after a crash reaches
  * the same recorded response rather than running the operation twice.
+ *
+ * However it ends, the settle writes `peer-call.done` or `peer-call.refused` into the calling scope (D-90).
  */
 export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler {
+  const deliver = peerInvokeDelivery(deps);
   return async (ctx, request) => {
     const payload = peerInvokePayload.parse(request.payload);
+    const ended = (type: PeerCallOutcomeEvent['type'], code: ErrorCode | null, gaveUp = false): PeerCallOutcomeEvent => ({
+      type,
+      entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
+      payload: { request: request.id, vertical: payload.vertical, operation: payload.operation, attempts: request.attempts + 1, code, gaveUp },
+    });
+    let outcome: PlatformRequestOutcome;
+    try {
+      outcome = await deliver(ctx, request, payload);
+    } catch (e) {
+      // What the drain makes of a throw, said here so that a give-up on it is announced too.
+      outcome = { status: 'pending', error: e instanceof Error ? e.message : String(e), failure: attributeFailure(e) };
+    }
+    const code = outcome.failure?.code ?? null;
+    if (outcome.status === 'done') return { ...outcome, event: ended(PEER_CALL_DONE, null) };
+    if (outcome.status === 'failed') return { ...outcome, event: ended(PEER_CALL_REFUSED, code) };
+    return { ...outcome, gaveUpEvent: ended(PEER_CALL_REFUSED, code, true) };
+  };
+}
+
+function peerInvokeDelivery(
+  deps: PeerInvokeDeps,
+): (ctx: PlatformRequestContext, request: PlatformRequest, payload: PeerInvokePayload) => Promise<PlatformRequestOutcome> {
+  return async (ctx, request, payload) => {
     const admin = deps.host.admin;
     if (payload.vertical === ctx.vertical) {
       return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);

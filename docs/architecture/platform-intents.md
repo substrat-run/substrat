@@ -572,6 +572,18 @@ as on the relay (#605). A
 double submission stores twice, the second a rotation of the first with the same value, and one
 settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 
+### 3i. A queued call to another app — it reports back (D-90)
+
+A `peer-invoke` intent (#1706) ends with an event in the scope that asked, written by the settle as a mail's
+is (§3b). `peer-call.done` and `peer-call.refused` carry the request id, the target app and operation, the
+attempts, the taxonomy code of a refusal, and `gaveUp` when the drain's ceiling ended it. Never the answer,
+nor the sentence of a refusal: both stay on the row, read with `peerInvokeAnswerOf`. The handler keeps the
+drain's generic ceiling, so it hands the give-up's event over beforehand (`gaveUpEvent`) and the drain
+writes it on the pass that reaches the ceiling.
+
+An app built before the event types refuses a settle that carries one, with a `400`. The drain then settles
+without it, for every kind: the outcome is on the row, and the work does not run again.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and

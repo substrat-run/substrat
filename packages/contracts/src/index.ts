@@ -156,6 +156,7 @@ export * from './outbox-mail.js';
 export * from './dev-node.js';
 export * from './connect-intent.js';
 export * from './relay-intents.js';
+export * from './peer-call-outcome.js';
 export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
