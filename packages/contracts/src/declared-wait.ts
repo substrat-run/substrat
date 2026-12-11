@@ -9,8 +9,9 @@ import { z } from 'zod';
  *   it started the process, and `run` the process run's final status (`done` or `failed`). `run` is
  *   `null` when the call started no process: a replay of an earlier call (`Idempotency-Key`), or a
  *   handler that had nothing to start.
- * - **202** `{ outcome: 'accepted', handle }` with a `Location` header naming the run's status
- *   address (`runStatusPath`). `handle` is the run's id.
+ * - **202** `{ outcome: 'accepted', handle, result }` with a `Location` header naming the run's
+ *   status address (`runStatusPath`). `handle` is the run's id, and `result` the operation's own,
+ *   committed already: a caller that follows the run still holds what the call returned.
  *
  * The outcomes are `commandAnswer`'s: `done` and `accepted` here, and a refusal is the
  * route's ordinary problem document.
@@ -71,6 +72,8 @@ export const waitedAnswer = z
   .strict();
 export type WaitedAnswer = z.infer<typeof waitedAnswer>;
 
-/** The 202 of an operation declared to wait: the run's id, followed at its status address. */
-export const acceptedAnswer = z.object({ outcome: z.literal('accepted'), handle: z.string().min(1) }).strict();
+/** The 202 of an operation declared to wait: the run's id, followed at its status address, and the operation's own result. */
+export const acceptedAnswer = z
+  .object({ outcome: z.literal('accepted'), handle: z.string().min(1), result: z.unknown() })
+  .strict();
 export type AcceptedAnswer = z.infer<typeof acceptedAnswer>;

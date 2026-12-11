@@ -8336,8 +8336,10 @@ export class SqliteScopeHost implements ScopeHost {
         const executorOutcomes: ExecutorOutcome[] | undefined = invokeOptions?.onExecutorOutcomes ? [] : undefined;
         // #2762: this call's `ctx.log` lines, reported whether it committed or not.
         const logTally = { logLines: 0 };
-        // D-90: the process runs this call starts, reported only once it commits.
-        const jobsStarted: { job: string; runId: string }[] | null = invokeOptions?.onProcessStarted ? [] : null;
+        // D-90: the process runs this call starts, reported only once it commits — and recorded
+        // with a keyed call's result, so its replay reports the same runs.
+        const jobsStarted: { job: string; runId: string }[] | null =
+          invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
         const invoked = await rt.actor.enqueue(async () => {
           // #1237: the invocation this call belongs to, for the duration of it. Set
           // INSIDE the actor task — the actor serializes invoke and dispatch alike, so
@@ -8459,6 +8461,8 @@ export class SqliteScopeHost implements ScopeHost {
                 // one recorded null and must stay silent rather than announce it.
                 if (guarded) committedVersion = replay.entityVersion;
                 replayed = true;
+                // D-90: the runs the original call started, so a retry follows them as it would have.
+                jobsStarted?.push(...replay.jobsStarted);
                 return replay.result as O;
               }
             }
@@ -8571,6 +8575,7 @@ export class SqliteScopeHost implements ScopeHost {
                 committedVersion ?? null,
                 at,
                 delegation,
+                jobsStarted ?? [],
               );
               rt.db.prepare(record.sql).run(...record.params);
               const prune = idempotencyPruneStatement(at);
@@ -8658,7 +8663,8 @@ export class SqliteScopeHost implements ScopeHost {
         if (committedVersion !== undefined) invokeOptions?.onEntityVersion?.(committedVersion);
         if (replayed) invokeOptions?.onIdempotentReplay?.();
         if (emittedReport) invokeOptions?.onEmitted?.(emittedReport);
-        if (jobsStarted && !replayed) for (const started of jobsStarted) invokeOptions?.onProcessStarted?.(started);
+        // A replay reports the runs its recording holds: the original call's, never a new one.
+        if (jobsStarted) for (const started of jobsStarted) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && !replayed && session?.mode !== 'read-only') invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         return invoked;
       },
@@ -18681,6 +18687,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
     this.ensureColumn(db, '_substrat_job_runs', 'trace_id', 'trace_id TEXT');
+    // D-90: the runs a keyed call started, replayed with it. NULL = none recorded, right for every row there.
+    this.ensureColumn(db, '_substrat_idempotency', 'jobs_started', 'jobs_started TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');

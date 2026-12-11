@@ -20,7 +20,10 @@ const runOf = (status: ProcessRunStatus['status']): ProcessRunStatus => ({
 });
 
 /** A stub whose call starts run `r1` (unless `starts` is false) and whose status reads answer `statuses` in turn, the last one for good. */
-function harness(statuses: (ProcessRunStatus | null)[], opts: { starts?: boolean; maxWaitMs?: number; ops?: Record<string, object> } = {}) {
+function harness(
+  statuses: (ProcessRunStatus | null)[],
+  opts: { starts?: boolean; maxWaitMs?: number; ops?: Record<string, object>; readFails?: boolean } = {},
+) {
   const app = new Hono();
   let reads = 0;
   mountOperations(
@@ -32,7 +35,10 @@ function harness(statuses: (ProcessRunStatus | null)[], opts: { starts?: boolean
           if (opts.starts !== false) options?.onProcessStarted?.({ job: 'review', runId: 'r1' });
           return { docId: 'd1' };
         },
-        runStatus: async (runId: string) => (runId === 'r1' ? (statuses[Math.min(reads++, statuses.length - 1)] ?? null) : null),
+        runStatus: async (runId: string) => {
+          if (opts.readFails) throw new TypeError('The RPC receiver does not implement the method "processRunStatus".');
+          return runId === 'r1' ? (statuses[Math.min(reads++, statuses.length - 1)] ?? null) : null;
+        },
       }) as never,
     { maxWaitMs: opts.maxWaitMs ?? 1000, waitPollMs: 1 },
   );
@@ -55,7 +61,7 @@ describe('an operation declared to wait (D-90)', () => {
     const res = await app.request('/api/docs/d1/review', { method: 'POST', headers: prefer ? { prefer } : {} });
     expect(res.status).toBe(202);
     expect(res.headers.get('location')).toBe('/api/runs/r1');
-    expect(await res.json()).toEqual({ outcome: 'accepted', handle: 'r1' });
+    expect(await res.json()).toEqual({ outcome: 'accepted', handle: 'r1', result: { docId: 'd1' } });
     if (prefer) expect(reads()).toBe(1);
 
     const followed = await app.request('/api/runs/r1');
@@ -63,7 +69,18 @@ describe('an operation declared to wait (D-90)', () => {
     expect(await followed.json()).toEqual(runOf('running'));
   });
 
-  it('answers 200 with no run when the call started none, as a replay does', async () => {
+  it.each([
+    ['its status read is refused, as by an older scope object during a rollout', { readFails: true }],
+    ['its status reads as nobody’s', {}],
+  ])('answers 202, never done, for a run the call started when %s', async (_, opts) => {
+    const { app } = harness([null], opts);
+    const res = await app.request('/api/docs/d1/review', { method: 'POST' });
+    expect(res.status).toBe(202);
+    expect(res.headers.get('location')).toBe('/api/runs/r1');
+    expect(await res.json()).toEqual({ outcome: 'accepted', handle: 'r1', result: { docId: 'd1' } });
+  });
+
+  it('answers 200 with no run when the call started none', async () => {
     const { app } = harness([runOf('running')], { starts: false });
     const res = await app.request('/api/docs/d1/review', { method: 'POST' });
     expect(res.status).toBe(200);

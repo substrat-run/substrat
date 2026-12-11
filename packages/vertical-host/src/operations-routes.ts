@@ -745,11 +745,13 @@ export function mountOperations(
         const runId = started.find((run) => run.job === op.waits!.job)?.runId;
         const waitMs = Math.min(preferredWaitSeconds(c.req.header('prefer')) * 1000, maxWaitMs);
         const run = runId === undefined ? null : await waitForRun(stub, runId, waitMs, pollMs);
-        if (run?.status === 'running') {
-          c.header('Location', runStatusPath(base, run.id));
-          return externalJson(c, { outcome: 'accepted', handle: run.id }, 202);
+        // A run that is still going, or one this call started and cannot read the end of, is
+        // followed: `done` is a promise that the process ended, so it is never said on a guess.
+        if (runId !== undefined && (run === UNREAD || run?.status === 'running')) {
+          c.header('Location', runStatusPath(base, runId));
+          return externalJson(c, { outcome: 'accepted', handle: runId, result }, 202);
         }
-        const done = { outcome: 'done' as const, result, run };
+        const done = { outcome: 'done' as const, result, run: run === UNREAD ? null : run };
         if (options.respond) return await options.respond(c, done, name);
         return externalJson(c, done);
       }
@@ -1030,15 +1032,34 @@ function mountDeclaredRoutes<Ctx>(
  * when the stub cannot follow a run (a door that is not a person's own) or the run is not there to
  * read: a start a rolled-back `ctx.atomic` undid. Host code: the wait is wall-clock, not module time.
  */
-async function waitForRun(stub: ScopeStub, runId: string, waitMs: number, pollMs: number): Promise<ProcessRunStatus | null> {
-  if (!stub.runStatus) return null;
-  const deadline = Date.now() + waitMs;
-  let run = await stub.runStatus(runId);
-  while (run?.status === 'running' && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
-    run = await stub.runStatus(runId);
+/** A run the call started whose status this stub cannot read: answered as one still going. */
+const UNREAD = Symbol('unread');
+
+/**
+ * Poll the run until it ends or the wait runs out. {@link UNREAD} when the stub reads no status
+ * (a caller with no `runStatus`), answers none, or the read throws — a scope object still running an
+ * older class during a rollout refuses the RPC — so the call, which has committed, keeps its answer.
+ */
+async function waitForRun(
+  stub: ScopeStub,
+  runId: string,
+  waitMs: number,
+  pollMs: number,
+): Promise<ProcessRunStatus | typeof UNREAD> {
+  const read = stub.runStatus;
+  if (!read) return UNREAD;
+  try {
+    const deadline = Date.now() + waitMs;
+    let run = await read.call(stub, runId);
+    while (run?.status === 'running' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
+      run = await read.call(stub, runId);
+    }
+    return run ?? UNREAD;
+  } catch (error) {
+    console.warn(JSON.stringify({ host: 'run-status-unread', error: error instanceof Error ? error.name : typeof error }));
+    return UNREAD;
   }
-  return run;
 }
 
 /** The path `mountRunStatus` answers at, in Hono's syntax. */

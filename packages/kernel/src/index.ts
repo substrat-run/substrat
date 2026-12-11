@@ -1351,6 +1351,7 @@ export {
   replayFor,
   type IdempotencyRow,
   type IdempotentReplay,
+  type StartedRun,
 } from './idempotency.js';
 export {
   JOB_RUN_DDL,

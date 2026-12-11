@@ -65,7 +65,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  * live — and `export` is a dump read OFF it, the source side of a fork or a backup.
  */
 export const SCOPE_WORK_ORIGINS = {
-  operation: ['invoke', 'readTogether'],
+  operation: ['invoke', 'readTogether', 'processRunStatus'],
   request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
@@ -90,7 +90,7 @@ export const SCOPE_WORK_ORIGINS = {
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [
     'enqueueSweepRuns', 'sweepFenceFacts', 'orphanAttachmentsReply', 'orphanSweepLicenceReply', 'jobRunStartOrJoin',
-    'jobRunById', 'processRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim', 'jobRunMiss',
+    'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim', 'jobRunMiss',
     'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobPassEgress',
     'scheduleLastRun', 'recordScheduleRun',
     'systemScheduleState', 'switchSystemSchedules', 'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin',
