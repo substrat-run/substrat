@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { PeerGrantsStatusEntry, Scope, TenantId } from '@substrat-run/contracts';
+import type { PeerBinding, PeerGrantsStatusEntry, Scope, TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
   declaredCallState,
+  heldTargetsOf,
   peerChoicesOf,
   targetScopeOf,
 } from '../src/peers.js';
@@ -38,6 +39,20 @@ const scope = (over: Partial<Scope> = {}): Scope =>
 
 const entry = (over: Partial<PeerGrantsStatusEntry> = {}): PeerGrantsStatusEntry =>
   ({ vertical: CALLER, calls: 'on', switchedOff: null, ...over }) as unknown as PeerGrantsStatusEntry;
+
+describe('heldTargetsOf', () => {
+  it("lists a called app once with its binding, whichever name the row carries, and an undeclared binding beside it", () => {
+    const [crm, desk] = [scope({ vertical: 't-abc/crm' }), scope({ vertical: 'acme/desk' })];
+    const bind = (vertical: string, target: Scope) =>
+      ({ tenantId: TENANT_ID, callerScopeId: ulid(), vertical, targetScopeId: target.id, invalidated: false }) as unknown as PeerBinding;
+    const rows = [bind('t-abc/crm', crm), bind('acme/desk', desk)];
+    expect(heldTargetsOf(['crm', 'todo'], rows, [crm, desk], TENANT)).toEqual([
+      { vertical: 'crm', binding: rows[0] },
+      { vertical: 'todo', binding: undefined },
+      { vertical: 'acme/desk', binding: rows[1] },
+    ]);
+  });
+});
 
 describe('targetScopeOf', () => {
   it('resolves the tenant’s one live primary instance', () => {

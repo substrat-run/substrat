@@ -46,7 +46,7 @@ import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
-import { declaredCallState, peerChoicesOf, targetScopeOf } from './peers.js';
+import { declaredCallState, heldTargetsOf, peerChoicesOf, targetScopeOf } from './peers.js';
 import { deriveFailureGroups } from './failure-groups.js';
 import { deriveReleases, deriveReleaseComparison, deriveTeamSeries, deriveTrafficSeries } from './releases.js';
 import { deriveAppOverlays, overlayWindow } from './overlays.js';
@@ -2154,17 +2154,16 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   const { runningId } = await runningDeclarations(cp, scope, slug);
   const declared = runningId ? await cp.versionCalls(slug, runningId) : null;
   const bindings = await cp.peerBindings(scope);
-  const targets = [...new Set([...(declared ?? []), ...bindings.map((b) => b.vertical)])];
   // The tenant's live scopes, read once: a peer name reaches the tenant's pinned
   // `<tenantSlug>/<slug>` install too, which the directory's exact `vertical=` filter does not.
   // The slug is the directory's own, for the tenant this session is in (#2252). Suspended ones
   // are read as well: the home scope among several installs is judged with them, as every call is
   // (#3625), while only an active scope is ever a target or a choice (`isPeerInstanceOf`).
-  const [tenantRow, scopes] = targets.length > 0 ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
+  const [tenantRow, scopes] = declared?.length || bindings.length ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
   const tenant = { id: node.tenantId, slug: tenantRow?.slug ?? null };
+  const held = heldTargetsOf(declared ?? [], bindings, scopes, tenant);
   const outgoing = await Promise.all(
-    targets.map(async (vertical) => {
-      const binding = bindings.find((b) => b.vertical === vertical);
+    held.map(async ({ vertical, binding }) => {
       const choices = peerChoicesOf(scopes, tenant, vertical);
       const choice = { vertical, boundScopeId: binding?.targetScopeId ?? null, invalidated: binding?.invalidated ?? false, candidates: choices };
       if (declared !== null && !declared.includes(vertical)) {

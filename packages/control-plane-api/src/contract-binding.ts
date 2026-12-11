@@ -5,8 +5,8 @@
  * install, and the contract-bindings route records what `contractBindingTargets` makes of it.
  *
  * **The binding is the peer binding** (#1720's row, the one K-63's people step writes): keyed by
- * (tenant, caller install, app), naming one target install, the app being the target install's
- * registered name. A plugin's uses all bind to one install, so they are one row. An app's uses may be
+ * (tenant, caller install, app), naming one target install, under the one name rule (kernel
+ * `peerBindingName`: the name the caller's version declares it calls the app by). A plugin's uses all bind to one install, so they are one row. An app's uses may be
  * offered by several apps, one row each; uses that would need two installs of ONE app cannot be held
  * by one row, so they are refused (`two_installs_of_one_app`) rather than one overwriting the other.
  * A row already held for another install is never replaced. The retire guard reads the same row (`installsBoundTo`).

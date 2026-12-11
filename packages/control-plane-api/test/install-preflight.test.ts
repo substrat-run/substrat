@@ -248,6 +248,50 @@ describe('the install preflight (#3611)', () => {
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
   });
 
+  it('binds the second of two installs of an offering app under the name the calling app declares, and calls reach it', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    // The workspace's own app is registered `<tenantSlug>/<slug>`; the app using it calls and is peopled by the bare name.
+    const v = await served('installer/rack', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'rack/resolve', ...resolve } } } } } });
+    const cv = await served('reader', '1.0.0', { calls: ['rack'], people: { master: 'rack' }, model: { entities: {}, uses: { [person]: { operations: { resolve } } } } });
+    const [first, second] = [await install(installer, 'installer/rack', v), await install(installer, 'installer/rack', v)];
+    const reader = await install(installer, 'reader', cv);
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/tenants/${installer}/scopes/${reader}/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const bind = (to: ScopeId) => send('contract-bindings', 'POST', { uses: { [person]: to } });
+    const rows = async () => (await host.admin.peerBindings(staff, installer, reader)).map((b) => [b.vertical, b.targetScopeId]);
+    const called = async () => {
+      const r = await host.admin.resolvePeerInstance(installer, reader, 'rack');
+      return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+    };
+
+    expect((await bind(second)).status).toBe(200);
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+
+    // Every other reader finds that row by the registered name: the held check, the people step and the retire guard.
+    expect((await bind(first)).status).toBe(409);
+    expect(await (await send('people-master', 'POST', {})).json()).toMatchObject({ outcome: 'kept', targetScopeId: second });
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    expect([(await archive(second)).status, (await archive(first)).status]).toEqual([409, 200]);
+
+    // A row already held under the registered name is renamed, not kept beside a second one.
+    await host.admin.setPeerBinding(staff, installer, reader, 'installer/rack', second);
+    expect((await bind(second)).status).toBe(200);
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+
+    // The panel writes by the same rule, and clears the one row under either name, as a removal of the host does.
+    await host.admin.unarchiveScope(staff, installer, first);
+    expect(await (await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first })).json()).toMatchObject({ changed: true, previous: second });
+    expect([await rows(), await called()]).toEqual([[['rack', first]], first]);
+    expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: null })).status).toBe(200);
+    expect(await rows()).toEqual([]);
+
+    // The people step writes by it too.
+    expect(await (await send('people-master', 'POST', { targetScopeId: second })).json()).toMatchObject({ outcome: 'bound', master: 'rack' });
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+  });
+
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
     expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
     expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });

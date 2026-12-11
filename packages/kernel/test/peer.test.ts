@@ -20,6 +20,7 @@ import {
   resolvePeerInstanceFrom,
   samePeerVertical,
   peerVerticalSpellings,
+  peerBindingName,
   peerCallerAt,
   resolveVerticalInstanceFrom,
   seatScopeTuple,
@@ -334,6 +335,22 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active', kind: 'preview' }), other], exact, 'acme/crm', chosen.id)).toEqual(expected);
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active' }), other], exact, 'acme/crm', chosen.id).outcome).toBe('resolved');
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active' }), other], exact, 'acme/crm', chosen.id, true)).toEqual(expected);
+  });
+});
+
+describe('peerBindingName — the one name a binding to an app is written under', () => {
+  const name = (declared: string[], how: { asked?: string; elsewhere?: string[] } = {}) =>
+    peerBindingName({ app: 'acme/rack', tenantSlug: 'acme', declared, ...how });
+  it.each([
+    ['the bare name the caller declares', ['todo', 'rack'], {}, 'rack'],
+    ['the registered name, where it declares both', ['rack', 'acme/rack'], {}, 'acme/rack'],
+    ['the registered name, where it declares neither', ['todo', 'other/rack'], {}, 'acme/rack'],
+    ['the registered name, where the bare one already means another app to it', ['rack'], { elsewhere: ['rack'] }, 'acme/rack'],
+    ['the declared name a person picked by', ['rack', 'acme/rack'], { asked: 'rack' }, 'rack'],
+    ['the declared name, over an undeclared one a person picked by', ['rack'], { asked: 'acme/rack' }, 'rack'],
+    ['the name picked by, where the version declares none for the app', [], { asked: 'rack' }, 'rack'],
+  ] as const)('%s', (_, declared, how, expected) => {
+    expect(name([...declared], how as Parameters<typeof name>[1])).toBe(expected);
   });
 });
 

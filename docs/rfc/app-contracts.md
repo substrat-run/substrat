@@ -192,9 +192,13 @@ one.
 
 **How the binding is recorded** (build step 3, 2026-12-10): as the caller
 install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
-The row is keyed by (tenant, caller install, app) and names one target install; for a contract, the
-app is the registered name of the install that offers it.
+The row is keyed by (tenant, caller install, app) and names one target install.
 
+- **One app, one row, whichever of its names the row carries.** A workspace's own app is registered as
+  `<workspace>/<name>`, while an app calling it declares the bare name. The row is written under the name
+  the caller's running version declares in `calls`, so its calls find it, and under the registered name
+  where it declares none. Every read finds the row under either name, and writing it under one takes the
+  row under the other along (kernel `peerBindingName`, `peerBindingFor`, `peerBindingWrite`).
 - A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
 - An app holds one row per app whose install it binds a use to. Uses that would need two different
   installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
