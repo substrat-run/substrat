@@ -124,22 +124,33 @@ fact, such as the business category used for a count, rather than a copied custo
 
 ### Keeping a copy of an entity
 
-An exported event carries its place in its entity's own stream, `event.sequence`: `number` is the
-kernel's count of that entity's events, and `previous` the number of the last one before it that your app
-was due, or `null` for the first. Store `number` beside the copy and compare `previous` with it:
+A copy starts from the other app's list and goes on from its events. Keep two things beside each row: the
+id of the newest event it already shows, and that event's number.
+
+- **From the list**, store the first page's [`position`](/concepts/model#list-position) as that id on every
+  row of the walk, and no number. Insert rows only where the copy has none: one an event wrote is newer.
+- **From an event**, `event.sequence` says where it stands in its entity's own stream: `number` is the
+  kernel's count of that entity's events, and `previous` the number of the last one before it that your app
+  was due, or `null` for the first.
 
 ```ts
-const [held] = ctx.sql.query<{ seen: number | null }>('SELECT seen FROM accounts WHERE id = ?', [event.entity.entityId]);
+const [held] = ctx.sql.query<{ as_of: string; seen: number | null }>('SELECT as_of, seen FROM accounts WHERE id = ?', [event.entity.entityId]);
+if (held && event.id <= held.as_of) return; // the row already shows it
 const previous = event.sequence?.previous ?? null;
 if (previous !== null && (!held || (held.seen !== null && held.seen < previous))) {
   // Something about this account did not arrive: leave the event out and read the account again.
+  return;
 }
+// Apply it: write the row with event.id and event.sequence?.number, or delete it.
 ```
 
-A row that came from the offering app's list has no number yet (`seen` is null) and takes the first
-event's. Compare with `previous`, not with `number - 1`. Your app is sent only the types it subscribes to, so the
+An account read again is stored like one from the list, with the position of that read and no number, in
+place of the row it had. If the other app no longer lists it, delete the row.
+
+Compare with `previous`, not with `number - 1`. Your app is sent only the types it subscribes to, so the
 count has steps that are no loss. An event that was withheld from your app counts as due, because it is a
-loss. `sequence` is absent when the platform cannot say, as for an event written before the count existed.
+loss. You hear of it at that entity's next event, and not before. `sequence` is absent when the platform
+cannot say, as for an event written before the count existed.
 
 Subscribe with `delivery: { ordered: true }` to get one entity's events in order. An app that offers an
 entity keys those events on it (`delivery: { key: 'entity' }`), and its manifest is refused without that.

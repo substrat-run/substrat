@@ -75,4 +75,5 @@ compressed for a Lit app, beside Lit itself.
 
 An app that does not serve `POST /api/reads` still works. Each read is then made by its own route.
 
-The design is [docs/rfc/live-client.md](../../docs/rfc/live-client.md).
+The reference is [substrat.net/reference/app-client](https://substrat.net/reference/app-client), and the design
+is [the RFC](https://github.com/substrat-run/substrat/blob/main/docs/rfc/live-client.md).

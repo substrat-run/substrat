@@ -4,6 +4,7 @@ import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
+import { exported, memoryBucket } from './directory-object-export-fixture.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 
 /**
@@ -87,6 +88,71 @@ describe('directory cut-over (K-68 step 3e)', () => {
     expect(await mirror.directoryCutoverStatus()).toEqual({ enabled: false });
     expect(await mirror.cutOverTenantDirectory(ulid(), 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/DIRECTORY_CUTOVER/) });
   });
+
+  it('a restored object is compared again before its tenant is cut over, and its next first write reaches the directory (D-78)', async () => {
+    const { directory, world } = await verified();
+    const tenant = tenantObject(world.t);
+    const define = (key: string) => directory.defineRoleOrRefusal(world.t, role(key, ['tickets:read']), NONE, false, auditOf(world.t, key));
+    await flip(directory, world.t, 'on');
+    await define('first');
+    await flip(directory, world.t, 'off');
+    const bucket = memoryBucket();
+    const key = await exported(tenant, world.t, bucket);
+    await runInDurableObject(tenant, (instance, state) => {
+      Object.assign(instance, { exportReader: bucket });
+      // What the restore is for: the object lost rows, and with them its place in its ledger.
+      state.storage.sql.exec(`DELETE FROM _substrat_roles`);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_owed_seq`);
+    });
+    await compareAgain(directory);
+    expect(await directory.restoreDirectoryObject(world.t, { key, force: true }, 'staff:test')).toMatchObject({ rows: { _substrat_roles: 2 } });
+    expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({ status: 'blocked', reason: 'the comparison has not finished for this tenant' });
+
+    // Filled again with what the directory holds beyond the export (the restore's own admin row is one).
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    await flip(directory, world.t, 'on');
+    await define('second');
+    await directory.settleDirectoryCutover();
+    expect((await rolesIn(directory, world.t)).map((r) => r.role_key)).toEqual(['first', 'second', 'viewer']);
+  });
+
+  it.each(['after', 'before'] as const)(
+    'a restore wakes the refill itself, and a hostname bound since the export and unbound %s the refill is released in the registry (D-78)',
+    async (unbound) => {
+      const { directory, world } = await verified();
+      const tenant = tenantObject(world.t);
+      const bucket = memoryBucket();
+      const key = await exported(tenant, world.t, bucket);
+      await runInDurableObject(tenant, (instance) => void Object.assign(instance, { exportReader: bucket }));
+      const hostname = `${ulid().toLowerCase()}.restored.test`;
+      const inDirectory = (q: string, ...params: string[]) => runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(q, ...params));
+      const claim = async () => registryStub(env.DIRECTORY_REGISTRY).readClaim('hostname', hostname);
+      await inDirectory(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, hostname, world.t, world.scope, NOW);
+      await directory.settleDirectoryMirror();
+      const first = await claim();
+      expect(first).toMatchObject({ holder: world.t, state: 'confirmed' });
+
+      await runInDurableObject(directory, (_i, state) => state.storage.deleteAlarm());
+      await directory.restoreDirectoryObject(world.t, { key, force: true }, 'staff:test');
+      expect(await runInDurableObject(directory, (_i, state) => state.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + 1_000);
+
+      const unbind = () => inDirectory('DELETE FROM hostnames WHERE hostname = ?', hostname);
+      if (unbound === 'before') await unbind();
+      await refilled(directory);
+      await directory.settleDirectoryMirror();
+      if (unbound === 'after') {
+        // The refill's own crossing holds the claim now, so it is the one the removal releases.
+        expect(await claim()).toMatchObject({ holder: world.t, state: 'confirmed' });
+        expect((await claim())?.claimId).not.toBe(first?.claimId);
+        await unbind();
+        await directory.settleDirectoryMirror();
+      }
+      expect(await claim()).toBeNull();
+    },
+  );
 
   it('reports readiness without changing the tenant flag on either side', async () => {
     const { directory, world } = await verified();
