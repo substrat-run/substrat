@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
-import { CADENCE_DUE_BY_ALARM } from '@substrat-run/kernel';
 import type {
+  CADENCE_DUE_BY_ALARM,
   ExecutorDrainReport,
   JobDriveReport,
   JobRun,
@@ -580,9 +580,11 @@ export function defineScopeSweeperDO<Env>(
   };
 }
 
+/** The kernel's `CADENCE_DUE_BY_ALARM`, written out: this module ships with every vertical and imports no runtime code from it. */
+const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
 /** K-69 (#3540): whether the deployment runs ordinary schedules from each scope's own alarm. */
 const cadenceDueByAlarm = (env: unknown): boolean =>
-  (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_DUE_BY_ALARM;
+  (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
