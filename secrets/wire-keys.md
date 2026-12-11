@@ -315,7 +315,7 @@ most a setting or a vertical, never a key, a key id or a tenant.
   `POST /verticals/:slug/rewrap` with `{}` for a dry run, which lists the app's serving scripts (the
   current one, then each earlier major's) and what it would do to each: `would-rewrap` for a script
   whose record says it makes up-calls with the shared credential, `already`, `not-needed`,
-  `no-record` (walk first) or `no-lists`. `{ "apply": true }` answers 501 unless the control plane's
+  `no-record` (walk first), `no-lists` or `no-nonce-store` (push it again). `{ "apply": true }` answers 501 unless the control plane's
   `VERSION_REWRAP` is `on`, which it is not by default. Applied, each `would-rewrap` script is served
   again in place, running the version it runs now, with the current platform entry and two values
   minted for it alone in place of the two legacy credentials. Its capability record keeps their
@@ -344,6 +344,12 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
   or that is given no lists, keeps the shared ones: it could be reached on nothing else.
+- **Only where the envelope alone proves every call.** Its record must say its scope host keeps
+  nonces and its entry binds streamed uploads (the same two holds `signed-only` reads). In `dual` the
+  entry hands a call it cannot prove all the way (no store to spend a state-changing call's nonce in,
+  a streamed upload with no marker) on as it came, with the shared value, and the app's own check
+  would refuse that against a value of its own (403 `not a platform call`). Such an app keeps the
+  shared ones until a push gives it the store; the re-wrap answers `no-nonce-store` for it.
 - **A version's own script keeps the shared ones**, so a preview routed to it still works. The
   readiness report still names those scripts for the withdrawal.
 - **Before naming an app**, the router and the control plane must sign every call they make to it
