@@ -6,6 +6,7 @@ import {
   armDirectoryObjectExport,
   directoryObjectExportConfigOf,
   ensureDirectoryObjectExport,
+  expireDirectoryObjectExports,
   expiredExportKeys,
   exportedTables,
   readDirectoryObjectExportState,
@@ -213,6 +214,51 @@ describe('directory object export (D-78)', () => {
       const broken = { ...config, inAccount: { ...inAccount, list: async () => Promise.reject(new Error('refused')) } };
       expect(await runDirectoryObjectExport(storage, id, broken, t0 + 24 * HOUR)).toHaveProperty('exported');
       expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ failures: 0 });
+    });
+  });
+
+  it('an object gone quiet wakes once more for the exports it replaced, and a later export does not hold that back', async () => {
+    const tenantId = `t-${ulid()}`;
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, { storage }) => {
+      const DAY = 24 * HOUR;
+      ensureDirectoryObjectExport(storage.sql);
+      // A state row from before exports expired by themselves gets the column.
+      storage.sql.exec('ALTER TABLE _substrat_directory_export DROP COLUMN expire_at');
+      ensureDirectoryObjectExport(storage.sql);
+      const inAccount = memorySink();
+      const config: DirectoryObjectExportConfig = { intervalMs: DAY, retryMs: HOUR, inAccount, outside: null };
+      const id = { kind: 'tenant' as const, tenantId, jurisdiction: 'global' as const };
+      const write = () => instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      const expireAt = () => storage.sql.exec('SELECT expire_at FROM _substrat_directory_export').one().expire_at;
+      const t0 = Date.now() + HOUR;
+
+      write();
+      await runDirectoryObjectExport(storage, id, config, t0);
+      // The only export replaced nothing: the object sleeps.
+      expect(expireAt()).toBeNull();
+
+      write();
+      await runDirectoryObjectExport(storage, id, config, t0 + DAY);
+      const due = t0 + 36 * DAY + 1_000;
+      expect(expireAt()).toBe(new Date(due).toISOString());
+      expect(await storage.getAlarm()).toBe(due);
+      await expireDirectoryObjectExports(storage, id, config, due - 1);
+      expect(inAccount.keys()).toHaveLength(2);
+
+      // A write just before: the export is armed at once or later, and the alarm is the earlier of the two.
+      write();
+      armDirectoryObjectExport(storage, config, due - HOUR);
+      expect(await storage.getAlarm()).toBe(due - HOUR);
+      storage.sql.exec('UPDATE _substrat_directory_export SET due_at = ?', new Date(due + DAY).toISOString());
+
+      // A list that fails is tried again an interval on; then the replaced export goes and the newest stays.
+      await expireDirectoryObjectExports(storage, id, { ...config, inAccount: { ...inAccount, list: async () => Promise.reject(new Error('refused')) } }, due);
+      expect(expireAt()).toBe(new Date(due + DAY).toISOString());
+      await expireDirectoryObjectExports(storage, id, config, due + DAY);
+      expect(inAccount.keys()).toEqual([inAccount.puts[1]!.key]);
+      expect(expireAt()).toBeNull();
+      await storage.deleteAlarm();
     });
   });
 

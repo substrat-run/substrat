@@ -26,8 +26,10 @@
  *
  * How long an export is kept: 35 days from the day a newer one replaced it (owner decision 2026-12-08), and
  * the newest for as long as the object lives, whatever its age. An object at rest exports nothing, so an
- * age rule on the bucket would delete the only export it has; hence the object deletes its own, right
- * after it writes a new one (`expiredExportKeys`), in the account's bucket. The outside copy is written
+ * age rule on the bucket would delete the only export it has; hence the object deletes its own in the
+ * account's bucket (`expiredExportKeys`): right after it writes a new one, and, for an object that then goes
+ * quiet, once more when the last export it wrote has replaced the others for 35 days. Switched off, an
+ * object deletes nothing. The outside copy is written
  * with credentials that cannot delete, so how long it keeps an export is that bucket's own configuration.
  *
  * Residency (K-36): a tenant object in a jurisdiction (`eu`, `us`) is NOT exported, its writes do not
@@ -42,7 +44,7 @@
 import { DIRECTORY_LAKE_DATASETS } from '@substrat-run/kernel';
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
 import type { DirectoryObjectKind } from './directory-placement.js';
-import { DIRECTORY_SUMMARY_STATE_TABLE } from './directory-object-summary.js';
+import { armDirectoryObjectAlarm, DIRECTORY_SUMMARY_STATE_TABLE } from './directory-object-summary.js';
 
 /** The key prefix every export is written under, in both destinations. */
 export const DIRECTORY_OBJECT_EXPORT_PREFIX = 'directory-objects/';
@@ -139,10 +141,14 @@ const STATE_DDL = [
     attempted_at    TEXT,
     failures        INTEGER NOT NULL DEFAULT 0,
     last_error      TEXT,
-    trigger_tables  TEXT
+    trigger_tables  TEXT,
+    expire_at       TEXT
   )`,
   `INSERT OR IGNORE INTO _substrat_directory_export (id) VALUES (1)`,
 ];
+
+/** Whether the state row has its `expire_at`: a table from before replaced exports expired by themselves has none. */
+const hasExpireAt = (sql: SqlStorage): boolean => sql.exec(`SELECT 1 FROM pragma_table_info('${STATE_TABLE}') WHERE name = 'expire_at'`).toArray().length > 0;
 
 /** What an object knows about its own exports. */
 export interface DirectoryObjectExportState {
@@ -173,6 +179,8 @@ interface StateRow {
   failures: number;
   last_error: string | null;
   trigger_tables: string | null;
+  /** When every export the last one replaced is past its time, or null when it replaced none that is left. */
+  expire_at: string | null;
 }
 
 function readRow(sql: SqlStorage): StateRow {
@@ -186,6 +194,7 @@ function readRow(sql: SqlStorage): StateRow {
 export function clearDirectoryObjectExportDue(sql: SqlStorage): void {
   if (sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, STATE_TABLE).toArray().length === 0) return;
   sql.exec(`UPDATE ${STATE_TABLE} SET due_at = NULL WHERE id = 1 AND due_at IS NOT NULL`);
+  if (hasExpireAt(sql)) sql.exec(`UPDATE ${STATE_TABLE} SET expire_at = NULL WHERE id = 1 AND expire_at IS NOT NULL`);
 }
 
 /** The object's export state, or null when the export was never switched on here. */
@@ -220,6 +229,7 @@ const triggerName = (op: (typeof TRIGGER_OPS)[number], table: string): string =>
  */
 export function ensureDirectoryObjectExport(sql: SqlStorage): void {
   for (const stmt of STATE_DDL) sql.exec(stmt);
+  if (!hasExpireAt(sql)) sql.exec(`ALTER TABLE ${STATE_TABLE} ADD COLUMN expire_at TEXT`);
   const tables = exportedTables(sql);
   const list = tables.join(',');
   const before = readRow(sql).trigger_tables;
@@ -259,7 +269,8 @@ export const retryDelayMs = (config: Pick<DirectoryObjectExportConfig, 'retryMs'
 
 function arm(storage: DurableObjectStorage, dueMs: number): void {
   storage.sql.exec(`UPDATE ${STATE_TABLE} SET due_at = ? WHERE id = 1`, new Date(dueMs).toISOString());
-  void storage.setAlarm(dueMs);
+  // The earliest of the object's due times, so an export armed for tomorrow does not hold back an expiry due today.
+  armDirectoryObjectAlarm(storage);
 }
 
 // ── the export ──────────────────────────────────────────────────────────────────────────────────
@@ -394,14 +405,39 @@ export async function runDirectoryObjectExport(
     changeSeq, now, key, config.outside ? 1 : 0, config.outside ? null : 'no copy outside the account is configured',
   );
   armDirectoryObjectExport(storage, config, nowMs);
-  // After the new export is recorded, so a failure here costs nothing: the next export deletes them.
+  // After the new export is recorded, so a failure here costs it nothing.
+  await deleteExpiredExports(storage, id, config, nowMs);
+  return { exported: { key, changeSeq, bytes: body.byteLength, outside: config.outside !== null } };
+}
+
+/**
+ * Delete this object's exports past their time, and arm the alarm for the ones that will be: the export
+ * just written replaced every older one, so `DIRECTORY_OBJECT_EXPORT_KEEP_DAYS` from now they can all go.
+ * An object written again before then exports again, which moves the time; one gone quiet wakes once for it
+ * (D-79: ageing out is due work). A failure is logged and tried again an interval on.
+ */
+async function deleteExpiredExports(storage: DurableObjectStorage, id: DirectoryObjectIdentity, config: DirectoryObjectExportConfig, nowMs: number): Promise<void> {
+  const prefix = exportPrefixOf(id);
+  let expireMs: number | null;
   try {
-    const expired = expiredExportKeys(exportPrefixOf(id), await config.inAccount.list(exportPrefixOf(id)), nowMs);
+    const keys = await config.inAccount.list(prefix);
+    const expired = expiredExportKeys(prefix, keys, nowMs);
     if (expired.length > 0) await config.inAccount.delete(expired);
+    const left = keys.filter((k) => EXPORT_NAME.test(k.slice(prefix.length))).length - expired.length;
+    // A second past it: an export goes when it was replaced longer ago than the days it is kept.
+    expireMs = left > 1 ? nowMs + DIRECTORY_OBJECT_EXPORT_KEEP_DAYS * 24 * HOUR_MS + 1_000 : null;
   } catch (e) {
     console.error('directory object export: expired exports not deleted', e);
+    expireMs = nowMs + config.intervalMs;
   }
-  return { exported: { key, changeSeq, bytes: body.byteLength, outside: config.outside !== null } };
+  storage.sql.exec(`UPDATE ${STATE_TABLE} SET expire_at = ? WHERE id = 1`, expireMs === null ? null : new Date(expireMs).toISOString());
+  armDirectoryObjectAlarm(storage);
+}
+
+/** What the object's alarm does beside the export: delete replaced exports when their time has come. */
+export async function expireDirectoryObjectExports(storage: DurableObjectStorage, id: DirectoryObjectIdentity, config: DirectoryObjectExportConfig, nowMs: number): Promise<void> {
+  const { expire_at: at } = readRow(storage.sql);
+  if (at !== null && Date.parse(at) <= nowMs) await deleteExpiredExports(storage, id, config, nowMs);
 }
 
 // ── the S3-compatible sink, for the copy outside the account ─────────────────────────────────────
