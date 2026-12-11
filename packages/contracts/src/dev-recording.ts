@@ -364,16 +364,28 @@ function spellingsOf(secrets: readonly string[]): string[] {
   return [...new Set(all)].sort((a, b) => b.length - a.length);
 }
 
-/** A name whose value is the credential itself, not something about it (`token_type`, `secret_id`). */
-const CREDENTIAL_NAME = /token|secret|passw|passphrase|pwd|cookie|authorization|key/i;
+/** A name whose value is the credential itself, not something about it (`token_type`, `secret_id`), nor a record's bare `key`. */
+const CREDENTIAL_NAME = /token|secret|passw|passphrase|pwd|cookie|authorization|.key/i;
 const ABOUT_IT = /(?:id|at|type|url|uri|endpoint|expir\w*)$/i;
 /** The most values {@link scrubRecording} takes up as secrets from the recording itself. */
 const LEARNED_MAX = 200;
 
+const COOKIE_ATTRIBUTE = /^(?:domain|path|expires|max-age|samesite|priority|version)$/i;
+
+/** The cookies' own values in a `Cookie` or `Set-Cookie`: never a name, nor an attribute, whose domain and path are the URL's own. */
+function cookieValues(value: string): string[] {
+  if (!value.includes('=')) return [value];
+  return value.split(/[;,]/).flatMap((pair) => {
+    const at = pair.indexOf('=');
+    return at < 0 || COOKIE_ATTRIBUTE.test(pair.slice(0, at).trim()) ? [] : [pair.slice(at + 1).trim().replaceAll('"', '')];
+  });
+}
+
 /** The credentials in a removed value: what is long, holds a digit, and is no date, address or e-mail. */
 function credentialsIn(name: string, value: unknown): string[] {
   if (typeof value !== 'string' || !CREDENTIAL_NAME.test(name) || ABOUT_IT.test(name) || PAGE_TOKEN.test(name)) return [];
-  return [value, ...value.split(/[\s;,="']+/)].filter(
+  const parts = /cookie/i.test(name) ? cookieValues(value) : [value, ...value.split(/[\s;,="']+/)];
+  return parts.filter(
     (part) => part.length >= 16 && part.length <= 4096 && /\d/.test(part) && !/[\s@<>]|:\/\/|^\d{4}-\d\d-\d\d/.test(part),
   );
 }
@@ -400,8 +412,12 @@ export function scrubRecording(recording: ConnectorRecording, options: ScrubOpti
   // Once to learn which values are credentials, then to remove them where no name says so: a token one answer
   // hands out may be in the next call's path, or repeated in an answer.
   const learned = new Set<string>();
+  const hosts = recording.calls.map((call) => (URL.canParse(call.request.url) ? new URL(call.request.url).host : ''));
   const learning = wireRules(spellingsOf(given), (name, value) => {
-    for (const credential of credentialsIn(name, value)) if (learned.size < LEARNED_MAX) learned.add(credential);
+    for (const credential of credentialsIn(name, value)) {
+      // A replay finds a call by its URL, so nothing that is part of a called host is taken for a credential.
+      if (learned.size < LEARNED_MAX && !hosts.some((host) => host.includes(credential.toLowerCase()))) learned.add(credential);
+    }
   });
   for (const call of recording.calls) scrubCall(call, learning);
   const rules = wireRules(spellingsOf([...given, ...learned]));

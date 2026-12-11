@@ -113,6 +113,22 @@ describe('scrubRecording (#3379)', () => {
     expect(later!.response.body!.data).toBe(`user-000000000042 via ${REDACTED}`);
   });
 
+  it("takes no part of a called address for a credential, so the recording still answers: a cookie's domain and path, a record's key", () => {
+    const url = 'https://www.store24example.se/shops/acme-store-0042/items';
+    const cookie = 'q7w8'.repeat(6);
+    const recording = scrubRecording({
+      version: 1,
+      scrubbed: false,
+      calls: [
+        call(url, { 'set-cookie': `sid=${cookie}; Path=/shops/acme-store-0042; Domain=.store24example.se; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly` },
+          JSON.stringify({ key: 'acme-store-0042', shop_key: 'www.store24example.se', echoed: cookie })),
+      ],
+    });
+    expect(recording.calls[0]!.request.url).toBe(url);
+    expect(JSON.parse(recording.calls[0]!.response.body!.data)).toMatchObject({ echoed: REDACTED });
+    expect(replayRecording(recording, 'r', '')('GET', url).status).toBe(200);
+  });
+
   it('answers a live request whose credential the recording lost, and one an earlier scrub had kept', () => {
     const url = 'https://box.example/o?consumer_key=k1&page=2';
     const raw: ConnectorRecording = { version: 1, scrubbed: false, calls: [call(url, {}, 'yes')] };
