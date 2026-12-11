@@ -7623,6 +7623,9 @@
                     },
                     "changed": {
                       "type": "boolean"
+                    },
+                    "note": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -7745,6 +7748,9 @@
                       "type": "string"
                     },
                     "changed": {
+                      "type": "boolean"
+                    },
+                    "secret": {
                       "type": "boolean"
                     },
                     "delivered": {
@@ -21313,6 +21319,12 @@
                           "type": "string"
                         }
                       },
+                      "secrets": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
                       "createdAt": {
                         "anyOf": [
                           {
@@ -21334,6 +21346,7 @@
                       "effects",
                       "ownScript",
                       "settings",
+                      "secrets",
                       "createdAt"
                     ],
                     "additionalProperties": false
