@@ -1,5 +1,33 @@
 # @substrat-run/dashboard
 
+## 0.52.10
+
+### Patch Changes
+
+- 79dbc68: The team switcher can read a login's teams from the directory's published read model (`LOGIN_TEAMS_FROM_KV`, off), confirming the team it lands in with that tenant's own reads.
+- Updated dependencies [6bc5f69]
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [b423028]
+- Updated dependencies [84d0fe2]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [6c06d47]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [bc9631f]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+- Updated dependencies [1e7d581]
+- Updated dependencies [f64d399]
+  - @substrat-run/control-plane-api@0.258.0
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/vertical-host@0.258.0
+  - @substrat-run/control-plane-client@0.15.0
+
 ## 0.52.9
 
 ### Patch Changes

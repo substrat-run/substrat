@@ -220,6 +220,7 @@ export {
   type ManagedSignInDeps,
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
+export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
@@ -331,6 +332,7 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,
