@@ -1300,6 +1300,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status: 'archived' }),
+      listVerticals: async () => [],
       assertNothingBoundTo: async () => {},
       unbindScopeHostnames: async () => {},
       listSnapshots: async () => [],
