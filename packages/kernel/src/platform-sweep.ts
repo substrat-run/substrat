@@ -532,6 +532,23 @@ export interface PlatformSweepOptions {
    */
   eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
   /**
+   * #4364: who ships the rest of a scope whose batch came back full. The pass ships one batch per
+   * scope and never loops, so without this a scope that writes faster than one batch a pass falls
+   * behind for good. UNSET: the rest waits for the next pass, as it always has.
+   *
+   * - `handOver` is called once the pass has shipped AND stamped a full batch, so nothing of it is
+   *   still in flight when the other runner reads.
+   * - `resume` is asked when the pass read events of a scope, before it ships them: `true` means the
+   *   other runner has the scope, or had it a moment ago, so this read may hold events it is
+   *   shipping. The pass then ships nothing for the scope, and the other runner was asked to finish.
+   *   It costs nothing for a scope with no events. A throw is that scope's `event-drain` error, and
+   *   ships nothing for it: a late event is recoverable, a second copy in the lake is not.
+   */
+  eventDrainBacklog?: {
+    handOver: (scope: Scope) => Promise<void>;
+    resume: (scope: Scope) => Promise<boolean>;
+  };
+  /**
    * Days a drained outbox row is kept before the drain phase prunes it (#1334). Default
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
    */
@@ -1441,6 +1458,17 @@ export interface EventDrainReport {
    * shipped nothing for. ABSENT when none were.
    */
   delegated?: number;
+  /**
+   * #4364: scopes whose events another runner is still shipping (`eventDrainBacklog`), so the pass
+   * shipped nothing for them. ABSENT when none.
+   */
+  backlogRunning?: number;
+  /**
+   * #4364: how far behind the worst scope with more waiting is (`incomplete` or `backlogRunning`):
+   * its events up to about this instant have shipped, and later ones are still waiting. Read off the batch in hand, so it costs no read. ABSENT when
+   * no scope has more waiting.
+   */
+  behindSince?: string;
   /**
    * Scopes whose deployment cannot prune yet: it predates the verb (#1334), so their drained rows
    * stay until it is redeployed. ABSENT when none. Not an error: nothing failed, and nothing is lost.
@@ -2488,14 +2516,21 @@ async function runPlatformSweepPass(
         // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
         const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
         if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
-        const { shipped, skipped, held } = delegated
-          ? { shipped: 0, skipped: undefined, held: undefined }
+        const backlog = options.eventDrainBacklog;
+        const { shipped, skipped, held, left } = delegated
+          ? { shipped: 0, skipped: undefined, held: undefined, left: undefined }
           : await drainScopeEvents(host, options, sink, {
               tenantId: s.tenantId,
               scopeId: s.id,
               budget,
               ...(holdFrom ? { holdFrom } : {}),
+              ...(backlog ? { ownedElsewhere: () => backlog.resume(s) } : {}),
             });
+        if (left) {
+          const { behindSince } = report.eventDrain!;
+          if (behindSince === undefined || left.behindSince < behindSince) report.eventDrain!.behindSince = left.behindSince;
+          if (left.elsewhere) report.eventDrain!.backlogRunning = (report.eventDrain!.backlogRunning ?? 0) + 1;
+        }
         if (held) {
           report.eventDrain!.check!.held += 1;
           report.eventDrain!.check!.heldEvents += held;
@@ -2506,9 +2541,12 @@ async function runPlatformSweepPass(
         if (shipped > 0) {
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
-          // A full batch means the scope has more waiting. Reported, never looped:
-          // one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) report.eventDrain!.incomplete += 1;
+          // A full batch means the scope has more waiting. Reported and handed over (#4364), never
+          // looped: one busy scope must not starve every other scope in the pass.
+          if (shipped === budget) {
+            report.eventDrain!.incomplete += 1;
+            await backlog?.handOver(s);
+          }
         }
         if (host.admin.pruneDrainedEvents) {
           const pruned = await host.admin.pruneDrainedEvents(options.actor, s.tenantId, s.id, {
@@ -3377,8 +3415,26 @@ export async function drainScopeEvents(
    * `brokerOverdueBefore` (G, #3473) counts the held events older than it (`overdue`): those the
    * backstop's own hold would have shipped, which a retired scope leaves to its broker instead.
    */
-  input: { tenantId: TenantId; scopeId: ScopeId; budget: number; holdFrom?: string; brokerHoldFrom?: string; brokerOverdueBefore?: string },
-): Promise<{ shipped: number; skipped?: UndrainedSkipped; held?: number; overdue?: number }> {
+  input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    budget: number;
+    holdFrom?: string;
+    brokerHoldFrom?: string;
+    brokerOverdueBefore?: string;
+    /** #4364: asked after the read and before the ship, only when there is something to ship. `true` ships nothing. */
+    ownedElsewhere?: () => Promise<boolean>;
+  },
+): Promise<{
+  shipped: number;
+  /** Events the scope really stamped. ABSENT when nothing shipped. Fewer than `shipped`: some were stamped already. */
+  stamped?: number;
+  skipped?: UndrainedSkipped;
+  held?: number;
+  overdue?: number;
+  /** #4364: the scope has more waiting, since about this instant; `elsewhere`, another runner ships it. */
+  left?: { behindSince: string; elsewhere?: true };
+}> {
   const read = await host.admin.readUndrainedEvents(
     options.actor,
     input.tenantId,
@@ -3408,17 +3464,27 @@ export async function drainScopeEvents(
     : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
   const late = overdue > 0 ? { overdue } : {};
   if (due.length === 0) return { shipped: 0, skipped, held, ...late };
+  if (input.ownedElsewhere && (await input.ownedElsewhere())) {
+    return { shipped: 0, skipped, left: { behindSince: due[0]!.occurredAt, elsewhere: true } };
+  }
   // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
   // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
   const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
   await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
-  await host.admin.markEventsDrained(
+  const stamped = await host.admin.markEventsDrained(
     options.actor,
     input.tenantId,
     input.scopeId,
     due.map((e) => e.id),
   );
-  return { shipped: due.length, skipped, ...(held > 0 ? { held } : {}), ...late };
+  return {
+    shipped: due.length,
+    stamped,
+    skipped,
+    ...(held > 0 ? { held } : {}),
+    ...late,
+    ...(due.length === input.budget ? { left: { behindSince: due[due.length - 1]!.occurredAt } } : {}),
+  };
 }
 
 /**
