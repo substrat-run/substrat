@@ -60,6 +60,18 @@ it('two parts of a page that show one read share its request and its answer', as
   expect(app.requests).toEqual([['list'], ['list']]);
 });
 
+it('one part of a page that shows more of a read leaves the other as it is', async () => {
+  app.set(['1', '2', '3'].map((id) => ({ id, text: id })));
+  const a = show(list());
+  const b = show(list());
+  await wait();
+  b.watch.more();
+  await wait();
+  connection.stale();
+  await wait();
+  expect([ids(a.now()), ids(b.now())]).toEqual([['1', '2'], ['1', '2', '3']]);
+});
+
 it('an answer that did not change is the same data, so nothing is drawn from it again', async () => {
   const rows = show(list());
   await wait();
@@ -146,17 +158,21 @@ describe('a write', () => {
 
 describe('when there is no answer', () => {
   it('drops what the page had when access is withdrawn, and shows it again when it is given back', async () => {
+    app.set(['1', '2', '3'].map((id) => ({ id, text: id })));
     const rows = show(list());
+    await wait();
+    rows.watch.more();
     await wait();
     app.refuse = 403;
     connection.stale();
     await wait();
     expect(rows.now()).toMatchObject({ status: 'refused', data: undefined, error: { status: 403 } });
+    // Opened again, it starts at the first page, which was held apart from the two on the screen.
     expect(store.watch(list()).state().data).toBeUndefined();
     app.refuse = undefined;
     connection.stale();
     await wait();
-    expect(ids(rows.now())).toEqual(['1']);
+    expect(ids(rows.now())).toEqual(['1', '2', '3']);
   });
 
   it.each([503, 429])('keeps what the page had when the app answers %i, says so, and recovers', async (status) => {

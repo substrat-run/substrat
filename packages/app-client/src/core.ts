@@ -96,9 +96,11 @@ type WireAnswer = { readonly id: string } & (
   | { readonly alone: true }
 );
 
+/** What the body says, if it is JSON. Rejects when the connection went before all of it had come: that request is lost. */
 const bodyOf = async (res: Response): Promise<unknown> => {
+  const text = await res.text();
   try {
-    return JSON.parse(await res.text());
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
