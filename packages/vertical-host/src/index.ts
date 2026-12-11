@@ -1775,7 +1775,8 @@ export interface PlatformSurfaceDeps<Env> {
  * instance of the caller to ask for its client.
  */
 export type DelegatedPeerAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true }
+  /** `roles` (D-96): this app's roles the person holds for this one call, as the calling install answered. Seated nowhere. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
   | { admitted: false; reason: DelegatedRefusal | 'not-delegated' | 'caller-conflict' };
 
 /** What a refused call for a person is told, whatever the reason: the reason is the operator's. */
@@ -3262,6 +3263,11 @@ export function mountPlatformSurface<Env extends object>(
         onLogLines: (count) => (logLines = count),
       };
       let result: unknown;
+      // D-96 (#3436): a person question is the dependent's own, asked as itself. A call for a person
+      // reaches this install only through a binding, so the two together are never admitted.
+      if (body.caller.asks === 'person' && onBehalf !== undefined) {
+        throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
+      }
       if (heldToQueries && host.servesQuery?.(body.operation) === false) {
         throw substratError('forbidden', peerCommandRefused(body.operation));
       }
@@ -3288,6 +3294,7 @@ export function mountPlatformSurface<Env extends object>(
             scope: admitted.scope,
             via: body.caller,
             ...(admitted.readOnly ? { readOnly: true as const } : {}),
+            ...(admitted.roles !== undefined && admitted.roles.length > 0 ? { roles: admitted.roles } : {}),
           },
         });
         // A host older than the field would run the call with no such hold (D-96).

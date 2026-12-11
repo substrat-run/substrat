@@ -145,7 +145,7 @@ describe('devPeople.delegated: the plugin’s door for a call made for a person 
     });
   const people = peopleWith(MASTER);
 
-  it('admits the person the token names, as their sign-in would be, and hands back the delegated keys', async () => {
+  it('admits the person the token names, and hands back the delegated keys and the roles for this call alone (D-96)', async () => {
     const answer = await people.delegated({ token: await peerToken('dev|ada'), callerVertical: MASTER });
     expect(answer).toEqual({
       caller: {
@@ -158,8 +158,10 @@ describe('devPeople.delegated: the plugin’s door for a call made for a person 
       },
       scope: [A],
       actor: MASTER_CLIENT,
+      roles: ['both'],
     });
-    expect(seated).toEqual(['both']);
+    // The roles hold for the call alone (D-96): nothing is seated.
+    expect(seated).toEqual([]);
     // Asked about with the issuer's verified address, as the person contract allows.
     expect(resolved.at(-1)).toEqual({ issuer: ISSUER, sub: 'dev|ada', verifiedEmail: 'ada@example.test' });
   });
@@ -229,7 +231,7 @@ describe('devDelegate: the master calls its plugin as the signed-in person, end 
           const answer = await people.delegated({ token: call.token, callerVertical: call.caller.vertical });
           return 'refused' in answer
             ? { admitted: false, reason: answer.refused }
-            : { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor };
+            : { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor, roles: answer.roles };
         },
       },
       // Signs people in, and the issuer delegates nothing to it.

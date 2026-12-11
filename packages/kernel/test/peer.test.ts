@@ -22,6 +22,7 @@ import {
   peerGrantsStatus,
   peerSeats,
   resolveNamedPeerScopeFrom,
+  PERSON_CONTRACT_OFFER,
   resolvePeerInstanceFrom,
   samePeerVertical,
   peerVerticalSpellings,
@@ -244,6 +245,22 @@ describe('a bound install is admitted to the contract it is bound for (app contr
     switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-11T00:00:00.000Z' });
     expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/switched off/);
   });
+
+  it('a person question (D-96) is admitted unbound to the person offer’s operations alone, and the switch still refuses it', () => {
+    const { db, sql } = fresh();
+    const person = collectOffers([{ offers: [
+      offerSpec.parse({ contract: PERSON_CONTRACT_OFFER, operations: ['person/resolve'], permissions: ['person:read'] }),
+      offerSpec.parse({ contract: CONTRACT, operations: ['person/list'], permissions: ['person:read'] }),
+    ] }]);
+    const asks = { ...notes, asks: 'person' as const };
+    expect(admitPeer(sql, new Map(), asks, 'person/resolve', person)).toEqual({ kind: 'vertical', id: NOTES, scope: callerScope, asks: 'person' });
+    for (const op of ['person/list', null]) expect(() => admitPeer(sql, new Map(), asks, op, person)).toThrow(/only the person contract's questions/);
+    expect(() => admitPeer(sql, new Map(), asks, 'person/resolve', offers)).toThrow(/only the person contract's questions/);
+    const st = seatScopeTuple(`vertical:${NOTES}`, 'granted:person:read', `scope:${S}`, null);
+    db.prepare(st.sql).run(...st.params);
+    switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-11T00:00:00.000Z' });
+    expect(() => admitPeer(sql, new Map(), asks, 'person/resolve', person)).toThrow(/switched off/);
+  });
 });
 
 describe('the directory’s contract bindings converge a target scope’s markers (app contracts step 5)', () => {
@@ -465,6 +482,14 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     const bare = row({ vertical: 'crm' });
     expect(reach(home.id, null, false, 'crm')).toBe(home.id);
     expect([home, bare].map((s) => reach(s.id, null, false, 'crm', [...all, bare]))).toEqual([null, bare.id]);
+    // D-96 (#3436): the install a caller serves, reached for a person question only where nothing else lets it name it.
+    const via = (named: string, serving: string | null, bound: string | null = home.id) => {
+      const r = resolveNamedPeerScopeFrom(all, { id: T, slug: 'acme' }, 'acme/crm', named, bound, false, serving);
+      return r.outcome === 'resolved' ? `${r.instance.scopeId}${r.via ? `:${r.via}` : ''}` : null;
+    };
+    expect(via(second.id, second.id)).toBe(`${second.id}:serving`);
+    expect(via(home.id, home.id)).toBe(home.id); // bound to it: every contract it bound, not the person question alone
+    expect([via(second.id, home.id), via(second.id, null), via(child.id, child.id, second.id), via(suspended.id, suspended.id)]).toEqual([null, null, null, null]);
   });
 });
 

@@ -92,7 +92,8 @@ export interface LocalVerticalClient {
  * the hosted door holds a call into an app that owns its people.
  */
 export type LocalDelegatedAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true }
+  /** `roles` (D-96): the target's roles the person holds for this one call, seated nowhere. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
   | { admitted: false; reason: string };
 
 /** Per target vertical: what the platform layer in front of its scopes answers (#3161). */
@@ -285,6 +286,7 @@ export function createLocalVerticalBroker(
                 scope: answer.scope,
                 via: { vertical: caller.vertical, scope: caller.scopeId },
                 ...(answer.readOnly ? { readOnly: true as const } : {}),
+                ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
               },
             });
             return stub.invoke<O, unknown>(operation, input, invokeOptions);

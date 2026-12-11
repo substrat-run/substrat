@@ -99,9 +99,9 @@ export function buildPair(
           if (!served || target.tenantId !== served.node.tenantId || target.scopeId !== served.node.scopeId) {
             return { admitted: false, reason: 'not-served' };
           }
-          const answer = await served.people.delegated({ token, callerVertical: caller.vertical });
+          const answer = await served.people.delegated({ token, callerVertical: caller.vertical, install: caller.scopeId });
           if ('refused' in answer) return { admitted: false, reason: answer.refused };
-          return { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor };
+          return { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor, roles: answer.roles };
         },
       },
       todo: {

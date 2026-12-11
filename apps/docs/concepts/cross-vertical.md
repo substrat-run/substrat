@@ -66,6 +66,14 @@ caller's peer binding: a bound app may name the install it is bound to and the s
 call without `scopeId` reaches the bound install, or the app's home scope. `door.peerAs` takes the
 same option. A queued request names no scope.
 
+**An app serving a call made for a person may ask the calling install who that person is.** When
+another app calls yours for a person, your app may name the install that made the call, even when
+your app is bound to another install or to none. Such a call reaches only the questions that install
+offers under `@substrat/identity.person@1`. It holds that offer's permissions for the one call, and
+nothing is seated for it. Any other operation is refused with `forbidden`. The platform decides
+which install made the call, from the call it routed; nothing your app sends can choose another
+install. A call made as your app alone, with no person, makes no install available this way.
+
 **A synchronous call reads.** An operation another app calls directly is a *query*: one you serve
 by `GET`, or one that says so because it has no route, or is a search served by `POST`:
 

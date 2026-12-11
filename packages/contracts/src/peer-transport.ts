@@ -121,6 +121,12 @@ export const peerCaller = z.object({
   /** The calling version's declared `substrat.calls`. `null` = a version that predates it. */
   calls: z.array(verticalSlug).nullable(),
   depth: z.number().int().min(0),
+  /**
+   * D-96 (#3436): the install whose call this caller is serving, when that call was made for a person.
+   * The router sets it on the dispatch it makes for such a call, where the dispatched code cannot reach
+   * it. A call naming exactly this install, of this app, is the caller asking it who the person is.
+   */
+  serving: z.object({ vertical: verticalSlug, scopeId }).optional(),
 });
 export type PeerCaller = z.infer<typeof peerCaller>;
 

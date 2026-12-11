@@ -393,6 +393,8 @@ import {
   capCoverage,
   assertDelegatedRead,
   delegationCeilingOf,
+  callRolesOf,
+  withCallRoles,
   delegationStampOf,
   outsideCeiling,
   heldKeysOf,
@@ -657,6 +659,7 @@ import {
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
@@ -3088,6 +3091,8 @@ export class SqliteScopeHost implements ScopeHost {
           const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
           return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
         },
+        // D-96 (#3436): a person question holds the keys of the person contract this code offers.
+        () => this.offerDeclarations().get(PERSON_CONTRACT_OFFER)?.permissions ?? new Set<string>(),
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -17488,7 +17493,12 @@ export class SqliteScopeHost implements ScopeHost {
     // For a connection, system, capability or peer-vertical subject this carries THAT id so
     // the type holds — it is not a person, and the event actor below says what it is instead.
     const principal = subject.id as PrincipalId;
-    const checker = this.checker;
+    // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
+    const carried = delegation?.roles;
+    const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal'
+      ? withCallRoles(this.checker, { principal: subject.id, scopeId: rt.scopeId }, () =>
+          callRolesOf(carried, (key) => this.roles.get(`${rt.tenantId}/${key}`)))
+      : this.checker;
     const relations = this.relations;
     const searchPlans = this.searchPlans;
     const listPlans = this.listPlans;
