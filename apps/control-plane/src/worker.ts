@@ -5117,13 +5117,16 @@ export async function effectiveDeliveryOfScope(
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
-  const additional = switches.liveFromAdditionalTenant(rec.tenantId, rec.vertical);
-  if (!additional && !selected.drainRetired) return selected;
+  // `all` judges a production install alone. A named environment and an issuer are as they were under it:
+  // the one's script is no version the registry can place, the other's mail is named by its own pair.
+  const install = selected.mode === 'live' && isPrimaryScope(rec);
+  const proof = switches.liveProofFor(rec.tenantId, rec.vertical, install);
+  if (!proof && !selected.drainRetired) return selected;
 
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  const eligible = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible
     ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
@@ -5131,8 +5134,8 @@ export async function effectiveDeliveryOfScope(
   // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
-  const proven = verdict === 'withoutSweepHandOff' || verdict === 'leaves';
-  if (!proven) return { ...withoutDrainRetired(additional ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
+  const proven = verdict === 'leaves' || (verdict === 'withoutSweepHandOff' && proof !== 'leaves');
+  if (!proven) return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
   // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
   if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
