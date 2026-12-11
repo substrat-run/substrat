@@ -3232,15 +3232,15 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
     // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
     this.addColumn('app_environments', 'peer_recordings TEXT');
-    // D-93 Q3: the connector recordings an environment holds (`APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS`);
-    // NULL reads as none.
-    this.addColumn('app_environments', 'connector_recordings TEXT');
     // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
     // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
     this.addColumn('app_environments', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own (`APP_ENVIRONMENT_SETTINGS_COLUMNS`); NULL
     // reads as none.
     this.addColumn('app_environments', 'settings TEXT');
+    // D-93 Q3: the connector recordings an environment holds (`APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS`);
+    // NULL reads as none.
+    this.addColumn('app_environments', 'connector_recordings TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);

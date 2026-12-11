@@ -17157,11 +17157,11 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'earlier_majors', 'earlier_majors TEXT');
     // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'peer_recordings', 'peer_recordings TEXT');
-    // D-93 Q3: the connector recordings an environment holds; NULL reads as none.
-    this.ensureColumn(this.directory, 'app_environments', 'connector_recordings', 'connector_recordings TEXT');
     this.ensureColumn(this.directory, 'app_environments', 'peer_pairs', 'peer_pairs TEXT');
     // D-83 (#3530): the settings an environment holds of its own; NULL reads as none.
     this.ensureColumn(this.directory, 'app_environments', 'settings', 'settings TEXT');
+    // D-93 Q3: the connector recordings an environment holds; NULL reads as none.
+    this.ensureColumn(this.directory, 'app_environments', 'connector_recordings', 'connector_recordings TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
