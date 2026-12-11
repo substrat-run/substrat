@@ -47,8 +47,9 @@ Typical dependencies: `contracts`, `kernel`, `adapter-sqlite`, plus the publishe
 `vitest.config.ts`, `test/setup.ts`, `src/routes.ts`, `src/entry-routes.ts`, `pnpm-workspace.yaml` and
 `app/` were laid down from `template` and `portal`, and installed. Do not copy or read them from a
 reference. `src/routes.ts` exports `mountApi`, which mounts every operation `spec/model.ts`
-declares and `POST /api/invoke`, which the app calls, and `mountInvoke`, that route alone, which
-`src/entry-routes.ts` mounts in the deployed entry: keep both as they are.
+declares at its `http`, `POST /api/reads` and `POST /api/invoke` (the app's generated client calls the
+first two), and `mountInvoke`, that last route alone, which `src/entry-routes.ts` mounts in the
+deployed entry: keep both as they are.
 The deployed entry is generated, never written: `src/worker.generated.ts`, from `substrat.entry` in
 package.json. Do not write a `src/worker.ts`. Once `src/provision.ts` exports `MODULES`, `ROLES`,
 `OWNER_ROLE_KEY` (one of `ROLES`), `permissions` and `envSpec`, the host declares `substrat.entry`
@@ -201,9 +202,9 @@ Do not add `src/api.ts`: it opts the project into an API catalog this build does
 it:
 
 - `routes.ts` exports `mountApi(app: Hono, resolveStub: (c) => Promise<ScopeStub>)`.
-  Copy `template`'s `src/routes.ts`: its `POST /api/invoke` is the route the app's
-  `invoke` calls, and the app does not work without it. Add a `GET` route for each
-  paged read the app's tables use, as a thin wrapper over one `stub.invoke`. Shared
+  Copy `template`'s `src/routes.ts`: it mounts every declared operation at its `http`
+  and `POST /api/reads`, which the app's generated client calls, and the app does not
+  work without them. Shared
   `app.onError`: `PermissionDenied` → 403, refused transitions/guards → 409,
   unknown entity/scope/operation → 404, else 400. No business logic in routes.
 - `server.ts` is only the boot harness: build the host ONCE at startup on a

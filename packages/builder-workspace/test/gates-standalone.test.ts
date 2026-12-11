@@ -282,17 +282,28 @@ describe('standaloneGates — when each gate applies', () => {
 		);
 		await w.writeFile(`${PROJECT}/src/server.ts`, "await stub.invoke('todo/join', { displayName });");
 		await w.writeFile(`${PROJECT}/app/src/screens.ts`, 'html``');
+		// The generated client names every operation and offers none of them by itself.
+		await w.writeFile(`${PROJECT}/app/src/api.generated.ts`, 'deleteList: (input) => send("todo/delete-list", input), api.deleteList(x)');
 		const refused = await runGate(w, gate('app-writes'), PROJECT);
 		expect(refused.status).toBe('failed');
 		expect(refused.output).toContain('can never do them: todo/delete-list.');
 
 		for (const offered of [
 			"invoke(`${NS}/delete-list`, { id: row.id })",
+			'act(() => api.deleteList({ id: row.id }))',
 			'// api-only: todo/delete-list — a nightly script clears old lists',
 		]) {
 			await w.writeFile(`${PROJECT}/app/src/screens.ts`, offered);
 			expect((await runGate(w, gate('app-writes'), PROJECT)).status).toBe('passed');
 		}
+		await w.dispose();
+	});
+
+	it('client runs `substrat client --check` once package.json declares a client', async () => {
+		expect(gate('client').cmd).toBe(`node packages/cli/dist/cli.js client "${PROJECT}" --check`);
+		const w = await fixtureWorkspace();
+		await w.writeFile(`${PROJECT}/package.json`, '{"substrat":{}}');
+		expect((await runGate(w, gate('client'), PROJECT)).status).toBe('skipped');
 		await w.dispose();
 	});
 

@@ -5,7 +5,7 @@
  * re-read on every later step. None of it needs judgement, so none of it is the model's.
  */
 import { standalonePackageJson } from '@substrat-run/builder-generator';
-import type { Workspace } from '@substrat-run/builder-workspace/edge';
+import { declareProjectClient, emitProjectClient, type Workspace } from '@substrat-run/builder-workspace/edge';
 
 /**
  * No worker entry among them: a build's is generated (`src/worker.generated.ts`), from the
@@ -37,7 +37,8 @@ const routes = (ops: string): string =>
 		'): { operation: string; method: string; path: string }[] {',
 		'  app.onError((err, c: Context) => problemResponse(c, err));',
 		'  mountInvoke(app, resolveStub);',
-		'  return mountOperations(app, operations, resolveStub);',
+		"  // `reads`: POST /api/reads, the many-reads-at-once route the app's generated client keeps its pages current through.",
+		'  return mountOperations(app, operations, resolveStub, { reads: true });',
 		'}',
 		'',
 		"/** The route the app's `invoke` calls: a thin wrapper over one operation. */",
@@ -112,15 +113,29 @@ async function wire(ws: Workspace): Promise<void> {
 /** The root and the app install as one, and the template's build policy still holds. */
 const WORKSPACE_MEMBERS = 'packages:\n  - "."\n  - app\n';
 
+/**
+ * The starter's `sample/` is the model its own client is generated from, so that client compiles in
+ * this repository. A build has a model of its own, and the host generates the app's client from it.
+ */
+const STARTER_ONLY = new Set(['node_modules', 'dist', 'CHANGELOG.md', 'sample']);
+
+/** The starter's package.json as the app's: standalone, and without what only the sample model needs. */
+function appPackageJson(text: string): string {
+	const pkg = JSON.parse(standalonePackageJson(text)) as { substrat?: unknown; devDependencies?: Record<string, string> };
+	delete pkg.substrat;
+	if (pkg.devDependencies) delete pkg.devDependencies['@substrat-run/contracts'];
+	return `${JSON.stringify(pkg, null, 2)}\n`;
+}
+
 const copyTree = async (source: Workspace, dir: string, ws: Workspace, dest: string): Promise<void> => {
 	for (const entry of await source.listFiles(dir)) {
 		const name = entry.replace(/\/$/, '');
-		if (name === 'node_modules' || name === 'dist' || name === 'CHANGELOG.md') continue;
+		if (STARTER_ONLY.has(name)) continue;
 		const from = dir === '.' ? name : `${dir}/${name}`;
 		if (entry.endsWith('/')) await copyTree(source, from, ws, `${dest}/${name}`);
 		else {
 			const text = await source.readFile(from);
-			await ws.writeFile(`${dest}/${name}`, name === 'package.json' ? standalonePackageJson(text) : text);
+			await ws.writeFile(`${dest}/${name}`, from === 'package.json' ? appPackageJson(text) : text);
 		}
 	}
 };
@@ -140,5 +155,8 @@ export async function layProject(
 	await wire(ws);
 	const install = await ws.exec('pnpm install --no-frozen-lockfile');
 	if (install.exitCode !== 0) throw new Error(`the project did not install: ${install.stderr || install.stdout}`);
+	// The app's client, from the model already written, so the first screens are written against it
+	// (#4361 step 6). A failure here is the client gate's to report, after the turn re-emits it.
+	if (await declareProjectClient(ws, '.')) await emitProjectClient(ws, '.');
 	return true;
 }

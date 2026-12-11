@@ -1,70 +1,158 @@
 /**
- * The two ways a screen reaches the API. `pagedRead` is an entity table's source over a
- * paged GET route; `invoke` runs any operation, and the kernel checks its permission.
+ * How a screen reaches the API, and how what it shows stays current (#4361).
+ *
+ * `api` is the client generated from the model (`api.generated.ts`, never edited by hand): one
+ * typed method per operation, so a misspelled operation or field is a compile error. `reads` names
+ * each declared read, and `@substrat-run/app-client` keeps every read a page shows current: it asks
+ * for them together, again every minute while the tab is visible, when the tab comes back, and
+ * after every write made through `act`. A screen holds no fetch, cache or polling code of its own.
+ *
+ * - `shown(reads.getItem({ id }), (item) => html`…`)`: a read the screen shows itself.
+ * - `<sub-entity-table ${keptCurrent(reads.listItems({}))} .source=${tableOf(api.listItems)}>`:
+ *   a table over a paged read, reloaded when what the read answers changes.
+ * - `act(() => api.addItem({ name }))`: a write; every read on the page is asked for again after it.
  */
+import { act } from '@substrat-run/app-client';
+import { live, type Live, type ReadOf } from '@substrat-run/app-client/lit';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements';
-import { html, type TemplateResult } from 'lit';
-import { until } from 'lit/directives/until.js';
+import { html, noChange, type TemplateResult } from 'lit';
+import { AsyncDirective, directive, PartType, type ElementPart, type PartInfo } from 'lit/async-directive.js';
+import { ApiError, createClient, reads, type Paged } from './api.generated.js';
 
-/** A request the server refused or failed; `status` tells a 403 from anything else. */
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
+export { act, ApiError, reads };
+
+/** The app's API, at `/api` on the page's own origin, sent with the session cookie. */
+export const api = createClient({ fetch: (input, init) => fetch(input, { credentials: 'same-origin', ...init }) });
+
+/** What `live` needs of a host, for a directive that has no element of its own. */
+interface Controller {
+  hostUpdate?(): void;
+  hostConnected?(): void;
+  hostDisconnected?(): void;
+}
+
+/** A directive that watches one read: `changed` runs whenever what the page holds for it moves. */
+abstract class Watching<T> extends AsyncDirective {
+  #read: ReadOf<T> | undefined;
+  #controller: Controller | undefined;
+  protected readonly live: Live<T> = live<T>(
+    {
+      addController: (c) => {
+        this.#controller = c;
+      },
+      removeController: () => {},
+      requestUpdate: () => {
+        if (this.isConnected) this.changed();
+      },
+      updateComplete: Promise.resolve(true),
+    },
+    () => this.#read,
+  );
+
+  /** Point the watch at `read`; the same read again keeps what the page already holds. */
+  protected watch(read: ReadOf<T>): void {
+    this.#read = read;
+    this.#controller?.hostUpdate?.();
+  }
+
+  protected abstract changed(): void;
+
+  protected override disconnected(): void {
+    this.#controller?.hostDisconnected?.();
+  }
+  protected override reconnected(): void {
+    this.#controller?.hostConnected?.();
+  }
+}
+
+/** A refusal or a failure, said as one: never "Loading…" for ever and never an empty page. */
+function unshown(state: Live<unknown>): TemplateResult {
+  if (state.status === 'refused') {
+    const status = state.error.status;
+    if (status === 401 || status === 403) return html`<p role="alert">You do not have access to this.</p>`;
+    if (status === 404) return html`<p role="alert">This is not here any more.</p>`;
+  }
+  if (state.status === 'refused' || state.status === 'failed') return html`<p role="alert">This could not be loaded.</p>`;
+  return html`<p>Loading…</p>`;
+}
+
+class ShownDirective<T> extends Watching<T> {
+  #view: ((value: T) => unknown) | undefined;
+
+  render(read: ReadOf<T>, view: (value: T) => unknown): unknown {
+    this.#view = view;
+    this.watch(read);
+    return this.#draw();
+  }
+
+  protected changed(): void {
+    this.setValue(this.#draw());
+  }
+
+  #draw(): unknown {
+    const state = this.live;
+    return state.status === 'ready' ? this.#view!(state.data) : unshown(state);
   }
 }
 
 /**
- * A read the screen makes itself, outside a table: its view once it answers, a refusal or a
- * failure said as one, never "Loading…" for ever and never an empty list.
+ * A read the screen shows itself, kept current: its view once it answers, a refusal or a failure
+ * said as one. `${shown(reads.getItem({ id }), (item) => html`<h1>${item.name}</h1>`)}`.
  */
-export function loaded<T>(load: () => Promise<T>, view: (value: T) => TemplateResult): unknown {
-  const failed = (err: unknown): TemplateResult =>
-    html`<p role="alert">${err instanceof ApiError && err.status === 403 ? 'You do not have access to this.' : 'This could not be loaded.'}</p>`;
-  return until(Promise.resolve().then(load).then(view).catch(failed), html`<p>Loading…</p>`);
-}
+export const shown = directive(ShownDirective) as <T>(read: ReadOf<T>, view: (value: T) => unknown) => unknown;
 
-/** The `rel="next"` URL out of an RFC 8288 `Link` header, or null. */
-const nextFrom = (link: string | null): string | null => link?.match(/<([^>]+)>\s*;\s*rel="next"/)?.[1] ?? null;
+class KeptCurrentDirective<T> extends Watching<T> {
+  #table: (Element & { reload?(): Promise<void> }) | undefined;
+  #seen: string | undefined;
+  #key: string | undefined;
 
-async function pageAt<T>(url: string): Promise<Page<T>> {
-  const res = await fetch(url);
-  if (!res.ok) throw new ApiError(`${url} answered ${res.status}`, res.status);
-  const total = res.headers.get('X-Total-Count');
-  return {
-    entries: (await res.json()) as T[],
-    next: nextFrom(res.headers.get('Link')),
-    total: total === null ? null : Number(total),
-  };
+  constructor(part: PartInfo) {
+    super(part);
+    if (part.type !== PartType.ELEMENT) throw new Error('keptCurrent goes on the table element itself: <sub-entity-table ${keptCurrent(…)}>');
+  }
+
+  render(_read: ReadOf<T>): unknown {
+    return noChange;
+  }
+
+  override update(part: ElementPart, [read]: [ReadOf<T>]): unknown {
+    this.#table = part.element;
+    const key = JSON.stringify([read.operation, read.input ?? {}]);
+    if (key !== this.#key) {
+      this.#key = key;
+      this.#seen = undefined;
+    }
+    this.watch(read);
+    return noChange;
+  }
+
+  /** The table reads its own pages; this only tells it when the first one is not what it was. */
+  protected changed(): void {
+    if (this.live.status !== 'ready') return;
+    const now = JSON.stringify(this.live.data);
+    if (this.#seen !== undefined && now !== this.#seen) void this.#table?.reload?.();
+    this.#seen = now;
+  }
 }
 
 /**
- * What `<sub-entity-table>` reads from: the paged route in `spec/model.ts`, e.g. `/api/items`.
- * It passes on sort, order and limit only. A table that declares views, filters or search
- * needs a source written for its route, as `LISTS` is in `todo`'s `app/src/elements.tsx`.
+ * Keeps a `<sub-entity-table>` current: the read is watched alongside every other read on the page,
+ * and the table reloads when what it answers changes, after a write made anywhere or by anyone.
+ * Name the read the table's source reads: `${keptCurrent(reads.listItems({}))}`.
  */
-export function pagedRead<T, S extends string = string>(path: string): TableSource<T, S> {
-  return {
-    read({ sort, order, limit }: TableQuery<S>) {
-      const params = new URLSearchParams();
-      if (sort) params.set('sort', sort);
-      if (order) params.set('order', order);
-      if (limit) params.set('limit', String(limit));
-      return pageAt<T>(`${path}?${params}`);
-    },
-    follow: (next) => pageAt<T>(next),
-  };
-}
+export const keptCurrent = directive(KeptCurrentDirective) as <T>(read: ReadOf<T>) => unknown;
 
-/** Run an operation by its name in `spec/model.ts`, e.g. `invoke('acme/add-item', { name })`. */
-export async function invoke<T>(op: string, input?: unknown): Promise<T> {
-  const res = await fetch('/api/invoke', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op, input }),
-  });
-  if (!res.ok) throw new ApiError(`${op} answered ${res.status}`, res.status);
-  return (await res.json()) as T;
+/**
+ * What `<sub-entity-table>` reads from: a paged method of `api`, handed the table's sort, order and
+ * limit. A table that declares views, filters or search wraps the method itself, as `LISTS` does in
+ * `todo`'s `app/src/elements.tsx`.
+ */
+export function tableOf<T, S extends string = string>(
+  read: (input: { sort?: S; order?: 'asc' | 'desc'; limit?: number }) => Promise<Paged<T>>,
+): TableSource<T, S> {
+  return {
+    read: ({ sort, order, limit }: TableQuery<S>): Promise<Page<T>> =>
+      read({ ...(sort ? { sort } : {}), ...(order ? { order } : {}), ...(limit ? { limit } : {}) }),
+    follow: (next) => api.follow<T>(next),
+  };
 }
