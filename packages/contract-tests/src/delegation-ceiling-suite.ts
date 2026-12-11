@@ -260,6 +260,14 @@ export function delegationCeilingContractSuite(
         }
       });
 
+      it('a key held only through carried roles mints no capability, which would outlive the call (D-96)', async () => {
+        const bob = principalId.parse(ulid());
+        const stub = await host.getScope(bob, t, p, { delegation: { actor: ACTOR, scope: [CEILING_A], via: via(), roles: [CEILING_ROLE] } });
+        expect(await codeOf(stub.invoke('ceiling/mint'))).toBe('permission_denied');
+        // The twin: Alice holds A standing, so the same call mints.
+        expect(await (await through()).invoke('ceiling/mint')).toEqual({ ok: true });
+      });
+
       it('a vertical this one does not declare as a peer is refused', async () => {
         expect(await codeOf((await through('ceiling-stranger')).invoke('ceiling/a'))).toBe('forbidden');
       });
