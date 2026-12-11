@@ -4064,12 +4064,14 @@ export class SqliteScopeHost implements ScopeHost {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
+                { tenantId: rt.tenantId },
               );
               return res;
             } catch (err) {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { error: err }),
+                { tenantId: rt.tenantId },
               );
               throw err;
             }
