@@ -1065,8 +1065,10 @@ import {
   jobRunOf,
   runDueJobRuns,
   startJobRun,
+  assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  processRunStatusFor,
   jobRunEndedOutbox,
   closeJobPass,
   loseSettledJobPasses,
@@ -1539,6 +1541,11 @@ interface ScopeRuntime {
    * dispatch does not.
    */
   logTally: { logLines: number } | null;
+  /**
+   * D-90: where the `invoke` now running notes the process runs it starts, or null outside one or
+   * when its caller did not ask (`onProcessStarted`) — set and cleared beside `logTally`.
+   */
+  jobsStarted: { job: string; runId: string }[] | null;
 }
 
 /** One `_substrat_attachments` row (#473), as SELECTed. */
@@ -4151,6 +4158,8 @@ export class SqliteScopeHost implements ScopeHost {
     const erasure = moduleErasurePlan(registration);
     // D-85: the module's jobs, refused before anything is recorded (a name taken, an undeclared key).
     const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+    // D-90: an operation declared to wait names a process of its own module.
+    assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -8183,6 +8192,24 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // D-90: a person following a process they may read. Not an impersonation session's or a
+      // delegated stub's: neither starts a process (`process_start_not_own`).
+      ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
+        ? {
+            runStatus: (runId: string) =>
+              rt.actor.enqueue(() =>
+                processRunStatusFor(
+                  {
+                    sql: spineSql(rt.db),
+                    jobs: this.declaredJobs,
+                    subject: authority,
+                    check: (permission, entity) => this.checker.check(authority, permission, { tenantId, scopeId }, entity),
+                  },
+                  runId,
+                ),
+              ),
+          }
+        : {}),
       ...(authority.kind === 'principal' && !purge && processPass === undefined
         ? {
             readTogether: (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions) =>
@@ -8309,6 +8336,8 @@ export class SqliteScopeHost implements ScopeHost {
         const executorOutcomes: ExecutorOutcome[] | undefined = invokeOptions?.onExecutorOutcomes ? [] : undefined;
         // #2762: this call's `ctx.log` lines, reported whether it committed or not.
         const logTally = { logLines: 0 };
+        // D-90: the process runs this call starts, reported only once it commits.
+        const jobsStarted: { job: string; runId: string }[] | null = invokeOptions?.onProcessStarted ? [] : null;
         const invoked = await rt.actor.enqueue(async () => {
           // #1237: the invocation this call belongs to, for the duration of it. Set
           // INSIDE the actor task — the actor serializes invoke and dispatch alike, so
@@ -8320,6 +8349,7 @@ export class SqliteScopeHost implements ScopeHost {
           rt.traceId = callTraceIdOf(invokeOptions?.traceId);
           // #2762: counted for the same span, for the same reason.
           rt.logTally = logTally;
+          rt.jobsStarted = jobsStarted;
           // #2358: this call's trace, when `substrat dev` has installed a sink; undefined otherwise.
           const trace = invocationTrace(rt.invocationId);
           // #1672: the secrets this invocation mints — withheld from its idempotency recording,
@@ -8620,6 +8650,7 @@ export class SqliteScopeHost implements ScopeHost {
             rt.invocationId = null;
             rt.traceId = null;
             rt.logTally = null;
+            rt.jobsStarted = null;
           }
         }).finally(() => invokeOptions?.onLogLines?.(logTally.logLines));
         if (signals.platformRequests > 0) options?.onPlatformRequests?.(signals.platformRequests, scopeId);
@@ -8627,6 +8658,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (committedVersion !== undefined) invokeOptions?.onEntityVersion?.(committedVersion);
         if (replayed) invokeOptions?.onIdempotentReplay?.();
         if (emittedReport) invokeOptions?.onEmitted?.(emittedReport);
+        if (jobsStarted && !replayed) for (const started of jobsStarted) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && !replayed && session?.mode !== 'read-only') invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         return invoked;
       },
@@ -18055,6 +18087,8 @@ export class SqliteScopeHost implements ScopeHost {
         processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
+        // D-90: noted for the call's `onProcessStarted`, when it asked.
+        onProcessStarted: (started) => rt.jobsStarted?.push(started),
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -18733,6 +18767,7 @@ export class SqliteScopeHost implements ScopeHost {
       traceId: null,
       logTally: null,
       rowTally: null,
+      jobsStarted: null,
     };
     this.scopes.set(key, created);
     this.scopesById.set(scopeId, created);

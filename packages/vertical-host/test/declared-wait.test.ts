@@ -1,0 +1,86 @@
+/**
+ * An operation declared to wait, on the wire (D-90, K-77 "It answers 200 or 202"): the route waits
+ * for the process the call started and answers with its end, or with where to follow it. The scope
+ * side (which run a call started, and who may read it) is held on both adapters by
+ * `processContractSuite`; here the stub stands in for it.
+ */
+import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
+import type { ProcessRunStatus } from '@substrat-run/contracts';
+import type { InvokeOptions } from '@substrat-run/kernel';
+import { mountOperations } from '../src/operations-routes.js';
+
+const review = { input: {}, http: { method: 'POST', path: '/docs/{docId}/review' }, waits: { job: 'review' } } as const;
+const runOf = (status: ProcessRunStatus['status']): ProcessRunStatus => ({
+  id: 'r1',
+  job: 'review',
+  status,
+  startedAt: '2026-12-11T22:00:00.000Z',
+  endedAt: status === 'running' ? null : '2026-12-11T22:00:01.000Z',
+});
+
+/** A stub whose call starts run `r1` (unless `starts` is false) and whose status reads answer `statuses` in turn, the last one for good. */
+function harness(statuses: (ProcessRunStatus | null)[], opts: { starts?: boolean; maxWaitMs?: number; ops?: Record<string, object> } = {}) {
+  const app = new Hono();
+  let reads = 0;
+  mountOperations(
+    app,
+    opts.ops ?? { 'doc/review': review },
+    async () =>
+      ({
+        invoke: async (_name: string, _input: unknown, options?: InvokeOptions) => {
+          if (opts.starts !== false) options?.onProcessStarted?.({ job: 'review', runId: 'r1' });
+          return { docId: 'd1' };
+        },
+        runStatus: async (runId: string) => (runId === 'r1' ? (statuses[Math.min(reads++, statuses.length - 1)] ?? null) : null),
+      }) as never,
+    { maxWaitMs: opts.maxWaitMs ?? 1000, waitPollMs: 1 },
+  );
+  return { app, reads: () => reads };
+}
+
+describe('an operation declared to wait (D-90)', () => {
+  it('answers 200 with its own result and the run’s end when the run ends within the wait', async () => {
+    const { app } = harness([runOf('running'), runOf('running'), runOf('done')]);
+    const res = await app.request('/api/docs/d1/review', { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'done', result: { docId: 'd1' }, run: runOf('done') });
+  });
+
+  it.each([
+    ['the wait runs out', undefined, 20],
+    ['the caller asks not to wait', 'respond-async', 1000],
+  ])('answers 202 with where to follow the run when %s', async (_, prefer, maxWaitMs) => {
+    const { app, reads } = harness([runOf('running')], { maxWaitMs });
+    const res = await app.request('/api/docs/d1/review', { method: 'POST', headers: prefer ? { prefer } : {} });
+    expect(res.status).toBe(202);
+    expect(res.headers.get('location')).toBe('/api/runs/r1');
+    expect(await res.json()).toEqual({ outcome: 'accepted', handle: 'r1' });
+    if (prefer) expect(reads()).toBe(1);
+
+    const followed = await app.request('/api/runs/r1');
+    expect(followed.status).toBe(200);
+    expect(await followed.json()).toEqual(runOf('running'));
+  });
+
+  it('answers 200 with no run when the call started none, as a replay does', async () => {
+    const { app } = harness([runOf('running')], { starts: false });
+    const res = await app.request('/api/docs/d1/review', { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'done', result: { docId: 'd1' }, run: null });
+  });
+
+  it('answers 404 at the status address for a run the person may not read, as for one that is not there', async () => {
+    const { app } = harness([null]);
+    expect((await app.request('/api/runs/r1')).status).toBe(404);
+    expect((await app.request('/api/runs/r2')).status).toBe(404);
+  });
+
+  it('mounts the status address only when an operation waits, and refuses a mount whose own route answers there', async () => {
+    const plain = harness([runOf('done')], { ops: { 'doc/edit': { input: {}, http: { method: 'POST', path: '/docs/{docId}' } } } });
+    expect((await plain.app.request('/api/runs/r1')).status).toBe(404);
+    expect(() =>
+      harness([], { ops: { 'doc/review': review, 'doc/run': { input: {}, http: { method: 'GET', path: '/runs/{id}' } } } }),
+    ).toThrow(/'doc\/run' is bound to GET \/runs\/\{id\}, which answers at \/api\/runs\/:runId/);
+  });
+});

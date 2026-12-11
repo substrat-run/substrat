@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@substrat-run/contracts';
 import {
+  assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
   JOB_STEP_RECORDS_MAX,
@@ -11,6 +12,7 @@ import {
   type JobLedgerRow,
 } from '../src/job-start.js';
 import type { JobRunRow } from '../src/job-run.js';
+import { operationsFor } from '../src/module-operations.js';
 
 /**
  * What a host refuses to register (D-85): each would make a `ctx.jobs.start` ambiguous or unanswerable.
@@ -37,6 +39,24 @@ describe('declaredJobsOf', () => {
   it('keys each declared job by name with the module that declared it', () => {
     const jobs = declaredJobsOf([mod('@a/one', { encode: job({ version: 3 }) }), { manifest: { id: '@a/two', permissions: [] } }]);
     expect([...jobs.values()].map((j) => [j.name, j.moduleId, j.declaration.version])).toEqual([['encode', '@a/one', 3]]);
+  });
+});
+
+describe('assertWaitsNameProcesses (D-90)', () => {
+  const bound = (declaration: Record<string, object>) =>
+    operationsFor(declaration)(Object.fromEntries(Object.keys(declaration).map((k) => [k, async () => ({})])) as never).operations;
+  const waits = (job: string) => ({ summary: 's', permission: 'a:start', input: z.object({}), output: z.object({}), waits: { job } });
+  const jobs = { encode: job(), review: { ...job(), process: { holdMs: 1000 } } };
+
+  it.each([
+    ['a job the module does not declare', 'missing'],
+    ['a job that is not a process', 'encode'],
+  ])('refuses a wait on %s', (_, name) => {
+    expect(() => assertWaitsNameProcesses('@a/one', bound({ 'a/go': waits(name) }), jobs)).toThrow(/does not declare as a process/);
+  });
+
+  it('admits a wait on a process the module declares', () => {
+    expect(() => assertWaitsNameProcesses('@a/one', bound({ 'a/go': waits('review') }), jobs)).not.toThrow();
   });
 });
 

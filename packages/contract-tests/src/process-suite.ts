@@ -297,6 +297,27 @@ export function processContractSuite(
       expect(await title(s)).toBe('C');
     });
 
+    it('tells the call which process it started once it commits, and lets the starter or a start-key holder follow it (D-90)', async () => {
+      const s = await newScope();
+      const heard: { job: string; runId: string }[] = [];
+      const run = (await (await host.getScope(starter, t, s)).invoke(
+        'proc/start',
+        { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' },
+        { onProcessStarted: (started) => heard.push(started) },
+      )) as JobStarted;
+      expect(heard).toEqual([{ job: 'proc-rename', runId: run.runId }]);
+      const status = async (as: PrincipalId, runId = run.runId) => (await host.getScope(as, t, s)).runStatus!(runId);
+      expect(await status(starter)).toEqual({ id: run.runId, job: 'proc-rename', status: 'running', startedAt: expect.any(String), endedAt: null });
+      // The start key on the held document reads it too; a writer without it, and a run that is not
+      // there, read the same nothing.
+      expect(await status(outsider)).toMatchObject({ status: 'running' });
+      expect(await status(other)).toBeNull();
+      expect(await status(starter, ulid())).toBeNull();
+
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await status(starter)).toMatchObject({ status: 'done', endedAt: expect.any(String) });
+    });
+
     it('holds the entities its declaration names beside the addressed one, admits what the lifecycle admits while it waits, and does not go on over what that changed', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-pair', noteId: 'n1' });
