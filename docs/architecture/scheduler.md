@@ -428,6 +428,16 @@ is set, therefore:
 - a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
   no copy-ledger write, so its receipts stand without one.
 
+### 3.2.3 One pass at a time, and each slot once (#4189)
+
+A cron slot can be delivered a second time after its pass finished, together with a later slot. Two
+passes then read the same pending work and both do it, and a mail is sent before its intent is
+settled, so it can be sent twice. `scheduled` therefore claims the pass first, in one instance of the
+drain object's class (`apps/control-plane/src/scheduled-pass.ts`). A slot no newer than the last one
+started, or one that arrives while a pass runs, does nothing and logs one `scheduledPass: 'skipped'`
+line. The claim is released when the pass ends and otherwise ends after 13 minutes, so a pass that
+exhausted its isolate never costs the next slot. A claim that cannot be asked for runs the pass.
+
 ### 3.3 The CP-less app's own timer (#461) — landed
 
 A **CP-less dispatch app** (scope-local-permissions.md §8 stage 3 — what `substrat push`

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -5366,6 +5366,23 @@ describe('control-plane API — deploy', () => {
     expect(older.status).toBe(201);
     expect('supplyBroker' in deployed.at(-1)!.bundle).toBe(false);
     expect(JSON.parse((await host.admin.versionManifest(staff, v.verticalSlug, (await older.json()).id))!)).toMatchObject({ platformBroker: false });
+  });
+
+  it('H (#3473): refuses, where the plane requires it, a push whose version would still need the drain; never an issuer', async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    // No broker (an older kernel), and a broker whose scopes predate the hand-off (#4281): both still need the drain.
+    for (const body of ['export default {}', `${broker} export default {}`]) {
+      const res = await pushRequired('fsm-handoff', form(manifest(), 'worker.js', body));
+      expect(res.status).toBe(422);
+      expect(((await res.json()) as { detail: string }).detail).toContain('adapter-cloudflare to 0.255.0 or later');
+    }
+    const handsOff = `${broker} class S { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    expect((await pushRequired('fsm-handoff', form(manifest(), 'worker.js', handsOff))).status).toBe(201);
+    // An issuer runs no kernel scope, and the switch off (the default) accepts the old version, as before.
+    expect((await pushRequired('fsm-issuer', form(manifest({ provides: ['oidc-issuer'] })))).status).toBe(201);
+    expect((await push('fsm-handoff', form(manifest({ version: '0.1.1' })))).status).toBe(201);
   });
 
   /**
