@@ -17,7 +17,8 @@
  * refused for a reason, or a disagreement between the two on who the request is for. One that
  * an envelope alone proves is served as the envelope says. One that neither proves goes on as it
  * came, and the vertical's own checks refuse it as they do now. A fault of the version's own (a
- * key list that will not load, no nonce store) is counted and handed on the same way. In
+ * key list that will not load, no nonce store) is counted and handed on the same way. A nonce store
+ * that exists and fails is counted, and the request served only by a valid legacy credential. In
  * `signed-only` the envelope alone decides, and every refusal is the same answer.
  *
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
@@ -384,8 +385,16 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // header the verifier decoded) are the verified ones, and the fault is the static one below.
         claims = claimed;
         noStore = true;
+      } else if (state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
+        // A store that exists and failed (a scope object still starting, or at its cap), asked only at
+        // the claim, so the envelope passed every other check. `dual` would have served this valid
+        // legacy credential with no envelope beside it, so it does here: the fault is counted, which
+        // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
+        line('fault', 'valid', { fault: 'nonce-store', ...servedAs(legacy.identity ?? claimed ?? null) });
+        return serve(downstream, env, ctx);
       } else {
-        // A store that exists and fails is the platform's failure in every state.
+        // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
+        // of the verifier in every state: the platform's failure, answered.
         return faulted(error instanceof GateFault ? error.fault : 'verifier', legacy.credential);
       }
     }

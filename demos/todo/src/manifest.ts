@@ -16,12 +16,13 @@ import {
   manifestEntities,
   manifestOperations,
   moduleManifest,
+  offersDeclaredBy,
   peersDeclaredBy,
   permissionKey,
   purgeSchedulesOf,
   type EntityGrantShape,
 } from '@substrat-run/contracts';
-import { todoEntities, todoOperations } from '../spec/model.js';
+import { todoContracts, todoEntities, todoOperations } from '../spec/model.js';
 
 export const TODO_PERM = {
   listCreate: permissionKey.parse('list:create'),
@@ -128,5 +129,8 @@ export const todoManifest = moduleManifest.parse({
   // who a login is and what they are called, and whether a person may see a list or item, and
   // nothing else: the keys are read off those three operations.
   ...peersDeclaredBy(todoOperations, { notes: ['todo/resolve-person', 'todo/person-profile', 'todo/vouch-access'] }),
+  // The person contract this app offers: an install bound to one of its installs is admitted to
+  // its two operations, holding the keys they check, on that install only (app-contracts §6).
+  ...offersDeclaredBy(todoOperations, todoContracts),
   entitlementKey: 'todo',
 });

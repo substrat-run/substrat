@@ -281,3 +281,9 @@ _No lifecycle is declared: nothing here moves through stages._
   `list:contribute` on that list: kernel-composed, so it reads the one row and counts nothing. Todo's
   routes to the Notes plugin ask it before reading a list's notes as the person, in place of a page
   of the list's items. No key or role changed.
+- 2026-12-10: Todo offers the person contract, `@substrat/identity.person@1` (app contracts §6), served
+  by `todo/resolve-person` and `todo/person-profile`. A plugin install that uses the contract and is
+  bound to an install of Todo may call those two there, holding `people:resolve` on that install alone,
+  and loses both when it is unbound. This names no plugin. The `notes` peer stays, for
+  `todo/vouch-access`, which the contract does not include, and for installs with no contract binding.
+  New "Offered to bound installs" section in `PERMISSIONS.md`; no key or role changed.
