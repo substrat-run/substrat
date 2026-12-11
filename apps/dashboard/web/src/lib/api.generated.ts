@@ -1525,7 +1525,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string }): Promise<{ removed: true }>;
+  removeApp(input: { id: string }): Promise<{ removed: true; dataKept?: string }>;
 
   /**
    * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
