@@ -61,6 +61,11 @@ export class RemovalGate {
 	#builds = 0;
 	#removing = false;
 
+	/** Whether a build's request is held now. */
+	get building(): boolean {
+		return this.#builds > 0;
+	}
+
 	/** Run a build, or null while the workspace is being deleted. */
 	async build<T>(fn: () => Promise<T>): Promise<T | null> {
 		if (this.#removing) return null;

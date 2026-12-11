@@ -111,6 +111,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       },
     }));
   };
+  /** A scope's studio workspace (D-94): asked whether anything runs in it, or deleted. */
+  const workspace = async (method: 'GET' | 'DELETE', tenantId: string, scopeId: string): Promise<void> => {
+    // Nothing was ever built through a service this control plane was not given.
+    if (!service || !token) return;
+    const response = await request(tenantId, 'workspace', { method }, scopeId);
+    if (response.ok) return;
+    // A 404 is a builder from before this route, which may hold the workspace all the same: a failure to repeat.
+    const problem = await response.json().catch(() => null) as { detail?: string } | null;
+    throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the workspace');
+  };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
     try {
       return await sent;
@@ -231,14 +241,9 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       if (!record.success) throw new ControlPlaneError(502, 'the build service answered a record in a shape this control plane does not know');
       return record.data;
     },
-    async removeWorkspace(tenantId, scopeId) {
-      // Nothing was ever built through a service this control plane was not given.
-      if (!service || !token) return;
-      const response = await request(tenantId, 'workspace', { method: 'DELETE' }, scopeId);
-      if (response.ok) return;
-      // A 404 is a builder from before this route, which may hold the workspace all the same: a failure to repeat.
-      const problem = await response.json().catch(() => null) as { detail?: string } | null;
-      throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service refused the removal');
+    scopeWorkspace: {
+      assertIdle: (tenantId, scopeId) => workspace('GET', tenantId, scopeId),
+      remove: (tenantId, scopeId) => workspace('DELETE', tenantId, scopeId),
     },
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);

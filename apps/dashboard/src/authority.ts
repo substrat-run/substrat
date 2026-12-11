@@ -112,6 +112,16 @@ import {
 // One class, owned by the package that throws it from its own client (#971).
 export { ControlPlaneError };
 
+/** A refused wipe that an earlier try began, whose refusal names the backup that try stored. */
+function namesEarlierBackup(e: ControlPlaneError): boolean {
+  try {
+    const { reason, backups } = JSON.parse(e.body ?? '{}') as { reason?: unknown; backups?: unknown };
+    return e.status === 409 && reason === 'reap_started' && Array.isArray(backups) && backups.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Bytes of `&service=…` params one bucketed-metrics request may carry (#1236). A Workers
  * request URL is capped at 16 KB; a quarter of that leaves ample room for the base URL
@@ -952,9 +962,19 @@ export class TenantNarrowedControlPlane {
    * 501 and the scope stays intact, rather than the wipe quietly going ahead without the
    * recoverable copy (#493). Tenant-pinned by the path, like every scope route here — a
    * scope of another tenant reads as 404 below the seam (K-3).
+   *
+   * One an earlier try left half done takes no second backup, and the plane refuses to take one
+   * (D-71). Where that refusal names the copy the earlier try stored, the same wipe is finished
+   * without one. Where it names none, the refusal stands.
    */
-  reapScope(scopeId: ScopeId): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup: true });
+  async reapScope(scopeId: ScopeId): Promise<void> {
+    const reap = (backup: boolean) => this.post<void>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+    try {
+      await reap(true);
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
+      await reap(false);
+    }
   }
 
   /**

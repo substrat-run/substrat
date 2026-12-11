@@ -456,11 +456,16 @@ export interface SourceBuildService {
    */
   repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
   /**
-   * Delete the studio workspace kept for one scope (D-94), its source and chats included: the scope
-   * is being reaped. Refused while a turn or a build runs in it, for the caller to repeat. One that
-   * holds nothing answers the same. Optional: a service without it keeps no such workspace.
+   * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
+   * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds
+   * nothing answers as any other. Optional: a service without it keeps no such workspace.
    */
-  removeWorkspace?(tenantId: string, scopeId: string): Promise<void>;
+  scopeWorkspace?: {
+    /** Refuse while anything runs in it, changing nothing: asked before the scope's data goes. */
+    assertIdle(tenantId: string, scopeId: string): Promise<void>;
+    /** Delete it, its source and chats included. */
+    remove(tenantId: string, scopeId: string): Promise<void>;
+  };
 }
 
 /**

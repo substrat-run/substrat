@@ -147,13 +147,24 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     await host.admin.activateScope(staff, t, s);
     await host.admin.admitStudioBuilder!(staff, { tenantId: t, scopeId: s, vertical: 'shop', versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
     const removed: string[] = [];
+    let building = false;
     const deps = {
       host, stores: unreachablePlatformScopeStores(), drivers: [],
-      sourceBuilds: { removeWorkspace: async (_t: string, scope: string) => { removed.push(scope); } },
+      sourceBuilds: {
+        scopeWorkspace: {
+          assertIdle: async () => { if (building) throw new Error('a build is running'); },
+          remove: async (_t: string, scope: string) => { removed.push(scope); },
+        },
+      },
     };
     await expect(reapRetainedScope(deps, t, s)).rejects.toThrow(/not archived/);
     expect(removed).toEqual([]);
     await host.admin.archiveScope(staff, t, s);
+    building = true;
+    await expect(reapRetainedScope(deps, t, s)).rejects.toThrow(/a build is running/);
+    // Refused before the claim and the mark, so the scope is whole.
+    expect(await host.admin.scopeStoresFencedAt(staff, t, s)).toBeNull();
+    building = false;
     await reapRetainedScope(deps, t, s);
     expect(removed).toEqual([s]);
     expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('reaped');

@@ -290,14 +290,19 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
 
 describe('a reap takes the studio workspace kept for the scope (D-94)', () => {
   const statusOf = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
-  const removing = (fail?: () => Error | undefined) =>
-    ({
-      removeWorkspace: async (t: string, s: string) => {
-        const error = fail?.();
-        if (error) throw error;
-        calls.push({ at: s, verb: 'workspace', tenantId: t });
+  /** The studio, where `running` refuses the question before the reap and `fail` the removal itself. */
+  const removing = (fail?: () => Error | undefined, running?: () => Error | undefined) => {
+    const refuse = (error: Error | undefined) => { if (error) throw error; };
+    return {
+      scopeWorkspace: {
+        assertIdle: async () => refuse(running?.()),
+        remove: async (t: string, s: string) => {
+          refuse(fail?.());
+          calls.push({ at: s, verb: 'workspace', tenantId: t });
+        },
       },
-    }) as unknown as SourceBuildService;
+    } as unknown as SourceBuildService;
+  };
 
   /** Somebody was let in to build for the scope, as `studioBuilderAnswerFor` records it. */
   const letIn = (t: TenantId, s: ScopeId) =>
@@ -311,7 +316,7 @@ describe('a reap takes the studio workspace kept for the scope (D-94)', () => {
     workspaces = removing(() => busy);
     const refused = await reapScope(t, s);
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/not reaped yet.*\(a turn is running\)/) });
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/data is wiped.*\(a turn is running\)/) });
     expect(await statusOf(t, s)).toBe('archived');
     // Its data is gone, so it cannot come back.
     await expect(host.admin.unarchiveScope(staff, t, s)).rejects.toThrow();
@@ -322,6 +327,27 @@ describe('a reap takes the studio workspace kept for the scope (D-94)', () => {
     expect(calls.map((c) => c.verb)).toEqual(['wipe', 'workspace']);
     expect(calls[1]).toEqual({ at: s, verb: 'workspace', tenantId: t });
     expect(await statusOf(t, s)).toBe('reaped');
+  });
+
+  it('a build running there refuses the reap before anything of the scope is touched, whoever reaps it', async () => {
+    const { t, s } = await business(false);
+    await letIn(t, s);
+    await host.admin.archiveScope(staff, t, s);
+    let running: Error | undefined = new ControlPlaneError(409, 'a build is running');
+    workspaces = removing(undefined, () => running);
+    const refused = await reapScope(t, s);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'workspace_busy', detail: expect.stringMatching(/wiped nothing.*\(a build is running\)/) });
+    expect(calls).toEqual([]);
+    // Nothing was committed either: the scope can still come back.
+    expect(await host.admin.scopeStoresFencedAt(staff, t, s)).toBeNull();
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    expect((await reapTenant(t)).status).toBe(409);
+    expect(calls).toEqual([]);
+
+    running = undefined;
+    expect((await reapTenant(t)).status).toBe(200);
+    expect(calls.map((c) => c.verb)).toEqual(['wipe', 'workspace']);
   });
 
   it("a tenant's reap takes each of its scopes', and no copy's", async () => {

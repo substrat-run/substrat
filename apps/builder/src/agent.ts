@@ -1182,13 +1182,16 @@ export class BuilderAgent extends DurableObject<Env> {
 	// ── routes ────────────────────────────────────────────────────────────────
 
 	override async fetch(req: Request): Promise<Response> {
-		const answer = () => orUnhandled(() => this.#route(req));
-		if (req.method !== 'POST' || !['/internal/build', '/internal/builds'].includes(new URL(req.url).pathname)) return answer();
-		// A build that ran beside the deletion of the workspace would put back what was deleted.
-		return await this.#removal.build(answer) ?? refuse(409, 'the workspace this build is for is being deleted');
+		return orUnhandled(() => this.#route(req));
 	}
 
 	async #route(req: Request): Promise<Response> {
+		if (req.method !== 'POST' || !['/internal/build', '/internal/builds'].includes(new URL(req.url).pathname)) return this.#answer(req);
+		// A build that ran beside the deletion of the workspace would put back what was deleted.
+		return await this.#removal.build(() => this.#answer(req)) ?? refuse(409, 'the workspace this build is for is being deleted');
+	}
+
+	async #answer(req: Request): Promise<Response> {
 		this.#tenant = req.headers.get('x-substrat-tenant') ?? '';
 		this.#tenantSlug = req.headers.get('x-substrat-tenant-slug') ?? '';
 		if (!this.#tenant) return refuse(400, 'tenant context is required');
@@ -1231,13 +1234,16 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 		}
 		// D-94: the scope this workspace was for is reaped. Refused while anything runs in it, so a turn
-		// or a build cannot write back what was just deleted; the reap is retried. The worker addresses
-		// a scope's workspace only, never a tenant's own.
-		if (url.pathname === '/internal/workspace' && req.method === 'DELETE') {
+		// or a build cannot write back what was just deleted; the reap is retried. A GET asks only
+		// whether anything does, before the reap has touched the scope's data. The worker addresses a
+		// scope's workspace only, never a tenant's own.
+		if (url.pathname === '/internal/workspace' && (req.method === 'GET' || req.method === 'DELETE')) {
 			// Asked first: nothing below waits before the workspace is claimed.
 			const accepted = await this.#accepted.first();
-			const running = this.#occupant ?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : null);
+			const running = this.#occupant
+				?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : this.#removal.building ? { what: 'a build' } : null);
 			if (running) return busyRefusal(running, Date.now());
+			if (req.method === 'GET') return new Response(null, { status: 204 });
 			const removed = await this.#removal.remove(async () => {
 				this.#occupy('removing this workspace');
 				try {

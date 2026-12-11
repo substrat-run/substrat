@@ -60,8 +60,10 @@ describe('deleting the workspace of a reaped scope (D-94)', () => {
 		const held = () => new Promise<void>((resolve) => { end = resolve; });
 		const build = gate.build(held);
 		expect(await gate.remove(async () => { throw new Error('ran beside a build'); })).toBe(false);
+		expect(gate.building).toBe(true);
 		end();
 		await build;
+		expect(gate.building).toBe(false);
 		const removal = gate.remove(async () => { await held(); throw new Error('a repository was not deleted'); });
 		expect(await gate.build(async () => 'built')).toBeNull();
 		end();
