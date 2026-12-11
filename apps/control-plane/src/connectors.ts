@@ -1375,7 +1375,7 @@ function bolagsverketDispatch(env: ConnectorEnv, host: ScopeHost, opts?: { own: 
   return placedDispatch(bolagsverketSpec(env), {
     bindings: BOLAGSVERKET_BINDINGS,
     config: true,
-    scope: (id, scope) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope)),
+    scope: (id, scope, of) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope), of),
     ...(opts?.own ? { own: true as const } : {}),
   });
 }

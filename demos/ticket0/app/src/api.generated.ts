@@ -37,6 +37,23 @@ export interface Paged<T> {
   total: number | null;
 }
 
+/**
+ * A read that is named and not made: which one, with what input. `reads` builds them and
+ * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.
+ */
+export interface ReadOf<T> {
+  readonly operation: string;
+  /** The method of this client that makes the same read by itself. */
+  readonly method: string;
+  readonly input?: Record<string, unknown>;
+  /** Answers a page of rows, and can be asked for more of them. */
+  readonly paged?: true;
+  /** Always made by its own method, because the answer carries headers this client has to see. */
+  readonly alone?: true;
+  /** Only a type: what the read answers. Never set. */
+  readonly answers?: T;
+}
+
 export interface ClientOptions {
   /** Prefixed to every declared path. Matches `mountOperations`' own default. */
   baseUrl?: string;
@@ -1144,7 +1161,110 @@ export interface Ticket0Client {
    * already carries the filters, so there is nothing left for a caller to restate.
    */
   follow<T>(next: string): Promise<Paged<T>>;
+
+  /**
+   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
+   * reads the answer; an app calls `live` instead of this.
+   */
+  askReads(body: unknown): Promise<Response>;
 }
+
+/** What a read answers: the rows of a page, and anything else as its method answers it. */
+type AnswerOf<M extends keyof Ticket0Client> = Ticket0Client[M] extends (...args: never[]) => Promise<infer A>
+  ? A extends { entries: infer Rows; next: string | null } ? Rows : A
+  : never;
+
+const read = <M extends keyof Ticket0Client>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>
+  (...[input]: Ticket0Client[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>
+    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });
+
+/** Every read, named with its input for `live`. Making one sends nothing. */
+export const reads = {
+  /** Recent assistant failures, for the admin deciding whether it is working */
+  assistantHealth: read("ticket0/assistant-health", "assistantHealth"),
+  /** Whether this desk’s assistant sends its own answers */
+  assistantMode: read("ticket0/assistant-mode", "assistantMode"),
+  /** Conversations whose service-level target is due soon */
+  breachingSoon: read("ticket0/breaching-soon", "breachingSoon"),
+  /** Volume, speed, backlog, satisfaction and what the assistant settled */
+  deskMetrics: read("ticket0/desk-metrics", "deskMetrics"),
+  /** One person who has asked something, or is copied in on it */
+  getContact: read("ticket0/get-contact", "getContact"),
+  /** One conversation */
+  getConversation: read("ticket0/get-conversation", "getConversation"),
+  /** The satisfaction rating on a conversation, if there is one */
+  getCsat: read("ticket0/get-csat", "getCsat"),
+  /** The desk’s settings */
+  getDesk: read("ticket0/get-desk", "getDesk"),
+  /** One canned answer */
+  getSavedReply: read("ticket0/get-saved-reply", "getSavedReply", { alone: true }),
+  /** The staff of this desk */
+  listAgents: read("ticket0/list-agents", "listAgents", { paged: true }),
+  /** When each of the desk’s built-in behaviours last acted */
+  listBehaviourRuns: read("ticket0/list-behaviour-runs", "listBehaviourRuns"),
+  /** Who this desk refuses */
+  listBlockRules: read("ticket0/list-block-rules", "listBlockRules", { paged: true }),
+  /** The people who have asked something */
+  listContacts: read("ticket0/list-contacts", "listContacts", { paged: true }),
+  /** The tags on a conversation */
+  listConversationTags: read("ticket0/list-conversation-tags", "listConversationTags"),
+  /** The desk’s conversations — everything but the closed ones, unless asked */
+  listConversations: read("ticket0/list-conversations", "listConversations", { paged: true }),
+  /** The conversations carrying a tag */
+  listConversationsByTag: read("ticket0/list-conversations-by-tag", "listConversationsByTag", { paged: true }),
+  /** The desk’s documentation sources */
+  listKbSources: read("ticket0/list-kb-sources", "listKbSources", { paged: true }),
+  /** Every message on a conversation, notes included */
+  listMessages: read("ticket0/list-messages", "listMessages", { paged: true }),
+  /** Who is on a conversation */
+  listParticipants: read("ticket0/list-participants", "listParticipants"),
+  /** Public replies on email conversations that have not been sent yet */
+  listPendingOutbound: read("ticket0/list-pending-outbound", "listPendingOutbound", { paged: true }),
+  /** The canned answers you may use: the desk’s shared ones and your own */
+  listSavedReplies: read("ticket0/list-saved-replies", "listSavedReplies", { paged: true }),
+  /** The folders the desk files its canned answers in */
+  listSavedReplyFolders: read("ticket0/list-saved-reply-folders", "listSavedReplyFolders", { paged: true }),
+  /** Who is waiting, and who is subscribed */
+  listSignups: read("ticket0/list-signups", "listSignups", { paged: true }),
+  /** The conversations held out of the inbox, with why and what they said */
+  listSuspended: read("ticket0/list-suspended", "listSuspended", { paged: true }),
+  /** Every tag the desk uses, most-used first */
+  listTags: read("ticket0/list-tags", "listTags"),
+  /** What the assistant produced on this conversation */
+  listTurns: read("ticket0/list-turns", "listTurns", { paged: true }),
+  /** Your own conversations */
+  myConversations: read("ticket0/my-conversations", "myConversations", { paged: true }),
+  /** The public messages on one of your conversations */
+  myMessages: read("ticket0/my-messages", "myMessages", { paged: true }),
+  /** What you have not read yet */
+  myNotifications: read("ticket0/my-notifications", "myNotifications", { paged: true }),
+  /** Read a message the relay is about to send */
+  readOutbound: read("ticket0/read-outbound", "readOutbound"),
+  /** A canned answer with this conversation’s facts filled in */
+  renderSavedReply: read("ticket0/render-saved-reply", "renderSavedReply"),
+  /** Find a person by email or name */
+  searchContacts: read("ticket0/search-contacts", "searchContacts", { paged: true }),
+  /** Find a conversation by subject or by what was said in it */
+  searchConversations: read("ticket0/search-conversations", "searchConversations", { paged: true }),
+  /** Search the knowledge base */
+  searchKb: read("ticket0/search-kb", "searchKb"),
+  /** How many are waiting, confirmed and gone, per list */
+  signupCounts: read("ticket0/signup-counts", "signupCounts"),
+  /** The origins this desk takes signups from */
+  signupOrigins: read("ticket0/signup-origins", "signupOrigins"),
+  /** The canned answers in the trash */
+  trashedSavedReplies: read("ticket0/trashed-saved-replies", "trashedSavedReplies", { paged: true }),
+  /** Token usage and what it cost */
+  usageSummary: read("ticket0/usage-summary", "usageSummary"),
+  /** The origins this desk may be embedded on */
+  widgetOrigins: read("ticket0/widget-origins", "widgetOrigins"),
+  /** The browser session behind a widget conversation */
+  widgetSession: read("ticket0/widget-session", "widgetSession"),
+  /** The public messages in this session’s conversation */
+  widgetThread: read("ticket0/widget-thread", "widgetThread", { paged: true }),
+  /** Prove a widget session token, for the session’s live feed */
+  widgetWatch: read("ticket0/widget-watch", "widgetWatch"),
+};
 
 /**
  * The plumbing below is deliberately untyped against the interface above, and cast
@@ -1490,6 +1610,7 @@ export function createClient(options: ClientOptions = {}): Ticket0Client {
       page(`/widget/sessions/${encodeURIComponent(String(input.sessionId))}/messages`, "GET", undefined, omit(input, ["sessionId"])),
     widgetWatch: (input: Args) =>
       send(`/widget/sessions/${encodeURIComponent(String(input.sessionId))}/watch`, "GET", undefined, omit(input, ["sessionId"])),
+    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
     versions,
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin
