@@ -1,4 +1,4 @@
-import { callsOfManifestJson, addDecimal, instant, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -949,6 +949,13 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * The actor the platform's service token resolves to. The builder hands a built release over on it,
+   * and only from this actor is the name of the one who pushed it taken (`PUSHED_BY_HEADER`): a person
+   * on staff, whose own name the audit rows carry, cannot write them in another's. Absent, the name is
+   * ignored and the release is recorded as the caller's.
+   */
+  serviceActor?: PlatformActorId;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
   /** The largest request, as sent, read whole to judge whether its build can be accepted: `ACCEPTED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
@@ -15492,7 +15499,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const publishRelease = async (
     c: Context<{ Variables: Vars }>,
     form: FormData,
-    { bare, built, requestedVersion }: { bare: string; built?: BuiltSource; requestedVersion?: string },
+    { bare, built, requestedVersion, builtForScope }: { bare: string; built?: BuiltSource; requestedVersion?: string; builtForScope?: ScopeId },
   ): Promise<Response> => {
     const p = c.get('principal');
     const raw = form.get('manifest');
@@ -15595,6 +15602,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', `app '${slug}' is not owned by workspace '${pin}'`);
       }
       ownerTenant = workspace.id;
+      // D-94: a release accepted for a scope builder is handed over by the builder, so the bounds that
+      // person has are judged here as they are for a push of theirs that waited.
+      if (builtForScope) {
+        const existing = existingOwner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), slug);
+        const refusal = await scopeBuildRefusal(c.var.admin, c.get('actor'), { tenantId: workspace.id, scopeId: builtForScope }, slug, existing, raw);
+        if (refusal) return refuse(c, 'forbidden', refusal);
+      }
     } else {
       // No pin: the raw slug is the identity and an existing owner is preserved
       // (null ⇒ platform-owned for a first-party vertical) — unchanged staff behavior.
@@ -15891,7 +15905,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ownerTenant,
         // D-94: the scope a scope builder's first push registers the app for. Written only when the
         // row is created; a re-registration leaves it as it is.
-        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : {}),
+        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : builtForScope ? { builtForScope } : {}),
         // The vertical's declared config surface rides to the registry, so the dashboard
         // renders a settings form for a pushed vertical exactly like a builtin.
         ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
@@ -16008,9 +16022,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
       const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
-      // D-94: a scope builder's build is waited for, so its bounds are judged here, before the
-      // release publishes (`publishRelease`), never by a builder publishing an accepted build later.
-      const acceptable = Boolean(sourceBuilds.accept) && asked && !(p.kind === 'builder' && p.scope);
+      const acceptable = Boolean(sourceBuilds.accept) && asked;
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
@@ -16080,12 +16092,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
         // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX` in a request that was read whole.
         const acceptor = sourceTenant;
+        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
+        // replaces no project of the tenant's, a never-released one included. An accepted build keeps the
+        // scope, and its release is judged within that scope's bounds when the builder hands it over.
+        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
+        const pushedBy = { actor: c.get('actor'), ...(builtForScope ? { builtForScope } : {}) };
         const accepting = !acceptor || !acceptable ? undefined
           : streamed && acceptStreams
-            ? streamed.accept((snapshot) => sourceBuilds.acceptStream!(acceptor, sourceSlug, streamed!.scalars, snapshot))
+            ? streamed.accept((snapshot) => sourceBuilds.acceptStream!(acceptor, sourceSlug, streamed!.scalars, snapshot, pushedBy))
             : sourceBuilds.accept && received !== undefined && submittedBytes <= acceptedSourceBytesMax
               // Parsed again whole, since it is sent on whole: one at most `acceptedSourceBytesMax`.
-              ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)))
+              ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)), pushedBy)
               : undefined;
         if (accepting && sourceTenant) {
           received = undefined;
@@ -16097,9 +16114,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
-        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
-        // replaces no project of the tenant's, a never-released one included.
-        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
@@ -19552,7 +19566,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     verticalSlug.parse(slug);
     const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const accepting = options.sourceBuilds.accept(tenant.id, slug, input);
+    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor') });
     input = undefined;
     const { buildId } = await interruptedFiled(c, accepting, { operation: 'build.accept', stage: 'interrupted', vertical: slug, tenantId: tenant.id });
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
@@ -19582,6 +19596,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const tenantId = form.get('tenant');
     if (typeof tenantId !== 'string' || !tenantId) return refuse(c, 'validation_failed', 'tenant is required');
+    // D-94: the scope the build was accepted for, when a scope builder pushed it.
+    const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
+    const builtForScope = named === undefined ? undefined : scopeIdSchema.parse(named);
+    // The actor whose push the build was accepted for: what this publishes is recorded as theirs, as it
+    // would be had they waited. The control plane verified them then, and takes the name back from the
+    // builder alone (`serviceActor`). A build accepted before the name was kept names nobody.
+    const pushedBy = c.req.header(PUSHED_BY_HEADER);
+    if (pushedBy !== undefined && c.get('actor') === options.serviceActor) c.set('actor', platformActorIdSchema.parse(pushedBy));
     if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
     let decoded: unknown = null;
@@ -19620,7 +19642,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (taken) {
       return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
     }
-    return publishRelease(c, form, { bare: slug, built, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
+    return publishRelease(c, form, { bare: slug, built, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------
