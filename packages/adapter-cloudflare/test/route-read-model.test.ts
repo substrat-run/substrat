@@ -27,6 +27,7 @@ interface Directory {
 }
 
 const AT = '2026-11-25T00:00:00.000Z';
+const HELD = '2099-01-01T00:00:00.000Z';
 const ns = () => env.ROUTES_CONTROL_PLANE;
 /** The resolver names the directory by its singleton name, so the suite shares that one object. */
 const stub = () => ns().get(ns().idFromName('control-plane'));
@@ -120,6 +121,21 @@ describe('#3395: the routing read model', () => {
           name: 'the sign-in cleared',
           change: () => sql.exec(`UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t?.signIn).toBeNull(),
+        },
+        {
+          // D-88: the serving hold on the tenant's own row rides each of its routes, the sibling's too,
+          // moved there by its own trigger.
+          name: 'the tenant held',
+          change: () => sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE tenant_id = ?`, HELD, w.tenant),
+          expect: (t) => expect(t?.servingHeldUntil).toBe(HELD),
+          kv: expect.objectContaining({ held_until: HELD }),
+        },
+        {
+          // Released, the entry is the one it was before the field, so no published digest moves.
+          name: 'the hold released',
+          change: () => sql.exec(`UPDATE tenants SET serving_held_until = NULL WHERE tenant_id = ?`, w.tenant),
+          expect: (t) => expect(t?.servingHeldUntil).toBeNull(),
+          kv: expect.not.objectContaining({ held_until: expect.anything() }),
         },
         {
           name: 'promote: the serving version moves, and no route is rewritten for it',
@@ -237,6 +253,48 @@ describe('#3395: the routing read model', () => {
       }
       // The sibling's row outlived its scope: an active name that routes nowhere is refused at the edge.
       expect(await env.TEST_ROUTES.get(routeKvKey(sibling), 'json')).toEqual({ v: 1, refused: true });
+    });
+  });
+
+  it('holds every tenant its payer pays for, whichever is named, audits once under the payer, and a tenant provisioned under it is held too (D-88)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory & {
+        setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
+        createTenant(id: string, slug: string, name: string, createdAt: string, provisionedByTenant?: string | null): unknown;
+      };
+      const sql = state.storage.sql;
+      const root = seed(sql);
+      const managed = seed(sql);
+      sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, root.tenant, managed.tenant);
+      const audit = (until: string | null) => ({
+        id: ulid(), actor: 'staff', action: 'setServingHold', tenantId: managed.tenant, scopeId: null,
+        vertical: null, before: null, after: { until }, at: AT,
+      });
+      const audited = () =>
+        sql.exec(`SELECT tenant_id FROM _substrat_admin_log WHERE action = 'setServingHold' AND tenant_id IN (?, ?)`, root.tenant, managed.tenant).toArray();
+      const held = (...ids: string[]) =>
+        sql.exec(`SELECT COUNT(*) AS n FROM tenants WHERE serving_held_until IS NOT NULL AND tenant_id IN (${ids.map(() => '?').join(', ')})`, ...ids).one()['n'];
+
+      // Named through the managed tenant, the hold is the root's and covers both.
+      expect(dir.setServingHold(managed.tenant, HELD, audit(HELD))).toEqual({ payer: root.tenant, tenants: [root.tenant, managed.tenant].sort() });
+      expect(audited()).toEqual([{ tenant_id: root.tenant }]);
+      await dir.settleRouteReadModel();
+      for (const w of [root, managed]) {
+        expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json'), w.tenant).toMatchObject({ held_until: HELD });
+        expect((await fromModel(w.host))?.servingHeldUntil, w.tenant).toBe(HELD);
+      }
+      dir.setServingHold(root.tenant, HELD, audit(HELD));
+      expect(audited(), 'a repeat audits nothing').toHaveLength(1);
+
+      const later = ulid();
+      dir.createTenant(later, `t-${later.toLowerCase()}`, 'Later', AT, managed.tenant);
+      expect(held(later), 'provisioned under the held team').toBe(1);
+
+      // Released through the root, no tenant it pays for stays held, the one provisioned since included.
+      expect(dir.setServingHold(root.tenant, null, audit(null)).tenants).toHaveLength(3);
+      expect(held(root.tenant, managed.tenant, later)).toBe(0);
+      await dir.settleRouteReadModel();
+      expect(await env.TEST_ROUTES.get(routeKvKey(managed.host), 'json')).not.toHaveProperty('held_until');
     });
   });
 
