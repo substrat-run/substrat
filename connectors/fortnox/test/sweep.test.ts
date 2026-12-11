@@ -962,6 +962,43 @@ describe('fortnox connector — inbound sync', () => {
       }]);
     });
 
+    // Taken off the connection, or bound again, while the pass reads: what the person did stands.
+    it.each([
+      ['a queued file', 'fileconnections', 0],
+      ['a changed invoice', '/supplierinvoices/12', 1],
+    ])('leaves a scope unbound or bound again during the read of %s as it then is', async (_, read, landedFirst) => {
+      const during = async (change: () => Promise<unknown>) => {
+        await bindInvoices(FILED_OPERATION);
+        filed('12', 'a.pdf');
+        if (landedFirst === 0) {
+          await host.admin.putConnectorState(connId, `fortnox:binding:${s}`, {
+            ...(await binding()), files: [{ givenNumber: '12', entity: { entityType: 'invoice', entityId: 'inv-12' } }],
+          });
+        }
+        let changed = false;
+        const fetch: typeof fortnox.fetch = async (input, init) => {
+          if (!changed && String(input).includes(read)) {
+            changed = true;
+            await change();
+          }
+          return fortnox.fetch(input, init);
+        };
+        const result = await sweepFortnoxLedger(host, connId, { ...at(NOW), fetch });
+        expect(changed).toBe(true);
+        expect(result.failed).toEqual([]);
+        return result;
+      };
+
+      const invoices = (await during(() => unbindFortnoxScope(host, connId, s))).invoices;
+      expect(await listFortnoxBindings(host, connId)).toEqual([]);
+      expect(invoices.map((i) => [i.landed, i.pending])).toEqual([[landedFirst, false]]);
+
+      const marker = '2031-01-01T00:00:00.000Z';
+      await during(async () => host.admin.putConnectorState(connId, `fortnox:binding:${s}`, { ...(await binding()), boundAt: marker, invoiceSync: undefined }));
+      expect(await binding()).toMatchObject({ boundAt: marker });
+      expect((await binding()).invoiceSync).toBeUndefined();
+    });
+
     it('fails by the invoice when the file cannot land, and tries the next one', async () => {
       await bindInvoices(FILED_OPERATION);
       fileEntityType = 'not-a-target';
@@ -1754,6 +1791,19 @@ describe('fortnox connector — inbound sync', () => {
     const result = await sweepFortnoxLedger(host, connId, options());
     expect(result.found).toBe(0);
     expect(landed).toHaveLength(0);
+  });
+
+  it('leaves a ledger binding unbound during its download unbound', async () => {
+    await bind();
+    const fetch: typeof fortnox.fetch = async (input, init) => {
+      if (String(input).includes('/sie/')) await unbindFortnoxScope(host, connId, s);
+      return fortnox.fetch(input, init);
+    };
+
+    const result = await sweepFortnoxLedger(host, connId, { ...options(), fetch });
+
+    expect(result.synced).toHaveLength(1);
+    expect(await listFortnoxBindings(host, connId)).toEqual([]);
   });
 
   it('re-syncs when the window moves, even though the payload is byte-identical', async () => {
