@@ -517,9 +517,19 @@
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.
 				"DIRECTORY_TENANT_SUMMARY": "on", // differs
-				// D-88 rollout step 1 (#3186), TEST only: a team's month against its free allowance, read only.
-				// Production leaves it unset until TEST has proven it. Off again: remove the line.
+				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
+				// its free allowance, its card through the billing app installed on TEST, the refusal past the
+				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
+				// The ceiling is 6 USD here, so a test team reaches it; production keeps the default 50. Production
+				// leaves all of them unset until TEST has proven each. Off again: remove the line. With the ceiling,
+				// also clear each held team (POST /tenants/:tenantId/billing/serving-hold/clear).
 				"BILLING_ALLOWANCE": "on", // differs
+				"BILLING_APP": "billing-test/billing", // differs
+				"BILLING_CARD": "on", // differs
+				"BILLING_GATE": "on", // differs
+				"BILLING_SERVING_CEILING": "on", // differs
+				"BILLING_SERVING_CEILING_USD": "6", // differs
+				"BILLING_OVERAGE": "on", // differs
 				// D-80 (#3439), TEST only: a manager lists the tenants it provisioned
 				// (GET /tenants/:tenantId/managed-tenants), read only, rows it named itself. Production leaves it
 				// unset until TEST has proven it. Off again: remove the line.

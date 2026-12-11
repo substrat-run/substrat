@@ -14,8 +14,8 @@ tracking: ["#3186"]
 > **Decided by the owner on 2026-12-09.** These decisions replace #3186's first draft, which had fixed plans,
 > and they bring usage-based charges into scope. #3186 had left those for later. The design #3186 argued is
 > kept: Substrat's billing is an app in a platform tenant on `connectors/stripe`, the control plane effects
-> what it decides, and Stripe never decides access. The per-meter prices are a **proposal**, and the owner
-> confirms them before anything is charged in production. The slices and their switches are on
+> what it decides, and Stripe never decides access. The per-meter prices were a **proposal**, which
+> the owner confirmed on 2026-12-11. The slices and their switches are on
 > [#3186](https://github.com/substrat-run/substrat/issues/3186#issuecomment-7557133708).
 >
 > **Amended 2026-12-09, by owner decision.** Running apps keep serving past the allowance only up to a
@@ -23,6 +23,12 @@ tracking: ["#3186"]
 > control plane, stops serving too, until a card is added or the month turns. A team's owner pays for all
 > usage within the team, so a managed tenant's usage (D-80) counts toward its manager team's one
 > allowance, gate and ceiling. How serving stops is designed on #3186 before it is built.
+>
+> **Amended 2026-12-11, by owner decision.** The per-meter prices proposed on
+> [#3186](https://github.com/substrat-run/substrat/issues/3186#issuecomment-7557133708) are confirmed as they
+> stand. January 2027 is the first month charged: usage before it is never charged, and the charge refuses an
+> earlier month. The charge may be switched on before December's figures are reviewed, since it charges
+> nothing until staff start it.
 
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page
 already meters: requests, CPU, database requests and time, rows read and written, storage, containers
