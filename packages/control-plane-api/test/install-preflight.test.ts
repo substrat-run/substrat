@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
 import { ARCHIVE_SCOPE_KIND, migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { boundUseBreakRefusal } from '../src/install-preflight.js';
+import { boundUseBreakRefusal, boundUseBreaksOf } from '../src/install-preflight.js';
 import {
   archiveScopeHandler,
   DEV_ACTOR_HEADER,
@@ -173,13 +173,20 @@ describe('the install preflight (#3611)', () => {
 
     // An install that uses nothing binds nothing: what the install's step meets for most apps.
     expect(await (await bind({}, shelf)).json()).toEqual({ outcome: 'no-uses', bindings: [] });
+    // A people binding to the same host, made first, records no contracts: the contract binding writes them onto it.
+    await host.admin.setPeerBinding(staff, installer, label, 'shelf', shelf);
     const bound = await bind();
     expect(bound.status, await bound.clone().text()).toBe(200);
     expect(await bound.json()).toMatchObject({
       outcome: 'bound',
-      bindings: [{ app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' } }],
+      bindings: [{
+        app: 'shelf', targetScopeId: shelf, contracts: [person], written: { app: 'shelf' },
+        // Step 5b: no deployment serves this host here, so its markers wait for its next reconcile.
+        seated: { scopeId: shelf, outcome: 'pending', reason: 'no-deployment' },
+      }],
     });
-    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false });
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf, invalidated: false, contracts: [person] });
+    expect(await host.admin.contractBindingsTo(staff, installer, shelf)).toEqual([{ callerScopeId: label, vertical: 'label', tenantSlug: 'installer', contracts: [person] }]);
     // Asked again, the row it holds is kept and nothing is written.
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: null }] });
 
@@ -187,6 +194,12 @@ describe('the install preflight (#3611)', () => {
     const other = await install(installer, 'shelf', v);
     const held = await bind({ host: other });
     expect([held.status, JSON.stringify(await held.json())]).toEqual([409, expect.stringContaining('binding_held')]);
+    // Nor when the row was written by another bind after this one read none: the write itself refuses.
+    const early = vi.spyOn(host.admin, 'peerBinding').mockResolvedValueOnce(undefined);
+    const raced = await bind({ host: other });
+    expect([raced.status, JSON.stringify(await raced.json())]).toEqual([409, expect.stringContaining(`binding_held: this app is already bound to ${shelf}`)]);
+    early.mockRestore();
+    expect(await host.admin.peerBinding(staff, installer, label, 'shelf')).toMatchObject({ targetScopeId: shelf });
 
     // The bound host is not retired from under the plugin; the unbound one is.
     const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
@@ -320,6 +333,40 @@ describe('the install preflight (#3611)', () => {
     expect((await push(unchanged)).status).toBe(201);
   });
 
+  it("moves a plugin to another app's install as its one host, and binds it to no second one", async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const offering = async (slug: string) =>
+      install(installer, slug, await served(slug, '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: `${slug}/resolve`, ...resolve } } } } } }));
+    const [cabinet, bookcase] = [await offering('cabinet'), await offering('bookcase')];
+    const tag = await install(installer, 'tag', await served('tag', '1.0.0', { calls: ['cabinet', 'bookcase'], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } }));
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/tenants/${installer}/scopes/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const hosts = async () => {
+      const bound = [];
+      for (const s of [cabinet, bookcase]) if ((await host.admin.contractBindingsTo(staff, installer, s)).length > 0) bound.push(s);
+      return bound;
+    };
+
+    expect((await send(`${tag}/contract-bindings`, 'POST', { host: cabinet })).status).toBe(200);
+    // The install's binding never replaces a host, another app's install included.
+    const second = await send(`${tag}/contract-bindings`, 'POST', { host: bookcase });
+    expect([second.status, JSON.stringify(await second.json())]).toEqual([409, expect.stringContaining(`binding_held: this app is already bound to ${cabinet}`)]);
+    expect(await hosts()).toEqual([cabinet]);
+
+    // The panel does: the old host admits it no longer and is free to go, with the pick for calls kept.
+    expect((await send(`${tag}/peer-bindings`, 'PUT', { vertical: 'bookcase', targetScopeId: bookcase })).status).toBe(200);
+    expect(await hosts()).toEqual([bookcase]);
+    expect(await host.admin.peerBinding(staff, installer, tag, 'cabinet')).toMatchObject({ targetScopeId: cabinet, invalidated: false });
+    // A suspended host takes no write, so its row is cleared and it is the host no longer.
+    await host.admin.suspendScope(staff, installer, bookcase);
+    expect((await send(`${tag}/peer-bindings`, 'PUT', { vertical: 'cabinet', targetScopeId: cabinet })).status).toBe(200);
+    expect(await hosts()).toEqual([cabinet]);
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    expect([(await archive(cabinet)).status, (await archive(bookcase)).status]).toEqual([409, 200]);
+  });
+
   it("names another workspace's bound uses to a confined pusher only as a count", () => {
     const own = { tenantId: publisher, scopeId: 'S1', targetScopeId: 'T1', contract: '@x/c@1', misfits: ['op.out: gone'] };
     expect(boundUseBreakRefusal('shelf', [own], 2)).toBe(
@@ -346,8 +393,16 @@ describe('the install preflight (#3611)', () => {
       return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
     };
 
+    // Step 5b: the contract is admitted at the install the row names, and nowhere else.
+    const admitted = async () => {
+      const at = [];
+      for (const s of [first, second]) if ((await host.admin.contractBindingsTo(staff, installer, s)).some((b) => b.contracts.includes(person))) at.push(s);
+      return at;
+    };
+
     expect((await bind(second)).status).toBe(200);
-    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+    expect([await rows(), await called(), await admitted()]).toEqual([[['rack', second]], second, [second]]);
+    expect(await boundUseBreaksOf({ admin: host.admin, actor: staff }, 'installer/rack', undefined)).toMatchObject([{ scopeId: reader, targetScopeId: second }]);
 
     // Every other reader finds that row by the registered name: the held check, the people step and the retire guard.
     expect((await bind(first)).status).toBe(409);
@@ -358,14 +413,14 @@ describe('the install preflight (#3611)', () => {
     // A row already held under the registered name is renamed, not kept beside a second one.
     await host.admin.setPeerBinding(staff, installer, reader, 'installer/rack', second);
     expect((await bind(second)).status).toBe(200);
-    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+    expect([await rows(), await called(), await admitted()]).toEqual([[['rack', second]], second, [second]]);
 
     // The panel writes by the same rule, and clears the one row under either name, as a removal of the host does.
     await host.admin.unarchiveScope(staff, installer, first);
     expect(await (await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first })).json()).toMatchObject({ changed: true, previous: second });
-    expect([await rows(), await called()]).toEqual([[['rack', first]], first]);
+    expect([await rows(), await called(), await admitted()]).toEqual([[['rack', first]], first, [first]]);
     expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: null })).status).toBe(200);
-    expect(await rows()).toEqual([]);
+    expect([await rows(), await admitted()]).toEqual([[], []]);
 
     // The people step writes by it too.
     expect(await (await send('people-master', 'POST', { targetScopeId: second })).json()).toMatchObject({ outcome: 'bound', master: 'rack' });

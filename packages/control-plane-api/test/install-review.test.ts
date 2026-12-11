@@ -78,7 +78,7 @@ describe('the install review (#3613)', () => {
     };
     asInstaller = await token(installer);
     asPublisher = await token(publisher);
-    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true], ['shelf', true]] as const) {
+    for (const [slug, listed] of [['notes', true], ['hidden', false], ['idle', true], ['shelf', true], ['plug', true]] as const) {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed });
     }
     await serve('hidden', '1.0.0', {});
@@ -108,8 +108,10 @@ describe('the install review (#3613)', () => {
       outbound: ['api.example.com'],
       publicRead: { maxBytes: 1024 },
       connectors: null,
+      contracts: null,
       unreadable: [],
       review: { versionId: v1, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      binding: null,
     });
     // The owner and staff read the SQL, and are bound to the same digest: it covers the SQL whoever reads.
     for (const [headers, t] of [[asPublisher, publisher], [asStaff, installer]] as const) {
@@ -128,10 +130,32 @@ describe('the install review (#3613)', () => {
   it('names a present field it cannot read rather than leaving it out', () => {
     const facts = installReviewFactsOf({
       vertical: 'notes', versionId: 'v', version: '1.0.0', migrations: null,
-      manifestJson: JSON.stringify({ registry: { permissions: 'all' }, ownerGrants: ['NOT A KEY'], outbound: 'everywhere', connectors: [{}] }),
+      manifestJson: JSON.stringify({
+        registry: { permissions: 'all' }, ownerGrants: ['NOT A KEY'], outbound: 'everywhere', connectors: [{}], model: { uses: 'everything' },
+      }),
     });
-    expect(facts).toMatchObject({ permissions: null, ownerGrants: null, migrations: null, unreadable: ['connectors', 'outbound', 'ownerGrants', 'registry'] });
+    expect(facts).toMatchObject({
+      permissions: null, ownerGrants: null, migrations: null, contracts: null,
+      unreadable: ['connectors', 'model.contracts', 'outbound', 'ownerGrants', 'registry'],
+    });
     expect(installReviewFactsOf({ vertical: 'notes', versionId: 'v', version: '1.0.0', migrations: null, manifestJson: '[' }).unreadable).toEqual(['manifest']);
+  });
+
+  it("shows the contracts a version uses, in its digest, and on a tenant's read what each use would bind to there (guard 2)", async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const declared = { plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } };
+    const v = await serve('plug', '1.0.0', { calls: [], model: { entities: {}, ...declared } });
+    const tenantRead = (await (await read('plug')).json()) as InstallReview;
+    expect(tenantRead).toMatchObject({
+      contracts: declared,
+      binding: { plugin: true, hosts: [], refusals: [{ code: 'contract_not_offered', contract: person }] },
+    });
+    // A read of one version is about no tenant: the same contracts and digest, and no plan.
+    const versionRead = (await (await app.request(`/verticals/plug/versions/${v}/install-review`, { headers: asStaff })).json()) as InstallReview;
+    expect(versionRead.contracts).toEqual(declared);
+    expect(versionRead.review).toEqual(tenantRead.review);
+    expect(versionRead).not.toHaveProperty('binding');
   });
 
   it("answers another tenant's private app as an unknown one, refuses another tenant's path, and 409s an app nothing serves", async () => {

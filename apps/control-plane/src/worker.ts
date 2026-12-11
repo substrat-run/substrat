@@ -119,7 +119,6 @@ import {
   takeScopeStorageReading,
   type StorageGaugeOwner,
   ConnectorRevokeUnsupported,
-  webCryptoSecretBox,
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
@@ -286,6 +285,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  openCredentialCandidate,
   resolveInjectedCredential,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
@@ -436,6 +436,7 @@ import {
   environmentOwnable,
   type ConnectorEnv,
 } from './connectors.js';
+import { secretBoxFor } from './secret-box.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -1234,6 +1235,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CUTOVER_AUTHORITY?: string;
   /**
+   * K-68: who answers whose connection a provider's callback or a delivered mail is for. Unset or `off`
+   * (the default): the directory's copy. `compare`: the same, with a log line where the registry's claim
+   * says otherwise. `registry`: the registry's claim, and the copy where it has none or cannot be asked.
+   * Read by `ControlPlaneDO` itself; the claims are made by the mirror, so it needs `DIRECTORY_MIRROR`.
+   */
+  DIRECTORY_CONNECTION_LOOKUP?: string;
+  /**
    * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
    * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
    * none. `all`, or a comma list of tenant ids. The drain stays the real path.
@@ -1978,12 +1986,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
-   * B18 (K-74, owner decision 2026-12-08): exact registry app IDs, comma-separated, whose pushed
-   * scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
+   * B18 (K-74, owner decisions 2026-12-08 and 2026-12-11): `all`, or exact registry app IDs,
+   * comma-separated, whose pushed scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
    * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
-   * drain reads its pending intents in pages (#4183). Unset ⇒ none; there is
-   * no fleet-wide value, and the issuer-mail app is never bound. A listed app's scope on the drain
-   * path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
+   * drain reads its pending intents in pages (#4183). Unset ⇒ none; the
+   * issuer-mail app is never bound. Under any value, a scope on the drain path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_INTENT_CAPS_BROKER?: string;
@@ -2351,7 +2358,7 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
 let intentCapsRefusalLogged = false;
 
 /** B18: the apps whose scripts get `SUBSTRAT_INTENT_CAPS`; a refused setting names none, once logged. */
-function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> } {
+function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> | 'all' } {
   const selection = intentCapsBrokerApps(env.VERTICAL_INTENT_CAPS_BROKER);
   if (selection.state === 'refused' && !intentCapsRefusalLogged) {
     intentCapsRefusalLogged = true;
@@ -3178,21 +3185,6 @@ function verticalsFor(env: Env): Record<string, VerticalClient> {
     });
   }
   return out;
-}
-
-/** The connection-secret box (#574), when the seal key is configured — the dashboard's
- *  exact convention (base64/base64url key, labelled key id) so operators set one shape. */
-function secretBoxFor(env: Env): SecretBox | undefined {
-  if (!env.SECRET_BOX_KEY) return undefined;
-  const b64 = env.SECRET_BOX_KEY.trim().replace(/-/g, '+').replace(/_/g, '/');
-  const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, '=');
-  const key = Uint8Array.from(atob(padded), (ch) => ch.charCodeAt(0));
-  if (key.length !== 32) {
-    throw new Error(
-      `SECRET_BOX_KEY must decode to 32 bytes (got ${key.length}) — use \`openssl rand -base64 32\``,
-    );
-  }
-  return webCryptoSecretBox(env.SECRET_BOX_KEY_ID ?? 'sb1', key);
 }
 
 /**
@@ -5268,9 +5260,9 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
 /**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
- * connection, or the one a connection-level connector call is made for, of a vertical-defined
- * connector its running version declares, and answers the value with the field's D-81 binding and the
- * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ * connection, the one a connection-level connector call is made for, or the typed credential a trial
+ * carries sealed, of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and the
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by the egress worker in TEST only.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -5278,6 +5270,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       return { ok: false, status: 503, reason: 'credential injection is not available in this environment (#3476)' };
     }
     const host = hostFor(this.env);
+    const box = secretBoxFor(this.env);
     return resolveInjectedCredential(
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
@@ -5285,6 +5278,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
           (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
+        ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -5732,7 +5726,7 @@ async function drainOneScope(
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
       // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
       // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
-      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR, enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -5936,12 +5930,11 @@ function connectorSweepOptionsFor(
     // reference, and the text is staff's ledger row under it (`recordFailure` below).
     sweepers: connectorSweepersFor(env),
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
-    // calling into its vertical: one call per bound scope, to that scope's own deployment. #3376:
-    // with each connection swept from its own alarm, a connector that sweeps whole connections is
-    // called once for all of them instead, and the platform lands its answer in each scope.
+    // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
+    // connector that declares it, one for the whole connection, landed here in each scope (#3376).
     sweeperFor: (c) =>
       isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: ownsConnectionSweep(owner, c.id) }, c)
+        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
         : undefined,
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running

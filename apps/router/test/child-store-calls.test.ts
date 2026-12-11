@@ -1,6 +1,5 @@
 /**
- * K-64 (#2995): a store call for a child of the dispatched scope, behind `CHILD_STORE_CALLS`. The
- * store answers whatever it is sent, so a refusal below is the router's, made before anything is
+ * K-64 (#2995): a store call for a child of the dispatched scope. The store answers whatever it is sent, so a refusal below is the router's, made before anything is
  * signed, and `sent` says what left.
  */
 import { readFileSync } from 'node:fs';
@@ -9,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import { scopeId, scopeStoreObjectName, tenantId } from '@substrat-run/contracts';
 import { RouteMemoryCache, ROUTE_MEMORY_TTL_MS, type ScopeLink } from '@substrat-run/adapter-cloudflare/routing';
 import { handleStoreCall } from '../src/store-calls.js';
+import { confirming, DEPLOYMENT } from './confirming.js';
 import { rememberedScopeLink } from '../src/child-store-scope.js';
 
 const TENANT = tenantId.parse('01JTESTATTACHTENANT000000A');
@@ -20,9 +20,9 @@ const KEY = (
   ) as { privateKeyPkcs8: string }
 ).privateKeyPkcs8;
 const PROOF = 'sbsp_' + 'A'.repeat(43);
-const LINK: ScopeLink = { parentScopeId: PARENT, vertical: 'docs', status: 'active', servingRef: 'docs-serving' };
+const LINK: ScopeLink = { parentScopeId: PARENT, vertical: 'docs', status: 'active', servingRef: DEPLOYMENT };
 const CALLER = {
-  vertical: 'docs', tenantId: TENANT, scopeId: PARENT, deploymentRef: 'docs-serving',
+  vertical: 'docs', tenantId: TENANT, scopeId: PARENT, deploymentRef: DEPLOYMENT,
   stores: [{ binding: 'GRAPH', driver: 'graph' }],
 };
 const CALL = { scopeId: CHILD, binding: 'GRAPH', operation: 'read', proof: PROOF };
@@ -30,23 +30,22 @@ const CALL = { scopeId: CHILD, binding: 'GRAPH', operation: 'read', proof: PROOF
 /** One call through a directory answering `link`, with an isolate's memory that may outlive it. */
 async function call(
   link: () => Promise<ScopeLink | undefined>,
-  opts: { setting?: string; caller?: Partial<typeof CALLER> | { deploymentRef?: null }; request?: object; cache?: RouteMemoryCache; now?: () => number } = {},
+  opts: { caller?: Partial<typeof CALLER> | { deploymentRef?: null }; request?: object; cache?: RouteMemoryCache; now?: () => number } = {},
 ) {
   const read = vi.fn(link);
   const sent: string[] = [];
   const outcome = await handleStoreCall(
     {
       STORE_CALLER_KEY: KEY,
-      CHILD_STORE_CALLS: 'setting' in opts ? opts.setting : 'on',
       scopeLink: rememberedScopeLink(read, opts.cache ?? new RouteMemoryCache(), opts.now),
-      DISPATCH: {
+      ...confirming({
         get: () => ({
           fetch: async (request) => {
             sent.push(((await request.json()) as { objectName: string }).objectName);
             return Response.json({ result: 1 });
           },
         }),
-      },
+      }),
     },
     { ...CALLER, ...opts.caller },
     opts.request ?? CALL,
@@ -79,19 +78,6 @@ it.each<[string, ScopeLink | undefined]>([
 
 it('refuses a child while the caller names no deployment, even one dispatched per version', async () => {
   expect((await call(async () => ({ ...LINK, servingRef: null }), { caller: { deploymentRef: null } })).outcome).toMatchObject(REFUSED);
-});
-
-it.each([undefined, 'off', 'true'])('reads nothing and refuses as before with the setting %s', async (setting) => {
-  const { outcome, read } = await call(async () => LINK, { setting });
-  expect(outcome).toMatchObject(REFUSED);
-  expect(read).not.toHaveBeenCalled();
-});
-
-it("refuses a child's call made for a person before anything is read: an erasure could not find them there (K-67)", async () => {
-  const { outcome, sent, read } = await call(async () => LINK, { request: { ...CALL, onBehalf: { token: 'a.person.token' } } });
-  expect(outcome).toMatchObject({ ok: false, status: 403, code: 'substrat.person_refused' });
-  expect(read).not.toHaveBeenCalled();
-  expect(sent).toEqual([]);
 });
 
 it("a call for the dispatched scope, and a child's call with no proof, read nothing", async () => {

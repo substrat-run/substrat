@@ -69,6 +69,7 @@ function world(over: Partial<Scope> = {}, reach: (target: string) => Promise<'un
       ...(deliveryPath ? { deliveryPath } : {}),
       admin: {
         getScopeRecord: async () => (calls.push('read'), rec),
+        contractBindingsTo: async () => [],
         verticalServing: async () => ({ ref: 'acme-live', versionId: 'v4', doClasses: [], migrationTag: 't' }),
         markScopeProvisioned: async (_a, _t, _s, version, outcome) => {
           calls.push(`mark ${version} ${JSON.stringify(outcome)}`);

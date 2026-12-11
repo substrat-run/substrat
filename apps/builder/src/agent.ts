@@ -97,7 +97,8 @@ import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS,
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
+import { MemoryTurns, stageSnapshot } from './submitted-source.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { ControlPlaneClient } from '@substrat-run/control-plane-api';
@@ -492,6 +493,8 @@ export class BuilderAgent extends DurableObject<Env> {
 	#heldSignIns = new HeldSignIns(this.ctx.storage);
 	#builderAnswers = new HeldBuilderAnswers(STUDIO_BUILDER_ANSWER_TTL_MS);
 	#tenantSlug = '';
+	/** A submitted source being read and staged, or a release being collected: one at a time (submitted-source.ts). */
+	#memoryTurns = new MemoryTurns();
 	#repoRoot(entry: ProjectEntry): string { return `${REPO}/${PROJECTS}/${entry.id}`; }
 
 	async #hasRepository(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry): Promise<boolean> {
@@ -559,7 +562,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }, staged?: () => void): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -587,11 +590,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (request.snapshot) {
 				await log.begin('stage submitted source');
 				// stage-source reads the tree from the sandbox's disk, so it goes there before the
-				// queue. Kept in `request` it would sit in this DO's memory for the whole wait and
-				// build: an async frame holds its locals across every await.
+				// queue. It is deleted from the request itself, not from a copy: an async frame holds its
+				// locals across every await, so the caller's frame would keep the tree in this DO's
+				// memory for the whole wait and build.
 				await checkedExec(sb, 'mkdir -p /build');
-				await writeSandboxFile(sb, '/build/snapshot.json', JSON.stringify(request.snapshot));
-				request = { ...request, snapshot: undefined };
+				await stageSnapshot(sb, '/build/snapshot.json', request.snapshot);
+				delete request.snapshot;
 			} else if (accepted?.submitted !== undefined) {
 				// Every start stages the kept snapshot again: a reset took the sandbox it was written to.
 				await log.begin('stage submitted source');
@@ -601,10 +605,12 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				submittedDirectory ??= await stagedDirectory(sb, '/build/snapshot.json');
 			}
+			// Nothing large is held from here to the release, so the next source may be read.
+			staged?.();
 			await log.begin('wait for the build queue');
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
-				const startedWork = Date.now();
+				let startedWork = Date.now();
 				await log.begin('check out the repository');
 				entry = (await this.#registry()).projects.find((p) => p.slug === slug);
 				if (!entry && !isSubmitted) {
@@ -682,10 +688,14 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				const checks = await runProjectChecks(checksPlan, { dir: input.root, deadline, exec: (command) => sb.exec(command) });
 				await log.begin('collect the release');
+				// The wait for the turn is the platform's too, so the meter leaves it out.
+				const asked = Date.now();
+				const collected = await this.#memoryTurns.take();
+				startedWork += Date.now() - asked;
 				const { form, dataLoss } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
-				});
+				}).finally(collected);
 				const gate = JSON.parse(form.get('origin') as string)?.gate;
 				const origin = entry.repository.kind === 'github' && submittedDirectory === undefined
 					? { source: 'git', gitRepo: `${entry.repository.owner}/${entry.repository.repo}`, gitCommit: revision, gitRef: entry.repository.branch }
@@ -740,6 +750,24 @@ export class BuilderAgent extends DurableObject<Env> {
 		} finally {
 			await raw.destroy().catch(() => undefined);
 		}
+	}
+
+	/**
+	 * The build a waited-for request asks for, or its refusal. A method of its own so the body as it
+	 * was parsed is let go when this returns, and the request answered here is the only copy.
+	 */
+	async #requestedBuild(req: Request): Promise<{ slug: string; request: SourceBuildRequest } | Response> {
+		const { slug, request, scalars } = await req.json() as { slug: string; request: unknown; scalars?: unknown };
+		// A request the contract refuses is the caller's 400, not an unexplained 500.
+		const parsed = sourceBuildRequest.safeParse(request);
+		if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
+		// A request the control plane streamed here comes with the scalars it judged the push by,
+		// parsed from the bytes before the snapshot. They are the same bytes this parse read, so
+		// a difference means the two parses disagree about what was asked: nothing is built.
+		if (scalars !== undefined && streamedScalarsDiffer(scalars, parsed.data)) {
+			return refuse(400, 'the build request differs from the one the control plane judged');
+		}
+		return { slug, request: parsed.data };
 	}
 
 	/**
@@ -1255,17 +1283,16 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (url.pathname === '/internal/build' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
 			return orBuildFailure(buildId, async () => {
-				const { slug, request, scalars } = await req.json() as { slug: string; request: unknown; scalars?: unknown };
-				// A request the contract refuses is the caller's 400, not an unexplained 500.
-				const parsed = sourceBuildRequest.safeParse(request);
-				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-				// A request the control plane streamed here comes with the scalars it judged the push by,
-				// parsed from the bytes before the snapshot. They are the same bytes this parse read, so
-				// a difference means the two parses disagree about what was asked: nothing is built.
-				if (scalars !== undefined && streamedScalarsDiffer(scalars, parsed.data)) {
-					return refuse(400, 'the build request differs from the one the control plane judged');
+				// The body stays unread until it is this build's turn, so a tenant's overlapping pushes
+				// are never all in memory at once. The turn ends once the source is on the sandbox.
+				const staged = await this.#memoryTurns.take();
+				try {
+					const build = await this.#requestedBuild(req);
+					if (build instanceof Response) return build;
+					return await this.#build(build.slug, build.request, buildId, undefined, staged);
+				} finally {
+					staged();
 				}
-				return await this.#build(slug, parsed.data, buildId);
 			});
 		}
 		// A build accepted without a waiting client (#2951): answered with its id once it is stored,

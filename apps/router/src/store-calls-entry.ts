@@ -27,8 +27,6 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
           : undefined,
         // B5: the ask whether the call's proof is live, signed as every call the router makes into a
         // deployment for the platform (K-66's platform row), beside the platform credential.
-        STORE_PROOF_CONFIRM: env.STORE_PROOF_CONFIRM,
-        CHILD_STORE_CALLS: env.CHILD_STORE_CALLS,
         scopeLink: rememberedScopeLink(createScopeLinkReader(env.CONTROL_PLANE), childLinks),
         PLATFORM_SECRET: env.PLATFORM_SECRET,
         signCall: (unsigned, claims) =>

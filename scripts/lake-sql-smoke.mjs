@@ -3,7 +3,7 @@
  * The smoke test to pass before the control plane's lake query engine is on (#1334, K-70). Prod's
  * config names the lake's bucket (`LAKE_BUCKET`), so the query token reaching the control plane is
  * all it takes to switch the R2 SQL client (`packages/control-plane-api/src/r2-sql-engine.ts`) on.
- * This runs the client and the SQL the control plane compiles, with the token the control plane holds,
+ * This runs the client and the SQL the control plane compiles, with the read-only token from the secrets file,
  * against the lake as it is, and says whether each shape works:
  *
  *   pnpm --filter @substrat-run/control-plane-api build      # the client and compilers are run from dist
@@ -16,7 +16,7 @@
  * the response envelope and that R2 SQL accepts the SQL (the timestamp comparisons included), and
  * reads nothing. `--sample` reads one recent event and the newest row of each data set the lake holds, to prove the
  * decode path (the `row` JSON, the time columns' types, an admin-log row becoming an entry). It
- * prints only counts and types, never a value. It is a person's read with the control plane's
+ * prints only counts and types, never a value. It is a person's read with the lake's
  * query token, outside the control plane, so it is not in the access log: run `--sample` only as
  * part of turning the engine on or of replacing its token.
  *
