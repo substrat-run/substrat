@@ -144,6 +144,12 @@ export interface OutboundPolicy {
    * and is refused, which is the safe direction.
    */
   scope?: string;
+  /**
+   * #3476: the one connection a connection-level connector call is made for, beside an empty `scope`.
+   * Credential injection alone reads it. Absent (a router that predates it): such a call names no
+   * caller to inject for, and is refused.
+   */
+  connection?: string;
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;

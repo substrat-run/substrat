@@ -25,6 +25,14 @@ export {
   type ClientConfig,
 } from './emit-client.js';
 export {
+  clientConfigs,
+  clientModels,
+  isModelFile,
+  renderClientFrom,
+  type ClientModule,
+  type RenderedClient,
+} from './client-source.js';
+export {
   renderEntry,
   renderScopeFacet,
   EntryEmitError,

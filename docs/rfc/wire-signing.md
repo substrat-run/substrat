@@ -239,12 +239,13 @@ for counters only (a throw or a rejection from it is ignored), and never into a 
 line a caller can read. Nothing secret is compared in the verifier, so the time a refusal takes
 reveals nothing secret. The single answer stops a caller from learning which check failed.
 
-**A throw is answered as the platform's own failure, never through the legacy path.** The entry
+**A throw is answered as the platform's own failure, never through the legacy path**, with the one
+exception for a failing nonce store in `dual` below. The entry
 answers a verifier throw (a misbuilt key set, a missing replay policy, a cache that fails or does
 not answer in time) with a 5xx whose body is fixed and identical for every throw: it never
 carries the error's text, a cache error's included. The error's detail goes only to the platform's
-own telemetry, never into the response, and the throw is counted as its own outcome (§8). It
-never falls back to the legacy path, in
+own telemetry, never into the response, and the throw is counted as its own outcome (§8). Apart
+from that exception it never falls back to the legacy path, in
 `dual` or otherwise, so a missing cache is an error the counters show, not a hole the flip later
 turns into an outage.
 
@@ -257,8 +258,17 @@ into every deployment of an environment, so a bad value there would otherwise an
 of every deployment with the 5xx. In `dual` either is counted, as `no-nonce-store` or `keys`, and the
 request is handed on as it came, so `dual` still refuses nothing new: a valid legacy credential is
 served as today, and anything else meets the vertical's own checks. The count blocks the flip. In
-`signed-only` either is the fixed 5xx. A store that exists and throws, or does not answer within a
-second, is the 5xx in every state, as above. The store (§10, follow-on 5) reaches a version only when it is
+`signed-only` either is the fixed 5xx.
+
+**A store that exists and throws, or does not answer within a second**, is the 5xx in `signed-only`,
+and in `dual` for a call with no valid legacy credential beside it. In `dual` with one, the fault is
+counted as `nonce-store` and the request is served on the legacy credential, as it came. This amends
+the rule as first written, which answered the 5xx in every state. A scope object that is only now
+starting can take longer than the second, so that rule made `dual` refuse calls it served before
+signing existed. Serving admits nothing new: the same credential with no envelope at all is served in
+`dual`, so an attacker who could make the store fail gains nothing by it. The claims of an envelope
+whose nonce was not spent are never handed to the vertical, and the count still blocks the flip. The
+control plane also resends such a call once where it is answered (#4356). The store (§10, follow-on 5) reaches a version only when it is
 rebuilt on a vertical-host and adapter that carry it, so a version built before counts that fault on
 every call that keeps nonces (§4), and §7's gate on `signed-only` names the store as a standing
 blocker until a record can say which versions carry it.
@@ -324,7 +334,8 @@ payload (Q7).
   rightly forgotten the first use. That refusal is counted as `claim-after-until`, not `replay`,
   so a slow body is not read as an attack. A cache that cannot answer throws, and the call fails as the platform's
   own fault, never as acceptance. The entry bounds each claim in time (a second is proposed) and
-  treats a timeout as that throw, so a claim that never settles cannot hang the request.
+  treats a timeout as that throw, so a claim that never settles cannot hang the request. In `dual` a
+  valid legacy credential beside the envelope still serves the request (§3.4); the envelope is not accepted.
 - **A call that keeps nonces pins its scope.** A cache lives in one scope's object, so the
   endpoint pins the `scopeId` it claims through, and the verifier throws on a cache with no pinned
   scope, absent or `null` alike. That also refuses the unscoped call with a cache that the last
@@ -381,7 +392,7 @@ reads its claim clock before the seam is asked, and a call whose body finishes a
 refused as `claim-after-until` (a `reason`: served by a valid legacy credential in `dual`, the 401
 in `signed-only`), never counted as `no-nonce-store`. With the seam empty that check never runs.
 Only a store that exists and throws (reaching it included), or does not answer within the second, is
-the store's failure, the 5xx in every state.
+the store's failure: counted and served by a valid legacy credential in `dual`, the 5xx otherwise (§3.4).
 
 ## 5. Verifier states
 
@@ -847,7 +858,9 @@ the entry narrows but does not end.
      settings give is `wireUploadFor`'s own rule (`wireUploadGiven`), so a walked script and an
      uploaded one are given the same. A script with no record is read back on every pass that
      reaches it: one whose modules hold no platform entry verifies nothing, and is skipped
-     (`no-entry`), never recorded as verifying. A pass is refused before it walks anything while the
+     (`no-entry`), never recorded as verifying. One whose version holds no stored manifest, uploaded
+     before manifests were kept, can't be read that way and is skipped too (`no-manifest`). A pass is
+     refused before it walks anything while the
      settings are refused (the rollout setting does not parse, or the lists do not load), since giving
      every script nothing would withdraw the lists fleet-wide.
    - **How it runs.** A person's act (a staff sign-in, never a service token), a dry run unless told
@@ -934,8 +947,8 @@ the entry narrows but does not end.
      (an envelope's 120 s and 30 s of skew each side), the control plane makes its scoped calls one
      at a time per scope (at most 100 a second, so 18 000 rows, and ten times that), and a scope's
      object serves about 1 000 requests a second (180 000 rows). A claim at the cap throws, after its
-     purge committed, and the entry answers it as the store's failure (fail closed, counted as
-     `nonce-store`); the store drains as rows expire.
+     purge committed, and the entry takes it as the store's failure (counted as
+     `nonce-store`; answered or, beside a valid legacy credential in `dual`, served, §3.4); the store drains as rows expire.
    - **How the entry reaches it.** Through the host the vertical registered (§4), so a version carries
      the store once it is rebuilt on a current vertical-host and adapter. A bundle that registers no
      host, or a host from before the store, is the static `no-nonce-store`. The readiness report

@@ -22,7 +22,6 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.0",
     "@substrat-run/adapter-cloudflare": "workspace:^",
-    "@substrat-run/adapter-email": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",

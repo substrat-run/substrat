@@ -257,8 +257,8 @@ edges.
 - **Background work still waits for a pass.** Much of it can now run from the object that owns
   it, and work due by event already does, but the platform intents, the lake drain and the
   reaps are moved by switches that are off (chapter 11). The delivery broker that replaces the
-  kick and the pending-intent cap is built and off by default. The cap can now be raised to 256
-  intents (or 4 MiB) for a named app whose scopes the broker serves live, but no app is named by default, so an
+  kick and the pending-intent cap is built and off by default. The cap can now be lifted
+  for a named app whose scopes the broker serves live, but no app is named by default, so an
   operation that raises a thirty-third pending intent still fails (chapter 5).
 - **Per-jurisdiction DO ids are not built.** `eu` and `us` name guarantees whose enforcement is
   not there yet, which is why provisioning gates them. `global` is what every scope is today.

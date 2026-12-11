@@ -245,8 +245,8 @@ listed them as deferred:
   environment) has one home scope, found by a lookup rather than stored.
 - **Work due by an event, from the scope's own alarm** — a purge, or a schedule declared
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
-  sweeper in between. A control plane configured with `VERTICAL_PURGE_DUE=event` has its uploader
-  bind `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
+  sweeper in between. The hosted control plane's uploader binds
+  `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
   alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
   platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
   unset by default). The `*/15` pass still runs, as the check.

@@ -656,9 +656,6 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
-      '@substrat-run/kernel':
-        specifier: workspace:^
-        version: link:../../packages/kernel
       hono:
         specifier: ^4.13.13
         version: 4.13.24
@@ -1358,9 +1355,6 @@ importers:
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
-      drizzle-orm:
-        specifier: ^0.45.2
-        version: 0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6)
       hono:
         specifier: ^4.13.13
         version: 4.13.24
@@ -1707,9 +1701,6 @@ importers:
       '@substrat-run/adapter-cloudflare':
         specifier: workspace:^
         version: link:../../packages/adapter-cloudflare
-      '@substrat-run/adapter-email':
-        specifier: workspace:^
-        version: link:../../packages/adapter-email
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../../packages/adapter-sqlite
@@ -1939,9 +1930,6 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
-      '@substrat-run/oidc-rp':
-        specifier: workspace:^
-        version: link:../../packages/oidc-rp
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -2450,9 +2438,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
-      ai:
-        specifier: 7.1.1
-        version: 7.1.1(zod@4.6.7)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
