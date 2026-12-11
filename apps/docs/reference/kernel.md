@@ -146,7 +146,7 @@ statements both adapters run against them, so self-host and production record th
 |---|---|---|
 | `attachment-gate.ts` | `attachmentGateOf`, `decideAttachmentRemove` | The permission an attachment target is held to: `read` for listing, opening and searching, `write` for upload and remove, judged the same way by both adapters |
 | `download-link.ts` | `mintDownloadUrl`, `revokeDownloadLink`, … | #3139: a link that reads one attachment as the person who minted it, for a caller with no cookie. The kernel holds the row, the secret and every decision read off them |
-| `delegation-ceiling.ts` | `delegationCeilingOf`, `outsideCeiling`, … | #3161: a person's call made through another app, with the delegated scope as a per-call ceiling. The call may do what the person holds and what was delegated, nothing more |
+| `delegation-ceiling.ts` | `delegationCeilingOf`, `outsideCeiling`, `assertDelegatedRead`, … | #3161: a person's call made through another app, with the delegated scope as a per-call ceiling. The call may do what the person holds and what was delegated, nothing more. With `readOnly` (D-96) an operation that changed a row is refused and rolled back |
 | `entitlement-denial.ts` | `entitlementDenial`, `refuseEntitlement`, … | #3105: an entitlement refusal in two halves, the detail the caller reads (which names no other key the tenant holds) and the line staff read |
 | `landing-refusal.ts` | `landingRefusalSaid` | #3235: what a connection's tenant may read about why a landing failed, apart from staff's full error |
 

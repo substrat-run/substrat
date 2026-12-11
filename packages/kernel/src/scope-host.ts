@@ -1189,6 +1189,8 @@ export interface ScopeStub {
    * absent kind reads as unrecorded, never as a principal.
    */
   readonly subjectKind?: CheckSubject['kind'];
+  /** The host holds this stub to reads (`ScopeDelegation.readOnly`): a door that asked for it and is not told so calls nothing. */
+  readonly readOnly?: true;
   invoke<O = unknown, I = unknown>(
     operation: string,
     input?: I,
@@ -1264,7 +1266,8 @@ export interface PersonScopeOptions extends ScopeStubOptions {
    * empty `scope` admits nothing. Absent: the person acting directly, as before. A malformed one is
    * refused at `getScope` (`validation_failed`), never ignored. With `via`, the call also passes
    * the peer door's admission for that vertical (declared, switched on) on every invoke, and is
-   * refused `forbidden` as the peer itself would be.
+   * refused `forbidden` as the peer itself would be. With `readOnly`, an operation that changes a
+   * row is refused `forbidden` and rolled back.
    */
   delegation?: ScopeDelegation;
 }

@@ -8950,6 +8950,7 @@ export class CloudflareScopeHost implements ScopeHost {
                 : verticalCaller !== undefined
                   ? 'vertical'
                   : undefined,
+      ...(delegation?.readOnly ? { readOnly: true as const } : {}),
       // #3360: a person's stub only. An impersonation session is another door.
       ...(principal !== undefined && sessionId === undefined
         ? {

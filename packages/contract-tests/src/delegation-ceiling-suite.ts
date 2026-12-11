@@ -260,12 +260,35 @@ export function delegationCeilingContractSuite(adapterName: string, makeFixture:
       });
     });
 
+    describe('a call that may only read (`readOnly`, D-96)', () => {
+      const reader = () => host.getScope(alice, t, s, { delegation: { actor: ACTOR, scope: [CEILING_A], readOnly: true } });
+
+      it('reads within its keys, and the stub says the host holds it to reads', async () => {
+        const stub = await reader();
+        expect(stub.readOnly).toBe(true);
+        expect(await stub.invoke('ceiling/rows')).toEqual({ rows: await rows() });
+        expect(await codeOf(stub.invoke('ceiling/b'))).toBe('permission_denied');
+        expect((await as([CEILING_A])).readOnly).toBeUndefined();
+      });
+
+      it('an operation that wrote a row or emitted an event is refused, and leaves neither', async () => {
+        const stub = await reader();
+        const before = await rows();
+        expect(await codeOf(stub.invoke('ceiling/mark'))).toBe('forbidden');
+        expect(await rows()).toBe(before);
+        const id = ulid();
+        expect(await codeOf(stub.invoke('ceiling/note', { id }))).toBe('forbidden');
+        expect((await host.admin.entityHistory(staff, t, s, { entityType: CEILING_NOTE_ENTITY, entityId: id })).entries).toEqual([]);
+      });
+    });
+
     it('a malformed delegation is refused at the door, never ignored', async () => {
       for (const delegation of [
         { actor: '', scope: [CEILING_A] },
         { actor: ACTOR, scope: CEILING_A },
         { actor: ACTOR },
         { actor: ACTOR, scope: [CEILING_A], via: { vertical: CEILING_PEER } },
+        { actor: ACTOR, scope: [CEILING_A], readOnly: false },
       ]) {
         expect(await codeOf(host.getScope(alice, t, s, { delegation } as never))).toBe('validation_failed');
       }
