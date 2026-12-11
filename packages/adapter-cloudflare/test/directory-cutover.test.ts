@@ -2550,3 +2550,109 @@ describe('directory cut-over, what a tenant’s scopes take up (K-68 step 3e)', 
     });
   });
 });
+
+describe('directory cut-over, the tenant’s own row and its apps’ bindings (K-68 step 3e)', () => {
+  const rowIn = (stub: DurableObjectStub, tenantId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
+  const bindingsIn = (stub: DurableObjectStub, tenantId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT caller_scope_id, vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ?`, tenantId).toArray());
+  const actionsOf = (directory: Directory, tenantId: string, action: string) =>
+    runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE tenant_id = ? AND action = ? ORDER BY id`, tenantId, action).toArray()
+        .map((r) => [JSON.parse(String(r['before'])), JSON.parse(String(r['after']))]));
+  const HELD = '2026-12-31T00:00:00.000Z';
+
+  it('a verified tenant’s name, status and serving hold are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
+    const { directory, world } = await verified((sql, w) => sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, w.t, w.other));
+    const { t, other } = world;
+    expect((await flip(directory, t, 'on')).tables).toContain('tenants');
+    const same = async (want: Record<string, unknown>) => {
+      for (const stub of [tenantObject(t), directory]) expect(await rowIn(stub, t)).toMatchObject(want);
+    };
+
+    expect(await directory.setTenantName(t, 'Renamed', entry(t, 'setTenantName') as never)).toBe('B');
+    expect(await directory.setTenantName(t, 'Renamed', entry(t, 'setTenantName') as never)).toBe('Renamed');
+    expect(await actionsOf(directory, t, 'setTenantName')).toEqual([[{ name: 'B' }, null]]);
+    expect(await directory.setTenantStatus(t, 'suspended')).toBe('active');
+    await same({ name: 'Renamed', status: 'suspended', deleting_at: null });
+
+    // One hold for every tenant the payer pays for, each where its row is; a repeat writes and audits nothing.
+    for (let i = 0; i < 2; i++) {
+      expect(await directory.setServingHold(other, HELD, entry(other, 'setServingHold') as never)).toEqual({ payer: t, tenants: [t, other].sort() });
+    }
+    await same({ serving_held_until: HELD });
+    expect(await rowIn(directory, other)).toMatchObject({ serving_held_until: HELD });
+    expect(await actionsOf(directory, t, 'setServingHold')).toEqual([[{ until: null }, { until: HELD, tenants: 2 }]]);
+    expect(await directory.claimServingCheck(other, NOW, NOW)).toEqual({ payer: t, notice: null, heldUntil: HELD });
+    expect(await directory.claimServingCheck(other, NOW, '2020-01-01T00:00:00.000Z')).toBeNull();
+    expect([await directory.recordServingNotice(t, 'warned'), await directory.recordServingNotice(t, 'warned')]).toEqual([true, false]);
+    await same({ serving_checked_at: NOW, serving_notice: 'warned' });
+
+    // Read from the object, not the copy.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL WHERE tenant_id = ?`, t));
+    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t)]).toEqual(['Renamed', HELD]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'Renamed', serving_held_until = ? WHERE tenant_id = ?`, HELD, t));
+
+    await directory.settleDirectoryMirror();
+    expect(await rowIn(registryStub(env.DIRECTORY_REGISTRY), t)).toMatchObject({ name: 'Renamed', status: 'suspended' });
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a verified tenant’s peer bindings are judged on its scopes, written first in its own object, and invalidated with the scope they name', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('peer_bindings');
+    const [caller, target, gone] = [ulid(), ulid(), ulid()];
+    for (const [id, slug, vertical] of [[caller, 'caller', 'meridian'], [target, 'target', 'todo'], [gone, 'gone', 'todo']] as const) {
+      await directory.provisionScope(t, id, { ...scopeRecord(slug), kind: 'app', vertical }, NOW);
+      await directory.transitionScopeOrRefusal(t, id, ['provisioning'], 'active', 'activate');
+    }
+    const binding = (target_scope_id: string, invalidated: number, contracts: string | null = null) =>
+      ({ caller_scope_id: caller, vertical: 'todo', target_scope_id, invalidated, contracts });
+    const same = async (rows: unknown[]) => {
+      for (const stub of [tenantObject(t), directory]) expect(await bindingsIn(stub, t)).toEqual(rows);
+    };
+
+    expect(await directory.setPeerBinding(t, caller, 'todo', caller)).toMatchObject({ ok: false, code: 'not_found' });
+    expect(await directory.setPeerBinding(t, caller, 'todo', gone, '["a"]')).toEqual({ ok: true, changed: true, previous: null });
+    await same([binding(gone, 0, '["a"]')]);
+    expect(await directory.setPeerBinding(t, caller, 'todo', target, null, true)).toMatchObject({ ok: false, code: 'conflict' });
+    expect(await directory.peerBinding(t, caller, 'todo')).toMatchObject({ target_scope_id: gone, invalidated: 0 });
+
+    await directory.archiveScopeFamilyOrRefusal(t, gone, ['active'], 'archive');
+    await same([binding(gone, 1, '["a"]')]);
+    expect(await directory.setPeerBinding(t, caller, 'todo', target)).toEqual({ ok: true, changed: true, previous: gone });
+    await same([binding(target, 0, '["a"]')]);
+    expect(await directory.setPeerBinding(t, caller, 'todo', null)).toMatchObject({ ok: true, changed: true });
+    await same([]);
+  });
+
+  it('a cut-over tenant is handed back to the directory before it is reaped, and one not handed back yet is refused', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // Only an active tenant is flipped on; its deletion is then written first in its own object.
+    await directory.setTenantStatus(t, 'deleting', entry(t, 'setTenantStatus') as never);
+    expect(await rowIn(tenantObject(t), t)).toMatchObject({ status: 'deleting' });
+    await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { cutOver: unknown } }).directoryCutover;
+      const flipOff = cutover.cutOver;
+      cutover.cutOver = async () => ({ state: 'draining' });
+      await expect((async () => instance.reapTenant(t))()).rejects.toThrow(/still being handed back/);
+      cutover.cutOver = flipOff;
+    });
+    expect(await rolesIn(directory, t)).toHaveLength(1);
+    expect(await directory.reapTenant(t, entry(t, 'reapTenant') as never)).toBe('deleting');
+    await directory.settleDirectoryMirror();
+    for (const stub of [directory, tenantObject(t)]) {
+      expect(await rolesIn(stub, t)).toEqual([]);
+      expect(await rowIn(stub, t)).toMatchObject({ status: 'reaped', deleting_at: null });
+    }
+    expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
+  });
+});
