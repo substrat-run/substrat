@@ -304,6 +304,7 @@ import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
+import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import {
@@ -1612,6 +1613,13 @@ class EnvironmentServeBehindScript extends ControlPlaneError {
       `the serving record of the environment '${name}' of '${slug}' changed while this serve's upload added a Durable ` +
         "Object class, so the record's migration tag is behind its script's (#2577)",
     );
+  }
+}
+
+/** A promote whose copy of an installed app, taken before its version record moves, failed. The new code is live. */
+class PrePromoteCopyFailed extends Error {
+  constructor(cause: unknown) {
+    super(messageOfThrow(cause), { cause });
   }
 }
 
@@ -6847,7 +6855,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             if (!client) throw new ControlPlaneError(501, 'a pre-promote snapshot needs the scope’s serving deployment');
             await orchestratedSnapshot(c, s.tenantId, s, {
               expiresAt: prePromoteSnapshotExpiresAt(Date.now()),
-            }, { client, via: 'serving-script' });
+            }, { client, via: 'serving-script' }).catch((e: unknown) => {
+              throw new PrePromoteCopyFailed(e);
+            });
           }
           await c.var.admin.bindScopeVersion(actor, s.tenantId, s.id, versionId, {
             acknowledge,
@@ -11256,7 +11266,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // one canonical path either way.
       const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
       const vertical = await verticalForScope(c, scope);
-      const tables = vertical ? await vertical.exportScope(scopeId) : dump.tables;
+      const tables = vertical ? await readScopeForExport(vertical, scopeId, exportBudget(), { retry: retryTransient }) : dump.tables;
       if (full) {
         // Store tables are opaque. The platform reads them from the store script (#2207); a
         // store it cannot name or reach refuses the pull rather than omitting it.
@@ -11356,10 +11366,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const mask = full ? undefined : await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
       const live = scopes.filter((s) => s.status !== 'reaped');
       const data: ScopeDump[] = [];
+      // One file, so one budget across every scope in it.
+      const budget = exportBudget(TENANT_EXPORT_MAX_BYTES);
       for (const scope of live) {
         const dump = await c.var.admin.exportScope(actor, tenantId, scope.id);
         const vertical = await verticalForScope(c, scope);
-        const tables = vertical ? await vertical.exportScope(scope.id) : dump.tables;
+        const tables = vertical ? await readScopeForExport(vertical, scope.id, budget, { retry: retryTransient }) : dump.tables;
         data.push({
           ...dump,
           tables: mask ? await maskDump(tables, mask) : tables,
@@ -12216,7 +12228,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const kept = await holder.keptCopy(scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
-    const tables = await holder.exportScope(scopeId);
+    const tables = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
     if (full === 'true') return c.json({ ...dump, tables, masked: false, script, kept });
     const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
     return c.json({ ...dump, tables: await maskDump(tables, mask), masked: true, script, kept });
@@ -15083,6 +15095,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     if (channel === 'prod') {
+      /** Whether the new code is live: what failed after it is not a failed serve, and is not said to be. */
+      let served = false;
       try {
         // K-65 (#3539): a release into an earlier major is served on its script. No install is
         // adopted or rebound (each one on that script runs it from the record). The store backfill
@@ -15090,6 +15104,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // installs on its script alone.
         if (earlierMajor !== undefined) {
           await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
+          served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           await startWarmup();
           const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
@@ -15101,6 +15116,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           });
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, earlierMajorEndsAt ? { earlierMajorEndsAt } : {});
+        served = true;
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a
         // dispatch-backed vertical (#321), in the correct order (serve → adopt → rebind),
@@ -15116,24 +15132,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // The serve, the adopt and the backfill reach every install of the vertical, whoever's, so
         // what failed is withheld from a confined caller (#2540), and the tenant the backstop would
         // have filed it under reads only the sentence.
-        // #2577: a serve refused after its upload already runs the new code, so neither says which code runs.
-        const sentence = (reference: string) =>
-          e instanceof ServeRecordBehindScript
-            ? `promoted, but the in-place serve failed — another serve changed the serving record while this one ` +
+        // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
+        const copyFailed = e instanceof PrePromoteCopyFailed;
+        const sentence = (reference: string): string => {
+          if (e instanceof ServeRecordBehindScript) {
+            return (
+              `promoted, but the in-place serve failed — another serve changed the serving record while this one ` +
               `added a Durable Object class, so promoting again cannot land until the record is repaired (reference ${reference})`
-            : `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
+            );
+          }
+          if (copyFailed) {
+            return (
+              `promoted and live, but the safety copy of an installed app failed, so no copy of it from before this ` +
+              `version exists. To go back, rewind the app to the point it recorded before it migrated. Promote again ` +
+              `to finish moving the installs (reference ${reference})`
+            );
+          }
+          // A release into an earlier major moves no install (K-65).
+          if (served && earlierMajor !== undefined) return `promoted and live, but the promote did not finish — promote again to retry (reference ${reference})`;
+          if (served) return `promoted and live, but moving the installed apps onto it did not finish — promote again to retry (reference ${reference})`;
+          return `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
+        };
         const withheld = withheldFailure(
           c,
           {
             operation: 'promote.serve',
-            stage: 'serve-in-place',
+            stage: copyFailed ? 'pre-promote-copy' : !served ? 'serve-in-place' : earlierMajor === undefined ? 'adopt' : 'after-serve',
             vertical: slug,
             version: versionId,
             tenantId: (await failureSubject(c)).tenantId,
             status: 502,
             message: messageOfThrow(e),
           },
-          e,
+          // What failed the copy, not its wrapper: the row reads who refused, and why, off it.
+          copyFailed ? e.cause : e,
           sentence,
         );
         c.set('failureRecorded', true);
