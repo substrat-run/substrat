@@ -22,6 +22,8 @@ asks for it (owner decision 2026-12-11).
 
 ## 1. Problem
 
+This section describes the platform as it was before D-64.
+
 Every connector is a first-party package registered in `CONNECTORS`
 (`apps/control-plane/src/connectors.ts`), mirrored by the dashboard's `PROVIDERS` catalog, and held to
 it by `lint:connector-grants`. A new provider is a dependency, a registry entry and a control-plane
