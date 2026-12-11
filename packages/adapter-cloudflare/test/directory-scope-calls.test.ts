@@ -37,6 +37,38 @@ describe('a directory write on a scope names its tenant (K-68)', () => {
     });
   });
 
+  it('holds a scope’s erasure keys, lifecycle records and support sessions to its tenant', async () => {
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`scope-rows-${ulid()}`));
+    const [own, other, scope, session] = [ulid(), ulid(), ulid(), ulid()];
+    await runInDurableObject(directory, async (instance, { storage }) => {
+      const cp = instance as unknown as ControlPlaneDO;
+      for (const id of [own, other]) insertOf(storage.sql, 'tenants', { tenant_id: id, slug: `r-${id.toLowerCase()}`, name: 'R', status: 'active', created_at: NOW });
+      insertOf(storage.sql, 'scopes', { scope_id: scope, tenant_id: own, status: 'active', vertical: 'acme', created_at: NOW });
+      cp.insertSubjectKey({ scopeId: scope, subjectId: 'sub', tenantId: own, keyId: 'k1', wrappedDek: 'w', createdAt: NOW });
+      const held = () => ['scope_tenant_asks', 'scope_lifecycle_receipts', 'scope_lifecycle_failures'].map((t) => storage.sql.exec(`SELECT COUNT(*) AS n FROM ${t}`).one().n);
+      const reads: ((t: string) => unknown)[] = [(t) => cp.readSubjectKey(scope, 'sub', t), (t) => cp.readSubjectKeys(scope, ['sub'], t)];
+      for (const read of reads) {
+        await expect(async () => read(other)).rejects.toThrow(/does not belong to tenant/);
+        expect([read(own)].flat()).toMatchObject([{ keyId: 'k1' }]);
+      }
+      const calls: [string, (t: string) => unknown, number[]][] = [
+        ['recordTenantAsks', (t) => cp.recordTenantAsks([scope], NOW, { [scope]: t }), [1, 0, 0]],
+        ['recordLifecycleFailure', (t) => cp.recordLifecycleFailure(scope, 'r1', 'd1', 'no answer', NOW, t), [1, 0, 1]],
+        ['recordLifecycleReceipt', (t) => cp.recordLifecycleReceipt(scope, 'r1', NOW, true, 'd1', t), [1, 1, 0]],
+      ];
+      for (const [method, call, after] of calls) {
+        const before = held();
+        await expect(async () => call(other), method).rejects.toThrow(/does not belong to tenant/);
+        expect(held(), method).toEqual(before);
+        await call(own);
+        expect(held(), method).toEqual(after);
+      }
+      // A support session another tenant's door asks for is unknown to it, as it will be to that tenant's object.
+      cp.writeImpersonation([session, 'staff:test', 'p', own, scope, 'why', 'read', NOW, NOW, null]);
+      expect([cp.readImpersonation(session, other), cp.readImpersonation(session, own)?.id]).toEqual([undefined, session]);
+    });
+  });
+
   it('is named by the host through a scope’s life', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const staff = platformActorId.parse(ulid());
