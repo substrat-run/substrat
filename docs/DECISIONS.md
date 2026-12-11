@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-174 decisions · 96 plan · 78 kernel
+175 decisions · 96 plan · 79 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -80,8 +80,8 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-32](decisions/K-032-global-is-a-first-class-jurisdiction-and-the-storable-vocabu.md) | 2026-07-21 | kernel | global is a first-class jurisdiction, and the storable vocabulary (eu/us/global) is… |  |
 | [D-36](decisions/D-036-the-staff-admission-gate-moves-to-the-audience-boundary-a-pr.md) | 2026-07-26 | plan | The staff admission gate moves to the audience boundary: a private vertical is self-serve… |  |
 | [D-38](decisions/D-038-builders-keep-the-substrate-vocabulary-the-cloudflare-mappin.md) | 2026-07-26 | plan | Builders keep the substrate vocabulary; the Cloudflare mapping lives behind the platform | #190 |
-| [D-37](decisions/D-037-version-updates-carry-data-forward-verticals-serve-in-place-.md) | 2026-07-27 | plan | Version updates carry data forward: verticals serve in place from ONE stable script per… <br>*restated as K-33* | #286 |
-| [K-33](decisions/K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) | 2026-07-27 | kernel | Verticals serve IN PLACE from one stable script; per-version scripts become the push archive <br>*restated as D-37* <br>*amended by K-65* <br>*amended by K-69* | #286, #278 |
+| [D-37](decisions/D-037-version-updates-carry-data-forward-verticals-serve-in-place-.md) | 2026-07-27 | plan | Version updates carry data forward: verticals serve in place from ONE stable script per… <br>*restated as K-33* <br>*amended by K-79* | #286 |
+| [K-33](decisions/K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) | 2026-07-27 | kernel | Verticals serve IN PLACE from one stable script; per-version scripts become the push archive <br>*restated as D-37* <br>*amended by K-65* <br>*amended by K-69* <br>*amended by K-79* | #286, #278 |
 | [D-39](decisions/D-039-the-permission-registry-ships-in-the-deploy-manifest-the-dec.md) | 2026-07-28 | plan | The permission registry ships in the deploy manifest; the declared surface is a per-version… |  |
 | [D-40](decisions/D-040-the-hosted-vertical-sandbox-is-a-positive-binding-allowlist-.md) | 2026-07-28 | plan | The hosted-vertical sandbox is a positive binding allowlist, not a denylist | #302, #301 |
 | [D-41](decisions/D-041-a-hosted-vertical-reads-its-entitlements-at-request-time-fro.md) | 2026-07-28 | plan | A hosted vertical reads its entitlements at request time from a scope-local projection —… <br>*amended by D-77* | #304, #302, #33 |
@@ -185,3 +185,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-95](decisions/D-095-the-browser-client-is-generated-for-every-app-and-is-part-of-the-surface-a-release-is-held-to.md) | 2026-12-10 | plan | The browser client is generated for every app, and is part of the surface a release is held to <br>*amends D-76* | #4361 |
 | [K-78](decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md) | 2026-12-10 | kernel | A live page asks again when told, and it is told only when its own answer changed | #4361 |
 | [D-96](decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md) | 2026-12-11 | plan | A call between two apps runs as the signed-in person in either direction, and may name the scope it means <br>*amends D-90, K-63* | #3161, #3436 |
+| [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* | #286, #3314 |

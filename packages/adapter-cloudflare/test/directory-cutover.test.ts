@@ -2307,10 +2307,15 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
 
     expect(await directory.setEnvironmentEffectsAndAudit(input, 'own-connections', audit())).toEqual({ changed: true, before: 'none' });
     expect(await directory.setEnvironmentPeerPairAndAudit(input, 'ticket0', 'dev', audit())).toEqual({ changed: true, before: null });
+    expect(await directory.setEnvironmentConnectorRecordingAndAudit(input, 'planima', { version: 1, scrubbed: true, calls: [] }, audit())).toEqual({ changed: true, had: false });
     expect(await directory.setEnvironmentSettingAndAudit(input, 'GREETING', 'hej', audit())).toMatchObject({ changed: true });
     await directory.setEnvironmentSecretAndAudit(input, 'API_TOKEN', { keyId: 'k', ciphertext: 'sealed' }, NOW, audit());
     const held = [`env staging ${v2} own-connections`, 'secret staging API_TOKEN'];
-    for (const stub of [tenantObject(world.t), directory]) expect(await environmentsIn(stub, world.t)).toEqual(held);
+    for (const stub of [tenantObject(world.t), directory]) {
+      expect(await environmentsIn(stub, world.t)).toEqual(held);
+      expect(await runInDurableObject(stub, (_i, state) => state.storage.sql
+        .exec(`SELECT json_group_array(j.key) AS k FROM app_environments, json_each(connector_recordings) AS j WHERE tenant_id = ?`, world.t).one()['k'])).toBe('["planima"]');
+    }
 
     // The reads are the object's, not the copy's.
     await asFallback(directory, (sql) => {

@@ -79,6 +79,7 @@ function bodyOf(
             ? { ...filtersOf(plan.filters, input), [plan.parent.column]: input?.[plan.parent.idFrom] }
             : filtersOf(plan.filters, input),
           ...(plan.total ? { total: true } : {}),
+          ...(plan.position ? { position: true } : {}),
           // The host parsed it against `z.enum(['active', 'archived'])` (#119).
           ...(plan.viewFrom !== undefined && input?.[plan.viewFrom] !== undefined
             ? { view: input[plan.viewFrom] as PageParams['view'] }

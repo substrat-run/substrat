@@ -130,6 +130,8 @@ export interface SupervisedReply<T = unknown> {
   readonly wakeAt: number | null;
   /** The tenant the facet's scope was provisioned for, once it has been. */
   readonly tenant: string | null;
+  /** The call named a route a later rollback or move has touched this facet since: nothing ran. */
+  readonly moved?: true;
 }
 
 /**
@@ -145,6 +147,8 @@ export interface ScopePlatformSwitches {
   readonly deliveryHandoff?: string;
   /** `SUBSTRAT_PURGE_DUE` (#3540). */
   readonly purgeDue?: string;
+  /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
+  readonly cadenceDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
   /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
@@ -277,7 +281,7 @@ export const SCOPE_RPC_METHODS = [
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
   'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
-  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'readTogether',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
@@ -314,7 +318,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
@@ -362,6 +366,7 @@ export const SCOPE_CALL_TENANT_ARG = {
   importPushed: 1,
   invoke: 3,
   invokeApprovedProcess: 3,
+  invokeReadOnly: 3,
   mintBecomeCapabilityBoundedFor: 0,
   mintBindLinkBoundedFor: 0,
   orphanAttachmentsReply: 2,

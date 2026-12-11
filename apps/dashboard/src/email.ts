@@ -140,7 +140,7 @@ export function servingNoticeEmail(input: ServingNoticeMail): EmailMessage {
       ? [
           `${input.teamName} has used at least ${used} on Substrat this month, which reaches the ${ceiling} limit for teams with no card on file.`,
           '',
-          `Its apps are paused and answer visitors with "service unavailable". They resume on ${longDate(input.heldUntil!)}, or as soon as a card is added in Billing.`,
+          `Its apps are paused and answer visitors with "service unavailable". They resume on ${longDate(input.heldUntil!)}, or within about five minutes of a card being added in Billing.`,
         ]
       : [
           `${input.teamName} has used at least ${used} on Substrat this month, past 80% of the ${ceiling} limit for teams with no card on file.`,

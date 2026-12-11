@@ -244,6 +244,9 @@ await platform.sweep();
 - `probe` and `probeCandidate` are there too.
 - An event your connector routes is dispatched once the operation that emitted it has returned. A
   dispatch that fails is logged, and it is not retried.
+- A connector the platform ships, such as Planima, runs beside yours when you name it in `platform`.
+  It is answered by a mock or a recording, never by the provider:
+  [Run it locally, against a mock](/connectors/planima#run-it-locally-against-a-mock).
 - Do not also call `declareConnectorEvents` on the dev host. `devConnectorPlatform` registers the
   routed events itself.
 

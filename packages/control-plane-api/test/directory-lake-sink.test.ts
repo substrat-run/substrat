@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { DirectoryLakeRow } from '@substrat-run/kernel';
-import { createPipelinesDirectoryLakeSink } from '../src/directory-lake-sink.js';
+import { createPipelinesDirectoryLakeSink, DIRECTORY_LAKE_COLUMNS } from '../src/directory-lake-sink.js';
 
 /** The schema the directory stream is created from (`pnpm lint:lake-schema` holds it to the outbox). */
 const declared = JSON.parse(
   readFileSync(new URL('../../../scripts/lake/directory-stream-schema.generated.json', import.meta.url), 'utf8'),
-) as { fields: { name: string }[] };
+) as { fields: { name: string; type: string; required: boolean }[] };
 
 const fake = () => {
   const requests: Record<string, unknown>[][] = [];
@@ -33,11 +33,20 @@ describe('createPipelinesDirectoryLakeSink (K-70)', () => {
     expect(ref).toBe('pipelines:directory/7..9#1');
   });
 
-  it('refuses an empty batch and a row whose time is unreadable, sending nothing', async () => {
+  it('judges a row by the columns the stream is created with, and leaves one that does not fit out of the batch', async () => {
+    expect(DIRECTORY_LAKE_COLUMNS).toEqual(Object.fromEntries(declared.fields.map((f) => [f.name, f.required ? f.type : `${f.type}?`])));
+    const { requests, stream } = fake();
+    const bad = row({ actor: { system: 'mod' } as never });
+    const notATime = row({ seq: 9, at: 'yesterday' });
+    const { refused } = await createPipelinesDirectoryLakeSink(stream).ship([bad, notATime, row({ seq: 10 })]);
+    expect(refused).toEqual([bad, notATime]);
+    expect(requests.flat().map((r) => r.seq)).toEqual([10]);
+  });
+
+  it('refuses an empty batch, sending nothing', async () => {
     const { requests, stream } = fake();
     const sink = createPipelinesDirectoryLakeSink(stream);
     await expect(sink.ship([])).rejects.toThrow(/empty batch/);
-    await expect(sink.ship([row({ at: 'yesterday' })])).rejects.toThrow(/unreadable time/);
     expect(requests).toEqual([]);
   });
 });

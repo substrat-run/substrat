@@ -196,6 +196,17 @@ off for every app:
   reaches its pair, as described above.
 - **A connection the environment stores itself**, such as a Scrive account, takes effect at
   once. Until this is on, run `substrat scope provision` on the environment's scope after storing it.
+- **Connector calls answered from a recording.** Give the environment a scrubbed recording of a
+  connector's calls, and its connections answer from it instead of the provider:
+
+  ```bash
+  substrat environment connector-recording test planima planima.json
+  substrat environment effects test recorded-connections
+  ```
+
+  The environment still connects an account. Any value serves as its key or token, since nothing is
+  sent with it; an address, such as a shop's, has to be the recorded one. A request the recording has no answer for fails and says which one. A provider you
+  connect by signing in to it (Fortnox) has to be connected before you choose `recorded-connections`.
 - **Calls answered from a recording.** When the other app has no environment of the same name, you
   can give your environment a recording of that app's answers instead:
 

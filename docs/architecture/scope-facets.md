@@ -231,9 +231,16 @@ later claim wrote, seal one, or move the route:
    is refused ("routed before the move"), never taken. Recording the move closes the live-read sockets
    the old object holds, whichever path moved it, so their clients reconnect through the route.
 
-A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) reads the record in
-the object form's object before every call to a scope and makes the call where it says, so a route
-never outlives a move or a rollback. The delivery broker (as an object and behind its supervisor),
+A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) makes every call where
+the record says the scope is served, so a route never outlives a move or a rollback. The object asked
+reads the record and runs the method in the same request (`serveCall`), so a scope the object form
+serves costs no more requests than in an app that runs one class. A scope a facet serves costs one
+request to the old object per isolate, not per call: the isolate remembers it and asks the supervisor
+first. That memory is a hint, never the answer. It holds the fencing token the route moved under, which
+the record keeps, and the facet runs the call only while that is the last token a move or a rollback was
+admitted under there. A rollback's seal and a later move's load each raise it, in the same transaction,
+so a facet that is sealed, or loaded and not yet routed to, refuses the call before it runs, and the
+caller goes back to the record. The delivery broker (as an object and behind its supervisor),
 its relay and the lake writer address a scope the same way (`servingScopeStub`), wherever the script
 binds the supervisor class as `SCOPE_SUPERVISED`. The host runs a move (`moveScopeIntoFacetLocal`) or a rollback
 (`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
