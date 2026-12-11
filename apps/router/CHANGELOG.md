@@ -1,5 +1,22 @@
 # @substrat-run/router
 
+## 0.9.30
+
+### Patch Changes
+
+- 16bd071: D-88's serving hold: `HostAdmin.setServingHold` holds every tenant a team's payer pays for until a given instant, and a tenant provisioned under a held team is held too. A held tenant's routes answer 503 with `Retry-After` at the hold's end, and its peer calls are refused. Nothing sets a hold yet.
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [6ce4608]
+- Updated dependencies [88d77e5]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+
 ## 0.9.29
 
 ### Patch Changes

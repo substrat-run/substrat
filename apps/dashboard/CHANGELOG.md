@@ -1,5 +1,35 @@
 # @substrat-run/dashboard
 
+## 0.52.11
+
+### Patch Changes
+
+- de7f52f: An install binds each contract its app uses to a live install that offers it, as its peer binding for that install's app (`POST /tenants/:tenantId/scopes/:scopeId/contract-bindings`), refusing what the plan refuses, two installs of one app, and a different choice than a binding already held. Archiving an install a contract binding names is refused, through the archive route and through an app's own archive request, and so is moving it onto another app. `GET /tenants/:tenantId/scopes/:scopeId/bound-installs` answers that refusal before anything is removed: the dashboard's Delete reads it first, and Retire, there and in the console, archives before it releases a hostname. Deleting an organization clears the bindings between apps that hold each other, so none of them keeps serving, and logs one it could not take down.
+- 2e675d8: The dashboard binds its own directory's read-model namespace, inert until `LOGIN_TEAMS_FROM_KV` is on, and deploys through the resolved wrangler config.
+- Updated dependencies [be34991]
+- Updated dependencies [de7f52f]
+- Updated dependencies [49ca6ab]
+- Updated dependencies [7be92d2]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [a284763]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [3c42929]
+- Updated dependencies [50072ee]
+- Updated dependencies [6ce4608]
+- Updated dependencies [7f9e0ac]
+- Updated dependencies [88d77e5]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+- Updated dependencies [6e36215]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/vertical-host@0.259.0
+  - @substrat-run/control-plane-api@0.259.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+  - @substrat-run/control-plane-client@0.16.0
+
 ## 0.52.10
 
 ### Patch Changes

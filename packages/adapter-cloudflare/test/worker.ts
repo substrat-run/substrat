@@ -1256,11 +1256,18 @@ export const KickSlowDO = defineKickCoalescerDO<KickEnv>({
 export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
   passesFromAlarm: true,
+  // K-74: a kick asking for `waiting` leaves work behind until the log says `settled:<scope>`.
+  later: { waitsMs: [300_000, 900_000], of: (wants) => (wants?.has('waiting') ? ['waiting'] : null) },
   run: async (env, producer, wants) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
     const passes = (await log.lines()).filter((l) => l.startsWith('pass:') && l.endsWith(`:${producer.scopeId}`)).length;
+    if (wants?.has('waiting')) {
+      const lines = await log.lines();
+      if (lines.includes(`throws:${producer.scopeId}`) && passes === 1) throw new Error('the pass failed');
+      return lines.includes(`settled:${producer.scopeId}`) ? { later: false } : {};
+    }
     return { more: passes < 2 ? ['events'] : false };
   },
 });
