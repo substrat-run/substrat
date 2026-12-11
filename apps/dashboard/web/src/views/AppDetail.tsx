@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
-import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
-import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
-import { updatePlacement } from '../lib/release-ledger';
+import { DEV_MOCK, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
+import { act, answered, reads, useLive } from '../lib/live';
+import { updatePlacement, withWalked, type Walked } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
 import { isPrereleaseVersion, oidcCallbackUrl } from '@substrat-run/contracts';
 import { relativeTime, shortDate, shortId, untilTime } from '../lib/format';
@@ -774,12 +774,11 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   const [eventsCursor, setEventsCursor] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // The app's REAL running version (the version its scope is bound to — what the router
-  // serves), not a hardcoded label. Same source as the Deployments tab. `undefined` while
-  // asking, `null` when the read failed: the two render differently ('…' against '—'), and
-  // the Running tile is derived from this, so a scope change clears it — or the tile
-  // would caption the previous app's version until the new read lands, and for ever if
-  // it does not.
-  const [dep, setDep] = useState<AppDeployments | null | undefined>(undefined);
+  // serves), not a hardcoded label. The Deployments tab's own read. `undefined` while
+  // asking, `null` when the read failed: the two render differently ('…' against '—'). An app
+  // still being set up runs nothing yet, and is asked about the moment it does.
+  const deployments = useLive(app.status === 'provisioning' ? undefined : reads.getAppDeployments({ scopeId: app.app_scope_id }));
+  const dep = deployments.status === 'loading' || deployments.status === 'idle' ? undefined : (deployments.data ?? null);
   // The owner seat, read ONCE here for both the status band's tile and the card below —
   // see OwnerSeatCard. `undefined` = still asking, `null` = the platform cannot answer.
   const [seat, setSeat] = useState<OwnerSeatView | null | undefined>(undefined);
@@ -788,10 +787,6 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   // under the new app's name.
   const seatScope = useRef(app.app_scope_id);
   const seatRead = useRef(0);
-  // The scope `dep` was read for. The seat read waits for `dep` (it is keyed by the running
-  // version, #1345), and in the render right after navigating `dep` still holds the
-  // previous app's deployments — which must not become this app's version key.
-  const depScope = useRef<string | null>(null);
   // Its own generation, beside `seatScope`: the seat
   // effect re-runs on the running VERSION as well as the scope, so a scope guard alone
   // lets a slow answer for the version this app just moved off overwrite the new one's.
@@ -805,13 +800,11 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   useEffect(() => {
     if (DEV_MOCK) {
       setEvents(mockEventsFor(app));
-      setDep(MOCK_DEPLOYMENTS[0] ?? null);
       setSeat({ state: 'claimed', owner: app.created_by, firstSignIn: null, claimLink: null });
       return;
     }
     let live = true;
     seatScope.current = app.app_scope_id;
-    setDep(undefined);
     setSeat(undefined);
     // An active app's seat is read by the effect below, once its running version is known.
     if (app.status !== 'active') setSeat(null);
@@ -823,20 +816,6 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
         setEventsCursor(p.nextCursor);
       })
       .catch(() => live && setEvents([]));
-    api
-      .appDeployments(teamId, app.app_scope_id)
-      .then((d) => {
-        if (!live) return;
-        depScope.current = app.app_scope_id;
-        setDep(d);
-      })
-      // Settled as unavailable, never left loading: '—' is what the other three tiles
-      // say when a read fails, and a '…' that never resolves is a claim of progress.
-      .catch(() => {
-        if (!live) return;
-        depScope.current = app.app_scope_id;
-        setDep(null);
-      });
     return () => {
       live = false;
     };
@@ -870,7 +849,7 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   // keeps no seat answers 501, and that answer is remembered per running version so a
   // re-render does not ask again (#1345). A failed deployments read leaves the id null,
   // which asks without the memo.
-  const seatVersion = dep !== undefined && depScope.current === app.app_scope_id ? (runningId ?? null) : undefined;
+  const seatVersion = dep !== undefined ? (runningId ?? null) : undefined;
   useEffect(() => {
     if (DEV_MOCK || app.status !== 'active' || seatVersion === undefined) return;
     readSeat(app.app_scope_id);
@@ -1127,7 +1106,7 @@ export function Deployments({
   app,
   canManageApp,
   ownedVertical,
-  promoting = false,
+  promoting: promotingApp = false,
   onPromote,
 }: {
   teamId: string;
@@ -1137,9 +1116,11 @@ export function Deployments({
   promoting?: boolean;
   onPromote?: (versionId: string) => Promise<void>;
 }) {
-  const [dep, setDep] = useState<AppDeployments | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const scopeId = app.app_scope_id;
+  const newest = useLive(reads.getAppDeployments({ scopeId }));
+  // The versions loaded below the first page, which is the part that is kept current.
+  const [walked, setWalked] = useState<Walked | null>(null);
+  const dep = useMemo(() => (newest.data ? withWalked(newest.data, walked) : null), [newest.data, walked]);
   const [updating, setUpdating] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -1158,50 +1139,40 @@ export function Deployments({
   // #286: pre-migration rewind points, offered as a time-boxed backout. Fresh =
   // within the 24h window the platform will actually honor without force.
   const [bookmarks, setBookmarks] = useState<MigrationBookmark[]>([]);
+  const [rewinds, setRewinds] = useState(0);
+  // New versions are a reason to look again.
+  useEffect(() => setSearchGaveUp(false), [newest.data]);
   // K-65 (#3539 part 3): what this app is told — an update applied within its major, a newer major.
-  const [notice, setNotice] = useState<AppReleaseNotice | null>(null);
+  // No notice read (an older plane) → simply no notice.
+  const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // Held past the promote itself, until this tab's own list says what prod is now.
+  const [promotingHere, setPromotingHere] = useState(false);
+  const promoting = promotingApp || promotingHere;
+  // The app itself answers this one, so it is asked when what the app runs has changed and not on a
+  // clock, which would keep its scope awake.
+  const runs = newest.data ? `${newest.data.boundVersionId} ${newest.data.runningVersionId}` : null;
   useEffect(() => {
-    if (DEV_MOCK) {
-      setDep(app.app_scope_id === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS);
-      return;
-    }
+    if (DEV_MOCK || runs === null) return;
     let live = true;
     teamApi(teamId)
-      .getAppReleaseNotice({ scopeId: app.app_scope_id })
-      .then((n) => live && setNotice(n))
-      .catch(() => undefined); // no notice read (an older plane) → simply no notice
-    setSearchGaveUp(false);
-    api
-      .appDeployments(teamId, app.app_scope_id)
-      .then((d) => live && setDep(d))
-      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
-    teamApi(teamId)
-      .listAppBookmarks({ scopeId: app.app_scope_id })
+      .listAppBookmarks({ scopeId })
       .then((b) => live && setBookmarks(b))
       .catch(() => undefined); // no bookmarks surface (embedded/dev) → simply no backout offer
     return () => {
       live = false;
     };
-  }, [teamId, app.app_scope_id, nonce]);
+  }, [teamId, scopeId, runs, rewinds]);
 
-  const ledger = useLedger(teamId, dep);
+  const ledger = useLedger(dep);
 
   // Append the next (older) page of versions below the loaded ones.
   const loadOlderVersions = async () => {
     if (DEV_MOCK || loadingOlder || !dep?.nextCursor) return;
     setLoadingOlder(true);
     try {
-      const p = await api.appDeployments(teamId, app.app_scope_id, { cursor: dep.nextCursor });
-      setDep((d) =>
-        d
-          ? {
-              ...d,
-              versions: [...d.versions, ...p.versions.filter((v) => !d.versions.some((x) => x.id === v.id))],
-              nextCursor: p.nextCursor,
-            }
-          : d,
-      );
+      const p = await teamApi(teamId).getAppDeployments({ scopeId, cursor: dep.nextCursor });
+      setWalked({ versions: [...dep.versions, ...p.versions.filter((v) => !dep.versions.some((x) => x.id === v.id))], nextCursor: p.nextCursor });
     } finally {
       setLoadingOlder(false);
     }
@@ -1223,7 +1194,8 @@ export function Deployments({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lookingForAdmitted, loadingOlder, dep]);
 
-  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load deployments — {err}</div>;
+  if (newest.status === 'refused' || newest.status === 'failed')
+    return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load deployments — {newest.error.message}</div>;
   if (!dep) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading deployments…</div>;
 
   const channelsOf = (versionId: string) => dep.channels.filter((c) => c.versionId === versionId).map((c) => c.channel);
@@ -1252,9 +1224,13 @@ export function Deployments({
   const owner = !!dep.owned;
   const canPromote = selfServe && canManageApp && !!onPromote;
   const promote = async (versionId: string) => {
-    if (!onPromote) return;
-    await onPromote(versionId);
-    setNonce((n) => n + 1); // re-read: the channel moved, and so may the offered update
+    setPromotingHere(true);
+    try {
+      await onPromote?.(versionId);
+      await answered(reads.getAppDeployments({ scopeId }));
+    } finally {
+      setPromotingHere(false);
+    }
   };
   // The stuck state this tab must not leave unexplained: the newest admitted release
   // isn't what prod points at, so no update can be offered until someone promotes it.
@@ -1310,7 +1286,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).updateInstalledApp({ scopeId: app.app_scope_id, snapshot: snapFirst, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).updateInstalledApp({ scopeId: app.app_scope_id, snapshot: snapFirst, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1318,7 +1294,6 @@ export function Deployments({
         return;
       }
       setNote(r.updated ? `Updated ${r.previousVersion ?? '—'} → ${r.version ?? ''}` : 'Already on the latest version.');
-      setNonce((n) => n + 1); // refetch so Running + the table reflect the rebind
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1343,7 +1318,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).bindInstalledApp({ scopeId: app.app_scope_id, versionId: v.id, snapshot: snap, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).bindInstalledApp({ scopeId: app.app_scope_id, versionId: v.id, snapshot: snap, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1351,7 +1326,6 @@ export function Deployments({
         return;
       }
       setNote(`Bound this app to ${v.version}.`);
-      setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1373,7 +1347,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1381,7 +1355,6 @@ export function Deployments({
         return;
       }
       setNote(r.alreadyOnMajor ? `Already on major ${r.major}.` : `Moved to major ${r.major}${r.version ? ` (${r.version})` : ''}. A snapshot of the data before the move is kept.`);
-      setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1401,10 +1374,10 @@ export function Deployments({
     setUpdating(true);
     setNote(null);
     try {
-      await teamApi(teamId).rewindApp({ scopeId: app.app_scope_id, bookmark: bookmark.bookmark });
+      await act(() => teamApi(teamId).rewindApp({ scopeId, bookmark: bookmark.bookmark }));
       setNote('Rewinding — the app restarts on its pre-migration data in a few seconds.');
       setBookmarks([]);
-      setNonce((n) => n + 1);
+      setRewinds((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {

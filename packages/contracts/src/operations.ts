@@ -24,7 +24,7 @@
  * is the thing that refuses a malformed call, rather than a description of a
  * refusal each handler was trusted to implement.
  */
-import { LIST_PAGE_MAX, type CountedPage, type Page } from './pagination.js';
+import { LIST_PAGE_MAX, type CountedPage, type Page, type PositionedPage } from './pagination.js';
 import { z } from 'zod';
 import { entityStateName, entityStateOutput } from './entity-state.js';
 import {
@@ -469,6 +469,20 @@ export interface PagedCommon {
    * must then return `countedPageOf`, and the compiler holds it to that.
    */
   readonly total?: boolean;
+  /**
+   * Also return `position` on the first page: where the scope's event stream stood when the rows
+   * were read (K-75, `PositionedPage`). Say `true` on a list another app starts a copy from, so
+   * that it can read the events on from there.
+   *
+   * Opt-in, because it costs a read and says something the rows do not: when anything last
+   * happened in this scope, also to a caller who may see few of its rows. `ctx.page` answers it
+   * when asked (`position: true`); a handler that composes its own page takes it from the
+   * kernel's `streamPosition(ctx, input)`. The compiler holds the handler to it.
+   *
+   * It is part of what the operation answers: to another app's call, to a caller in process and
+   * to an MCP tool. It is not on the HTTP route, whose body is the entries alone.
+   */
+  readonly position?: boolean;
 }
 
 /**
@@ -1798,6 +1812,8 @@ export type DerivationPlan = {
       /** input field → the column it filters, the parent's id field included. */
       readonly filters: readonly { readonly field: string; readonly column: string }[];
       readonly total: boolean;
+      /** The first page also answers the stream position (K-75). */
+      readonly position?: boolean;
       /** The parent the check narrows to, which must exist — absent for a scope-wide page. */
       readonly parent?: DerivedParent;
       /** The input field that picks the view of an archivable entity (#119), when declared. */
@@ -1865,7 +1881,7 @@ type DeclarationRead = {
     subjectId?: unknown;
     payload?: readonly string[];
   };
-  paged?: { over?: { entity?: unknown; filterable?: readonly string[] }; total?: unknown };
+  paged?: { over?: { entity?: unknown; filterable?: readonly string[] }; total?: unknown; position?: unknown };
   concurrency?: { over?: unknown; idFrom?: unknown };
   gates?: unknown;
   trashed?: unknown;
@@ -2056,6 +2072,7 @@ function listPlan(decl: DeclarationRead, entities: Record<string, EntityDef>): D
     permission,
     filters,
     total: decl.paged?.total === true,
+    ...(decl.paged?.position === true ? { position: true } : {}),
     ...(parent ? { parent } : {}),
     ...(viewFrom !== undefined ? { viewFrom } : {}),
   };
@@ -2365,6 +2382,7 @@ function trashedPlan(decl: DeclarationRead, entities: Record<string, EntityDef>)
   if (decl.emits !== undefined) return 'it emits, and a read announces nothing';
   if (decl.http?.method !== 'GET') return 'it is not served as GET, the method that says it only reads';
   if (decl.paged?.total !== undefined) return 'it asks for a total, and a page of the bin carries none';
+  if (decl.paged?.position !== undefined) return 'it asks for the stream position, and a page of the bin carries none';
   const name = over.entity as string;
   if (decl.output !== entities[name]?.fields) return `its output is not '${name}'s own \`fields\``;
   const base = derivableEntity(name, entities);
@@ -3892,7 +3910,9 @@ export type HandlerInput<O> = ImplInput<O>;
 
 export type HandlerOutput<O> = O extends { output: infer R }
   ? R extends z.ZodType
-    ? O extends { paged: { total: true } }
+    ? O extends { paged: { position: true } }
+      ? PositionedPage<z.infer<R>> & (O extends { paged: { total: true } } ? CountedPage<z.infer<R>> : unknown)
+      : O extends { paged: { total: true } }
       ? CountedPage<z.infer<R>>
       : O extends { paged: unknown }
         ? Page<z.infer<R>>

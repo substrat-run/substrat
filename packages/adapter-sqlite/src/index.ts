@@ -811,6 +811,7 @@ import {
   type SwitchOutcome,
   type SwitchSql,
   OUTBOX_PRUNED_DDL,
+  streamPosition,
   outboxSubscribersOf,
   pruneDrainedOutbox,
   pruneInputOf,
@@ -17871,11 +17872,13 @@ export class SqliteScopeHost implements ScopeHost {
         // cursor when asked (#2073: `pageVisible` may stop at a visible row mid-page).
         const mint = (row: T) =>
           cursorOf(row as Record<string, unknown>, q.sortColumn, plan.idColumn, q.order, q.view);
-        if (!params.total) return pageOf(rows as T[], limit, mint, params.rowCursors);
+        // K-75: read in the same synchronous step as the rows, so no event falls between them.
+        const at = params.position ? { position: streamPosition({ sql: spineSql(rt.db) }, params) } : {};
+        if (!params.total) return { ...pageOf(rows as T[], limit, mint, params.rowCursors), ...at };
         const counted = rt.db.prepare(q.countSql).all(...(q.countParams as never[])) as {
           n: number;
         }[];
-        return countedPageOf(rows as T[], limit, mint, counted[0]?.n ?? 0, params.rowCursors);
+        return { ...countedPageOf(rows as T[], limit, mint, counted[0]?.n ?? 0, params.rowCursors), ...at };
       },
       /**
        * Narrow a permission this caller already holds onto one entity (#K-sharing).
