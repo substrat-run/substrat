@@ -4,6 +4,7 @@ import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { recordOwedIn } from '../src/directory-cutover.js';
+import { exported, memoryBucket } from './directory-object-export-fixture.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 
 /**
@@ -86,6 +87,36 @@ describe('directory cut-over (K-68 step 3e)', () => {
     const mirror = env.MIRROR_CONTROL_PLANE.get(env.MIRROR_CONTROL_PLANE.idFromName(`cutover-off-${ulid()}`));
     expect(await mirror.directoryCutoverStatus()).toEqual({ enabled: false });
     expect(await mirror.cutOverTenantDirectory(ulid(), 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
+  it('a restored object is compared again before its tenant is cut over, and its next first write reaches the directory (D-78)', async () => {
+    const { directory, world } = await verified();
+    const tenant = tenantObject(world.t);
+    const define = (key: string) => directory.defineRoleOrRefusal(world.t, role(key, ['tickets:read']), NONE, false, auditOf(world.t, key));
+    await flip(directory, world.t, 'on');
+    await define('first');
+    await flip(directory, world.t, 'off');
+    const bucket = memoryBucket();
+    const key = await exported(tenant, world.t, bucket);
+    await runInDurableObject(tenant, (instance, state) => {
+      Object.assign(instance, { exportReader: bucket });
+      // What the restore is for: the object lost rows, and with them its place in its ledger.
+      state.storage.sql.exec(`DELETE FROM _substrat_roles`);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_owed_seq`);
+    });
+    await compareAgain(directory);
+    expect(await directory.restoreDirectoryObject(world.t, { key, force: true }, 'staff:test')).toMatchObject({ rows: { _substrat_roles: 2 } });
+    expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({ status: 'blocked', reason: 'the comparison has not finished for this tenant' });
+
+    // Filled again with what the directory holds beyond the export (the restore's own admin row is one).
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    await flip(directory, world.t, 'on');
+    await define('second');
+    await directory.settleDirectoryCutover();
+    expect((await rolesIn(directory, world.t)).map((r) => r.role_key)).toEqual(['first', 'second', 'viewer']);
   });
 
   it('reports readiness without changing the tenant flag on either side', async () => {

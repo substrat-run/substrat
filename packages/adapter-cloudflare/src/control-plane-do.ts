@@ -304,6 +304,7 @@ import {
   installsReconciledOf,
   PROVISIONED_VERSIONS_SQL,
   provisionedVersionsParams,
+  REGISTRY_OWNER,
   tenantOwnerOf,
   type InstallsReconciled,
   type ServingPointer,
@@ -481,6 +482,7 @@ import {
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
+import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput } from './directory-object-restore.js';
 import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -2571,6 +2573,8 @@ export class ControlPlaneDO extends DurableObject {
           bookmarks(): Promise<DirectoryObjectBookmarks>;
           rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
           rewindState(): Promise<{ session: string }>;
+          exports: TenantDirectoryDO['exports'];
+          restoreExport: TenantDirectoryDO['restoreExport'];
         };
         tenantId: string | null;
       }
@@ -2614,16 +2618,63 @@ export class ControlPlaneDO extends DurableObject {
       after: { object: object.tenantId === null ? 'registry' : 'tenant', bookmark: input.bookmark ?? null, at: input.at ?? null, force: input.force ?? false },
       at: new Date().toISOString(),
     });
+    // What the last comparison saw is not what the object will hold.
+    const owner = object.tenantId === null ? REGISTRY_OWNER : tenantOwnerOf(object.tenantId);
+    this.directoryVerify?.forget(owner);
     try {
       // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
       // registry can schedule the restore, and reconciles with the registry's view once it has landed.
-      if (object.tenantId === null) return await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage);
-      return await object.stub.rewind(input);
+      const rewound = object.tenantId === null
+        ? await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage)
+        : await object.stub.rewind(input);
+      this.directoryBackfill?.fillAgain(owner);
+      return rewound;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
       throw err;
     }
+  }
+
+  /** Staff: a tenant's exports in the account, newest first (D-78). Reads only. */
+  async directoryObjectExports(tenantId: string): Promise<{ exports: string[] } | { refused: string }> {
+    const object = this.tenantObjectOf(tenantId);
+    return 'refused' in object ? object : { exports: await object.stub.exports(tenantOwnerOf(tenantId), 'global', tenantId) };
+  }
+
+  /**
+   * Staff: load one of a tenant's exports into its directory object (D-78, `directory-object-restore.ts`).
+   * Audited FIRST, as a rewind is. A tenant whose cut-over flag is not `off` is refused with or without
+   * `force`: its object numbers the writes this directory applies, and a restore would lose the ones still
+   * owed. Its last comparison is forgotten before the object is asked and again after, so no flip rests
+   * on what the object held before. A refusal crosses the hop as data.
+   */
+  async restoreDirectoryObject(tenantId: string, input: DirectoryObjectRestoreInput, actor: string): Promise<DirectoryObjectRestored | { refused: string }> {
+    const object = this.tenantObjectOf(tenantId);
+    if ('refused' in object) return object;
+    const flag = cutoverFlagIn(this.sql, tenantId);
+    if (flag && flag.state !== 'off') return { refused: `tenant ${tenantId} is cut over (${flag.state}): flip it off first` };
+    const owner = tenantOwnerOf(tenantId);
+    this.directoryVerify?.forget(owner);
+    this.recordAdmin({
+      id: ulid(), actor, action: 'restoreDirectoryObject', tenantId, scopeId: null, vertical: null, before: null,
+      after: { object: 'tenant', key: input.key, force: input.force ?? false }, at: new Date().toISOString(),
+    });
+    try {
+      return await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };
+      throw err;
+    } finally {
+      this.directoryVerify?.forget(owner);
+      this.directoryBackfill?.fillAgain(owner);
+    }
+  }
+
+  /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */
+  private tenantObjectOf(tenantId: string): ReturnType<ControlPlaneDO['directoryObjectOf']> {
+    return tenantId === 'registry' ? { refused: 'an export restores a tenant’s object; the registry is rewound' } : this.directoryObjectOf(tenantId);
   }
 
   // -- the routing read model (#3395) -------------------------------------------
@@ -10099,7 +10150,7 @@ const ROUTE_KICK_EXEMPT = new Set([
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',
   // D-78: a directory object's bookmarks and its rewind touch no route.
-  'directoryObjectBookmarks', 'rewindDirectoryObject',
+  'directoryObjectBookmarks', 'rewindDirectoryObject', 'directoryObjectExports', 'restoreDirectoryObject',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;
