@@ -32,7 +32,12 @@ import {
   type EmittedAppContracts,
   type EmittedContractMembers,
   type EmittedContractOffer,
+  type PeerBinding,
+  type PlatformActorId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 import type { ContractTargetSeat } from './contract-binding-reconcile.js';
 
 /** An active install of the tenant, as far as contracts go: what its running version offers. */
@@ -188,6 +193,23 @@ export function boundContractsWith(declared: EmittedAppContracts, target: Offeri
   const plan = contractBindingPlan(declared, [target]);
   if (plan.plugin && plan.hosts.length === 0) return [];
   return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
+}
+
+/**
+ * The caller's peer bindings to installs of `app`, a registered name. An app registered as
+ * `<tenant>/<name>` is bound under that name by the contract binding and under the bare one by a person
+ * who picked it for a declared call (#2252), and both rows are one binding. The install a row names
+ * says which app it binds: the directory writes no row for an install the row's name does not reach.
+ */
+export async function bindingsOfApp(
+  admin: Pick<HostAdmin, 'peerBindings' | 'getScopeRecord'>,
+  actor: PlatformActorId,
+  caller: { readonly tenantId: TenantId; readonly scopeId: ScopeId },
+  app: string,
+): Promise<PeerBinding[]> {
+  const rows = await admin.peerBindings(actor, caller.tenantId, caller.scopeId);
+  const apps = await Promise.all(rows.map(async (b) => (await admin.getScopeRecord(actor, caller.tenantId, b.targetScopeId))?.vertical));
+  return rows.filter((_, i) => apps[i] === app);
 }
 
 /** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */

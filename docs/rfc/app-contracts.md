@@ -200,6 +200,10 @@ app is the registered name of the install that offers it.
   installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
   the contracts, rather than one row overwriting the other. The admin picks one install of that app
   for every contract it offers.
+- A workspace's own app is registered as `<workspace>/<name>`, and an app calling it may declare the
+  bare name, so its row can stand under either. Both name one binding: the guards and the push check
+  read the install a row names, a binding is written onto the row the app already has, and moving or
+  clearing it under one name takes the other along.
 - A row the install already holds is never replaced by a binding: a different choice is refused, and
   the binding is moved on the app's peers panel, as a peer binding is today.
 - Picking an install on that panel binds the contracts the app's running version uses and that

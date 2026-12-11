@@ -322,7 +322,7 @@ import {
   runningContractsOf,
   usesContracts,
 } from './install-preflight.js';
-import { contractBindingPlan, contractBindingTargets, boundContractsWith, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
+import { bindingsOfApp, contractBindingPlan, contractBindingTargets, boundContractsWith, sameContracts, type ContractBindingAnswer } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -18940,11 +18940,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // as before, and picking the same install again is how a person admits a use a later version added
     // (guard 2: a person confirms a match, an update does not). An app that uses none passes none.
     const contracts = body.targetScopeId === null ? undefined : await pickedContracts(c, tenantId, scope, body.targetScopeId);
-    // The markers move with it: the install it leaves and the one it names are both reconciled.
+    // An app bound under two spellings is one binding (`bindingsOfApp`), so every other row for the app
+    // this write leaves or names follows it: else the install it left would still admit this one. The
+    // row of the name written carries the contracts, and a row that follows carries none.
+    const appOf = async (id: ScopeId | null) => (id && (await c.var.admin.getScopeRecord(actor, tenantId, id))?.vertical) || null;
     const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, body.vertical);
-    const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId, contracts);
-    if (!('error' in done) && (held?.contracts?.length || contracts?.length) && done.result.changed) {
-      const targets = [...new Set([held?.targetScopeId ?? null, body.targetScopeId].filter((t): t is ScopeId => t !== null))];
+    const [leaves, names] = [await appOf(held?.targetScopeId ?? null), await appOf(body.targetScopeId)];
+    const others = [];
+    // A clear that finds no row of its name is about the app registered under it.
+    for (const app of new Set([leaves ?? (body.targetScopeId === null ? body.vertical : null), names])) {
+      if (app === null) continue;
+      const to = app === names ? body.targetScopeId : null;
+      const rows = await bindingsOfApp(c.var.admin, actor, { tenantId, scopeId }, app);
+      others.push(...rows.filter((b) => b.vertical !== body.vertical).map((row) => ({ row, to })));
+    }
+    let done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId, contracts);
+    for (const { row, to } of others) {
+      if ('error' in done) break;
+      const { changed, previous } = done.result;
+      const followed = await auditedPeerBinding(c, tenantId, scopeId, row.vertical, to, contracts && []);
+      done = 'error' in followed ? followed : { ...done, result: { changed: changed || followed.result.changed, previous } };
+    }
+    // The markers move with it: the installs it leaves and the one it names are reconciled, also when a
+    // later row failed, since the rows before it stand.
+    const before = [...(held ? [held] : []), ...others.map((o) => o.row)];
+    if (('error' in done || done.result.changed) && (contracts?.length || before.some((b) => b.contracts?.length))) {
+      const targets = new Set([...before.map((b) => b.targetScopeId), ...(body.targetScopeId ? [body.targetScopeId] : [])]);
       for (const target of targets) {
         await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: target });
       }
@@ -19011,19 +19032,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
     // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
     // held to the same install is written again only to record contracts it does not carry yet (a
-    // people binding made before the contract binding, say): the target is never moved here.
+    // people binding made before the contract binding, say): the target is never moved here. The row may
+    // be under the app's other spelling (`bindingsOfApp`): it is the one written then, never a second.
     const toWrite = [];
     for (const target of decision.bind) {
-      const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
+      const own = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
+      const rows = [...(own ? [own] : []), ...(await bindingsOfApp(c.var.admin, actor, { tenantId, scopeId }, target.app)).filter((b) => b.vertical !== target.app)];
+      const held = rows.find((b) => b.targetScopeId !== target.targetScopeId) ?? rows.find((b) => b.contracts?.length) ?? rows[0];
       if (held && held.targetScopeId !== target.targetScopeId) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
       }
       // Also the same install whose row stopped working when that install was archived.
-      if (!held || held.invalidated || !sameContracts(held.contracts, target.contracts)) toWrite.push(target);
+      if (!held || held.invalidated || !sameContracts(held.contracts, target.contracts)) toWrite.push({ ...target, row: held?.vertical ?? target.app });
     }
     const written: { app: string; operationId: string; auditWarning?: string }[] = [];
     for (const target of toWrite) {
-      const done = await auditedPeerBinding(c, tenantId, scopeId, target.app, scopeIdSchema.parse(target.targetScopeId), target.contracts);
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.row, scopeIdSchema.parse(target.targetScopeId), target.contracts);
       if ('error' in done) {
         // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
         // plane that predates the route. What was written before it is kept by the next call.

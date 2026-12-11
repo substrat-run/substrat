@@ -262,11 +262,11 @@ export function offeringInstallsIn(installs: readonly ContractInstall[]): Offeri
 /**
  * The retire guard's read (app-contracts §6): the live installs whose contract binding points at
  * `target`. That is an install whose running version uses a contract `target`'s running version
- * offers, and whose peer binding for `target`'s app, the row the binding wrote, names `target` and
- * is not invalidated. Retiring `target` while one exists would leave that install bound to nothing.
+ * offers, and one of whose peer bindings names `target` and is not invalidated, whichever spelling of
+ * `target`'s app its row is under (#2252). Retiring `target` while one exists would leave that install bound to nothing.
  */
 export async function installsBoundTo(
-  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
   target: Scope,
 ): Promise<string[]> {
   if (!target.vertical) return [];
@@ -278,10 +278,22 @@ export async function installsBoundTo(
   const bound: string[] = [];
   for (const { scope, declared } of installs) {
     if (scope.id === target.id || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
-    const held = await deps.admin.peerBinding(deps.actor, target.tenantId, scope.id, target.vertical);
-    if (held && !held.invalidated && held.targetScopeId === target.id) bound.push(scope.id);
+    if (await isBoundTo(deps, scope, target)) bound.push(scope.id);
   }
   return bound.sort();
+}
+
+/**
+ * Whether a live binding of `caller` names `target`. Judged by the install the row names, never by the
+ * row's own name: an app registered as `<tenant>/<name>` is bound under that name or the bare one.
+ */
+async function isBoundTo(
+  deps: { readonly admin: Pick<HostAdmin, 'peerBindings'>; readonly actor: PlatformActorId },
+  caller: Scope,
+  target: Scope,
+): Promise<boolean> {
+  const rows = await deps.admin.peerBindings(deps.actor, caller.tenantId, caller.id);
+  return rows.some((b) => !b.invalidated && b.targetScopeId === target.id);
 }
 
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
@@ -310,8 +322,8 @@ export interface BoundUseBreak {
 /**
  * App-contracts §6, the push check: the bound uses a new version of `slug` would break, offering
  * `offers`. A use is bound when an install's running version uses a contract an install of `slug`
- * offers today and its peer binding for that install's app names it, not invalidated, as the binding
- * wrote it and the retire guard reads it. It breaks when the new version no longer offers the contract,
+ * offers today and one of its peer bindings names that install, not invalidated, as the retire guard
+ * reads it. It breaks when the new version no longer offers the contract,
  * or offers it with a shape the use does not fit, and the version running now did fit it: a use that
  * already misfits is not this push's doing, and its own app's publisher is the one who can mend it, so
  * it never holds up the offering app. Every live, primary install of `slug` is judged, in
@@ -320,7 +332,7 @@ export interface BoundUseBreak {
  * other installs only where an install of `slug` offers something.
  */
 export async function boundUseBreaksOf(
-  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
   slug: string,
   offers: Readonly<Record<string, EmittedContractOffer>> | undefined,
 ): Promise<BoundUseBreak[]> {
@@ -358,8 +370,7 @@ export async function boundUseBreaksOf(
       for (const { scope, declared } of installs) {
         const used = Object.keys(declared.uses ?? {}).filter((c) => running[c] && useMisfits(declared.uses![c]!, running[c]).length === 0);
         if (scope.id === target.id || used.length === 0) continue;
-        const held = await deps.admin.peerBinding(deps.actor, tenantId, scope.id, target.vertical!);
-        if (!held || held.invalidated || held.targetScopeId !== target.id) continue;
+        if (!(await isBoundTo(deps, scope, target))) continue;
         for (const contract of used.sort()) {
           const offer = offers?.[contract];
           const misfits = offer
