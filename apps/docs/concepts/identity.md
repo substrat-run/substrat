@@ -546,7 +546,10 @@ declares three things, and an app that declares none of them refuses every such 
   minted for another app is not taken from it.
 
 The generated entry then hands the door the declared delegations. A hand-written worker passes them
-itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`.
+itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`. On a node
+dev server, `devOwnerDelegated({ login, delegations, directory, provider, node })` from
+`@substrat-run/dev-issuer` answers the local broker's `delegated` hook the same way, held to reads.
+`demos/notes` asks Todo this way before it shows or keeps a note on a Todo item.
 
 Two things differ from a call to a plugin:
 

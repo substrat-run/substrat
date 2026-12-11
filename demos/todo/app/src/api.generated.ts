@@ -178,6 +178,13 @@ export interface TodoClient {
   deleteList(input: { listId: string }): Promise<{ id: string; deleted: boolean }>;
 
   /**
+   * One item on a list you own or have been shared
+   *
+   * `GET /items/{itemId}` — `todo/get-item`
+   */
+  getItem(input: { itemId: string }): Promise<Item>;
+
+  /**
    * One list you own or have been shared
    *
    * `GET /lists/{listId}` — `todo/get-list`
@@ -368,6 +375,8 @@ const read = <M extends keyof TodoClient>(operation: string, method: M, how: { p
 
 /** Every read, named with its input for `live`. Making one sends nothing. */
 export const reads = {
+  /** One item on a list you own or have been shared */
+  getItem: read("todo/get-item", "getItem"),
   /** One list you own or have been shared */
   getList: read("todo/get-list", "getList"),
   /** Who is invited to this list and has not joined */
@@ -500,6 +509,8 @@ export function createClient(options: ClientOptions = {}): TodoClient {
       send(`/items/${encodeURIComponent(String(input.itemId))}`, "DELETE", undefined, omit(input, ["itemId"])),
     deleteList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}`, "DELETE", undefined, omit(input, ["listId"])),
+    getItem: (input: Args) =>
+      send(`/items/${encodeURIComponent(String(input.itemId))}`, "GET", undefined, omit(input, ["itemId"])),
     getList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}`, "GET", undefined, omit(input, ["listId"])),
     grantPluginAccess: (input: Args) =>

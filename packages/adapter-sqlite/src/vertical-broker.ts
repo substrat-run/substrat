@@ -86,10 +86,14 @@ export interface LocalVerticalClient {
   invoke<O = unknown>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O>;
 }
 
-/** What the target's harness answers for a call made for a person: its person contract's door. */
+/**
+ * What the target's harness answers for a call made for a person: its person contract's door, or,
+ * in an app that owns its people, its own directory (D-96). `readOnly`: the call may only read, as
+ * the hosted door holds a call into an app that owns its people.
+ */
 export type LocalDelegatedAnswer =
   /** `roles` (D-96): the target's roles the person holds for this one call, seated nowhere. */
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; roles?: string[] }
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
   | { admitted: false; reason: string };
 
 /** Per target vertical: what the platform layer in front of its scopes answers (#3161). */
@@ -281,6 +285,7 @@ export function createLocalVerticalBroker(
                 actor: answer.actor,
                 scope: answer.scope,
                 via: { vertical: caller.vertical, scope: caller.scopeId },
+                ...(answer.readOnly ? { readOnly: true as const } : {}),
                 ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
               },
             });

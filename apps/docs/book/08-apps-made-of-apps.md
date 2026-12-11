@@ -290,8 +290,10 @@ longer one is a `503`, never a guess.
 
 A note on a Todo item is the plugin's row about the first app's entity. Notes keeps the note
 and the item's id; Todo keeps the item and knows who may see it. So before Notes shows or adds
-an item note, its door asks Todo a second question, `todo/vouch-access`, and answers `403`
-when Todo will not vouch, the same for an item that does not exist. Module code cannot ask:
+an item note, its door asks Todo, as the person signed in, to read the list or the item
+(`todo/get-list`, `todo/get-item`), and answers `403` when Todo refuses, the same for an item
+that does not exist. Todo's `delegations` let Notes make that call, and Todo holds it to reads
+(D-96). Module code cannot ask:
 an operation has no network (chapter 4). The check happens at the door, and the operation
 behind it trusts that the door asked.
 
