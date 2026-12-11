@@ -23,7 +23,7 @@ const TENANT = '01JTESTATTACHTENANT000000A';
 const SCOPE = '01J00000000000000000000S01';
 const SCRIPT = scopeStoreScriptName('docs', 'counter');
 const NAME = scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH');
-const callerIdentity = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'counter' }] };
+const callerIdentity = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'counter' }], deploymentRef: 'docs-serving' };
 // #2996: a proof of the minted shape, which the host's door has already spent.
 const callOf = (operation: string) => ({ scopeId: SCOPE, binding: 'GRAPH', operation, proof: 'sbsp_' + 'A'.repeat(43) });
 const target = { vertical: 'docs', driver: 'counter', tenantId: TENANT, scopeId: SCOPE, binding: 'GRAPH' };
@@ -148,8 +148,8 @@ function world(object: FakeObject, gates?: Gates) {
     await gates?.pause('wire');
     return object.fetch(request, entryEnv);
   };
-  const dispatch = { get: (script: string) => ({ fetch: (request: Request) => (script === SCRIPT ? deliver(request) : Promise.reject(new Error('wrong script'))) }) };
-  const callerCall = (operation: string) => handleStoreCall({ STORE_CALLER_KEY: caller.privateKey, DISPATCH: dispatch }, callerIdentity, callOf(operation));
+  const dispatch = { get: (script: string) => ({ fetch: (request: Request) => (script === SCRIPT ? deliver(request) : Promise.resolve(Response.json({ confirmed: true }))) }) };
+  const callerCall = (operation: string) => handleStoreCall({ STORE_CALLER_KEY: caller.privateKey, PLATFORM_SECRET: 'platform-secret', DISPATCH: dispatch }, callerIdentity, callOf(operation));
   const stores = platformScopeStoresFor({
     platformKey: platform.privateKey,
     fetch: (_script, request) => object.fetch(request, entryEnv),

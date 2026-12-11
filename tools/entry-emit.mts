@@ -80,7 +80,7 @@ interface EntryDeclaration {
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
    */
-  scopes?: 'supervised';
+  scopes?: 'supervised' | 'new-supervised';
   /** `"supervised"`: the broker through the supervisor too (#3466), only beside `scopes`; a local run's only. */
   broker?: 'supervised';
 }
@@ -358,16 +358,16 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
   // app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string; broker?: boolean } | undefined;
+  let supervisor: { app: string; broker?: boolean; newScopesOnly?: boolean } | undefined;
   if (decl.scopes !== undefined) {
-    if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.scopes is "supervised" or absent`);
-    if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
-    supervisor = { app: s.slug };
+    if (decl.scopes !== 'supervised' && decl.scopes !== 'new-supervised') cannot(`${rel}: substrat.entry.scopes is "supervised", "new-supervised" or absent`);
+    if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "${decl.scopes}" names the facet's isolate by the app, and substrat.slug declares none`);
+    supervisor = { app: s.slug, ...(decl.scopes === 'new-supervised' ? { newScopesOnly: true } : {}) };
   }
   // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes.
   if (decl.broker !== undefined) {
     if (decl.broker !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised" or absent`);
-    if (!supervisor) cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is not`);
+    if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is not`);
     supervisor = { ...supervisor, broker: true };
   }
 

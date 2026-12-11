@@ -149,14 +149,21 @@ export const appEnvironment = z.object({
   /**
    * D-83 (#3530): the settings a person gave a named environment of its own (`setEnvironmentSetting`),
    * by declared key. Delivered to its scope at once and again on every serve, after anything the app
-   * carries from production (`previewCarry`), so its own value wins. Never a secret or a model choice.
-   * Absent on production, whose settings are each install's, and on an environment given none.
+   * carries from production (`previewCarry`), so its own value wins. Never a secret, which `secrets`
+   * names, or a model choice. Absent on production, whose settings are each install's, and on an
+   * environment given none.
    */
   settings: z.record(z.string(), z.string()).optional(),
+  /**
+   * D-83 (#3530): the declared keys of the secret settings a person gave a named environment of its own.
+   * Names only: the values are held sealed and no read answers one. Delivered as `settings` are. Absent on
+   * production and on an environment given none.
+   */
+  secrets: z.array(z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
 
-/** The most settings one named environment holds of its own. */
+/** The most settings one named environment holds of its own, plain and secret counted together. */
 export const ENVIRONMENT_SETTINGS_MAX = 64;
 
 /** The longest value an environment's own setting may hold, in characters. */
@@ -164,10 +171,16 @@ export const ENVIRONMENT_SETTING_VALUE_MAX = 4096;
 
 /**
  * `PUT /verticals/:slug/environments/:name/settings/:key`: the named environment's own value for a
- * setting the app declares (D-83, #3530). Only a declared setting that is neither secret nor a model
- * choice; `DELETE` on the same path stops delivering it.
+ * setting the app declares (D-83, #3530), never a model choice. A setting the served version declares
+ * secret is sealed before it is stored, and the answer says `secret: true`; no read answers its value.
+ * `secret: false` says the caller took the key for a plain setting (a command line whose value the shell
+ * keeps in its history): a key declared secret is then refused, and nothing is stored. `DELETE` on the
+ * same path stops delivering it.
  */
-export const setEnvironmentSettingBody = z.object({ value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX) });
+export const setEnvironmentSettingBody = z.object({
+  value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX),
+  secret: z.literal(false).optional(),
+});
 export type SetEnvironmentSettingBody = z.infer<typeof setEnvironmentSettingBody>;
 
 /** The most target apps one environment is paired with an environment of another name for. */

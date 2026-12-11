@@ -121,6 +121,9 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   const host = new CloudflareScopeHost({ scope: env.WAKE_SCOPE });
   const kicks: { secret: string | null; body: WakeKick }[] = [];
   let answer: WakeAnswer = { platformRequests: 'scope', events: 'scope' };
+  let refuseBrokerAsk = false;
+  /** One scope's own kicks: on a slow machine an earlier test's scope may wake by its real alarm meanwhile. */
+  const kicksOf = (s: ScopeId) => kicks.map((k) => k.body).filter((b) => b.scopeId === s);
   const realFetch = globalThis.fetch;
   const stubOf = (s: ScopeId) => env.WAKE_SCOPE.get(env.WAKE_SCOPE.idFromName(s));
   const wakeOf = (s: ScopeId) =>
@@ -153,7 +156,9 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin !== WAKE_CONTROL_PLANE_URL) return realFetch(input, init);
       const headers = new Headers(init?.headers);
-      kicks.push({ secret: headers.get(PLATFORM_SECRET_HEADER), body: JSON.parse(String(init?.body)) as WakeKick });
+      const body = JSON.parse(String(init?.body)) as WakeKick;
+      kicks.push({ secret: headers.get(PLATFORM_SECRET_HEADER), body });
+      if (refuseBrokerAsk && body.broker) throw new Error('connection refused');
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: answer });
     });
   });
@@ -162,6 +167,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   });
   beforeEach(() => {
     kicks.length = 0;
+    refuseBrokerAsk = false;
     answer = { platformRequests: 'scope', events: 'scope' };
   });
 
@@ -212,6 +218,46 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     answer = { platformRequests: 'scope', events: 'scope', broker: 'off' };
     await fireWake(s, ['intents']);
     expect(await modeOf()).toBeNull();
+  });
+
+  it.each(['off', 'shadow'] as const)('K-74: a scope told it is live (from %s) asks once for the intents it told no broker of, so they are not held', async (before) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: before };
+    await fireWake(s, ['intents']);
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    await fireWake(s, ['intents']);
+    const own = { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true };
+    // The kick that hears it is live, then the ask for what is pending; later ones are ordinary again.
+    expect(kicksOf(s)).toEqual([own, own, { ...own, broker: true }]);
+    await fireWake(s, ['intents']);
+    expect(kicksOf(s).slice(3)).toEqual([own]);
+  });
+
+  it('K-74: an ask that does not land leaves the wake armed on its back-off', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    refuseBrokerAsk = true;
+    const before = Date.now();
+    await fireWake(s, ['intents']);
+    expect(kicksOf(s).map((k) => k.broker)).toEqual([undefined, true]);
+    const after = await wakeOf(s);
+    expect(after.wake!.retries).toEqual({ intents: 1 });
+    expect(after.wake!.due.intents).toBeGreaterThanOrEqual(before + SCOPE_WAKE_BACKOFF_MS[0]!);
+    expect(after.alarm).not.toBeNull();
+  });
+
+  it('K-74: a scope told it is live with nothing pending asks for nothing more', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    await fireWake(s);
+    expect(kicksOf(s).map((k) => k.broker)).toEqual([undefined]);
   });
 
   it('a control plane whose pass owns both phases gets the one kick and no retries', async () => {

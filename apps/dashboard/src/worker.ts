@@ -26,7 +26,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -1286,7 +1286,8 @@ async function createTeamRoute({ c, user }: SessionContext, { name }: { name: st
   const host = hostFor(c.env);
   if (c.env.BILLING_TEAM_LIMIT === 'on') {
     const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
-    const refused = await teamLimitRefusal(host, STAFF, memberships, new Date().toISOString());
+    const grantsOf = (m: IdentityMembership) => controlPlaneFor(c.env, m.tenant.id, m.principal).listEntitlements();
+    const refused = await teamLimitRefusal(host, STAFF, memberships, grantsOf, new Date().toISOString());
     if (refused) throw refused;
   }
   const node = await createTeam(host, c.env, user, name);
@@ -6311,7 +6312,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
   const production: z.infer<typeof appEnvironmentRow> = {
     name: 'prod', production: true, scopeId: row.app_scope_id, versionId: null,
     hostname: row.hostname, url: row.hostname ? `https://${row.hostname}` : null,
-    effects: null, ownScript: false, settings: {}, createdAt: null,
+    effects: null, ownScript: false, settings: {}, secrets: [], createdAt: null,
   };
   const cp = teamPlane(ctx);
   if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) return [production];
@@ -6321,7 +6322,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
     ...named.map((e) => ({
       name: e.name, production: false, scopeId: e.scopeIds[0] ?? null, versionId: e.versionId,
       hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving,
-      settings: e.settings ?? {}, createdAt: e.createdAt,
+      settings: e.settings ?? {}, secrets: e.secrets ?? [], createdAt: e.createdAt,
     })),
   ];
 }
@@ -6738,11 +6739,11 @@ const routeHandlers = {
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
   'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, value);
-    return { key: r.key, changed: r.changed, delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
+    return { key: r.key, changed: r.changed, ...(r.secret ? { secret: true } : {}), delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed };
+    return { key: r.key, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
@@ -6867,7 +6868,7 @@ app.get('/api/github/callback', async (c) => {
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id);
+    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),

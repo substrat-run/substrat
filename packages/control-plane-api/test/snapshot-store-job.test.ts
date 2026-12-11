@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,23 +71,26 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     versionId = await publish();
   });
 
+  afterEach(() => void vi.restoreAllMocks());
+
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** `switched`: the start opt-in (`true` by default); `jobs: false`: a control plane with no job store. */
-  const world = (opts: { switched?: boolean | ((tenantId: TenantId, app: string) => boolean); jobs?: false } = {}) => {
+  /** `switched`: the start opt-in (`true` by default); `jobs: false`: a control plane with no job store; `scripts`: each version has its own script, so a fork's bytes are a recorded move. */
+  const world = (opts: { switched?: boolean | ((tenantId: TenantId, app: string) => boolean); jobs?: false; scripts?: true } = {}) => {
     const deployment = { snapshotScope: async () => ({ tables: 1 }) };
     const driver = fakeStoreDriver({ pageRows: 10 });
     const { bucket } = fakeBucket();
     const backups = createR2BackupStore(bucket);
     // `stepMs: 0`: a job step moves one page, so a job takes several steps.
-    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups }, { stepMs: 0 });
+    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups, ...(opts.scripts ? { admin: host.admin } : {}) }, { stepMs: 0 });
     const app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       verticals: { [VERTICAL]: deployment as unknown as VerticalClient },
+      ...(opts.scripts ? { resolveVerticalVersion: async () => deployment as unknown as VerticalClient, resolveVerticalRef: async () => deployment as unknown as VerticalClient } : {}),
       scopeBackups: backups,
       platformScopeStores: platformOver(driver),
       storeDrivers: [graph],
@@ -143,7 +146,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
   it('switched on, the fork stays unrouted with its stores staged until the call naming it finishes it on the pinned version, with the source erasure made meanwhile replayed', async () => {
     const w = world();
     const { s, fork } = await started(w);
-    expect(await statusOf(fork)).toBe('provisioning');
+    // Asked for with no expiry, it carries one for as long as it is half-made.
+    expect(await host.admin.getScopeRecord(staff, t, fork)).toMatchObject({ status: 'provisioning', expiresAt: expect.any(String) });
     const [job] = [...w.jobs.jobs.values()];
     expect(job?.spec).toMatchObject({ kind: 'store-snapshot', place: { tenantId: t, scopeId: fork }, snapshot: { sourceScopeId: s, versionId } });
     // Asked while it stages: where it got to, and nothing finished.
@@ -161,13 +165,79 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     const done = await snapshot(w, s, { snapshotId: fork });
     expect(done.status, await done.clone().text()).toBe(201);
     const answer = (await done.json()) as { id: string; status: string; verticalVersionId: string; storeErasuresReplayed?: number };
-    expect(answer).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId });
+    expect(answer).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId, expiresAt: null });
     expect(answer.storeErasuresReplayed).toBeGreaterThan(0);
     expect(w.driver.idsOf(store(fork, 'GRAPH'))).toEqual(Array.from({ length: 24 }, (_, i) => `n${i + 1}`));
     expect(w.driver.idsOf(store(fork, 'DOCS'))).toEqual(['n1', 'n2']);
     expect(w.jobs.jobs.size).toBe(0);
     // Asked again once finished, the fork is answered as it stands.
     expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(201);
+  });
+
+  /** `step` fails once: before it wrote anything, or with only its answer lost. */
+  const failOnce = (step: 'bindScopeVersion' | 'setScopeServingRef' | 'setScopeExpiresAt' | 'activateScope', applied: boolean) => {
+    const real = host.admin[step].bind(host.admin) as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(host.admin, step).mockImplementationOnce(async (...args: unknown[]) => {
+      if (applied) await real(...args);
+      throw new Error('the directory did not answer');
+    });
+  };
+  const halfMade = { status: 'provisioning', expiresAt: expect.any(String) };
+
+  it.each([
+    ['bindScopeVersion', false], ['setScopeServingRef', false], ['setScopeExpiresAt', false], ['setScopeExpiresAt', true], ['activateScope', false],
+  ] as const)('a kept snapshot whose finish failed at %s (applied: %s) is half-made, still expires, and is never answered as finished', async (step, applied) => {
+    const w = world({ scripts: true });
+    const { s, fork } = await started(w);
+    await w.settle();
+    failOnce(step, applied);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBeGreaterThanOrEqual(500);
+    expect(await host.admin.getScopeRecord(staff, t, fork)).toMatchObject(halfMade);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(404);
+  });
+
+  it('a kept snapshot that became active is finished and has no expiry, though the answer was lost or its job could not be forgotten', async () => {
+    const w = world({ scripts: true });
+    const lost = await started(w);
+    await w.settle();
+    failOnce('activateScope', true);
+    expect((await snapshot(w, lost.s, { snapshotId: lost.fork })).status).toBeGreaterThanOrEqual(500);
+    const held = await started(w);
+    await w.settle();
+    vi.spyOn(w.jobs, 'forget').mockRejectedValueOnce(new Error('the job store did not answer'));
+    expect((await snapshot(w, held.s, { snapshotId: held.fork })).status).toBe(201);
+    expect(w.jobs.jobs.size).toBe(1);
+    for (const { s, fork } of [lost, held]) {
+      const again = await snapshot(w, s, { snapshotId: fork });
+      expect(again.status, await again.clone().text()).toBe(201);
+      expect(await again.json()).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId, expiresAt: null });
+    }
+    expect(w.jobs.jobs.size).toBe(0);
+  });
+
+  it('a request that died between clearing the expiry and activating is given up by the next call, which puts the expiry back', async () => {
+    const w = world({ scripts: true });
+    const { s, fork } = await started(w);
+    await w.settle();
+    const move = [...w.jobs.jobs.values()][0]!.spec.snapshot!.move!;
+    await host.admin.bindScopeVersion(staff, t, fork, versionId);
+    await host.admin.setScopeServingRef(staff, t, fork, move.servingRef, { confirmMove: { moveId: move.moveId, source: 'retained' } });
+    await host.admin.setScopeExpiresAt(staff, t, fork, null);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(409);
+    expect(await host.admin.getScopeRecord(staff, t, fork)).toMatchObject(halfMade);
+    expect((await snapshot(w, s, { snapshotId: fork })).status).toBe(404);
+  });
+
+  it('a kept snapshot taken in one request is active with no expiry, or half-made with one', async () => {
+    const w = world({ scripts: true });
+    const forkOf = async (s: string) => (await host.admin.listScopes(staff, { tenantId: t })).find((scope) => scope.forkedFrom === s);
+    const whole = await install();
+    expect((await snapshot(w, whole)).status).toBe(201);
+    expect(await forkOf(whole)).toMatchObject({ status: 'active', expiresAt: null });
+    const cut = await install();
+    failOnce('activateScope', false);
+    expect((await snapshot(w, cut)).status).toBeGreaterThanOrEqual(500);
+    expect(await forkOf(cut)).toMatchObject(halfMade);
   });
 
   it('a job refused part-way drops every stage it made, answers its refusal once, leaves the fork unrouted, and a new snapshot starts afresh', async () => {

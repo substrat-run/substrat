@@ -491,6 +491,11 @@ import {
   unconfiguredSecretBox,
   createSubjectKeys,
   guardSecretBox,
+  assertEnvironmentSetting,
+  openEnvironmentSecretRows,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
@@ -817,6 +822,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   copyAndSeal,
   FacetMoveError,
+  servingScopeStub,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
   type FacetMoveRegistration,
@@ -1212,7 +1218,13 @@ export interface ControlPlaneStub {
   /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
   setEnvironmentSettingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's own secret for a declared setting, already sealed; called through `reply`. */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, sealed: SealedSecret, at: string, audit: AdminEntry,
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's secrets, sealed as they are held. */
+  environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -1437,9 +1449,9 @@ export interface ControlPlaneStub {
     ownerScopeId?: string | null;
     includeRevoked?: boolean;
   }): Promise<ConnectionDoRow[]>;
-  readConnection(id: string): Promise<ConnectionDoRow | undefined>;
+  readConnection(id: string, tenantId?: string): Promise<ConnectionDoRow | undefined>;
   /** #687: this connection's sealing-key rows — current and retired alike. */
-  readConnectionKeys(connectionId: string): Promise<
+  readConnectionKeys(connectionId: string, tenantId?: string): Promise<
     {
       key_id: string;
       public_key: string;
@@ -1456,7 +1468,7 @@ export interface ControlPlaneStub {
     wrappedKeyId: string;
     wrappedPrivate: string;
     createdAt: string;
-  }): Promise<{ key_id: string; public_key: string } | undefined>;
+  }, tenantId?: string): Promise<{ key_id: string; public_key: string } | undefined>;
   readLiveConnection(
     tenantId: string,
     vertical: string,
@@ -2377,6 +2389,8 @@ interface ScopeStubRpc {
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
+  /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
+  beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
@@ -3327,6 +3341,12 @@ export interface CloudflareScopeHostOptions {
    */
   supervisedScope?: DurableObjectNamespace;
   /**
+   * Track B: which class a scope this deployment does not hold yet starts in, with `supervisedScope`
+   * given. `'supervised'`: its first provision or load goes to a facet. A scope that already has rows
+   * here stays where it is until it is moved. Absent: the object form, as before.
+   */
+  newScopes?: 'supervised';
+  /**
    * The shared directory DO. Optional: a **CP-less** vertical (docs/architecture/scope-
    * local-permissions.md, Phase 3) runs with no control plane — it evaluates
    * permissions from its scopes' own storage, trusts the router-asserted node for
@@ -3489,12 +3509,6 @@ export interface CloudflareScopeHostOptions {
    * #1705 PR 3: route the replay lever (`moveImportCursor`) to the deployment actually serving
    * the consumer scope. Set only on the shared control plane's host, like the switches.
    */
-  /**
-   * K-64 (#3625): the replay lever reads an edge's ends as the sweep does with `homeScopeEnds`: the app's
-   * home scope stands for several live installs. Set with the same control-plane setting
-   * (`EVENT_EDGE_HOME_SCOPE`), so a move is never recorded on an edge no pass runs. Default off.
-   */
-  eventEdgeHomeScope?: boolean;
   importCursorDelegation?: ImportCursorDelegation;
   /**
    * #1686: route the operator's capability revoke (`HostAdmin.revokeCapability`) to the
@@ -4015,6 +4029,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly scopeNs: DurableObjectNamespace;
   /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
   private readonly supervisedNs: DurableObjectNamespace | undefined;
+  /** Track B: whether a scope nobody holds yet starts in a facet (`newScopes`). */
+  private readonly newScopesSupervised: boolean;
   private readonly scopeStoreRunners: Map<string, ScopeStoreRunner>;
   private readonly scopeStoreVertical?: string;
   private readonly scopeStoreLifecycle: ScopeStoreLifecycle;
@@ -4131,7 +4147,6 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly peerSwitchDelegation?: PeerSwitchDelegation;
   /** #1705 PR 3: the replay lever's reach into the deployment serving a consumer scope. */
   private readonly importCursorDelegation?: ImportCursorDelegation;
-  private readonly eventEdgeHomeScope: boolean;
   private readonly capabilityDelegation?: CapabilityDelegation;
   /**
    * #1819: the last read of the rewind hold, and when it was taken (before the read went out).
@@ -4193,6 +4208,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
+    this.newScopesSupervised = options.newScopes === 'supervised';
+    if (this.newScopesSupervised && !this.supervisedNs) {
+      throw new Error("newScopes: 'supervised' needs the scope supervisor class beside the object form (option supervisedScope)");
+    }
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
     this.scopeStoreTransport = scopeStoreTransportOf(options);
@@ -4213,7 +4232,6 @@ export class CloudflareScopeHost implements ScopeHost {
     this.lifecycleRetryOwner = options.lifecycleRetryOwner;
     this.peerSwitchDelegation = options.peerSwitchDelegation;
     this.importCursorDelegation = options.importCursorDelegation;
-    this.eventEdgeHomeScope = options.eventEdgeHomeScope === true;
     this.capabilityDelegation = options.capabilityDelegation;
     this.admin = this.buildAdmin();
   }
@@ -4311,14 +4329,14 @@ export class CloudflareScopeHost implements ScopeHost {
               .filter((g) => g.connectionId === open.id)
               .map((g) => g.permission),
           openAttachment: async (attachmentId: string) =>
-            (await this.getConnectorAttachments(open.id, scopeId, { eventId })).open(attachmentId),
+            (await this.getConnectorAttachments(open.id, scopeId, { eventId }, { tenantId })).open(attachmentId),
           openAttachmentStream: async (attachmentId: string) =>
-            (await this.getConnectorAttachments(open.id, scopeId, { eventId })).openStream(attachmentId),
+            (await this.getConnectorAttachments(open.id, scopeId, { eventId }, { tenantId })).openStream(attachmentId),
           // #687: open a cell the scope sealed TO this connection. The keyId-indexed
           // map goes in, never out — a connector receives the plaintext of one cell,
           // not a private key it could mislay. Retired keys are in the map too, so a
           // request pending across a rotation still opens.
-          unseal: async (sealed) => openSealed(await this.openSealingKeys(open.id), sealed),
+          unseal: async (sealed) => openSealed(await this.openSealingKeys(open.id, tenantId), sealed),
           fetch: async (input, init) => {
             // #1691: timed where the call is made, so the data point carries a duration.
             const started = Date.now();
@@ -5161,6 +5179,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
+    await this.placeNewScope(destScopeId);
     const source = this.scopeStub(sourceScopeId);
     const dest = this.scopeStub(destScopeId);
     const size = opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
@@ -5364,6 +5383,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
   async stageScopePageLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<{ staged: boolean }> {
+    if (seq === 0) await this.placeNewScope(scopeId);
     return unwrapReply(await this.scopeStub(scopeId).stageDumpPage(stageId, seq, tables));
   }
 
@@ -5403,6 +5423,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (opts?.roles && !opts.tenantId) {
       throw substratError('validation_failed', 'restore refused: a role repair needs the tenant it is projected for; nothing was loaded');
     }
+    await this.placeNewScope(scopeId);
     // #2531: the repair the load judges and projects in its own transaction.
     const repair = opts?.roles && opts.tenantId ? { tenantId: opts.tenantId, roles: projectedRoleRows(opts.roles), judge: this.roleJudge() } : undefined;
     // #2314: a load replaces the scope's rows, so the orphan sweep is fenced first, as for a rewind.
@@ -5776,6 +5797,14 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   scopeObjectIdLocal(scopeId: ScopeId): string {
     return this.scopeNs.idFromName(scopeId).toString();
+  }
+
+  /**
+   * The same id in the supervisor's class (#3466), where this deployment runs both scope classes; null
+   * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
+   */
+  supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
+    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
   }
 
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */
@@ -6286,6 +6315,7 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       new Date().toISOString(),
     );
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
     // first pass lays down only its type's tables. A host with no declared types asks nothing. A
     // coordinator judging by a vertical's types (part 4) does not either: the vertical's own
@@ -6709,11 +6739,12 @@ export class CloudflareScopeHost implements ScopeHost {
     connectionId: ConnectionId,
     scopeId: ScopeId,
     forEvent?: { eventId: string },
+    of?: ConnectionOfTenant,
   ): Promise<ScopeAttachments> {
     // The exact door `getConnectorScope` opens — same (tenant, vertical) gate — but it
     // returns the attachment surface instead of the invoke stub, gated as the connection
     // rather than a principal (#476).
-    const conn = await this.cp.readConnection(connectionId);
+    const conn = await this.cp.readConnection(connectionId, of?.tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
     if (conn.revoked_at) throw new Error(`connection ${connectionId} is revoked`);
     const scope = await this.cp.getScopeRecord(conn.tenant_id, scopeId);
@@ -7779,8 +7810,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * What it may then DO is an ordinary permission check against
    * `connection:<id>` grants — one enforcement path, one way to revoke.
    */
-  async getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeStub> {
-    const conn = await this.cp.readConnection(connectionId);
+  async getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId, of?: ConnectionOfTenant): Promise<ScopeStub> {
+    const conn = await this.cp.readConnection(connectionId, of?.tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
     if (conn.revoked_at) throw new Error(`connection ${connectionId} is revoked`);
     const scope = await this.cp.getScopeRecord(conn.tenant_id, scopeId);
@@ -10161,20 +10192,15 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       grantToConnection: async (actor: PlatformActorId, raw: ConnectionGrant) => {
         const grant = connectionGrant.parse(raw);
-        const conn = await this.cp.readConnection(grant.connectionId);
+        const conn = await this.cp.readConnection(grant.connectionId, grant.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${grant.connectionId}`);
         if (conn.revoked_at) {
           throw new Error(`connection ${grant.connectionId} is revoked — grant nothing to it`);
         }
         // A grant may not reach outside what the connection already is: it is
         // keyed (tenant, vertical, provider), and letting it hold a permission
-        // elsewhere would make that key decorative.
-        if (conn.tenant_id !== grant.node.tenantId) {
-          throw new Error(
-            `connection ${grant.connectionId} belongs to tenant ${conn.tenant_id} and cannot ` +
-              `be granted anything in ${grant.node.tenantId}`,
-          );
-        }
+        // elsewhere would make that key decorative. Another tenant's is refused by the
+        // directory, which the read above names the node's tenant to.
         if (grant.node.scopeId) {
           const scope = await this.cp.getScopeRecord(grant.node.tenantId, grant.node.scopeId);
           if (!scope) {
@@ -10250,11 +10276,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
       revokeFromConnection: async (actor: PlatformActorId, raw: ConnectionRevoke) => {
         const revoke = connectionRevoke.parse(raw);
-        const conn = await this.cp.readConnection(revoke.connectionId);
+        const conn = await this.cp.readConnection(revoke.connectionId, revoke.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${revoke.connectionId}`);
-        if (conn.tenant_id !== revoke.node.tenantId) {
-          throw new Error(`connection ${revoke.connectionId} belongs to tenant ${conn.tenant_id}, not ${revoke.node.tenantId}`);
-        }
         if (!(await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId))) {
           throw substratError('not_found', `unknown scope ${revoke.node.scopeId} in tenant ${revoke.node.tenantId}`);
         }
@@ -10639,9 +10662,25 @@ export class CloudflareScopeHost implements ScopeHost {
         key: string, value: string | null) => {
         const vertical = verticalSlug.parse(input.vertical);
         // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
-        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+        return this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
           this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
-        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
+      },
+      // D-83 (#3530): an environment's own secret: sealed here, so the directory only ever holds ciphertext.
+      setEnvironmentSecret: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        assertEnvironmentSetting(key, value);
+        const sealed = await this.secretBox.seal(value);
+        return this.directory('setEnvironmentSecretAndAudit', { ...input, vertical }, key, sealed, new Date().toISOString(),
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      openEnvironmentSecrets: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        keys: readonly string[]) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const out = await openEnvironmentSecretRows(this.secretBox, input.name, await this.cp.environmentSecrets({ ...input, vertical }), keys);
+        // The K-24 receipt: the app and the keys opened, never a value.
+        await this.recordAccess(actor, 'openEnvironmentSecrets', { tenantId: input.tenantId }, { vertical, keys: Object.keys(out) }, Object.keys(out).length);
+        return out;
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
@@ -12821,7 +12860,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // here could never be removed.
       },
 
-      connectionSealingKey: async (id: ConnectionId) => this.ensureSealingKey(id),
+      connectionSealingKey: async (id: ConnectionId, of?: ConnectionOfTenant) => this.ensureSealingKey(id, of?.tenantId),
 
       connectionSealingKeys: async (tenantId: TenantId, vertical: string, scopeId?: ScopeId) => {
         // LIVE connections only. A revoked connection's key is KEPT (its pending
@@ -12830,7 +12869,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // scope's own connection is not projected into every scope of the vertical.
         const rows = await this.cp.listConnections({ tenantId, vertical, ownerScopeId: null });
         const out: ProjectedConnectionKey[] = [];
-        for (const r of rows) out.push(await this.ensureSealingKey(r.id as ConnectionId));
+        for (const r of rows) out.push(await this.ensureSealingKey(r.id as ConnectionId, tenantId));
         if (!scopeId) return out;
         // #3530 step 6: the scope of an environment given connections of its own seals to its own
         // connection of a provider in place of the tenant's (`sealingKeysForReach`), the oldest per provider.
@@ -12844,7 +12883,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const r of owned) {
           if (seen.has(r.provider)) continue;
           seen.add(r.provider);
-          own.push(await this.ensureSealingKey(r.id as ConnectionId));
+          own.push(await this.ensureSealingKey(r.id as ConnectionId, tenantId));
         }
         return sealingKeysForReach(reach, out, own);
       },
@@ -12882,9 +12921,9 @@ export class CloudflareScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string },
+        opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
       ) => {
-        const row = await this.cp.readConnection(id);
+        const row = await this.cp.readConnection(id, opts?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const sealed = await this.secretBox.seal(JSON.stringify(connectionSecret.parse(secret)));
         const now = new Date().toISOString();
@@ -12904,8 +12943,8 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
 
-      revokeConnection: async (actor, id: ConnectionId) => {
-        const row = await this.cp.readConnection(id);
+      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant) => {
+        const row = await this.cp.readConnection(id, of?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
@@ -14250,10 +14289,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * Minted HERE, on the coordinator, for the reason the credential is: the DO has
    * never held a `SecretBox` and must never see an unsealed private half.
    */
-  private async ensureSealingKey(connectionId: ConnectionId): Promise<ProjectedConnectionKey> {
-    const conn = await this.cp.readConnection(connectionId);
+  private async ensureSealingKey(connectionId: ConnectionId, tenantId?: TenantId): Promise<ProjectedConnectionKey> {
+    const conn = await this.cp.readConnection(connectionId, tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
-    const rows = await this.cp.readConnectionKeys(connectionId);
+    const rows = await this.cp.readConnectionKeys(connectionId, conn.tenant_id);
     const current = rows.find((r) => r.retired_at === null);
     if (current) {
       return projectedConnectionKey.parse({
@@ -14272,7 +14311,7 @@ export class CloudflareScopeHost implements ScopeHost {
       wrappedKeyId: wrapped.keyId,
       wrappedPrivate: wrapped.ciphertext,
       createdAt: new Date().toISOString(),
-    });
+    }, conn.tenant_id);
     return projectedConnectionKey.parse({
       connectionId,
       provider: conn.provider,
@@ -14290,8 +14329,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * goes and the open fails loudly, which is the intended erasure (D-5), not an
    * accident.
    */
-  private async openSealingKeys(connectionId: ConnectionId): Promise<Record<string, string>> {
-    const rows = await this.cp.readConnectionKeys(connectionId);
+  private async openSealingKeys(connectionId: ConnectionId, tenantId: TenantId): Promise<Record<string, string>> {
+    const rows = await this.cp.readConnectionKeys(connectionId, tenantId);
     const out: Record<string, string> = {};
     for (const r of rows) {
       out[r.key_id] = await this.secretBox.open({
@@ -14303,12 +14342,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    const objectForm = this.objectFormStub(scopeId);
-    const supervised = this.supervisedNs;
-    if (!supervised) return objectForm;
-    // Track B: in an app that runs both classes, the record in the object form's object says which
-    // serves the scope, read again on every call, so a route never outlives a move or a rollback.
-    return routedScopeStub(objectForm, () => supervised.get(supervised.idFromName(scopeId)) as unknown as ScopeStubRpc);
+    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs);
+  }
+
+  /**
+   * Track B: before the first provision or load of a scope writes anything, start it in the facet when
+   * this host starts new scopes there. One call to the object form's object, which keeps a scope it
+   * already holds; every later call follows the record it wrote.
+   */
+  private async placeNewScope(scopeId: ScopeId): Promise<void> {
+    if (this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
   }
 
   /** The scope's object under the object form's class, whatever serves the scope. */
@@ -15156,6 +15199,7 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: ContractBindingsApplied;
   }> {
     const carry = recordedOffFromWire(input);
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
@@ -16356,7 +16400,6 @@ export class CloudflareScopeHost implements ScopeHost {
       (t, v) => this.admin.resolveVerticalInstance(t, v),
       { tenantId, scopeId, vertical: rec.vertical },
       move.from,
-      { homeScope: this.eventEdgeHomeScope },
     );
     // Where the write lands is the peer switch's rule: a scope bound to a vertical is served by
     // that vertical's deployment, and its watermark lives there. Without a delegation that
@@ -16676,22 +16719,3 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
-/**
- * Track B (`scope-facet-move.ts`): a scope stub that asks the object form's object which class
- * serves the scope before every call, and makes the call there. Never thenable, so it can be
- * returned from an async function as itself.
- */
-function routedScopeStub(objectForm: ScopeStubRpc, supervised: () => ScopeStubRpc): ScopeStubRpc {
-  return new Proxy(
-    {},
-    {
-      get(_target, method) {
-        if (typeof method !== 'string' || method === 'then') return undefined;
-        return async (...args: unknown[]) => {
-          const target = (await objectForm.scopeClassHere()) === 'supervised' ? supervised() : objectForm;
-          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
-        };
-      },
-    },
-  ) as ScopeStubRpc;
-}

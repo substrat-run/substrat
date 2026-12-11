@@ -648,10 +648,12 @@ describe('VerticalClient — database size (#1524)', () => {
 
   it('asks the scope-object-id route (#3316), and refuses anything but a 64-hex id', async () => {
     const seen: string[] = [];
-    await expect(answering(200, JSON.stringify({ objectId: 'f'.repeat(64) }), seen).scopeObjectId(s)).resolves.toBe('f'.repeat(64));
+    await expect(answering(200, JSON.stringify({ objectId: 'f'.repeat(64) }), seen).scopeObjectIds(s)).resolves.toEqual(['f'.repeat(64)]);
+    const both = { objectId: 'f'.repeat(64), supervisedObjectId: 'e'.repeat(64) };
+    await expect(answering(200, JSON.stringify(both)).scopeObjectIds(s)).resolves.toEqual(Object.values(both));
     expect(new URL(seen[0]!).pathname).toBe('/internal/scope-object-id');
-    for (const body of [{}, { objectId: 'F'.repeat(64) }, { objectId: 'f'.repeat(63) }]) {
-      await expect(answering(200, JSON.stringify(body)).scopeObjectId(s)).rejects.toThrow(/without an object id/);
+    for (const body of [{}, { objectId: 'F'.repeat(64) }, { objectId: 'f'.repeat(63) }, { objectId: 'f'.repeat(64), supervisedObjectId: null }]) {
+      await expect(answering(200, JSON.stringify(body)).scopeObjectIds(s)).rejects.toThrow(/without an object id/);
     }
   });
 

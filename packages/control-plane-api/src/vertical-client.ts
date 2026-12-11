@@ -2957,16 +2957,17 @@ export class VerticalClient {
   }
 
   /**
-   * The Durable Object id this deployment derives for a scope (#3316), for the directory's
-   * scope-object ledger. A deployment built before the route answers 501 or 404, which throws; a
+   * The Durable Object ids this deployment derives for a scope (#3316), for the directory's
+   * scope-object ledger: one, or two in an app that runs both scope classes (#3466). A deployment built before the route answers 501 or 404, which throws; a
    * 200 without a 64-hex id is a wire disagreement and throws too, so no wrong id is recorded.
    */
-  async scopeObjectId(scopeId: ScopeId): Promise<string> {
-    const answer = await this.getInternal<{ objectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
-    if (typeof answer.objectId !== 'string' || !/^[0-9a-f]{64}$/.test(answer.objectId)) {
+  async scopeObjectIds(scopeId: ScopeId): Promise<string[]> {
+    const answer = await this.getInternal<{ objectId?: unknown; supervisedObjectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
+    const ids = [answer.objectId, ...(answer.supervisedObjectId === undefined ? [] : [answer.supervisedObjectId])];
+    if (!ids.every((id): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))) {
       throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
-    return answer.objectId;
+    return ids;
   }
 
   /**

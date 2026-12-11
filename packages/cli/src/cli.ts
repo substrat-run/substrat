@@ -29,7 +29,7 @@
 import { bindConnectionScope, listConnectionBindings } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
-import { ask } from './prompt.js';
+import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
 import {
@@ -267,11 +267,12 @@ Usage:
                                                written by hand (no substrat.entry), naming
                                                the remedy; off by default, so a
                                                hand-written entry still pushes
-                                               --async-build (or SUBSTRAT_ASYNC_BUILD=1)
-                                               has the platform accept the build and
-                                               answer at once; the push follows it to
-                                               the version and prints the same. A
-                                               platform that cannot builds while it waits
+                                               The platform accepts the build and answers
+                                               at once, and the push follows it to the
+                                               version, so one that stops first loses
+                                               nothing. A platform that cannot builds
+                                               while the push waits, and so does one told
+                                               to with SUBSTRAT_ASYNC_BUILD=0
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -440,8 +441,8 @@ Usage:
                                               rows (estimated first); --sample-over-cap <n>
                                               copies that sample instead of being refused.
                                               Takes push's own overrides too: --skip-lint,
-                                              --allow-unserved-ui, --allow-unswept-schedules,
-                                              --require-data-loss-check and --async-build
+                                              --allow-unserved-ui, --allow-unswept-schedules
+                                              and --require-data-loss-check
                     [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]
                                               a push to a named environment is judged by the
                                               permission and migration checkpoints against the
@@ -482,11 +483,13 @@ Usage:
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
                                               or pair it by name again. Never production (D-83)
-  substrat environment set <name> <KEY>=<value> [--slug <s>]
+  substrat environment set <name> <KEY>[=<value>] [--slug <s>]
                                               give the environment its own value for a setting
-                                              the app declares (not a secret or a model choice).
-                                              Delivered now and on every serve, over the value
-                                              the app carries from production
+                                              the app declares (not a model choice). Delivered
+                                              now and on every serve, over the value the app
+                                              carries from production. A secret is given with no
+                                              =<value>: it is asked for without echo, or read
+                                              from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
                                               stop delivering it; the app keeps its last value
                                               until a serve carries production's or none
@@ -915,7 +918,7 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, rather than holding the request (#2951).
+    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
     asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
@@ -1711,7 +1714,7 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and may follow an accepted build as a push does (#2951).
+        // …and follows an accepted build as a push does (#2951).
         asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
@@ -1805,7 +1808,7 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
     '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
-    '       substrat environment set <name> <KEY>=<value> [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>[=<value>] [--slug <slug>]\n' +
     '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
@@ -1890,19 +1893,26 @@ async function cmdEnvironment(): Promise<void> {
     // D-83 (#3530): a setting the environment holds of its own, never production's.
     const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
     const eq = isSet && arg ? arg.indexOf('=') : -1;
-    const key = isSet ? (eq > 0 ? arg!.slice(0, eq) : undefined) : arg;
+    const key = eq >= 0 ? arg!.slice(0, eq) : arg;
     if (!key) {
       console.error(usage);
       process.exit(1);
     }
-    const value = isSet ? arg!.slice(eq + 1) : null;
-    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value });
+    // With no '=<value>' the value is asked for, so a secret reaches neither the screen nor the history.
+    const value = isUnset ? null : eq >= 0 ? arg!.slice(eq + 1) : await readHidden(`${key} (not shown): `);
+    if (value === undefined) {
+      console.error(`no value given for '${key}': nothing was changed`);
+      process.exit(1);
+    }
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
         ? r.changed
-          ? `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          ? r.secret
+            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
+            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
           : `'${name}' had no '${key}' of its own`
-        : `${r.changed ? '✓' : '='} '${name}' holds its own '${key}'` +
+        : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
     return;
