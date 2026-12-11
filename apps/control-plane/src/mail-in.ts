@@ -236,7 +236,7 @@ export function mailInProbes(): {
         state: [],
         config: {},
       };
-      return servedMailInProbe(request, { state: mintedConnectionDoor(host, open.id).state });
+      return servedMailInProbe(request, { state: mintedConnectionDoor(host, open.id, { tenantId: row.tenantId }).state });
     },
     probeCandidate: async (secret) => servedMailInProbe({ role: 'probe-candidate', provider: MAIL_IN_PROVIDER, secret, config: {} }),
   };
