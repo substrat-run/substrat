@@ -36,6 +36,9 @@ import {
   CONNECTOR_DESCRIBE_PATH,
   CONNECTOR_PROBE_PATH,
   isConnectionLevelConnectorRole,
+  isServingHeld,
+  SERVING_HELD_DETAIL,
+  servingHeldRetryAfter,
   type ConnectionLevelConnectorRole,
   connectorCallRequest,
   connectorCallTarget,
@@ -802,11 +805,11 @@ async function enforceRateLimits(
  * media type a vertical answers, with `error` beside `detail` until that window closes. The
  * sentence is the one these routes always answered, so a caller reading the text still can.
  */
-function answerProblem(status: number, detail: string): Response {
+function answerProblem(status: number, detail: string, headers?: Readonly<Record<string, string>>): Response {
   // The 404 is the taxonomy's `not_found`, as a vertical's scope gate answers it, so a request that
   // raced the directory reads the same from either side; the rest have no code and say so.
   const body = status === 404 ? toProblem(substratError('not_found', detail)) : problemForStatus(status, detail);
-  return sizedJson(body, { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  return sizedJson(body, { status, headers: { ...headers, 'content-type': PROBLEM_CONTENT_TYPE } });
 }
 
 /**
@@ -1020,6 +1023,20 @@ async function serveRouted(
   /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
   const handed: { deploymentRef?: string } = {};
   try {
+    // D-88's serving ceiling: a held tenant's apps serve nothing until the hold lapses, judged on this
+    // router's clock, so the month turning ends it with no write. Answered before the rate limits and
+    // the dispatch, so nothing of the app runs. The visitor reads only that the app is temporarily
+    // unavailable and when to retry; the request is recorded under the tenant as `serving_held`, so
+    // the team's own views say why.
+    const at = Date.now();
+    if (target.servingHeldUntil !== null && isServingHeld(target.servingHeldUntil, at)) {
+      const held = answerProblem(503, SERVING_HELD_DETAIL, { 'retry-after': String(servingHeldRetryAfter(target.servingHeldUntil, at)) });
+      status = 503;
+      threw = false;
+      invocation = { ...invocation, problemCode: 'serving_held' };
+      size = responseSizeOf(request, held);
+      return held;
+    }
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
     const limit = await enforceRateLimits(env, request, target, opts.address);
