@@ -74,7 +74,8 @@ describe('directory verify (K-68 step 3d)', () => {
     log.mockRestore();
     // The run's own line says the same in counts, and names no tenant, owner or key.
     expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ run: 1, tenants: 2, differing: 1, errored: 0, samples: { 'orgs missing': 1, 'orgs extra': 1, 'orgs differs': 1 } });
+    // The registry is one object for the whole file, so it may differ beside the tenant.
+    expect(JSON.parse(lines[0]!)).toMatchObject({ run: 1, tenants: 2, errored: 0, samples: { 'orgs missing': 1, 'orgs extra': 1, 'orgs differs': 1 } });
     for (const id of [world.t, world.other, lost, changed, stray]) expect(lines[0]).not.toContain(id);
     const { owner } = await reportOf(directory, `tenant:${world.t}`);
     expect(owner.result).toMatchObject({ verified: false, missing: 1, differs: 1, extra: 1, inFlight: 1, entries: null });

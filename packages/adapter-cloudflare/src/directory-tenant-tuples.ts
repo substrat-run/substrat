@@ -61,10 +61,13 @@ import {
   type ConnectionOpResult,
   type ConnectionRead,
 } from './directory-tenant-connections.js';
-import { runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
+import { clearScopeReceiptIn, runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
 import { runHostnameOp, runHostnameRead, type HostnameOp, type HostnameOpResult, type HostnameRead } from './directory-tenant-hostnames.js';
 import { runLifecycleOp, type LifecycleOp, type LifecycleOpResult } from './directory-tenant-lifecycle.js';
+import { runSwitchOp, runSwitchRead, type SwitchOp, type SwitchOpResult, type SwitchRead, type SwitchReadResult } from './directory-tenant-switches.js';
 import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type RecordRead, type RecordReadResult } from './directory-tenant-records.js';
+import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
+import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
 
@@ -304,7 +307,13 @@ export type TupleOp =
   // The eleventh family: a lifecycle write (`directory-tenant-lifecycle.ts`).
   | { kind: 'lifecycle'; op: LifecycleOp }
   // The twelfth family: a store, a subject's key, a support session (`directory-tenant-records.ts`).
-  | { kind: 'record'; op: RecordOp };
+  | { kind: 'record'; op: RecordOp }
+  // The thirteenth family: a kill switch's record, an owed erasure (`directory-tenant-switches.ts`).
+  | { kind: 'switch'; op: SwitchOp }
+  // The fourteenth family: an entry of a scope's script copies (`directory-tenant-copies.ts`).
+  | { kind: 'copy'; op: CopyOp }
+  // The fifteenth family: an app's named environment (`directory-tenant-environments.ts`).
+  | { kind: 'environment'; op: EnvironmentOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -334,7 +343,10 @@ export type TupleOpResult =
   | ScopeOpResult
   | HostnameOpResult
   | LifecycleOpResult
-  | RecordOpResult;
+  | RecordOpResult
+  | SwitchOpResult
+  | CopyOpResult
+  | EnvironmentOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -431,6 +443,14 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
     }
     case 'record':
       return runRecordOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'switch': {
+      const own = { sql: store.sql, admin: (entry: TupleAdminEntry) => store.admin(entry), touched: store.touched };
+      return runSwitchOp(own, tenantId, op.op, (scopeId) => clearScopeReceiptIn(own, scopeId));
+    }
+    case 'copy':
+      return runCopyOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'environment':
+      return runEnvironmentOpFor({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
     case 'connection':
       return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
         writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
@@ -458,7 +478,10 @@ export type TupleRead =
   | { kind: 'connectionRead'; q: ConnectionRead }
   | { kind: 'scopeRead'; q: ScopeRead }
   | { kind: 'hostnameRead'; q: HostnameRead }
-  | { kind: 'recordRead'; q: RecordRead };
+  | { kind: 'recordRead'; q: RecordRead }
+  | { kind: 'switchRead'; q: SwitchRead }
+  | { kind: 'copyRead'; q: CopyRead }
+  | { kind: 'environmentRead'; q: EnvironmentRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -481,6 +504,9 @@ export function runTupleRead(
   | ScopeRow[]
   | HostnameRow[]
   | RecordReadResult
+  | SwitchReadResult
+  | ReturnType<typeof runCopyRead>
+  | EnvironmentReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -520,5 +546,11 @@ export function runTupleRead(
       return runHostnameRead(sql, tenantId, q.q);
     case 'recordRead':
       return runRecordRead(sql, tenantId, q.q);
+    case 'switchRead':
+      return runSwitchRead(sql, tenantId, q.q);
+    case 'copyRead':
+      return runCopyRead(sql, tenantId, q.q);
+    case 'environmentRead':
+      return runEnvironmentRead(sql, tenantId, q.q);
   }
 }

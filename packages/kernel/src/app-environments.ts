@@ -549,6 +549,8 @@ export function setEnvironmentServingIn(
   acknowledge?: EnvironmentServeAcknowledgement,
   /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
   change: EnvironmentServeChange = {},
+  /** A version's digests, for a store that does not hold the registry's versions (a tenant's directory object, K-68). */
+  sideOf: (versionId: string) => CheckpointSide | null = (id) => checkpointSideIn(sql, id),
 ): {
   moved: boolean;
   before: EnvironmentServing | null;
@@ -564,9 +566,9 @@ export function setEnvironmentServingIn(
   if (!sameServing(before, expected)) return { moved: false, before, scopeId, earlierMajors: earlier };
   if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId, earlierMajors: earlier };
   const served = environmentServedVersionIn(sql, input);
-  const incoming = checkpointSideIn(sql, next.versionId);
+  const incoming = sideOf(next.versionId);
   if (served !== null && incoming !== null) {
-    const refusal = environmentCheckpointRefusal(name, checkpointSideIn(sql, served), incoming, acknowledge);
+    const refusal = environmentCheckpointRefusal(name, sideOf(served), incoming, acknowledge);
     if (refusal) throw refusal;
   }
   const { supersede, forget = [] } = change;

@@ -84,6 +84,20 @@
  *   its shred, and a support session are written first in the object and one tenant's read there; whether
  *   the tenant may be given a store is judged in the directory, which holds its status. The fleet's lists
  *   still read the directory's copy.
+ * - kill switches and owed work (`_substrat_system_switches`, `_substrat_peer_switches`, `_substrat_switch_owed`,
+ *   `_substrat_dependent_erasures`, `directory-tenant-switches.ts`): a switch call's record, its owed mark and the
+ *   scope's cleared receipt are one transaction in the object, and a reaped or removed scope's go with it. A
+ *   switch write leaves the copy behind like a scope's, since the directory reads the marks when it records a
+ *   provision. The fleet's read of switched-off schedules and the pass over owed erasures read the copy.
+ * - the ledger of script copies (`scope_script_copies`, `directory-tenant-copies.ts`): an entry is opened,
+ *   renewed, claimed and settled first in the object, and a move that confirms one settles it there with the
+ *   scope's row. The fleet's claim of expired leases is split per cut-over tenant. Which tenants have one due,
+ *   and the fleet's list, read the copy.
+ * - an app's named environments and their secrets (`app_environments`, `environment_secrets`,
+ *   `directory-tenant-environments.ts`): written and listed in the object. A serve is judged there on the two
+ *   versions' digests, the registry's, which the directory hands in. Routing, the peer call's target and the
+ *   delivery relay join the registry's rows, so they read the copy. Both families leave the copy behind like a
+ *   scope's write, since a move and a reap are judged on it.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -185,7 +199,7 @@ import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type 
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions, then its switch records and owed work, then its script copies, then its environments. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -212,6 +226,13 @@ export const CUTOVER_TABLES: readonly string[] = [
   'blob_stores',
   '_substrat_subject_keys',
   '_substrat_impersonations',
+  '_substrat_system_switches',
+  '_substrat_peer_switches',
+  '_substrat_switch_owed',
+  '_substrat_dependent_erasures',
+  'scope_script_copies',
+  'app_environments',
+  'environment_secrets',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
@@ -303,14 +324,16 @@ export type CarriedWrite =
   // A transition's: a peer binding to the scope invalidated, a reap's switch records, lifecycle deliveries
   // and storage window, and the lifecycle revision (#1713).
   // `lifecycle`: the object counted it and forgot its deliveries (the eleventh family), so those rows ride its write.
-  | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus; lifecycle?: true }
+  // `switches`: it forgot the scope's switch records too (the thirteenth), here and on a removal.
+  | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus; lifecycle?: true; switches?: true }
   // The eleventh family (`directory-tenant-lifecycle.ts`): the tenant's status, whose row is still the directory's.
   | { kind: 'tenantStatusSet'; tenantId: string; status: TenantStatus; deletingAt: string | null }
-  // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded.
+  // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded;
+  // only for a tenant flipped before its copies were cut over (the fourteenth family), whose object settles them.
   | { kind: 'copyMoveConfirmed'; tenantId: string; scopeId: string; confirm: ScopeCopyMoveConfirmation; at: string }
   // A removed fork's: its peer bindings, hostname bindings, switch records, deliveries, storage window, failed
   // object-id reads and lifecycle revision, applied before the fork's row goes (#4128).
-  | { kind: 'scopeDeleted'; scopeId: string; lifecycle?: true };
+  | { kind: 'scopeDeleted'; scopeId: string; lifecycle?: true; switches?: true };
 
 /** One write the object made first, owed to the directory until it confirms. */
 export interface OwedWrite {
