@@ -44,6 +44,7 @@ import type { CarriedWrite } from './directory-cutover.js';
 import { deleteScopeHostnamesIn } from './directory-tenant-hostnames.js';
 import { forgetSwitchesIn } from './directory-tenant-switches.js';
 import { forgetScopeStorageIn, retireScopeStorageIn } from './directory-tenant-storage.js';
+import { invalidatePeerBindingsIn } from './directory-tenant-row.js';
 import { bumpLifecycleRevisionIn, forgetLifecycleDeliveriesIn, forgetScopeLifecycleIn } from './directory-tenant-lifecycle.js';
 
 export const SCOPES = 'scopes';
@@ -67,6 +68,8 @@ export interface ScopeStore {
   switches?: boolean;
   /** Its storage windows and object ids are too (the seventeenth family): its measuring ended, or all of them forgotten, likewise. */
   storage?: boolean;
+  /** The bindings between the tenant's apps are too (the eighteenth family): those to this scope invalidated here. */
+  peers?: boolean;
 }
 
 /** What `provisionScope` is handed, as the coordinator sends it. */
@@ -84,6 +87,7 @@ export interface OwnedBeside {
   lifecycle?: true;
   switches?: true;
   storage?: true;
+  peers?: true;
 }
 
 /** Which rows beside a scope's this store moved itself, so the directory leaves them to ride the write. */
@@ -91,6 +95,7 @@ const ownOf = (store: ScopeStore): OwnedBeside => ({
   ...(store.lifecycle ? { lifecycle: true as const } : {}),
   ...(store.switches ? { switches: true as const } : {}),
   ...(store.storage ? { storage: true as const } : {}),
+  ...(store.peers ? { peers: true as const } : {}),
 });
 
 /**
@@ -345,6 +350,7 @@ export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: 
   }
   if (store.switches && to === 'reaped') forgetSwitchesIn(store, scopeId);
   if (store.storage && to === 'reaped') retireScopeStorageIn(store, scopeId);
+  if (store.peers && (to === 'archived' || to === 'reaped')) invalidatePeerBindingsIn(store, scopeId);
   store.carry({ kind: 'scopeTransitioned', tenantId, scopeId, to, ...ownOf(store) });
 }
 
@@ -656,6 +662,7 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
   if (store.lifecycle) forgetScopeLifecycleIn(store, scopeId);
   if (store.switches) forgetSwitchesIn(store, scopeId);
   if (store.storage) forgetScopeStorageIn(store, scopeId);
+  if (store.peers) invalidatePeerBindingsIn(store, scopeId);
   store.carry({ kind: 'scopeDeleted', scopeId, ...ownOf(store) });
   store.sql.exec('DELETE FROM scopes WHERE scope_id = ?', scopeId);
   // Named whether or not a row went: the directory's removal of what it holds of the scope rides it.
