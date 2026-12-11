@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { Scope, ScopeId, StaleScope, Tenant, TenantId } from '@substrat-run/contracts';
 import {
   NO_FILTERS,
-  childrenFirst,
   filterScopes,
   readFilters,
   readLastUse,
   readSort,
   refusal,
   restorableUntil,
+  runOrder,
   writeFilters,
   type ScopeFilters,
 } from '../src/lib/scope-list';
@@ -82,9 +82,10 @@ describe('what may be done', () => {
     expect(refusal('backup', scope('pinned', { jurisdiction: 'eu' }))).toMatch(/pinned to EU/);
   });
 
-  it('takes a child before its parent, which would otherwise take it along and leave it refused', () => {
+  it('deletes a child before its parent, and restores it after: the server refuses each the other way round', () => {
     const child = scope('child', { parentScopeId: 'live' as ScopeId });
-    expect(childrenFirst([fleet[0]!, child]).map((s) => s.slug)).toEqual(['child', 'live']);
+    expect(runOrder('delete', [fleet[0]!, child]).map((s) => s.slug)).toEqual(['child', 'live']);
+    expect(runOrder('restore', [child, fleet[0]!]).map((s) => s.slug)).toEqual(['live', 'child']);
   });
 });
 

@@ -7,11 +7,11 @@ import type { Api } from '../lib/api';
 import { scopeHandle } from '../lib/fleet';
 import { backupStep, deleteStep, eraseStep, restoreStep } from '../lib/scope-run';
 import {
-  childrenFirst,
   childrenOf,
   hostnamesByScope,
   refusal,
   restorableUntil,
+  runOrder,
   sayDay,
   sayUntil,
   type BulkScopeAction,
@@ -85,7 +85,7 @@ export function ScopeActionDialog({ asked, onClose, ...at }: ScopeActionContext 
   const { action, scopes } = asked;
   const { api, tenants, retention, runs } = at;
   const bound = hostnamesByScope(at.hostnames);
-  const targets = childrenFirst(scopes.filter((s) => refusal(action, s) === null));
+  const targets = runOrder(action, scopes.filter((s) => refusal(action, s) === null));
   const left = scopes.filter((s) => refusal(action, s) !== null);
   const chosen = new Set(targets.map((s) => s.id));
   // Archiving a scope takes the ones under it along, chosen or not, so they are listed too.
@@ -102,7 +102,13 @@ export function ScopeActionDialog({ asked, onClose, ...at }: ScopeActionContext 
   const also = (s: Scope): string | undefined => {
     const names = bound.get(s.id) ?? [];
     if (action === 'backup') return undefined;
-    if (action === 'restore') return names.length > 0 ? `answers again on ${names.join(', ')}` : undefined;
+    if (action === 'restore') {
+      const parent = at.scopes.find((p) => p.id === s.parentScopeId);
+      if (parent && !chosen.has(parent.id) && (parent.status === 'archived' || parent.status === 'reaped')) {
+        return `will be refused while ${scopeHandle(parent, tenants)}, which it belongs to, is deleted`;
+      }
+      return names.length > 0 ? `answers again on ${names.join(', ')}` : undefined;
+    }
     return [names.length > 0 ? `${names.join(', ')} stops answering` : null, `can be restored ${sayUntil(restorableUntil(s, retention))}`]
       .filter(Boolean)
       .join(' · ');

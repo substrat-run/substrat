@@ -186,9 +186,15 @@ export function childrenOf(scopes: readonly Scope[], parent: Pick<Scope, 'id'>):
   return scopes.filter((s) => s.parentScopeId === parent.id);
 }
 
-/** Children before parents: archiving a parent takes its children along, and one already archived would then be refused. */
-export function childrenFirst(scopes: readonly Scope[]): Scope[] {
-  return [...scopes.filter((s) => s.parentScopeId !== null), ...scopes.filter((s) => s.parentScopeId === null)];
+/**
+ * The order a run takes the scopes in. Children before parents, since archiving a parent takes its
+ * children along and one already archived would then be refused. Restoring is the other way round: no
+ * child comes back while its parent is deleted.
+ */
+export function runOrder(action: BulkScopeAction, scopes: readonly Scope[]): Scope[] {
+  const children = scopes.filter((s) => s.parentScopeId !== null);
+  const parents = scopes.filter((s) => s.parentScopeId === null);
+  return action === 'restore' ? [...parents, ...children] : [...children, ...parents];
 }
 
 export function hostnamesByScope(hostnames: readonly HostnameBinding[]): Map<ScopeId, string[]> {
