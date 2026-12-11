@@ -515,6 +515,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type ConnectionNamedBy,
   type ConnectionOfTenant,
   type ReconcileOutcome,
   type ModuleRegistration,
@@ -1449,6 +1450,7 @@ export interface ControlPlaneStub {
     ownerScopeId?: string | null;
     includeRevoked?: boolean;
   }): Promise<ConnectionDoRow[]>;
+  connectionTenant(by: ConnectionNamedBy): Promise<string | null>;
   readConnection(id: string, tenantId?: string): Promise<ConnectionDoRow | undefined>;
   /** #687: this connection's sealing-key rows — current and retired alike. */
   readConnectionKeys(connectionId: string, tenantId?: string): Promise<
@@ -12888,6 +12890,8 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         return sealingKeysForReach(reach, out, own);
       },
+
+      connectionTenant: async (by: ConnectionNamedBy) => (await this.cp.connectionTenant(by)) as TenantId | null,
 
       listConnections: async (actor, filter?: ConnectionFilter) => {
         const f = filter ?? {};

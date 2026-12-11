@@ -228,13 +228,13 @@ export interface WfpUploaderOptions {
    */
   storeCallPersonApps?: ReadonlySet<string>;
   /**
-   * B18 (K-74): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_INTENT_CAPS` bound
-   * `broker`, so a scope of theirs that its broker serves live refuses at the broker-live ceiling (256 rows or 4 MiB) instead of the pending-intent
-   * caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
+   * B18 (K-74): the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_INTENT_CAPS`
+   * bound `broker`, so a scope of theirs that its broker serves live refuses at nothing instead of at
+   * the pending-intent caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
    * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
    * each upload and serve.
    */
-  intentCapsBrokerApps?: ReadonlySet<string>;
+  intentCapsBrokerApps?: ReadonlySet<string> | 'all';
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -453,7 +453,8 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // the broker, so they are still the drain's however the scope was told.
     const bindIntentCaps =
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
-      (opts.intentCapsBrokerApps?.has(app.text) ?? false) && app.text !== issuerMailBroker?.app;
+      (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
+      app.text !== issuerMailBroker?.app;
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,

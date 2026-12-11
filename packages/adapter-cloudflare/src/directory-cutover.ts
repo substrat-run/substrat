@@ -161,7 +161,7 @@ import {
   type DirectoryMirror,
   type MirrorChange,
 } from './directory-mirror.js';
-import { CLAIMING_TABLES } from './directory-mirror-claims.js';
+import { leavesClaimWork } from './directory-mirror-claims.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
@@ -1664,6 +1664,9 @@ export class DirectoryCutover {
             for (const write of carried) if (write.kind === 'scopeDeleted') this.options.applyCarried(write);
             for (const change of w.changes) {
               if (!tables.has(change.table)) throw new Error(`directory cutover: ${change.table} is not a cut-over table of ${tenantId}`);
+              // The object recorded the registry claim (or release) with the row: the mirror's flush settles it.
+              // Asked before the write, which is what makes this copy hold the row.
+              if (leavesClaimWork(change, () => this.sql.exec(`SELECT 1 FROM _substrat_connections WHERE id = ?`, (JSON.parse(change.key) as string[])[0]).toArray().length > 0)) claimsDue = true;
               writeMirrorChange(this.sql, change);
               // A connection's route is no longer needed once the directory's copy holds its record.
               if (change.table === '_substrat_connections' && change.row !== null) unrouteConnectionIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
@@ -1671,8 +1674,6 @@ export class DirectoryCutover {
               if (change.table === 'scopes') unrouteScopeIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
               // A name's, once its copy holds the binding or its removal.
               if (change.table === 'hostnames') unrouteHostnameIn(this.sql, String((JSON.parse(change.key) as unknown[])[0]));
-              // The object recorded the registry claim (or release) with the row: the mirror's flush settles it.
-              if (CLAIMING_TABLES.has(change.table)) claimsDue = true;
             }
             for (const write of carried) if (write.kind !== 'scopeDeleted') this.options.applyCarried(write);
             // An admin row is written once: a replay after a lost acknowledgement finds it there.
