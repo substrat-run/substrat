@@ -1,5 +1,42 @@
 # @substrat-run/demo-todo
 
+## 1.2.0
+
+### Minor Changes
+
+- e877998: Todo offers who may see a list as a contract, `@todo/lists@1`, so a plugin bound to it can ask.
+
+### Patch Changes
+
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/adapter-sqlite@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/vertical-host@0.261.0
+
 ## 1.1.10
 
 ### Patch Changes
