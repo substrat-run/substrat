@@ -87,7 +87,7 @@ function orCannot<T>(run: () => T): T {
 
 
 const opted: { rel: string; dir: string; config: ClientConfig }[] = [];
-for (const group of ['demos', 'apps']) {
+for (const group of ['demos', 'apps', 'packages']) {
   const groupDir = join(ROOT, group);
   let names: string[];
   try {
