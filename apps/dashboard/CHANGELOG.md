@@ -1,5 +1,33 @@
 # @substrat-run/dashboard
 
+## 0.54.0
+
+### Minor Changes
+
+- 244f40a: The Apps list shows a plugin that one of the team's people installed from the studio (D-94), so the team can open, disable and delete it like any other app.
+
+  The team's owner sees, above the Apps list, the plugins built in the studio that need an entitlement the team does not have, and allows them there. Nothing is installed by it.
+
+### Patch Changes
+
+- 244f40a: D-94: a person an app lets build for a scope confirms the install of a plugin built for it (`studioInstallFor`, `ControlPlaneClient.studioInstall`). The app is asked again on every call. The confirmation names the digests of the version's install review and of the promote review over the version it replaces, and the entitlement keys the plugin needs that the tenant does not hold, and anything else answers the review again. It adds the plugin's own name and none of those: an install that needs one the tenant lacks is refused until the workspace's owner adds it. The own name counts as one of them when an engine, or another app the tenant can install or runs, goes by it (`ownNameEntitlement`). A plugin the tenant suspended or archived is refused until the tenant turns it on or installs it again. Each step is a request to the control plane's own route as the tenant holding the scope, and each install is written to that tenant's admin log first (`confirmStudioInstall`).
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [99199b7]
+- Updated dependencies [7fbd5f8]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+- Updated dependencies [7aee94d]
+- Updated dependencies [e9d0590]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/vertical-host@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-api@0.262.0
+  - @substrat-run/control-plane-client@0.19.0
+
 ## 0.53.1
 
 ### Patch Changes

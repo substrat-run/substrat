@@ -1,5 +1,17 @@
 # @substrat-run/vertical-egress
 
+## 0.2.120
+
+### Patch Changes
+
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+- 837a467: Production's egress worker binds the credential resolver, inert until credential injection is switched on.
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/contracts@0.256.0
+
 ## 0.2.119
 
 ### Patch Changes
