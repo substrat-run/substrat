@@ -39,13 +39,15 @@ export function PromoteDialog({
   const [permissionTicked, setPermissionTicked] = useState(false);
   const [migrationTicked, setMigrationTicked] = useState(false);
   const [exportBreakTicked, setExportBreakTicked] = useState(false);
+  const [withoutCopyTicked, setWithoutCopyTicked] = useState(false);
   const left = outstanding(checkpoint);
-  const ready = readyToPromote(left, { permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked });
+  const ready = readyToPromote(left, { permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked });
 
   const answer = (): Acks => ({
     ...(left.permission && permissionTicked ? { permissionChange: true as const } : {}),
     ...(left.migration && migrationTicked ? { migrationChange: true as const } : {}),
     ...(left.exportBreak && exportBreakTicked ? { exportBreak: true as const } : {}),
+    ...(left.copyFailed && withoutCopyTicked ? { withoutCopy: true as const } : {}),
   });
 
   return (
@@ -102,6 +104,17 @@ export function PromoteDialog({
             ticked={exportBreakTicked}
             onTick={setExportBreakTicked}
           />
+        )}
+        {checkpoint.copyFailed && (
+          <Section title="The safety copy failed">
+            <div style={muted}>{checkpoint.copyFailed.summary}</div>
+            <Checkbox
+              label="Release it without a copy"
+              description="The data is changed with no copy of it from before this version. To try the copy again instead, cancel and promote again."
+              checked={withoutCopyTicked}
+              onChange={setWithoutCopyTicked}
+            />
+          </Section>
         )}
       </div>
     </Dialog>

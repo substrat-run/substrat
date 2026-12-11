@@ -26,7 +26,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -6017,7 +6017,9 @@ async function promoteDeploymentIn(
   } catch (e) {
     // #2333: a review that moved under the acknowledgement (or a migration acknowledgement with
     // none) is answered with its reason, which the dialog reads to re-read the review and ask again.
-    const reason = e instanceof ControlPlaneError ? promoteReviewReasonIn(e.body) : undefined;
+    // K-79: so is a safety copy that failed, where the dialog offers to release without it.
+    const body = e instanceof ControlPlaneError ? e.body : undefined;
+    const reason = promoteReviewReasonIn(body) ?? (isPrePromoteCopyRefusal(body) ? PRE_PROMOTE_COPY_REASON : undefined);
     if (reason) throw substratError('precondition_failed', e instanceof Error ? e.message : String(e), { reason });
     throw e;
   }

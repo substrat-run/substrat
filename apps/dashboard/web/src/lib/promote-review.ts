@@ -1,4 +1,4 @@
-import { promoteReviewReasonIn, scopeTypesRunning, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -55,6 +55,8 @@ export interface Acks {
   permissionChange?: true;
   migrationChange?: true;
   exportBreak?: true;
+  /** K-79: release it though its safety copy failed. */
+  withoutCopy?: true;
 }
 
 /** What a promote sends: the acknowledgements given, and the review they answer (#2333). */
@@ -142,6 +144,11 @@ export interface Checkpoint {
   migration: MigrationSection | null;
   /** #1705 PR 3. Optional so a checkpoint built before it existed reads as "nothing breaks". */
   exportBreak?: ExportBreakSection | null;
+  /**
+   * K-79: the safety copy taken before this release failed, so it was refused with nothing changed.
+   * `summary` is the refusal's own sentence. Never planned: only that refusal puts it here.
+   */
+  copyFailed?: { summary: string } | null;
   /** Kinds already acknowledged in this promote — shown as such, not asked for again. */
   acknowledged: Acks;
   /**
@@ -186,6 +193,8 @@ export function planPermission(review: PromoteReviewWire): PermissionSection | n
 export type Refusal =
   | { kind: 'permission' | 'migration'; digests: string | null }
   | { kind: 'export-break'; summary: string }
+  /** K-79: the data could not be copied before the release. */
+  | { kind: 'copy-failed'; summary: string }
   /** #2333: the review the acknowledgements were bound to is not the one prod would apply now. */
   | { kind: 'review-moved' };
 
@@ -203,6 +212,7 @@ const EXPORT_BREAK = 'promotion drops or re-versions';
 export function classifyRefusal(message: string, reason?: unknown): Refusal | 'unrecognised' | null {
   // #2333: read off the problem's `reason`, never its sentence.
   if (promoteReviewReasonIn({ reason }) !== undefined) return { kind: 'review-moved' };
+  if (isPrePromoteCopyRefusal({ reason })) return { kind: 'copy-failed', summary: message };
   const at = message.indexOf(EXPORT_BREAK);
   if (at >= 0) return { kind: 'export-break', summary: message.slice(at) };
   if (!message.includes(NEEDS_ACK)) return null;
@@ -217,6 +227,7 @@ export interface PerKind {
   permission: boolean;
   migration: boolean;
   exportBreak: boolean;
+  copyFailed: boolean;
 }
 
 /** Whether a checkpoint asks for something no one has acknowledged yet. */
@@ -225,10 +236,11 @@ export function outstanding(c: Checkpoint): PerKind {
     permission: c.permission !== null && c.acknowledged.permissionChange !== true,
     migration: c.migration !== null && c.acknowledged.migrationChange !== true,
     exportBreak: (c.exportBreak ?? null) !== null && c.acknowledged.exportBreak !== true,
+    copyFailed: (c.copyFailed ?? null) !== null && c.acknowledged.withoutCopy !== true,
   };
 }
 
-const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false };
+const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false };
 
 /**
  * Whether a promote may go ahead: every kind still outstanding has its box ticked. The ONE
@@ -236,7 +248,12 @@ const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak:
  * check after an answer, so a kind added later cannot be required by one and not the other.
  */
 export function readyToPromote(left: PerKind, ticked: PerKind = NONE_TICKED): boolean {
-  return (!left.permission || ticked.permission) && (!left.migration || ticked.migration) && (!left.exportBreak || ticked.exportBreak);
+  return (
+    (!left.permission || ticked.permission) &&
+    (!left.migration || ticked.migration) &&
+    (!left.exportBreak || ticked.exportBreak) &&
+    (!left.copyFailed || ticked.copyFailed)
+  );
 }
 
 /**
@@ -249,6 +266,7 @@ export function honour(c: Checkpoint, answer: Acks): Acks {
   if (c.permission !== null && answer.permissionChange === true) out.permissionChange = true;
   if (c.migration !== null && answer.migrationChange === true) out.migrationChange = true;
   if ((c.exportBreak ?? null) !== null && answer.exportBreak === true) out.exportBreak = true;
+  if ((c.copyFailed ?? null) !== null && answer.withoutCopy === true) out.withoutCopy = true;
   return out;
 }
 
@@ -287,6 +305,8 @@ const reasonOf = (e: unknown): unknown => {
  *    SQL to show; the permission digest can differ where no diff could be drawn), show that
  *    kind in the same dialog and ask again. A refusal for a kind already acknowledged is not
  *    retried — the state moved under the person, and they are told.
+ *    K-79: a release whose safety copy failed is refused the same way, and asked about the same way:
+ *    going on without the copy is its own box, never one of the others.
  * 5. #2333: every promote carries the review's binding. If prod moved since the review was read
  *    (the registry refuses the binding, or a first promote's review meets a digest refusal),
  *    the review is read again and the new one asked from scratch: no tick given against the old
@@ -317,20 +337,20 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
     return 'cancelled';
   }
 
-  // Three kinds exist, so a fourth refusal is not a next step but a loop; and prod moving under
+  // Four kinds exist, so a fifth refusal is not a next step but a loop; and prod moving under
   // the review a third time is reported rather than chased. A move starts a new review, so it
   // does not count as one of the kinds' rounds.
   let moves = 0;
-  for (let round = 0; round < 4; ) {
+  for (let round = 0; round < 5; ) {
     const sent: SentAcks = { ...checkpoint.acknowledged, ...(review.review ? { review: review.review } : {}) };
     try {
-      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.review ? sent : undefined);
+      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.review ? sent : undefined);
       return 'promoted';
     } catch (e) {
       const refusal = classifyRefusal(messageOf(e), reasonOf(e));
       if (refusal === null || refusal === 'unrecognised') throw e;
       // A first promote's review had nothing to diff; a digest refusal means something serves now.
-      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break');
+      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed');
       if (moved) {
         if (++moves > 2) throw new Error('Prod kept changing while this promotion was reviewed — reload and try again.');
         review = await deps.review();
@@ -341,6 +361,9 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
       if (refusal.kind === 'export-break') {
         if (sent.exportBreak === true) throw e;
         checkpoint = { ...checkpoint, exportBreak: { kind: 'server-reported', summary: refusal.summary } };
+      } else if (refusal.kind === 'copy-failed') {
+        if (sent.withoutCopy === true) throw e;
+        checkpoint = { ...checkpoint, copyFailed: { summary: refusal.summary } };
       } else {
         const flag = refusal.kind === 'permission' ? 'permissionChange' : 'migrationChange';
         if (sent[flag] === true) throw e;

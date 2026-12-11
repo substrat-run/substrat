@@ -630,15 +630,15 @@ describe('a review that needs all three acknowledgements', () => {
   const EVERY = { permissionChange: true, migrationChange: true, exportBreak: true } as const;
 
   it('readyToPromote: true only with every outstanding kind ticked — each of the seven partial ticks is not', () => {
-    const left = { permission: true, migration: true, exportBreak: true };
+    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false };
     const kinds = ['permission', 'migration', 'exportBreak'] as const;
     for (let mask = 0; mask < 8; mask++) {
-      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4) };
+      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false };
       expect(readyToPromote(left, ticked), JSON.stringify(ticked)).toBe(mask === 7);
     }
     // And a kind that is not outstanding needs no tick.
     for (const k of kinds) {
-      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak' })).toBe(true);
+      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false })).toBe(true);
     }
   });
 
@@ -663,6 +663,53 @@ describe('a review that needs all three acknowledgements', () => {
     expect(await promoteWithCheckpoint({ review: async () => allThree, promote: g.promote, ask: d.ask })).toBe('promoted');
     expect(d.shown).toHaveLength(1);
     expect(g.sent).toEqual([EVERY]);
+  });
+});
+
+describe('a safety copy that failed (K-79)', () => {
+  const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (reference r1). Try again, or release it without a copy';
+  /** The real gate's order: the migration acknowledgement first, then the copy. */
+  const copyGate = () => {
+    const sent: Array<Acks | undefined> = [];
+    return {
+      sent,
+      promote: async (ack: Acks | undefined) => {
+        sent.push(ack);
+        if (!ack?.migrationChange) throw new Error(MIG_REFUSAL);
+        if (!ack.withoutCopy) throw Object.assign(new Error(REFUSED), { body: { reason: 'pre_promote_copy_failed' } });
+      },
+    };
+  };
+
+  it('asks on its own, after the change was acknowledged, and goes on only when ticked', async () => {
+    const g = copyGate();
+    const d = dialog({ migrationChange: true }, { withoutCopy: true });
+    expect(await promoteWithCheckpoint({ review: async () => review(), promote: g.promote, ask: d.ask })).toBe('promoted');
+    expect(d.shown.map((c) => c.copyFailed ?? null)).toEqual([null, { summary: REFUSED }]);
+    expect(g.sent.slice(1)).toEqual([{ migrationChange: true }, { migrationChange: true, withoutCopy: true }]);
+
+    for (const answer of [null, {}, { migrationChange: true }] as const) {
+      const stopped = copyGate();
+      const asked = dialog({ migrationChange: true }, answer);
+      expect(await promoteWithCheckpoint({ review: async () => review(), promote: stopped.promote, ask: asked.ask })).toBe('cancelled');
+      expect(stopped.sent.some((a) => a?.withoutCopy)).toBe(false);
+    }
+  });
+
+  it('a tick for a copy never shown as failed counts for nothing, and a first promotion reads its refusal too', async () => {
+    expect(honour({ permission: null, migration: null, acknowledged: {} }, { withoutCopy: true })).toEqual({});
+    const sent: Array<Acks | undefined> = [];
+    const d = dialog({ withoutCopy: true });
+    const outcome = await promoteWithCheckpoint({
+      review: async () => review({ serving: null }),
+      promote: async (ack) => {
+        sent.push(ack);
+        if (!ack?.withoutCopy) throw Object.assign(new Error(REFUSED), { body: { reason: 'pre_promote_copy_failed' } });
+      },
+      ask: d.ask,
+    });
+    expect(outcome).toBe('promoted');
+    expect(sent).toEqual([undefined, { withoutCopy: true }]);
   });
 });
 

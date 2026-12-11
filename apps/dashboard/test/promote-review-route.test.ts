@@ -544,6 +544,16 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       expect(((await res.json()) as { reason?: string }).reason).toBe('promote_review_unbound');
     });
 
+    it('a safety copy that failed reaches the dialog as that, with its sentence (K-79)', async () => {
+      const said = 'nothing was changed: the safety copy of install s1 could not be taken (reference r1)';
+      sabotage = (p) =>
+        p.endsWith('/promote') ? Response.json({ error: said, detail: said, code: 'precondition_failed', reason: 'pre_promote_copy_failed' }, { status: 412 }) : undefined;
+      const res = await post({ channel: 'prod', versionId: v.v1 });
+      expect(res.status).toBe(412);
+      const problem = (await res.json()) as { reason?: string; detail?: string };
+      expect(classifyRefusal(problem.detail ?? '', problem.reason)).toEqual({ kind: 'copy-failed', summary: said });
+    });
+
     it('a viewer cannot promote, bound or not', async () => {
       await promoteTo(v.v1);
       const shown = ((await (await get(subs.viewer, reviewPath(v.v3))).json()) as PromoteReviewWire).review!;
