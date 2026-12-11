@@ -685,7 +685,8 @@ A named environment also holds **connector recordings** (D-93): a scrubbed recor
 calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
 environment. The app's builders give one (`substrat environment connector-recording`, `PUT
 /verticals/:slug/environments/:name/connector-recordings/:provider`), the directory scrubs it again
-whatever its mark says (kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider,
+whatever its mark says, the headers and bodies the connector sent are dropped, since a replay matches
+on method and URL alone (kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider,
 never the recording. Production holds none.
 
 A person who chooses `recorded-connections` as the environment's effects has its connector calls

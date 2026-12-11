@@ -987,7 +987,8 @@ back; it never uses production's. `record <name> <app> <file>|--remove` and
 that app has no environment of the same name; both are answered only once the platform switches them on.
 `connector-recording <name> <provider> <file>|--remove` keeps a
 [scrubbed recording](#recording-scrub) of a connector's calls with the environment, one per
-provider and at most 128 KiB each. A recording that was not scrubbed is refused, and production holds
+provider and at most 128 KiB each. The headers and bodies your connector sent are not kept, since
+nothing reads them back. A recording that was not scrubbed is refused, and production holds
 none. With `effects <name> recorded-connections` those recordings answer the environment's connector
 calls and nothing is sent to a provider; it too works only once the platform switches it on. Every
 subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &

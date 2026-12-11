@@ -479,7 +479,9 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       const open = (owner: ScopeId, options?: { recorded: true }) => host.admin.openConnection(t, app, provider, undefined, owner, options);
 
       // Its own connections go to the provider until a person chooses otherwise, whatever it holds a recording for.
-      await host.admin.setEnvironmentConnectorRecording(staff, input, provider, recording);
+      // What the connector sent is not kept, so a credential in it is not stored either.
+      const sent = { method: 'GET', url: me, headers: { 'x-acme': 'k1' }, body: { encoding: 'utf8' as const, data: '<login key="k1"/>' } };
+      await host.admin.setEnvironmentConnectorRecording(staff, input, provider, { ...recording, calls: recording.calls.map((c) => ({ ...c, request: sent })) });
       await host.admin.setEnvironmentEffects(staff, input, 'own-connections');
       expect(await host.admin.recordedConnector(staff, t, replayed, provider)).toBeNull();
       expect(await open(replayed)).not.toHaveProperty('recorded');

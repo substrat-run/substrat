@@ -45,4 +45,26 @@ describe('scrubRecording (#3379)', () => {
     expect(file!.response.body).toEqual({ encoding: 'base64', data: '' });
     expect(scrubRecording(raw).scrubbed).toBe(true);
   });
+
+  it('removes a credential a form or a URL carries, by field name and in its percent-encoded spelling', () => {
+    const secret = 'p~+/= x';
+    const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
+    const body = form({ client_id: 'app-1', client_secret: 'never named', code: `c-${secret}`, login: 'ada@example.com', scope: 'a b' });
+    const raw: ConnectorRecording = {
+      version: 1,
+      scrubbed: false,
+      calls: [{
+        request: { method: 'POST', url: `https://box.example/oauth?${form({ state: secret })}&also=${encodeURIComponent(secret)}`, headers: {}, body: { encoding: 'utf8', data: body } },
+        response: { status: 200, headers: {}, body: { encoding: 'utf8', data: 'access_token=t1&scope=a+b' } },
+      }],
+    };
+
+    const once = scrubRecording(raw, { secrets: [secret] });
+    const { request, response } = once.calls[0]!;
+
+    expect(request.url).toBe(`https://box.example/oauth?state=${encodeURIComponent(REDACTED)}&also=${encodeURIComponent(REDACTED)}`);
+    expect(request.body!.data).toBe(`client_id=app-1&client_secret=${REDACTED}&code=${encodeURIComponent(`c-${REDACTED}`)}&login=${encodeURIComponent(REDACTED_EMAIL)}&scope=a+b`);
+    expect(response.body!.data).toBe(`access_token=${REDACTED}&scope=a+b`);
+    expect(scrubRecording(once)).toEqual(once);
+  });
 });

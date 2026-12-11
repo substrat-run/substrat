@@ -168,11 +168,39 @@ export function scrubUrl(url: string, secrets: readonly string[] = []): string {
   for (const key of [...parsed.searchParams.keys()]) {
     if (SENSITIVE_NAME.test(key)) parsed.searchParams.set(key, REDACTED);
   }
-  return scrubText(parsed.toString(), secrets);
+  const clean = scrubText(parsed.toString(), secrets);
+  // As a URL writes it, so scrubbing it again changes nothing.
+  return URL.canParse(clean) ? new URL(clean).toString() : clean;
 }
 
 function scrubHeaders(h: Record<string, string>, secrets: readonly string[]): Record<string, string> {
   return Object.fromEntries(Object.entries(h).map(([k, v]) => [k, SENSITIVE_NAME.test(k) ? REDACTED : scrubText(v, secrets)]));
+}
+
+/** A form's name or value as it was before `application/x-www-form-urlencoded` wrote it, or as it stands when it is not one. */
+function formDecoded(text: string): string {
+  try {
+    return decodeURIComponent(text.replaceAll('+', ' '));
+  } catch {
+    return text;
+  }
+}
+
+/** A form body scrubbed as a JSON one is: by field name, then by value, a value the scrub leaves alone kept as it was sent. */
+function scrubForm(text: string, secrets: readonly string[]): string {
+  return text
+    .split('&')
+    .map((pair) => {
+      const at = pair.indexOf('=');
+      if (at < 0) return scrubText(pair, secrets);
+      const name = pair.slice(0, at);
+      if (SENSITIVE_NAME.test(formDecoded(name))) return `${name}=${REDACTED}`;
+      const value = pair.slice(at + 1);
+      const plain = formDecoded(value);
+      const clean = scrubText(plain, secrets);
+      return `${scrubText(name, secrets)}=${clean === plain ? value : encodeURIComponent(clean)}`;
+    })
+    .join('&');
 }
 
 function scrubBody(body: RecordedBody, secrets: readonly string[]): RecordedBody {
@@ -182,7 +210,9 @@ function scrubBody(body: RecordedBody, secrets: readonly string[]): RecordedBody
   try {
     return { encoding: 'utf8', data: JSON.stringify(scrubJson(JSON.parse(body.data), secrets)) };
   } catch {
-    return { encoding: 'utf8', data: scrubText(body.data, secrets) };
+    // A form has no white space: it writes one as `+` or `%20`.
+    const form = body.data.includes('=') && !/\s/.test(body.data);
+    return { encoding: 'utf8', data: form ? scrubForm(body.data, secrets) : scrubText(body.data, secrets) };
   }
 }
 
@@ -233,9 +263,15 @@ export function digestScrubJsonValue(value: unknown, options: ScrubOptions = {})
   return digestScrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
 }
 
+/** Every spelling a secret may be recorded in, longest first: as it is, and as a URL and a form write it. */
+function spellingsOf(secrets: readonly string[]): string[] {
+  const all = secrets.flatMap((secret) => [secret, encodeURIComponent(secret), new URLSearchParams([['', secret]]).toString().slice(1)]);
+  return [...new Set(all)].sort((a, b) => b.length - a.length);
+}
+
 /** A copy of `recording` fit to leave the data directory, marked `scrubbed`. See the module note for its limits. */
 export function scrubRecording(recording: ConnectorRecording, options: ScrubOptions = {}): ConnectorRecording {
-  const secrets = [...(options.secrets ?? [])].sort((a, b) => b.length - a.length);
+  const secrets = spellingsOf(options.secrets ?? []);
   return {
     version: 1,
     scrubbed: true,

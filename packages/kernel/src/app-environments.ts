@@ -989,9 +989,11 @@ export function setEnvironmentPeerRecordingIn(
  * The connector recording a host stores for an environment (D-93 Q3): `recording` parsed, refused
  * (`validation_failed`) unless it is a connector recording marked `scrubbed` and no larger than
  * `CONNECTOR_RECORDING_BYTES_MAX`, and then scrubbed here whatever its mark says, as
- * {@link scrubbedPeerRecordingOf} does. The scrub changes nothing it already scrubbed. It is told no
- * secret, so a credential kept under a name that does not say so is the uploader's to have removed
- * (`substrat recording scrub --secret-env`).
+ * {@link scrubbedPeerRecordingOf} does. The scrub changes nothing it already scrubbed. What the connector
+ * SENT besides its method and URL is not kept: a replay matches on those two alone, and a request's
+ * headers and body are where a credential travels. The scrub is told no secret, so one in a URL or an
+ * answer under a name that does not say so is the uploader's to have removed (`substrat recording scrub
+ * --secret-env`).
  */
 export function scrubbedConnectorRecordingOf(recording: ConnectorRecording | null): ConnectorRecording | null {
   if (recording === null) return null;
@@ -1007,7 +1009,8 @@ export function scrubbedConnectorRecordingOf(recording: ConnectorRecording | nul
       'the recording was not scrubbed: it holds the credential and what the provider answered, so an environment takes only a ' +
       'scrubbed one (`substrat recording scrub`). Read it before giving it.');
   }
-  return accept(scrubRecording(given));
+  const scrubbed = scrubRecording(given);
+  return accept({ ...scrubbed, calls: scrubbed.calls.map((c) => ({ ...c, request: { method: c.request.method, url: c.request.url, headers: {}, body: null } })) });
 }
 
 /**
