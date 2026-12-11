@@ -255,7 +255,7 @@ function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): 
 export const WIRE_FAULT_DETAIL = 'this request could not be verified';
 
 /**
- * Whether an answer is the entry's own fault: its nonce store threw, or did not answer in a second,
+ * Whether an answer is the entry's own fault: its nonce store threw, or did not answer in five seconds,
  * as a scope object that is only now starting may not. The entry answers it before the vertical is
  * handed the request, so nothing ran and the call may be made again.
  */

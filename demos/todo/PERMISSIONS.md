@@ -92,6 +92,7 @@ switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
+| `@todo/lists@1` | `@substrat-run/demo-todo` | `todo/vouch-access` | `people:vouch` |
 
 ## 8. Operations — which key each checks
 

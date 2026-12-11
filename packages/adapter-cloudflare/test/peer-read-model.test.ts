@@ -24,7 +24,7 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 interface Directory {
-  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean; explain?: boolean }): PeerCallTargetRowLike;
+  peerCallTarget(t: string, s: string, cv: string, v: string, opts?: { publish?: boolean; explain?: boolean; scopeId?: string }): PeerCallTargetRowLike;
   settleRouteReadModel(): Promise<void>;
 }
 
@@ -230,6 +230,32 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
       const unused: RouteKvWriter = { get: async () => null, put: async () => {}, delete: async () => {} };
       expect(new RouteReadModelPublisher(sql, unused).install()).toBe(false);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM route_read_model_outbox`).one()['n']).toBe(0);
+    });
+  });
+
+  it('a call that names a scope has an answer of its own, gone once the caller may not name it (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const second = ulid();
+      sql.exec(
+        `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
+         VALUES (?, ?, 's-second', 'install', 'S', ?, ?, ?, ?)`,
+        second, w.tenant, w.to, `${w.to}-v1`, `${w.to}-serving`, LATER,
+      );
+      const named = { ...w, key: { ...w.key, scopeId: second } };
+      const reached = async (x: World) => {
+        const row = await readModelPeerCallReader({ kv: env.TEST_ROUTES, cache: new RouteMemoryCache() })(x.key);
+        return row === 'miss' ? 'miss' : row.target?.scope_id;
+      };
+      dir.peerCallTarget(w.tenant, w.caller, w.from, w.to, { publish: true });
+      dir.peerCallTarget(w.tenant, w.caller, w.from, w.to, { publish: true, scopeId: second });
+      await dir.settleRouteReadModel();
+      expect([await reached(w), await reached(named)]).toEqual([w.target, second]);
+      sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id) VALUES (?, ?, ?, ?)`, w.tenant, w.caller, w.to, w.target);
+      await dir.settleRouteReadModel();
+      expect([await reached(w), await reached(named)]).toEqual([w.target, 'miss']);
     });
   });
 

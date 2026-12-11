@@ -72,6 +72,8 @@ import {
   PLATFORM_REQUEST_HEADER,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -119,6 +121,13 @@ export interface Env {
    * Either way nothing but production calls production.
    */
   ENVIRONMENT_RECORDED_PEER_CALLS?: string;
+  /**
+   * D-90: `on` marks every synchronous call one app makes to another as itself, so the target's door
+   * answers only an operation it declares a query (`PEER_CALL_HOLD_HEADER`). A queued call and one that
+   * carries a person's token are never marked. Unset (the default) or anything else, none is. An app
+   * built before the mark ignores it.
+   */
+  PEER_CALLS_QUERY_ONLY?: string;
   /**
    * #3360: `on` opens the internal MCP line (`handleMcpLine`): a master app's forwarded MCP call is
    * delivered to another app of its tenant. Unset (the default) or anything else, every call on the
@@ -314,6 +323,12 @@ interface OutboundPolicy {
    */
   stores: { binding: string; driver: string }[] | null;
   depth: number;
+  /**
+   * D-96 (#3436): the install whose call this dispatch serves, set only on a peer call made for a
+   * person (`onBehalf`). The egress worker hands it on as the caller's `serving`, so the one install the
+   * dispatched code may then ask who that person is comes from this router, never from the code.
+   */
+  serving?: { vertical: string; scopeId: string };
   /**
    * #2005: whether that scope is the real install. False for a fork, a snapshot or a
    * preview, whose third-party subrequests the egress worker refuses — those scopes cause
@@ -1213,7 +1228,8 @@ export async function handlePeerCall(
   /**
    * #2192: what egress passes beside the caller — the calling request's id, the caller's own
    * claim. Read only as one ULID and only ever written onto the target's line as its parent;
-   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below.
+   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below. D-90:
+   * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
 ): Promise<PeerCallOutcome> {
@@ -1227,7 +1243,11 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical);
+  // D-96 (#3436): only a call made as the app is a person question. A call for a person goes back to
+  // the install it serves as any named call does, so the resolver is not told what it serves.
+  const { serving: _serving, ...unserving } = caller;
+  const resolveAs = request.onBehalf === undefined ? caller : unserving;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1255,12 +1275,18 @@ export async function handlePeerCall(
     // same environment of the target (D-83, #3530 step 5), which is not an install: no outbound
     // effects (#2005), and no hostname of its own to write to, as for a preview.
     primary: decision.environment === null,
+    // D-96: only a call made for a person makes the target a dependent serving the caller's install.
+    ...(request.onBehalf === undefined ? {} : { serving: { vertical: caller.vertical, scopeId: caller.scopeId } }),
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const parent = parentRequestIdOf(
     rawContext !== null && typeof rawContext === 'object' ? (rawContext as { parentInvocationId?: unknown }).parentInvocationId : undefined,
   );
   const traceparent = traceparentFor(rawContext);
+  // D-90. `queued` is the control plane's word, for a named environment's queued call it has this
+  // router place; egress builds its own context and never says it.
+  const queued = rawContext !== null && typeof rawContext === 'object' && (rawContext as { queued?: unknown }).queued === true;
+  const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1275,6 +1301,7 @@ export async function handlePeerCall(
         // fields, so a target built before them ignores them where its strict body would refuse.
         'x-substrat-vertical': decision.vertical,
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
+        ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({
@@ -1284,6 +1311,10 @@ export async function handlePeerCall(
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
         },
+        // D-96: the resolver reached the target only as the install this caller serves. A field of
+        // the body, never of `caller`: the door's body is strict, so a door from before it answers 400
+        // and runs nothing, where one inside `caller` would be dropped and the call judged by `peers`.
+        ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         tenantId: decision.tenantId,
         scopeId: decision.scopeId,
         operation: request.operation,

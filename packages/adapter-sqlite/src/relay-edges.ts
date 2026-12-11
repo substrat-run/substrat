@@ -67,7 +67,7 @@ export function routerWithout(router: RelayRouter, edges: readonly RelayEdge[]):
   if (edges.length === 0) return router;
   const covered = new Set(edges.map(relayEdgeSubscription));
   return {
-    subscribers: async (input) => (await router.subscribers(input)).filter((app) => !covered.has(relayEdgeSubscription({ app, type: input.type }))),
+    subscribers: async (input) => (await router.subscribers(input)).filter(({ app }) => !covered.has(relayEdgeSubscription({ app, type: input.type }))),
     forward: (tenantId, handoff) => router.forward(tenantId, handoff),
   };
 }
@@ -88,8 +88,15 @@ export function relayEdgeReceiver(
         // with no live install in this message's tenant, or one that stopped importing the type, is
         // owed nothing here, where the relay would open no hop. The router is the unfiltered one.
         const apps = await seams.router.subscribers({ tenantId: message.tenantId, scopeId: message.scopeId, type: edge.type });
-        if (!apps.includes(edge.app)) return;
-        const exported = await seams.exports.exportOne({ tenantId: message.tenantId, scopeId: message.scopeId, consumer: edge.app, message });
+        const subscription = apps.find((s) => s.app === edge.app);
+        if (!subscription) return;
+        const exported = await seams.exports.exportOne({
+          tenantId: message.tenantId,
+          scopeId: message.scopeId,
+          consumer: edge.app,
+          message,
+          ...(subscription.types ? { due: subscription.types } : {}),
+        });
         if (exported.outcome === 'unexported') return;
         if (exported.outcome === 'paused') throw new Error(`paused: '${edge.app}' lacks ${exported.missing.join(', ')}`);
         const body = exported.outcome === 'released' ? { event: exported.event } : { withheld: exported.withheld };

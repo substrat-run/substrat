@@ -331,6 +331,8 @@ import {
   moveImportCursor,
   CrossVerticalRegistry,
   exportReadPlan,
+  EXPORT_PREVIOUS_SQL,
+  exportDue,
   exportReadQuery,
   planExportBatch,
   withheldNote,
@@ -462,6 +464,7 @@ import {
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   collectPeers,
@@ -2566,6 +2569,8 @@ function scopeClass(
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
         (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
+        // D-96 (#3436): a person question holds the keys of the person contract this code offers.
+        () => this.offers.get(PERSON_CONTRACT_OFFER)?.permissions ?? new Set<string>(),
       );
     }
 
@@ -2987,6 +2992,7 @@ function scopeClass(
               .filter((c) => !c.held)
               .map((c) => c.permission);
       if (missing.length > 0) return { ...quiet, paused: { missing } };
+      const due = exportDue(this.crossVertical.exports(), input);
       return await this.queue.enqueue(() => {
         const q = exportReadQuery(plan.types, input.after, input.limit);
         const rows = this.sql.exec(q.sql, ...q.params).toArray() as unknown as ExportRow[];
@@ -2999,6 +3005,13 @@ function scopeClass(
             row.caused_by
               ? (((this.sql.exec(EXPORT_HOPS_SQL, row.caused_by).toArray()[0] as { hops: number } | undefined)?.hops) ?? 0)
               : 0,
+          previousDue:
+            due === null
+              ? null
+              : (row) =>
+                  this.sql.exec(EXPORT_PREVIOUS_SQL, row.entity_type, row.entity_id, row.id, due).toArray()[0] as
+                    | { number: number | null }
+                    | undefined,
         });
         return { ...batch, unexported: plan.unexported, paused: null };
       });

@@ -309,8 +309,9 @@ describe('connector registry', () => {
     const caller = { vertical: 'desk', tenantId: 't', scopeId: 's', calls: null, depth: 0 } as never;
     const request = { vertical: 'crm', operation: 'x/y', idempotencyKey: 'k' } as never;
     await expect(on.place(caller, request)).resolves.toEqual({ ok: true, result: 7 });
-    // The caller and the request, and no context: nothing beside them claims a parent request.
-    expect(asked).toEqual([[caller, request]]);
+    // Beside the caller and the request only that the call was queued, which the router then never
+    // holds to queries (D-90): nothing claims a parent request.
+    expect(asked).toEqual([[caller, request, { queued: true }]]);
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {

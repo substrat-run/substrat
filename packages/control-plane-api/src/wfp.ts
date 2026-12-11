@@ -938,6 +938,12 @@ export function createWfpBindingsPatcher(
 }
 
 /**
+ * How long the content read waits for a script an upload has just written before it fails: about
+ * a minute was measured on 2026-12-11, so this leaves half as much again.
+ */
+export const CONTENT_READ_WAIT_MS = 90_000;
+
+/**
  * A `FetchVerticalModulesFn` over the namespace's script-content endpoint. The archive
  * script (one per pushed version) is the platform's bundle store — promote and backout
  * read the built modules back from it rather than requiring anyone to retain bytes.
@@ -949,13 +955,35 @@ export function createWfpBindingsPatcher(
  * the uploader's — so a part that parses as a string (not a File) is still a module.
  */
 export function createWfpModulesFetcher(
-  opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'>,
+  opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'> & {
+    /** How long a 404 is read again for; `CONTENT_READ_WAIT_MS` unless a test shortens it. */
+    contentReadWaitMs?: number;
+    /** How one wait between two reads is made; a test records it instead of waiting. */
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): FetchVerticalModulesFn {
+  const waitMs = opts.contentReadWaitMs ?? CONTENT_READ_WAIT_MS;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   return async (deploymentRef) => {
     const url =
       `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
       `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(deploymentRef)}/content`;
-    const res = await fetch(url, { headers: { authorization: `Bearer ${opts.apiToken}` } });
+    const read = () => fetch(url, { headers: { authorization: `Bearer ${opts.apiToken}` } });
+    let res = await read();
+    // Cloudflare's /content answers 404 "This Worker does not exist" for about a minute after the
+    // upload that wrote the script, though the script is listed: measured on TEST on 2026-12-11,
+    // 50 to 70 s for a 10 MB bundle. A promote made right after its push reads inside that minute,
+    // so a 404 alone is read again, with a doubling wait, until `waitMs` has been waited; then it
+    // fails as it always did. Any other status fails at once.
+    let delay = 1_000;
+    for (let waited = 0; res.status === 404 && waited < waitMs; ) {
+      await res.body?.cancel();
+      const step = Math.min(delay, waitMs - waited);
+      await sleep(step);
+      waited += step;
+      delay = Math.min(delay * 2, 15_000);
+      res = await read();
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       throw new Error(

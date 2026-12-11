@@ -4110,6 +4110,8 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Registered (module, version) pairs — the frontier `schemaVersion` counts toward (§5.3, #49). */
   private migrationTotal = 0;
   private readonly operations = new Set<string>();
+  /** D-90: the operations declared to only read, for `servesQuery`. */
+  private readonly queries = new Set<string>();
   private readonly predicateNames = new Map<string, string>(); // name → module
   /** Executor id → {eventType, handler} (K-22 §4.2). Coordinator-side, not in the DO. */
   private readonly secretBox: SecretBox;
@@ -6186,6 +6188,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
     if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
     if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
+    for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
     if (manifest.schedules && manifest.schedules.length > 0) {
@@ -12712,7 +12715,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('endImpersonationAndAudit', String(id), endedAt,
           this.adminEntry(actor, 'endImpersonation', { tenantId: before.tenantId, scopeId: before.scopeId },
             before, { ...before, endedAt }));
-        const after = mapImpersonationRow((await this.cp.readImpersonation(String(id)))!);
+        const after = mapImpersonationRow((await this.cp.readImpersonation(String(id), before.tenantId))!);
         return after;
       },
 
@@ -16334,6 +16337,14 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90: whether `operation` is one this deployment declares a query (`operationQueriesOf`), or
+   * undefined for a name no registered module binds, which the scope's own door then refuses.
+   */
+  servesQuery(operation: string): boolean | undefined {
+    return this.operations.has(operation) ? this.queries.has(operation) : undefined;
   }
 
   /**

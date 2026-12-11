@@ -801,6 +801,17 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly impersonation?: 'refused';
   /**
+   * This operation only reads, said where its method cannot say it (D-90). Served by `GET`, an
+   * operation is a query already and needs no line; one with no `http` (a question another app
+   * asks through the peer door) or a `POST` whose body is a search declares `query: true`.
+   *
+   * Another app's synchronous call, made as that app, may reach only a query: an operation that is
+   * neither is refused at this app's door, and its caller queues the request instead. Declaring
+   * it on an operation that announces a change (`emits`), or is served by a method that makes one,
+   * is refused. A handler that writes rows and says nothing about it is not: that is the author's to keep.
+   */
+  readonly query?: true;
+  /**
    * This operation reaches an entity IN THE TRASH (#119). Absent — the default, and the right
    * answer for nearly every operation — the HOST refuses it on a trashed entity before the
    * guards and the handler run: `not_found` to a caller who holds the operation's key on the
@@ -937,6 +948,7 @@ export function defineOperations<
       assertJoinTakesNoAddress,
       assertOneIdPerCheckedEntity,
       assertMcpHintsFitTheMethod,
+      assertQueriesOnlyRead,
     ]);
     return operations;
   };
@@ -1616,6 +1628,24 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
           'run it without asking; drop it, or serve the operation with another method if it removes nothing',
       );
     }
+  }
+}
+
+/** `query: true` (D-90) beside something that says the operation changes data contradicts itself. */
+function assertQueriesOnlyRead(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { query?: unknown; emits?: unknown; http?: { method?: string } };
+    if (op.query === undefined) continue;
+    const method = op.http?.method;
+    const why =
+      op.query !== true
+        ? `declares \`query: ${JSON.stringify(op.query)}\`, and only \`true\` means anything; leave the line out`
+        : op.emits !== undefined
+          ? 'declares `query: true` and `emits`, which announces a change; drop one of the two'
+          : method !== undefined && method !== 'GET' && method !== 'POST'
+            ? `declares \`query: true\` and is served as ${method}, which makes a change; drop one of the two`
+            : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
   }
 }
 
@@ -2819,6 +2849,20 @@ export function operationImpersonationRefusalsOf(
 }
 
 /**
+ * The operations that only read, as declared (D-90): served by `GET`, or saying `query: true`. The
+ * host's peer door answers another app's synchronous call for these and no other.
+ */
+export function operationQueriesOf(operations: Readonly<Record<string, object>>): string[] {
+  return Object.entries(operations)
+    .filter(([, op]) => {
+      const { http, query } = op as { http?: { method?: unknown }; query?: unknown };
+      return query === true || http?.method === 'GET';
+    })
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
  * The permission keys an operation set actually requires, for the manifest.
  *
  * Read structurally rather than through a `{ permission?: string }` parameter:
@@ -3428,8 +3472,8 @@ export function eventPayloadSchemasOf(
  * A module manifest's `offers` (app-contracts §6, build step 5), from the contracts its model
  * declares (`appContractsOf`): for each offered contract, the operations serving its members and
  * the keys those operations check, read off their declarations as `peersDeclaredBy` reads a
- * peer's. The list an offered entity's copies start from is one of them (K-75). An offer serving
- * only events admits no call and is left out.
+ * peer's. The list an offered entity's copies start from is one of them (K-75), and `copied` names
+ * the events that carry the entity on. An offer serving only events admits no call and is left out.
  *
  * ```ts
  * export const todoManifest = { …, ...peersDeclaredBy(…), ...offersDeclaredBy(todoOperations, todoContracts) };
@@ -3438,7 +3482,7 @@ export function eventPayloadSchemasOf(
 export function offersDeclaredBy(
   operations: Readonly<Record<string, object>>,
   contracts: Pick<EmittedAppContracts, 'offers'>,
-): { offers: { contract: string; operations: string[]; permissions: string[] }[] } {
+): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[] }[] } {
   const offers = Object.entries(contracts.offers ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([contract, offer]) => {
@@ -3450,7 +3494,8 @@ export function offersDeclaredBy(
         throw new Error(`offersDeclaredBy: ${contract} is served by ${unknown.join(', ')}, which this module does not declare`);
       }
       const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
-      return [{ contract, operations: named, permissions }];
+      const copied = Object.values(offer.entities ?? {}).flatMap((e) => Object.values(e.events).flat().map((event) => event.type));
+      return [{ contract, operations: named, permissions, ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}) }];
     });
   return { offers };
 }

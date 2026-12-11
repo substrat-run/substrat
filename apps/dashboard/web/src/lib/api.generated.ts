@@ -1500,7 +1500,7 @@ export interface DashboardClient {
   readAppTable(input: { scopeId: string; table: string; limit?: number; offset?: number }): Promise<{ table: string; columns: string[]; rows: unknown[][]; rowCount: number; limit: number; offset: number }>;
 
   /**
-   * This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet
+   * This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027
    *
    * `GET /billing/allowance` — `dashboard/read-billing-allowance`
    */
@@ -1521,7 +1521,7 @@ export interface DashboardClient {
   readMeteredUsage(): Promise<{ readAt: string; retention: { storageMonths: number; modelDays: number; buildDays?: number; requestMonths: number | null }; storage: { state?: string | number | boolean | null; bytes: number | null; estimated?: string | number | boolean | null; basis?: string | number | boolean | null; lowerBound?: string | number | boolean | null; truncatedReason?: string | number | boolean | null; sampled: number; total: number; failing: number; oldestReadAt: string | null; excluded: (string | number | boolean | null | undefined)[] }; requests: { state?: string | number | boolean | null; requests: number | null; estimated?: string | number | boolean | null; lowerBound?: string | number | boolean | null; truncatedReason?: string | number | boolean | null; coveredDays: number; totalDays: number; sinceDay: string; untilDay: string; lastReadAt: string | null; byVertical: ({ vertical: string | null; requests: number })[]; breakdownTruncated: boolean }; models: { state?: string | number | boolean | null; calls: number | null; reportedCalls: number; inputTokens: number | null; outputTokens: number | null; estimated?: string | number | boolean | null; lowerBound?: string | number | boolean | null; since: string; until: string; truncatedReason?: string | number | boolean | null; oldestRecordedAt: string | null; newestRecordedAt: string | null; byVerticalModel: ({ vertical: string; model: string; calls: number; reportedCalls: number; inputTokens: number | null; outputTokens: number | null })[]; breakdownTruncated: boolean }; builds?: { state?: string | number | boolean | null; builds: number | null; ms: number | null; lowerBound?: string | number | boolean | null; since: string; until: string; byVertical: { vertical: string; builds: number; ms: number }[]; breakdownTruncated: boolean }; reviews?: { state?: string | number | boolean | null; calls: number | null; reportedCalls: number; inputTokens: number | null; outputTokens: number | null; unpriced: number; wouldCostUsd: string | null; chargedUsd: string | null; zeroRated: boolean; lowerBound?: string | number | boolean | null; since: string; until: string }; days: ({ day: string; requests: number | null; requestsByVertical: ({ vertical: string | null; value: number })[]; modelCalls: number | null; tokens: number | null; tokensByVertical: ({ vertical: string | null; value: number })[]; storedBytes: number | null; storedScopes: number })[] }>;
 
   /**
-   * What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet
+   * What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027
    *
    * `GET /platform-usage` — `dashboard/read-platform-usage`
    */
@@ -2026,13 +2026,13 @@ export const reads = {
   readAppInvocation: read("dashboard/read-app-invocation", "readAppInvocation"),
   /** A bounded page of one of this app scope's tables */
   readAppTable: read("dashboard/read-app-table", "readAppTable"),
-  /** This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet */
+  /** This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
   readBillingAllowance: read("dashboard/read-billing-allowance", "readBillingAllowance"),
   /** Whether this team has a card on file (owner or admin) */
   readBillingCard: read("dashboard/read-billing-card", "readBillingCard"),
   /** Read this team's persisted metered usage (owner or admin). Only code reviews are priced: what they would cost, and what is charged */
   readMeteredUsage: read("dashboard/read-metered-usage", "readMeteredUsage"),
-  /** What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet */
+  /** What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
   readPlatformUsage: read("dashboard/read-platform-usage", "readPlatformUsage"),
   /** Zero-filled traffic series for this team's installed apps */
   teamTraffic: read("dashboard/team-traffic", "teamTraffic"),
