@@ -5573,7 +5573,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const rows = await c.var.admin.listConnections(c.get('actor'), { tenantId, includeRevoked: true });
     const row = rows.find((r) => r.id === id);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
-    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id);
+    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id, { tenantId });
     return c.body(null, 204);
   });
 
