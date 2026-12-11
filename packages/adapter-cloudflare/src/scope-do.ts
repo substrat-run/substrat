@@ -5143,10 +5143,11 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, ifServing = false): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
-      // A caller that remembered this facet as the scope's (`servingScopeStub`), after a rollback sealed it.
-      if (ifServing && this.sealedByMoveTo('object')) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
+      // A caller that remembered this facet as the scope's (`servingScopeStub`): a seal or a load since
+      // the route moved here was admitted under a later token, whether or not the route came back.
+      if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -12168,13 +12169,8 @@ function scopeClass(
       this.assertObjectForm('scopeClassHere');
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class === 'supervised') return 'supervised';
-      return this.sealedByMoveTo('supervised') ? 'supervised' : 'object';
-    }
-
-    /** Whether this store is the tombstone a move to the other class left. */
-    private sealedByMoveTo(to: ScopeClass): boolean {
       const away = this.metaValue(CARRIED_AWAY_KEY);
-      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget(to);
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
     }
 
     /**
@@ -12185,7 +12181,10 @@ function scopeClass(
     async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
       if (!SCOPE_RPC.has(method) || method === 'serveCall') throw new Error(`scope: no method '${String(method)}' to serve`);
-      if ((await this.scopeClassHere()) === 'supervised') return { moved: true };
+      if ((await this.scopeClassHere()) === 'supervised') {
+        const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
+        return { moved: true, ...(under !== undefined ? { under } : {}) };
+      }
       return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
     }
 
@@ -12253,7 +12252,11 @@ function scopeClass(
     private async recordSupervised(): Promise<void> {
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class !== 'supervised') {
-        await this.ctx.storage.put(SCOPE_CLASS_KEY, { class: 'supervised', since: new Date().toISOString() } satisfies ScopeClassRecord);
+        await this.ctx.storage.put(SCOPE_CLASS_KEY, {
+          class: 'supervised',
+          since: new Date().toISOString(),
+          under: this.admittedTransitionFence(),
+        } satisfies ScopeClassRecord);
         await this.ctx.storage.delete(FACET_MOVE_KEY);
       }
       for (const ws of this.ctx.getWebSockets()) {
@@ -12376,13 +12379,18 @@ function scopeClass(
      */
     private admitTransitionFence(fence: number): void {
       const kv = this.ctx.storage.kv;
-      const seen = kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
+      const seen = this.admittedTransitionFence();
       if (fence < Math.max(seen, kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
         const superseded = substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
         fenceRefusals.add(superseded);
         throw superseded;
       }
       if (fence > seen) kv.put(SCOPE_TRANSITION_FENCE_KEY, fence);
+    }
+
+    /** The highest token a move's load or seal was admitted under in this store; 0 where none was. */
+    private admittedTransitionFence(): number {
+      return this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_FENCE_KEY) ?? 0;
     }
 
     /** Release the transition claim `id`, once its route is written or it gave up. Another's stays. */

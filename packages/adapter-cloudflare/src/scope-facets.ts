@@ -130,7 +130,7 @@ export interface SupervisedReply<T = unknown> {
   readonly wakeAt: number | null;
   /** The tenant the facet's scope was provisioned for, once it has been. */
   readonly tenant: string | null;
-  /** The call was to run only where the scope is served, and a rollback sealed this facet: nothing ran. */
+  /** The call named a route a later rollback or move has touched this facet since: nothing ran. */
   readonly moved?: true;
 }
 

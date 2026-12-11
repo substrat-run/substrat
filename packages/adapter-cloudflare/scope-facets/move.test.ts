@@ -406,6 +406,35 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(atSupervisor).toHaveLength(1);
   });
 
+  it('a caller that remembers the facet writes where the scope is served while a later move has loaded the facet', async () => {
+    const { t, s } = await existingScope();
+    const remembering = hostOver(e.OBJECT_SCOPE, e.SCOPE);
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await count(remembering, t, s)).toBe(2);
+    await routed.rollbackScopeFromFacetLocal(s);
+
+    // A second move, stopped between its load (which drops the facet's tombstone) and its seal.
+    const claim = await objectStub(s).claimScopeTransition(ulid(), 'supervised');
+    if ('refused' in claim) throw new Error(claim.refused);
+    const to = side(e.SCOPE, s);
+    const loaded: FacetMoveSide = {
+      ...bound(to),
+      commitStagedDumpChecked: async (...args) => {
+        const out = await to.commitStagedDumpChecked(...args);
+        await invoke(remembering, t, s, 'facets/touch', { noteId: 'between-load-and-seal' });
+        throw new Error(`stopped after the load (refused: ${String(out.refused)})`);
+      },
+    };
+    await expect(
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: loaded, toClass: 'supervised', fence: claim.fence }),
+    ).rejects.toThrow('stopped after the load (refused: false)');
+
+    // The write is the serving object's, and the abandoned copy never saw it.
+    expect(await count(objectOnly, t, s)).toBe(3);
+    expect(await count(facetOnly, t, s)).toBe(2);
+    expect(await count(remembering, t, s)).toBe(3);
+  });
+
   it('moves the route only past a sealed source, and back only onto rows', async () => {
     const { t, s } = await existingScope();
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ refused: 'not-sealed' });

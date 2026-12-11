@@ -116,6 +116,12 @@ export interface ScopeClassRecord {
   class: 'supervised';
   /** When the route moved (ISO 8601). */
   since: string;
+  /**
+   * The fencing token the seal that moved the route was admitted under (0: a scope started in the
+   * facet). The facet's own admitted token is the same until the next rollback or move touches it, so
+   * a caller that remembers the route sends this and is refused once anything has (`serveCall`).
+   */
+  under?: number;
 }
 
 /** A move registered on a scope, run by the scope's own wake (K-69: register once, perform on wake). */
@@ -128,16 +134,18 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
 }
 
-/** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope. */
-export type ServedCall<T = unknown> = { served: T } | { moved: true };
+/** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
+ *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
+export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
 
 /** How many moved scopes one isolate remembers before it forgets them all. */
 const MOVED_HINTS_MAX = 10_000;
 /**
- * The scopes this isolate last found served by the supervisor, per supervisor namespace. A hint of
- * whom to ask first, never an answer: the object asked judges it (`serveCall`).
+ * The scopes this isolate last found served by the supervisor, per supervisor namespace, each with the
+ * token its route moved under. A hint of whom to ask first, never an answer: the facet runs the call
+ * only while no rollback or move has sealed or loaded it since (`serveCall`).
  */
-const movedHints = new WeakMap<DurableObjectNamespace, Set<string>>();
+const movedHints = new WeakMap<DurableObjectNamespace, Map<string, number>>();
 
 type AnyRpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
@@ -152,7 +160,7 @@ type AnyRpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
  * (`serveCall`), so a scope the object form serves costs no request more than in an app that runs one
  * class. A scope a facet serves costs one request to the object form's object the first time an
  * isolate calls it, and none after: the isolate asks the supervisor first, whose facet refuses a call
- * once a rollback has sealed it. Never thenable, so it can be returned from an async function as itself.
+ * once a rollback has sealed it or another move has loaded it. Never thenable, so it can be returned from an async function as itself.
  */
 export function servingScopeStub<T extends object>(
   scopes: DurableObjectNamespace,
@@ -168,16 +176,19 @@ export function servingScopeStub<T extends object>(
     if (!SCOPE_RPC.has(method)) {
       return ((await object.scopeClassHere!()) === 'supervised' ? supervisor() : object)[method]!(...args);
     }
-    const hints = movedHints.get(supervised) ?? new Set<string>();
-    if (hints.has(scopeId)) {
-      const answer = (await supervisor().serveCall!(method, args)) as ServedCall;
+    const hints = movedHints.get(supervised) ?? new Map<string, number>();
+    const under = hints.get(scopeId);
+    if (under !== undefined) {
+      const answer = (await supervisor().serveCall!(method, args, under)) as ServedCall;
       if ('served' in answer) return answer.served;
       hints.delete(scopeId);
     }
     const answer = (await object.serveCall!(method, args)) as ServedCall;
     if ('served' in answer) return answer.served;
-    if (hints.size >= MOVED_HINTS_MAX) hints.clear();
-    movedHints.set(supervised, hints.add(scopeId));
+    if (answer.under !== undefined) {
+      if (hints.size >= MOVED_HINTS_MAX) hints.clear();
+      movedHints.set(supervised, hints.set(scopeId, answer.under));
+    }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     return supervisor()[method]!(...args);
   };
