@@ -1307,12 +1307,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_DRAIN_RETIRED?: string;
   /**
-   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes owe
+   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose scopes owe
    * their events to their app's relay as well (`wake.brokerRelay`), where the app is also live.
    * Told to no scope while `SUPERVISOR_RELAY_SERVICE` is unset, since no broker has a relay then.
    * Unset or `off` (the default): none, and events cross between apps only by #1705's sweep.
+   * Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is `on`.
    */
   DELIVERY_BROKER_RELAY?: string;
+  /**
+   * D-83, #3530 step 5: `on` lets a named environment's scope owe its events to the relay as well,
+   * where `DELIVERY_BROKER_RELAY` names its app. The router's switch of the same name carries them to
+   * the environment's pair, so it is turned on first. Unset or anything else (the default): an
+   * environment's event reaches no other app.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
   /**
    * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
    * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
@@ -4982,6 +4990,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
     | 'DELIVERY_BROKER_RELAY'
+    | 'ENVIRONMENT_BROKER_RELAY'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -5012,7 +5021,8 @@ export function deliveryOfScope(
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
   const lake = switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { lake: true as const } : {};
   // K-74: the relay is owed this scope's events where its tenant and app are switched on and the
-  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). Production's scopes only.
+  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). A named environment's
+  // scope needs its own opt-in as well (`ENVIRONMENT_BROKER_RELAY`, D-83).
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
   return { mode, ...named, ...lake, ...relay, ...retired };

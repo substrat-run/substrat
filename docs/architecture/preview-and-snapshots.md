@@ -421,7 +421,9 @@ it to that environment's broker; off, it is refused as before. A scope superviso
 an environment, and the local relay router reaches none. Cross-app events go per environment behind
 the same switch: the directory answers a named environment's broker which apps subscribe to a type it
 exports, with the apps whose pair of that environment runs a version that imports it, never a production
-install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. The
+install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. An
+environment's scope hands an event to the relay only where the control plane's switch of the same name is on too,
+beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
 sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
 broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
