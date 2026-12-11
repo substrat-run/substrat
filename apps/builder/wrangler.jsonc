@@ -83,11 +83,16 @@
 	// The source build service has an isolated test environment; it never reaches prod repos.
 	"env": {
 		"test": {
-			"routes": [],
+			// The studio's name at a tenant's issuer is its hostname (D-94), so TEST has one of its own. First level:
+			// Universal SSL covers it.
+			"routes": [{ "pattern": "builder-test.substrat.net", "custom_domain": true }],
 			"workers_dev": true,
 			// D-66: the studio asks for an accepted build and follows it. On here first; production
 			// gets it once this has run, and then the switch goes.
-			"vars": { "STUDIO_ASYNC_BUILD": "on" },
+			// D-94, TEST only (STUDIO_TENANT_SIGN_IN): a person signs in at the issuer of one scope and builds for it,
+			// where the app holding the scope lets them. Set together with the control plane's STUDIO_TENANT_SIGN_IN.
+			// Production leaves both unset until TEST has proven it. Off again: remove it here and there.
+			"vars": { "STUDIO_ASYNC_BUILD": "on", "STUDIO_TENANT_SIGN_IN": "on" },
 			"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" }],
 			"durable_objects": { "bindings": [
 				{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },

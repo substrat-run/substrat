@@ -551,6 +551,10 @@
 				"BILLING_SERVING_CEILING": "on", // differs
 				"BILLING_SERVING_CEILING_USD": "6", // differs
 				"BILLING_OVERAGE": "on", // differs
+				// D-94, TEST only: the studio's hostname, which lets a person build in the studio for one scope with
+				// their sign-in at its issuer. Set together with the builder's STUDIO_TENANT_SIGN_IN. Production leaves
+				// both unset until TEST has proven it. Off again: remove both lines.
+				"STUDIO_TENANT_SIGN_IN": "builder-test.substrat.net", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
