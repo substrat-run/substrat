@@ -80,6 +80,7 @@ import { deliverSignIn } from './sign-in-record.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
+import type { ClientScope } from './platform-wire.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -916,7 +917,7 @@ export interface ProvisionSiblingDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` that serves a scope (its serving script / bound version). */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;
@@ -1284,7 +1285,7 @@ export interface PeerInvokeDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` that serves a scope — the same resolver the others take. */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;
@@ -1562,7 +1563,7 @@ export interface ManagedTenantDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` serving a scope — same ladder as `ProvisionSiblingDeps`. */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;

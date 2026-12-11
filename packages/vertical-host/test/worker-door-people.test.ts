@@ -380,6 +380,62 @@ describe('a dependent takes a call made for a person (#3161)', () => {
   });
 });
 
+describe('an app that owns its people takes a call made for one of them (D-96)', () => {
+  const ownerApp = (bound: string | null = ada, delegations: Parameters<typeof workerDoor>[0]['delegations'] = PEOPLE.delegations) => {
+    const directory = { ...directoryOf(), boundPrincipal: vi.fn(async () => bound) };
+    const host = hostOf();
+    const door = workerDoor<object>({ directory: () => directory as never, nodeFor: () => node, hostFor: () => host as never, envSpec: [], delegations });
+    return { door, directory, host, call: (vertical: string, token = GOOD, tenantSlug?: string) =>
+      door.platform.delegatedPeer!({}, node, { vertical, scope: scopeId.parse(ulid()), ...(tenantSlug ? { tenantSlug } : {}) }, token) };
+  };
+  beforeEach(() => {
+    identity = { mode: 'oidc', issuer: ISSUER, clientId: 'owner-client' };
+  });
+
+  it('from an app it delegates to: who its own directory binds, capped to the declared keys, and only to read', async () => {
+    const { call, directory, host } = ownerApp();
+    expect(await call('todo')).toEqual({ admitted: true, principal: ada, scope: ['notes:read'], actor: 'todo-client', readOnly: true });
+    expect(await call('acme/todo', GOOD, 'acme')).toMatchObject({ admitted: true });
+    expect(wired.at(-1)!.delegation).toEqual({ actors: ['todo-client'], channels: ['peer'] });
+    // The binding is read, never claimed, and nobody is seated or asked who this is.
+    expect(directory.resolvePrincipal).not.toHaveBeenCalled();
+    expect(host.assignScopeRole).not.toHaveBeenCalled();
+    expect(net.peer.map((p) => p['operation'])).toEqual([PEER_CLIENT_OPERATION]);
+    expect(await ownerApp(ada, [{ actor: 'todo', permissions: ['notes:write'], channels: ['peer'] }]).call('todo')).toMatchObject({ scope: [] });
+  });
+
+  it.each([
+    ['an app it does not delegate to', 'stranger', PEOPLE.delegations],
+    ['an app it delegates to off the peer channel', 'todo', [{ actor: 'todo', permissions: ['notes:read'] }]],
+  ] as const)('from %s: not-delegated, and nothing is asked', async (_label, vertical, delegations) => {
+    expect(await ownerApp(ada, delegations).call(vertical)).toEqual({ admitted: false, reason: 'not-delegated' });
+    expect(net.peer).toEqual([]);
+    expect(wired).toEqual([]);
+  });
+
+  it('a login bound to nobody here is unknown, and a token that does not verify token-refused', async () => {
+    expect(await ownerApp(null).call('todo')).toEqual({ admitted: false, reason: 'unknown' });
+    expect(await ownerApp().call('todo', 'eyJ.forged.sig')).toEqual({ admitted: false, reason: 'token-refused' });
+  });
+
+  it.each([
+    ['does not answer', 'down', 'unavailable'],
+    ['cannot be picked among several instances', 'ambiguous', 'caller-conflict'],
+  ] as const)('a caller that %s fails closed before the token is read', async (_label, mode, reason) => {
+    net.clientIds['todo'] = mode;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await ownerApp().call('todo')).toEqual({ admitted: false, reason });
+    expect(JSON.parse(String(errors.mock.calls[0]![0]))).toMatchObject({ host: 'door-caller-client-unavailable', caller: 'todo' });
+    expect(wired).toEqual([]);
+  });
+
+  it('takes none when it names no delegations, and a dependent names its master’s under `people`', () => {
+    const bare = workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [] });
+    expect(bare.platform.delegatedPeer).toBeUndefined();
+    expect(() => workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [], people: PEOPLE, delegations: [] })).toThrow(/names no `delegations`/);
+  });
+});
+
 describe('a master calls its plugin as the signed-in person: peerAs (#3161)', () => {
   function master(directory = directoryOf()) {
     const door = workerDoor<object>({

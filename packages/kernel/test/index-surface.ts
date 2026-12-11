@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-93 Q3: the connector recordings an environment holds, a column both adapters' directories carry.
+  'APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS',
   // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
   'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
@@ -82,6 +84,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BrokerStore',
   // #3474: a broker's reporter — a point per step, its state on change; both adapters' brokers.
   'BrokerTelemetry',
+  // K-69 (#3540): the cadence switch's binding and value; the uploader binds it and the scope host reads it.
+  'CADENCE_DUE_BINDING',
+  'CADENCE_DUE_BY_ALARM',
   'CANCELLED_JOB_NOTE',
   'CAPABILITY_BECOME_MINT_OPERATION',
   // #2817: a principal's bind link mint — the pseudo-operation, the bound, and the write.
@@ -193,6 +198,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
   'EXPORT_HOPS_SQL',
+  'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
@@ -301,6 +307,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ORPHAN_SWEEP_LICENCE_CAP',
   'ORPHAN_SWEEP_UNLICENSED',
   'OUTBOX_ENTITY_INDEX',
+  // K-74: what `pipelineMisfit` judges an event by; a test holds it to the stream's schema.
+  'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
   // #2995: a child's link, held in its own object beside its type.
@@ -528,6 +536,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  'assertDelegatedRead',
   'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertIdempotencyKey',
@@ -614,6 +623,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
+  // K-69 (#3540): when a fixed cadence is next due, and how early the alarm may run it; the Durable Object host times by them.
+  'cadenceDueAt',
+  'cadenceSlackMs',
   'callReservedStoreOperation',
   'callScopeStore',
   // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
@@ -810,6 +822,8 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
+  'environmentRecordedConnectorIn',
   'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
@@ -831,6 +845,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportBreakRefusal',
   'exportBreaksOf',
   // K-74 (#3469): a broker relays an event only through the producer's own export read.
+  'exportDue',
   'exportOneVia',
   'exportReadPlan',
   'exportReadQuery',
@@ -911,6 +926,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isActiveContentType',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
+  'isBoundPeerTarget',
   'isCheckedWithin',
   'isConnectorRefusal',
   'isCopyLoad',
@@ -1088,6 +1104,8 @@ export const INDEX_VALUE_EXPORTS = [
   'openEnvironmentSecretRows',
   'openSealed',
   'openVerticalOwnerRow',
+  // D-93 Q4: a recorded connection opens only for a caller that can answer from the recording.
+  'openedRecorded',
   'operationKeyOf',
   'operationNotInScopeType',
   'operationSeriesQuery',
@@ -1128,6 +1146,8 @@ export const INDEX_VALUE_EXPORTS = [
   // to count each statement's rows only when it is, as `guardSpine` does.
   'piecesReproduce',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  // K-74: the check of a lake row against its stream's columns, shared by the event sink and the directory's.
+  'pipelineMisfit',
   'pipelineRowBytes',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'planDumpSample',
@@ -1262,6 +1282,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2351: both directories' read and write of the digest of the migrations read from a bundle.
   'recordVersionMigrationsExtracted',
   'recordWriteSuperseded',
+  // D-93 Q4: the network a recorded connection's connector is handed, the one place a recording answers.
+  'recordedConnectorFetch',
   'recordedOffFromWire',
   'redactSecretText',
   'redactSecrets',
@@ -1442,6 +1464,8 @@ export const INDEX_VALUE_EXPORTS = [
   'servesNowParams',
   'servingRaceRefusal',
   'setDirectoryLakeCapture',
+  // D-93 Q3: a connector recording an environment holds, recorded by both adapters' directories.
+  'setEnvironmentConnectorRecordingIn',
   // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
   'setEnvironmentEffectsIn',
   'setEnvironmentPeerPairIn',
@@ -1485,11 +1509,13 @@ export const INDEX_VALUE_EXPORTS = [
   'storeOnBehalfUnverifiable',
   'storesFencedRefusal',
   'strandJudgmentsOf',
+  'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
+  'survivingChanges',
   'sweepOrphanAttachments',
   'sweepRunsIntentHasKind',
   'switchActionOf',

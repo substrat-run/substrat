@@ -455,6 +455,17 @@ export interface SourceBuildService {
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
   repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  /**
+   * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
+   * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds
+   * nothing answers as any other. Optional: a service without it keeps no such workspace.
+   */
+  scopeWorkspace?: {
+    /** Refuse while anything runs in it, changing nothing: asked before the scope's data goes. */
+    assertIdle(tenantId: string, scopeId: string): Promise<void>;
+    /** Delete it, its source and chats included. */
+    remove(tenantId: string, scopeId: string): Promise<void>;
+  };
 }
 
 /**

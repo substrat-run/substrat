@@ -431,6 +431,9 @@ from your laptop:
   data**, exactly as they were designed to. A version is badged **code-only** or
   **schema-change** at publish so you know which kind of promote you are doing; a schema-change
   promote wants its migration diff acknowledged.
+- **The data is copied first.** A promote that changes the database copies every install of the app
+  before the new code goes live, and is refused with nothing changed when a copy cannot be taken. See
+  [a release that changes the database](#copy-before-the-release).
 - Secrets survive the deploy (`keep_bindings`).
 - **Backout is a time-boxed rewind.** Right before an upgrade migrates, the scope DO bookmarks
   the instant (Durable-Object point-in-time recovery). If a promotion goes wrong, an audited
@@ -546,6 +549,27 @@ the new declarations.
     INSERT INTO notes (id, body, written_by) SELECT id, body, author FROM drafts;
     …
 ```
+
+### A release that changes the database is copied for first {#copy-before-the-release}
+
+When a version changes the database of a private app, the platform copies each of the app's installs
+before it serves the new code. The order is: every check a promote has, the copies, then the release.
+A version that only changes code is released without a copy.
+
+If a copy cannot be taken, the promote is refused and **nothing has changed**: the old version is
+still running. Run the same promote again, or release the version without a copy:
+
+```bash
+substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c… --without-copy
+```
+
+Whoever may acknowledge the database change may choose this, and the choice is recorded with the
+acknowledgements. A deploy from CI never makes it, so that deploy goes red instead.
+
+A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
+taken, and it does not hold attachments. What people write between the copy and the migration is
+covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must
+stay in a region gets its copy as a [snapshot](/concepts/snapshots) in that region instead.
 
 The migration digest covers the app's Durable-Object classes and every SQL migration the host
 would run, with its declared moves and discards, so a change to any of them is refused until you

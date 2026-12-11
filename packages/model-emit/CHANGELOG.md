@@ -1,5 +1,36 @@
 # @substrat-run/model-emit
 
+## 0.27.0
+
+### Minor Changes
+
+- d7003e9: The generated browser client exports `reads`: every declared `GET`, named with its input and not made, for a library that asks for several at once. A client that only writes is unchanged.
+- d7003e9: The generated entry serves `POST /api/reads`, many of the app's own declared reads in one request. An app with a route of its own at that path moves it.
+- b5437b5: `substrat.entry.scopes: "new-supervised"` runs both scope classes in one app: the scopes it has stay one object each, and a new one starts behind the platform's supervisor. The generated entry exports the second class, and `substrat push` and `substrat serve` bind it. A push still asks the control plane first, and none ships supervised scopes yet.
+
+### Patch Changes
+
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [a325431]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [c334e0d]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+
 ## 0.26.0
 
 ### Minor Changes

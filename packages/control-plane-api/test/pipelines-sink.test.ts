@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { OUTBOX_LAKE_COLUMNS } from '@substrat-run/kernel';
 import { createPipelinesEventSink } from '../src/pipelines-sink.js';
 
 /** The schema the live stream is created from (`pnpm lint:lake-schema` holds it to the outbox). */
@@ -82,6 +83,24 @@ describe('createPipelinesEventSink', () => {
       return f.type === 'json' ? false : typeof value !== (f.type === 'string' ? 'string' : 'number');
     });
     expect(wrong).toEqual([]);
+  });
+
+  it('judges a row by the columns the stream is created with', () => {
+    expect(OUTBOX_LAKE_COLUMNS).toEqual(Object.fromEntries(declared.fields.map((f) => [f.name, f.required ? f.type : `${f.type}?`])));
+  });
+
+  it.each([
+    ['another type than its column', { operation: { name: 'mod/op' } }, 'operation is of type object, and the column is string'],
+    ['a time that is not one', { occurredAt: 'yesterday' }, 'occurred_at is not a whole number, and the column is timestamp'],
+    ['nothing in a required column', { actor: undefined }, 'actor has no value'],
+  ])('leaves out a row that has %s, says why, and sends the rest', async (_what, over, why) => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { requests, stream } = fakeStream();
+    const { refused } = await createPipelinesEventSink(stream).ship(scope, [event({ ...over, id: 'bad' }), event({ id: 'good' })]);
+    expect(refused).toEqual(['bad']);
+    expect(requests.flat().map((r) => r.id)).toEqual(['good']);
+    expect(said.mock.calls).toEqual([[expect.stringContaining(why)]]);
+    said.mockRestore();
   });
 
   it('states absent optional fields as null rather than omitting them', async () => {

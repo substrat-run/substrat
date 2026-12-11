@@ -145,6 +145,29 @@ describe('platform source releases', () => {
     expect(sent).toEqual([scope, scope, scope, null]);
   });
 
+  it('asks about and removes the workspace of the scope it is given, and fails on a builder that cannot yet (D-94)', async () => {
+    const sent: Array<[string, string, string | null]> = [];
+    let answer = 204;
+    const service = sourceBuildService({
+      async fetch(request) {
+        sent.push([request.method, request.url, request.headers.get(BUILT_FOR_SCOPE_HEADER)]);
+        return answer === 204 ? new Response(null, { status: 204 }) : Response.json({ detail: 'a turn is running' }, { status: answer });
+      },
+    }, 'token');
+    const scope = ulid();
+    const studio = service.scopeWorkspace!;
+    await studio.assertIdle(tenant, scope);
+    await studio.remove(tenant, scope);
+    expect(sent).toEqual([['GET', 'https://builder/internal/workspace', scope], ['DELETE', 'https://builder/internal/workspace', scope]]);
+    // A builder from before the route may hold the workspace: read as none, the reap would leave it for good.
+    answer = 404;
+    await expect(studio.assertIdle(tenant, scope)).rejects.toMatchObject({ status: 502 });
+    await expect(studio.remove(tenant, scope)).rejects.toMatchObject({ status: 502 });
+    answer = 409;
+    await expect(studio.remove(tenant, scope)).rejects.toMatchObject({ status: 409, message: 'a turn is running' });
+    await sourceBuildService(undefined, undefined).scopeWorkspace!.remove(tenant, scope);
+  });
+
   it('forwards a received request as it came, inside the envelope, rather than serialising the parsed one again', async () => {
     const bodies: string[] = [];
     const service = sourceBuildService({

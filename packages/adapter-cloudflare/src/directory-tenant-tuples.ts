@@ -63,6 +63,8 @@ import {
 } from './directory-tenant-connections.js';
 import { runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
 import { runHostnameOp, runHostnameRead, type HostnameOp, type HostnameOpResult, type HostnameRead } from './directory-tenant-hostnames.js';
+import { runLifecycleOp, type LifecycleOp, type LifecycleOpResult } from './directory-tenant-lifecycle.js';
+import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type RecordRead, type RecordReadResult } from './directory-tenant-records.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
 
@@ -298,7 +300,11 @@ export type TupleOp =
   | { kind: 'scope'; op: ScopeOp }
   // The tenth family: a hostname binding (`directory-tenant-hostnames.ts`); whether the name is free was
   // judged in the directory's exclusive step, and the object records the registry claim with the row.
-  | { kind: 'hostname'; op: HostnameOp };
+  | { kind: 'hostname'; op: HostnameOp }
+  // The eleventh family: a lifecycle write (`directory-tenant-lifecycle.ts`).
+  | { kind: 'lifecycle'; op: LifecycleOp }
+  // The twelfth family: a store, a subject's key, a support session (`directory-tenant-records.ts`).
+  | { kind: 'record'; op: RecordOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -326,7 +332,9 @@ export type TupleOpResult =
   | { consumed: ConnectLinkConsume }
   | ConnectionOpResult
   | ScopeOpResult
-  | HostnameOpResult;
+  | HostnameOpResult
+  | LifecycleOpResult
+  | RecordOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -416,6 +424,13 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
     }
     case 'hostname':
       return runHostnameOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'lifecycle': {
+      const carry = store.carry;
+      if (!carry) throw new Error('a lifecycle unit runs only where its carried writes are kept');
+      return runLifecycleOp({ sql: store.sql, admin: (entry) => store.admin(entry), carry, touched: store.touched }, tenantId, op.op);
+    }
+    case 'record':
+      return runRecordOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
     case 'connection':
       return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
         writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
@@ -442,7 +457,8 @@ export type TupleRead =
   | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string }
   | { kind: 'connectionRead'; q: ConnectionRead }
   | { kind: 'scopeRead'; q: ScopeRead }
-  | { kind: 'hostnameRead'; q: HostnameRead };
+  | { kind: 'hostnameRead'; q: HostnameRead }
+  | { kind: 'recordRead'; q: RecordRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -464,6 +480,7 @@ export function runTupleRead(
   | ScopeRow
   | ScopeRow[]
   | HostnameRow[]
+  | RecordReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -501,5 +518,7 @@ export function runTupleRead(
       return runScopeRead(sql, tenantId, q.q);
     case 'hostnameRead':
       return runHostnameRead(sql, tenantId, q.q);
+    case 'recordRead':
+      return runRecordRead(sql, tenantId, q.q);
   }
 }

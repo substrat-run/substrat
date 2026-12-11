@@ -337,6 +337,9 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given a recording to answer its calls to an app with no pair, or that
   // taken away. Names the app, the preview's scope and the target app; never the recording, which holds its data.
   'setEnvironmentPeerRecording',
+  // D-93 Q3: a named environment given a recording of a connector's provider, or that taken away. Names the
+  // app, the preview's scope and the provider; never the recording, which holds what the provider answered.
+  'setEnvironmentConnectorRecording',
   // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',

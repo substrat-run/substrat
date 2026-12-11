@@ -210,6 +210,7 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
     row.provider,
     row.externalAccountRef ?? undefined,
     row.ownerScopeId ?? undefined,
+    { recorded: true },
   );
   if (!open) throw new Error(`no live '${row.provider}' connection for tenant ${row.tenantId} / app '${row.vertical}'`);
   if (open.id !== row.id) {
@@ -231,6 +232,8 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
     externalAccountRef: row.externalAccountRef,
     expiresAt: open.expiresAt,
     secret: open.secret,
+    // D-93 Q4: the app's host answers the connector from it, and `answerOf` admits the call no egress host.
+    ...(open.recorded ? { recorded: open.recorded } : {}),
   });
 }
 
@@ -317,8 +320,10 @@ async function answerOf(
     return { ok: false, refused: false, error };
   };
   let answer: { status: number; body: unknown };
+  // D-93 Q4: a connection answered from a recording reaches no host, whatever the app's version does with the call.
+  const at = 'connection' in request && request.connection.recorded ? { ...target, hosts: [] } : target;
   try {
-    answer = await (held === undefined ? deps.call(target, request) : answeredBy(deps, () => deps.call(target, request), held.callBy));
+    answer = await (held === undefined ? deps.call(at, request) : answeredBy(deps, () => deps.call(at, request), held.callBy));
   } catch (e) {
     return unanswered(`the call into the app's connector did not complete: ${message(e)}`);
   }
