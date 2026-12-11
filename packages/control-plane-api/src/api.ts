@@ -18904,18 +18904,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * The name `scope`'s binding to an install of `app` is written under: the kernel's one rule
    * (`peerBindingName`), over the `calls` of the version the scope runs. Every route that writes a
    * peer binding names its row here. A name that already means another app to the scope is not this
-   * app's: one it holds a row for, or one of `alongside`, the apps the same request binds. Except the name
-   * `asked` by itself, which a person picks an install for and so decides what it means.
+   * app's, by the rule a call reads it with (`peerBindingFor`): the app of the row under that name, else the
+   * app registered as exactly it, where one is live. So is one of `alongside`, the apps the same request
+   * binds. Except the name `asked` by itself, which a person picks an install for and so decides.
    */
   const bindingNameOf = async (c: ReqCtx, scope: Scope, app: string, how: { asked?: string; alongside?: readonly string[] } = {}): Promise<string> => {
     const [admin, actor] = [c.var.admin, c.get('actor')];
     const { versionId } = await runningVersionOf(admin, actor, scope);
     const declared = scope.vertical && versionId ? callsOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId)) : null;
     const tenantSlug = (await admin.getTenant(actor, scope.tenantId))?.slug ?? null;
-    const others = await Promise.all((await admin.peerBindings(actor, scope.tenantId, scope.id)).map(async (b) =>
-      ({ name: b.vertical, app: (await admin.getScopeRecord(actor, scope.tenantId, b.targetScopeId))?.vertical })));
-    const elsewhere = [...others.filter((o) => o.app !== app).map((o) => o.name), ...(how.alongside ?? [])].filter((n) => n !== how.asked);
-    return peerBindingName({ app, tenantSlug, declared: declared ?? [], elsewhere, ...(how.asked !== undefined ? { asked: how.asked } : {}) });
+    const rows = await admin.peerBindings(actor, scope.tenantId, scope.id);
+    const appNow = async (name: string): Promise<string | null | undefined> => {
+      const row = rows.find((b) => b.vertical === name);
+      if (row) return (await admin.getScopeRecord(actor, scope.tenantId, row.targetScopeId))?.vertical;
+      return (await admin.resolveVerticalInstance(scope.tenantId, name)).outcome === 'not-installed' ? app : name;
+    };
+    const elsewhere = [...(how.alongside ?? [])];
+    for (const name of declared ?? []) {
+      if (name !== app && samePeerVertical(app, name, tenantSlug) && (await appNow(name)) !== app) elsewhere.push(name);
+    }
+    return peerBindingName({ app, tenantSlug, declared: declared ?? [], elsewhere: elsewhere.filter((n) => n !== how.asked), ...(how.asked !== undefined ? { asked: how.asked } : {}) });
   };
 
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own

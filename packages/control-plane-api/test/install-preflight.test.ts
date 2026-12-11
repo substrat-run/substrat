@@ -360,6 +360,28 @@ describe('the install preflight (#3611)', () => {
     expect(await pick(await caller('picker-of-both', ['tray', 'installer/tray']), 'tray', y2)).toEqual({ tray: y2 });
   });
 
+  it('a name another live app is registered as stays that app, bound or not, unless a person picks by it', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const x = await install(installer, 'shed', await served('shed', '1.0.0', { calls: [] }));
+    const y = await install(installer, 'installer/shed', await served('installer/shed', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shed/resolve', ...resolve } } } } } }));
+    const cv = await served('shed-user', '1.0.0', { calls: ['shed'], model: { entities: {}, uses: { [person]: { operations: { resolve } } } } });
+    const ask = async (from: ScopeId, path: string, method: string, body: unknown) => {
+      const res = await app.request(`/tenants/${installer}/scopes/${from}/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect(res.status).toBe(200);
+      const called = await host.admin.resolvePeerInstance(installer, from, 'shed');
+      return [(await host.admin.peerBindings(staff, installer, from)).map((b) => [b.vertical, b.targetScopeId]), called.outcome === 'resolved' ? called.instance.scopeId : called.outcome];
+    };
+    const [picked, bound] = [await install(installer, 'shed-user', cv), await install(installer, 'shed-user', cv)];
+    const own = [[['installer/shed', y]], x];
+    expect(await ask(picked, 'peer-bindings', 'PUT', { vertical: 'installer/shed', targetScopeId: y })).toEqual(own);
+    expect(await ask(bound, 'contract-bindings', 'POST', { uses: { [person]: y } })).toEqual(own);
+    // Picked by the bare name, that name is the person's, and the contract binding after it leaves it so.
+    expect(await ask(picked, 'peer-bindings', 'PUT', { vertical: 'shed', targetScopeId: y })).toEqual([[['shed', y]], y]);
+    expect(await ask(picked, 'contract-bindings', 'POST', { uses: { [person]: y } })).toEqual([[['shed', y]], y]);
+  });
+
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
     expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
     expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });

@@ -20,6 +20,7 @@ import {
   ConnectorRefusal,
   settleConnectionUse,
   type ConnectionContext,
+  type ConnectionOfTenant,
   type ConnectionUseOutcome,
   type ConnectorHandler,
   type ConnectorSweeper,
@@ -171,8 +172,8 @@ export interface KeyedBindings {
   list(host: ScopeHost, connectionId: ConnectionId): Promise<KeyedBinding[]>;
   /** Stop landing in one scope: a tombstone, as for every connector-state row. */
   unbind(host: ScopeHost, connectionId: ConnectionId, scopeId: string): Promise<void>;
-  /** The binding to one scope, or null. */
-  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string): Promise<KeyedBinding | null>;
+  /** The binding to one scope, or null. `of`: the connection's tenant, for a caller that opened it (K-68). */
+  read(admin: HostAdmin, connectionId: ConnectionId, scopeId: string, of?: ConnectionOfTenant): Promise<KeyedBinding | null>;
 }
 
 /**
@@ -224,8 +225,8 @@ export function keyedBindings(provider: string): KeyedBindings {
     async unbind(host, connectionId, scopeId) {
       await host.admin.putConnectorState(connectionId, bindingKey(provider, scopeId), null);
     },
-    async read(admin, connectionId, scopeId) {
-      const stored = await admin.getConnectorState(connectionId, bindingKey(provider, scopeId));
+    async read(admin, connectionId, scopeId, of) {
+      const stored = await admin.getConnectorState(connectionId, bindingKey(provider, scopeId), of);
       return isBinding(stored) ? stored : null;
     },
   };
@@ -306,6 +307,7 @@ export function keyedScopeState(
   connectionId: ConnectionId,
   binding: KeyedBinding,
   mode: 'put' | 'swap' = 'put',
+  of?: ConnectionOfTenant,
 ): ConnectionContext['state'] {
   const scoped = (key: string): { base: string; raw: string } => {
     const at = key.indexOf(':');
@@ -319,24 +321,24 @@ export function keyedScopeState(
   return {
     get: async (key) => {
       if (key === KEYED_SYNC_STATE) return row.lastSync ?? undefined;
-      return (await admin.getConnectorState(connectionId, scoped(key).raw)) ?? undefined;
+      return (await admin.getConnectorState(connectionId, scoped(key).raw, of)) ?? undefined;
     },
     put: async (key, value) => {
       if (key !== KEYED_SYNC_STATE) {
-        await admin.putConnectorState(connectionId, scoped(key).raw, value);
+        await admin.putConnectorState(connectionId, scoped(key).raw, value, of);
         return;
       }
       const { lastSync: _, ...rest } = row;
       const next: KeyedBinding = value === null ? rest : { ...rest, lastSync: value };
       const at = bindingKey(provider, binding.scopeId);
-      if (mode === 'put') await admin.putConnectorState(connectionId, at, next);
-      else if (!(await admin.swapConnectorState(connectionId, at, row, next))) return;
+      if (mode === 'put') await admin.putConnectorState(connectionId, at, next, of);
+      else if (!(await admin.swapConnectorState(connectionId, at, row, next, of))) return;
       row = next;
     },
     list: async (prefix = '') => {
       const { base, raw } = scoped(prefix);
       const ns = prefix.slice(0, prefix.indexOf(':'));
-      const rows = await admin.listConnectorState(connectionId, raw);
+      const rows = await admin.listConnectorState(connectionId, raw, of);
       return rows.filter((r) => r.value !== null && r.value !== undefined).map((r) => ({ key: `${ns}:${r.key.slice(base.length)}`, value: r.value }));
     },
   };
@@ -426,7 +428,8 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           {
             fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret)),
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
-            state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite),
+            // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
+            state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
             rethrow: true,
           },
         );
