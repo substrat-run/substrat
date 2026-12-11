@@ -1,5 +1,97 @@
 # @substrat-run/builder
 
+## 0.17.0
+
+### Minor Changes
+
+- 00060eb: D-94: a person an app lets build in a scope pushes with a scope-builder credential (`mintScopeBuilderToken`, `scopeBuilderTokenAuth`), handed to the studio with the app's `allowed` answer. It reaches only the deploy routes, and a push is refused before anything is published unless it is a plugin whose every use the app serving the scope offers, it names no other app (`calls`, `people`) and imports no events by name, and an app already registered was recorded as built for that scope (`scopeBuildRefusal`). The directory records that scope on the app (`builtForScope`). Which app it may push, and that the scope is an active one, is judged before the build starts too (`scopePushTarget`), the directory refuses a registration for one scope on an app not recorded as built for it, and the build's source is kept in the scope's own studio workspace (`BUILT_FOR_SCOPE_HEADER`, the optional `builtForScope` of `SourceBuildService`), so a refused push changes no source of the tenant's.
+
+### Patch Changes
+
+- cd15762: A push that asks for an accepted build is accepted whatever the size of its source: the control plane streams the snapshot to the builder, which keeps it as it arrives. Before, a source over 8 MiB encoded was built while the push waited. `SourceBuildService` gains the optional `acceptStream`.
+- 1240470: An accepted build keeps whose push it is: its release is recorded in the audit log as the pusher's, not the builder's. A push by someone who may build for one scope alone is now accepted too, and judged within that scope's bounds when it is published. Such a build starts within two minutes of the push, as one that is waited for does, or ends asking for a new push. `SourceBuildService.accept` and `acceptStream` take the push (`SourcePush`), and the control plane API takes `serviceActor`.
+- 85cfd75: Overlapping pushes of one team no longer run the builder out of memory: a build lets go of its source once the container has it, and sources are read one at a time.
+- cd15762: An accepted build whose release the control plane refuses as a conflict ends at once with that answer instead of being handed over four more times, and a release whose version label another build has already published is refused as one before anything is uploaded.
+- c334e0d: `model.json`, `openapi.json` and `asyncapi.json` write a nullable field one way whatever zod your lockfile resolves, and a release whose files carry the other spelling is no longer refused or counted as a breaking change. The first push of a new `npm create substrat` project works again.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f666521]
+- Updated dependencies [f633fe3]
+- Updated dependencies [393f0b7]
+- Updated dependencies [a325431]
+- Updated dependencies [964b962]
+- Updated dependencies [841b22d]
+- Updated dependencies [ee65aed]
+- Updated dependencies [cd15762]
+- Updated dependencies [0e2dbbe]
+- Updated dependencies [6a3ead3]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [5a8a1cb]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [3a3110e]
+- Updated dependencies [8c78b04]
+- Updated dependencies [831784f]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [d7003e9]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [98c2d06]
+- Updated dependencies [a972a9d]
+- Updated dependencies [cd15762]
+- Updated dependencies [1159002]
+- Updated dependencies [ce2b854]
+- Updated dependencies [847ae35]
+- Updated dependencies [21ae836]
+- Updated dependencies [195d1ac]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [dfd0f83]
+- Updated dependencies [d02dea8]
+- Updated dependencies [56e2624]
+- Updated dependencies [ca65733]
+- Updated dependencies [964b962]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [5887016]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [f9fe0b4]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [b5437b5]
+- Updated dependencies [964b962]
+- Updated dependencies [00060eb]
+- Updated dependencies [b5437b5]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+- Updated dependencies [a6510fd]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-api@0.260.0
+  - @substrat-run/kernel@0.260.0
+  - @substrat-run/adapter-cloudflare@0.260.0
+  - @substrat-run/cli@0.89.0
+  - create-substrat@0.21.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.35
+  - @substrat-run/model-providers@0.6.39
+  - @substrat-run/builder-generator@0.12.71
+
 ## 0.16.34
 
 ### Patch Changes

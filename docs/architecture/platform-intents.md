@@ -580,6 +580,11 @@ never learns "site creation" — it only knows "drain scope S," and the control-
 interprets the `kind`. Wiring the router → drain path (a binding to the sweeper/control plane) is
 an implementation detail below.
 
+The kick goes to the control plane's `RouterKicks` entrypoint. A binding to a named entrypoint is
+the proof of who calls, so no credential travels with it, and an upload can declare no such binding.
+Until the binding is there, or while the control plane that answers predates the entrypoint, the kick
+goes the old way; a drain asked for twice runs once.
+
 **Where a kicked drain runs, and how a backlog drains (#3365).** The control plane hands a kicked
 scope to that scope's own drain object (`PlatformDrainKickDO`), which runs the drain from its alarm,
 never inside the router's `waitUntil`, whose ~30 s cut a drain off with a connector call in flight.

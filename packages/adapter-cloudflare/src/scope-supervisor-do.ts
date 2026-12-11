@@ -130,6 +130,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
+  SUBSTRAT_CADENCE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_PROCESS_RESUME?: string;
   SUBSTRAT_INTENT_CAPS?: string;
@@ -627,6 +628,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+    ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),

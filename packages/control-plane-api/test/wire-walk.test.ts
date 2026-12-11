@@ -11,11 +11,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   createWfpUploader,
   deploymentRefFor,
@@ -134,11 +134,23 @@ describe('the fleet walk', () => {
   const fleet = (): WireUploadSettings => ({ rollout: 'fleet', routerKeys, platformKeys });
   const off = (): WireUploadSettings => ({ rollout: 'off', routerKeys, platformKeys });
 
+  const tenantIds = new Map<string, TenantId>();
   const tenantOf = async (slug: string) => {
-    await host.admin.createTenant(person, { id: tenantId.parse(ulid()), slug, name: slug });
+    const id = tenantId.parse(ulid());
+    tenantIds.set(slug, id);
+    await host.admin.createTenant(person, { id, slug, name: slug });
     return slug;
   };
-  const push = async (app: ReturnType<typeof createControlPlaneApi>, tenant: string) => {
+  /** A live scope bound to a version, as a preview of it is: what makes that version's script live. */
+  const bindTo = async (tenant: TenantId, vertical: string, versionId: string, tag = ulid().toLowerCase()) => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(person, { tenantId: tenant, scopeId: id, vertical, kind: 'preview', slug: previewScopeSlug(vertical, tag) });
+    await host.admin.activateScope(person, tenant, id);
+    await host.admin.bindScopeVersion(person, tenant, id, versionId);
+    return id;
+  };
+  /** A version pushed, with a scope bound to it unless `unbound`. */
+  const push = async (app: ReturnType<typeof createControlPlaneApi>, tenant: string, unbound = false) => {
     const fd = new FormData();
     const manifest = await heldManifest({
       version: `0.1.${ulid().toLowerCase()}`,
@@ -154,7 +166,9 @@ describe('the fleet walk', () => {
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
-    return (await res.json()) as { id: string; verticalSlug: string };
+    const pushed = (await res.json()) as { id: string; verticalSlug: string };
+    if (!unbound) await bindTo(tenantIds.get(tenant)!, pushed.verticalSlug, pushed.id);
+    return pushed;
   };
   const promote = async (app: ReturnType<typeof createControlPlaneApi>, verticalSlug: string, versionId: string) => {
     const res = await app.request(`/verticals/${encodeURIComponent(verticalSlug)}/channels/prod/promote`, {
@@ -234,7 +248,7 @@ describe('the fleet walk', () => {
     expect((await walkRows()).length).toBeGreaterThanOrEqual(6);
   });
 
-  it('walks every serving and version script, the one a preview is routed to included, in order, a pass at a time', async () => {
+  it('walks every serving script and every version script a scope is bound to, in order, a pass at a time', async () => {
     const app = appWith(off());
     const a = await vertical(app, await tenantOf('walk-order-a'));
     const b = await vertical(app, await tenantOf('walk-order-b'));
@@ -247,7 +261,7 @@ describe('the fleet walk', () => {
       cursor = p.next;
     } while (cursor !== null);
     const walked = passes.flatMap((p) => p.scripts.map((s) => [s.deploymentRef, s.kind]));
-    // Verticals by slug; each one's serving script, then its versions' scripts by id. Every script once.
+    // Verticals by slug; each one's serving script, then the others by name. Every script once.
     const [first, second] = [a, b].sort((x, y) => x.slug.localeCompare(y.slug));
     const expected = [first!, second!].flatMap((v) => [
       [v.scripts[0], 'serving'],
@@ -573,6 +587,10 @@ describe('the fleet walk', () => {
     const first = await pass(appWith(fleet()), { limit: 3 });
     expect(first.scripts.map((s) => s.deploymentRef)).toEqual(a.scripts);
     expect(first.next).not.toBeNull();
+    for (const scope of await host.admin.listScopes(person, { vertical: a.slug })) {
+      await host.admin.archiveScope(person, scope.tenantId, scope.id);
+      await host.admin.reapScope(person, scope.tenantId, scope.id, { force: true });
+    }
     await host.admin.deleteVertical(person, a.slug);
     const resumed = await pass(appWith(fleet()), { limit: 10, cursor: first.next });
     expect(resumed.scripts.map((s) => s.deploymentRef)).toEqual(b.scripts);
@@ -838,7 +856,37 @@ describe('the fleet walk', () => {
     expect(Object.values(await recordsOf(outside.slug)).map((r) => r.record.withheld)).toEqual(['not-in-rollout', 'not-in-rollout', 'not-in-rollout']);
   });
 
-  it('a pass can end on a version whose id is not a ULID, and the next pass resumes from it', async () => {
+  it('walks live scripts only: not a version nobody is bound to, nor an archived scope’s; a named environment’s and an earlier major’s at the version each serves', async () => {
+    const app = appWith(fleet());
+    const tenant = await tenantOf('walk-live');
+    const t = tenantIds.get(tenant)!;
+    const v = await vertical(app, tenant);
+    await push(app, tenant, true);
+    const left = await push(app, tenant, true);
+    const gone = await bindTo(t, v.slug, left.id);
+    await host.admin.archiveScope(person, t, gone);
+    // A named environment serves its preview from a script of its own, and an earlier major keeps its.
+    const stage = await bindTo(t, v.slug, v.served, 'staging');
+    const environment = { tenantId: t, vertical: v.slug, name: 'staging' };
+    await host.admin.defineEnvironment(person, environment);
+    const [envRef, majorRef] = [`${v.scripts[0]}_e1`, `${v.scripts[0]}_m1`];
+    await host.admin.setEnvironmentServing(person, environment, { ref: envRef, versionId: v.served, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
+    await host.admin.setScopeServingRef(person, t, stage, envRef);
+    const serving = (await host.admin.verticalServing(person, v.slug))!;
+    vi.spyOn(host.admin, 'verticalServing').mockResolvedValue({ ...serving, earlier: [{ ref: majorRef, versionId: v.served }] });
+    for (const ref of [envRef, majorRef]) scripts.set(ref, (scripts.get(v.scripts[1]!) ?? []).filter((b) => !WIRE.test(b.name)));
+    const walked = await walkAll(app, { apply: true, confirm: true, limit: 2 });
+    expect(walked.map((s) => [s.deploymentRef, s.kind, s.versionId, s.action])).toEqual([
+      [v.scripts[0], 'serving', v.served, 'unchanged'],
+      ...[[v.scripts[1], 'version', v.served, 'unchanged'], [v.scripts[2], 'version', expect.any(String), 'unchanged'], [envRef, 'serving', v.served, 'updated'], [majorRef, 'serving', v.served, 'updated']].sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1)),
+    ]);
+    for (const ref of [envRef, majorRef]) expect(wireOf(ref)[WIRE_AUDIENCE_VAR], ref).toBe(ref);
+    // One running another version than its serve recorded is left for a person, as a serving script is.
+    scripts.set(envRef, scripts.get(envRef)!.filter((b) => !WIRE.test(b.name)).map((b) => (b.name === 'SUBSTRAT_VERSION_ID' ? { ...b, text: ulid() } : b)));
+    expect((await walkAll(app, { apply: true, confirm: true, limit: 10 })).find((s) => s.deploymentRef === envRef)).toMatchObject({ action: 'failed', reason: 'serve-in-flight' });
+  });
+
+  it('a pass resumes by script name, whatever its version’s id is spelled like', async () => {
     const app = appWith(off());
     const v = await vertical(app, await tenantOf('walk-ids'));
     // A version published by the publish route, under an id of its own spelling, with its own script.
@@ -847,11 +895,12 @@ describe('the fleet walk', () => {
     await host.admin.publishVersion(person, {
       id: 'zz-custom-id', verticalSlug: v.slug, version: '9.9.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref,
     });
+    await bindTo(tenantIds.get('walk-ids')!, v.slug, 'zz-custom-id');
     // A second vertical sorts after it, so a pass that ends on the custom version answers a `next` naming it.
     const after = await vertical(app, await tenantOf('walk-idt'));
     const onIt = await pass(app, { limit: 4 });
     expect(onIt.scripts.at(-1)?.deploymentRef).toBe(ref);
-    expect(onIt.next).toBe(`${v.slug}|zz-custom-id`);
+    expect(onIt.next).toBe(`${v.slug}|${ref}`);
     // And the next pass takes that cursor, and walks on from it.
     const rest = await pass(app, { limit: 10, cursor: onIt.next });
     expect(rest.scripts.map((s) => s.deploymentRef)).toEqual(after.scripts);

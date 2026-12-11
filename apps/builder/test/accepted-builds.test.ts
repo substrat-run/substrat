@@ -58,6 +58,8 @@ describe('a build accepted without a waiting client', () => {
 		expect(runs.starts).toHaveLength(0);
 		expect(stored(storage)).toMatchObject({ buildId: 'b1', tenant: 't1', attempts: 0 });
 		expect(storage.alarms).toEqual([1_000]);
+		// The removal of a whole workspace asks this, before the build starts and until it has ended (D-94).
+		expect((await builds.first())?.slug).toBe('acme/crm');
 
 		await builds.tick();
 		expect(runs.starts.map((s) => s.build.attempts)).toEqual([1]);
@@ -69,6 +71,7 @@ describe('a build accepted without a waiting client', () => {
 		runs.starts[0]!.end('finished');
 		await settle();
 		expect(stored(storage)).toBeUndefined();
+		expect(await builds.first()).toBeUndefined();
 		const alarms = storage.alarms.length;
 		await builds.tick();
 		expect(storage.alarms).toHaveLength(alarms);

@@ -679,6 +679,28 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     ]);
   });
 
+  it.each([
+    ['names the copy the earlier try stored', 409, { reason: 'reap_started', backups: [{ scopeId: 's', capturedAt: '2026-12-11T10:00:00.000Z' }] }, [true, false]],
+    ['names no copy', 409, { reason: 'reap_started' }, [true]],
+    ['says a build is running', 409, { reason: 'workspace_busy' }, [true]],
+  ])('a refused wipe is finished without a second backup only where the refusal %s (D-71)', async (says, status, refusal, asked) => {
+    const seen: boolean[] = [];
+    const cp = new TenantNarrowedControlPlane({
+      baseUrl: 'https://cp/api',
+      credential: 't',
+      tenantId: A,
+      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const { backup } = JSON.parse(String(init?.body)) as { backup: boolean };
+        seen.push(backup);
+        return backup ? new Response(JSON.stringify({ status, detail: says, ...refusal }), { status, headers: { 'content-type': 'application/problem+json' } }) : new Response('{}', { status: 200 });
+      }) as typeof globalThis.fetch,
+    });
+    const reaped = cp.reapScope(scopeId.parse(ulid()));
+    if (asked.length === 2) await reaped;
+    else await expect(reaped).rejects.toMatchObject({ status, message: expect.stringContaining(says) });
+    expect(seen).toEqual(asked);
+  });
+
   // -- who may act ------------------------------------------------------------
 
   it('a viewer can read the list but not act on it — the role gate is the dashboard:provision-app check', async () => {

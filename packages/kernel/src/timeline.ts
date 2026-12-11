@@ -422,6 +422,36 @@ function walkAgainstFloor(
   return { page: { ...page, cursor: walkCursorPastFloor(page.cursor, floor) }, floor };
 }
 
+/** The position before every event: what a scope that has emitted nothing hands out. */
+const BEFORE_EVERY_EVENT = '0'.repeat(26);
+
+/**
+ * Where this scope's event stream stands (K-75): the `position` a list's first page carries, and
+ * `null` on every later page. Pass it to `readScopeHistory` / `readScopeTimeline` as `cursor` to
+ * read every event after it.
+ *
+ * `ctx.page(…, { position: true })` answers it already. A handler that composes its own page
+ * (`paged.sortKey`, or a `pageVisible` walk) calls this, and calls it BEFORE it reads the rows:
+ *
+ * ```ts
+ * const position = streamPosition(ctx, input);
+ * const page = await pageVisible(…);
+ * return { ...page, position };
+ * ```
+ *
+ * The newest event's id, or the prune's floor where that is higher: the floor can pass the newest
+ * row kept, and a position below it would be refused the moment it was used. A scope that has
+ * emitted nothing answers a position before every event rather than none, so that a reader who
+ * comes back after a prune is refused (`WatermarkPruned`) like any other, and not handed a
+ * stream with its beginning gone. Checks no permission, like every read here.
+ */
+export function streamPosition(ctx: TimelineReader, page?: Pick<ListPage, 'cursor'>): string | null {
+  if (page?.cursor !== undefined) return null;
+  const newest = ctx.sql.query<{ id: string | null }>('SELECT MAX(id) AS id FROM _substrat_outbox')[0]?.id ?? '';
+  const floor = ctx.sql.query<{ through: string }>(OUTBOX_PRUNED_THROUGH_SQL)[0]?.through ?? '';
+  return (newest > floor ? newest : floor) || BEFORE_EVERY_EVENT;
+}
+
 function entityOfRow(d: RowDecoder, row: ScopeRow): EntityRef {
   const shape = entityRef.shape;
   return {

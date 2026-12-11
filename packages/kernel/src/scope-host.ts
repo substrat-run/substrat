@@ -195,6 +195,7 @@ import type {
   TenantStatus,
   Page,
   CountedPage,
+  PositionedPage,
   FreshnessSpec,
   EntityHistoryInput,
   EventFacetInput,
@@ -315,6 +316,8 @@ export interface PageParams {
   readonly filters?: Readonly<Record<string, unknown>>;
   /** Also count the filtered set — the declaration's `total`, passed through. */
   readonly total?: boolean;
+  /** Also answer `position` (K-75) — the declaration's `position`, passed through. */
+  readonly position?: boolean;
   /**
    * Which rows of an archivable entity (#119): `active` when unset, `archived` to read the
    * archive. Refused for an entity that declares no archive. The bin is `ctx.pageTrashed`.
@@ -635,7 +638,7 @@ export interface OperationContext {
    * already applied by `operationInputsOf`. A cursor replayed under another sort
    * or order throws `CursorMismatch` (`reason: 'cursor_restart'`) — #2001, K-44.
    */
-  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T>;
+  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T> | PositionedPage<T>;
   /**
    * Read one of the tenant's currently-held entitlements at request time (#304) — the
    * sanctioned way a hosted vertical gates a feature or enforces its own quota WITHOUT a
@@ -802,7 +805,7 @@ export interface OperationContext {
    * short; the walk still ends only at a null `nextCursor`. No `total`: a count over rows the
    * caller cannot see would disclose them.
    */
-  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total'>): Promise<Page<T>>;
+  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total' | 'position'>): Promise<Page<T>>;
   /** `ctx.search` over the trash, the declared trash key checked per hit (#119). */
   searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view'>): Promise<SearchHit[]>;
   /**
@@ -1735,6 +1738,13 @@ export interface ScheduleTick {
    * `alarmRunsPurges`, which a coordinator that cannot take that call already sends.
    */
   alarmRunsDue?: true;
+  /**
+   * K-69 (#3540): the deployment puts ordinary schedules on the scope's alarm too
+   * (`CADENCE_DUE_BINDING`). Beside `alarmRunsDue`, a pass offers the scope its schedules with a fixed
+   * cadence as it offers its `due: 'event'` ones; beside `dueAlarm`, the alarm runs those whose last
+   * run plus cadence has come. Absent, the pass runs them on their cadence, as it always did.
+   */
+  alarmRunsCadence?: true;
 }
 
 /**
@@ -2778,6 +2788,12 @@ export interface HostAdmin {
    * not move and no timeline row is written: what moves is the earlier major's serving record, after
    * the caller's upload (`setVerticalServing`'s `earlierMajor`). The audited `promoteVersion` row
    * names the major, and lands only while that major's script still runs the version judged.
+   *
+   * **`judgeOnly` (K-79) runs every gate above and stops there**: it throws what the promote would
+   * throw, and otherwise moves nothing and records nothing. The control-plane API asks it before it
+   * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
+   * It is no reservation. The promote that follows is judged again, in full. What only the unit that
+   * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -2785,7 +2801,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the

@@ -1,4 +1,4 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -252,7 +252,8 @@ import {
   peerBindingFor,
   peerBindingHeldMessage,
   peerBindingWrite,
-  samePeerVertical,
+  contractListOf,
+  isBoundPeerTarget,
   peerVerticalSpellings,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -2266,6 +2267,13 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
+/**
+ * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
+ * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
+ * install somebody is using, whose own ask settles it first.
+ */
+const RECONCILE_DUE_AFTER_MS = 2 * 60_000;
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
@@ -2279,7 +2287,8 @@ export class ControlPlaneDO extends DurableObject {
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
     const { kind } = items[0]!;
-    if (kind !== 'copies' && (kind === 'hostname' ? env.HOSTNAME_OWNER : env.REAP_OWNER) !== 'tenant') return;
+    // Each caller of copies and reconciles has asked its own owner rule; a hostname's and the reaps' is asked here.
+    if (kind !== 'copies' && kind !== 'reconcile' && (kind === 'hostname' ? env.HOSTNAME_OWNER : env.REAP_OWNER) !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2307,6 +2316,54 @@ export class ControlPlaneDO extends DurableObject {
     if (probe?.tenantId === tenantId && probe.scopeId === scopeId) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: probe.unit, dueAt }]);
     }
+  }
+
+  /**
+   * K-69 (`RECONCILE_OWNER`): `result` once the write behind it has made an install's reconcile due on
+   * its tenant's alarm, where the write happened (`wrote`). In the same RPC, as the copy handoff is:
+   * a detached one can be lost once the caller's RPC ends. Switched off, `result` as it came.
+   *
+   * The alarm judges the install again with the reconcile's own rule, so a row armed for an install
+   * that is up to date by then reads one directory row and wakes nothing. `receipt` is a write that only
+   * records what a reconcile did: it arms when it leaves something owed, so a finished one arms nothing,
+   * and it leaves a standing back-off alone, where every other write is new work and ends it.
+   *
+   * A cut-over tenant's write committed in its own object, and this copy of the row may be behind it: the
+   * row then only says whose scope it is, and the alarm judges the rest.
+   */
+  private armingReconcile<T>(result: T | Promise<T>, scopeId: string, when: { wrote?: (result: T) => boolean; receipt?: boolean } = {}): T | Promise<T> {
+    if (!reconcileOwnedByTenant(this.env as ReconcileOwnerEnv)) return result;
+    const arm = async (settled: T): Promise<T> => {
+      if (when.wrote && !when.wrote(settled)) return settled;
+      const row = this.sql.exec<{ tenant_id: string; kind: string | null; forked_from: string | null; bound: number; open: number }>(
+        `SELECT tenant_id, kind, forked_from,
+                (status = 'active' AND vertical IS NOT NULL AND (vertical_version_id IS NOT NULL OR serving_ref IS NOT NULL)) AS bound,
+                (provisioned_version_id IS NULL OR retirements_finished_version_id IS NOT provisioned_version_id OR bound_shapes IS NULL) AS open
+           FROM scopes WHERE scope_id = ?`,
+        scopeId,
+      ).toArray()[0];
+      if (!row || !isPrimaryScopeRow(row)) return settled;
+      if (this.scopesCutOver(row.tenant_id) || (row.bound === 1 && (!when.receipt || row.open === 1))) {
+        await this.handOverTenantDueWork(row.tenant_id, [
+          { kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS, ...(when.receipt ? {} : { fresh: true }) },
+        ]);
+      }
+      return settled;
+    };
+    return result instanceof Promise ? result.then(arm) : arm(result);
+  }
+
+  /** `armingReconcile` for several installs (a null is none), one after the other. */
+  private armingReconciles<T>(result: T | Promise<T>, scopeIds: readonly (string | null)[], when: { wrote?: (result: T) => boolean } = {}): T | Promise<T> {
+    return [...new Set(scopeIds)].reduce<T | Promise<T>>((settled, id) => (id === null ? settled : this.armingReconcile(settled, id, when)), result);
+  }
+
+  /** The installs a caller's live contract bindings point at: each delivers another list once the caller is retired or returns. */
+  private contractTargetsOf(tenantId: string, callerScopeIds: readonly string[]): string[] {
+    return callerScopeIds.flatMap((caller) =>
+      this.sql.exec<{ target_scope_id: string }>(
+        'SELECT DISTINCT target_scope_id FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND contracts IS NOT NULL AND invalidated = 0', tenantId, caller,
+      ).toArray().map((r) => r.target_scope_id));
   }
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
@@ -4831,12 +4888,15 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
   ): TransitionOutcome | Promise<TransitionOutcome> {
     const at = new Date().toISOString();
+    // K-69: an install that became active may have been bound before it was, or have slept through promotes.
+    const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
+      this.armingReconciles(outcome, [to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId])], { wrote: (o) => o.ok });
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, lifecycle: this.lifecycleCutOver(tenantId) }));
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, lifecycle: this.lifecycleCutOver(tenantId) })));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
-    return this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at));
+    return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
   }
 
   /**
@@ -4853,13 +4913,13 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
-    const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome => {
+    const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
       if (!outcome.ok) return outcome;
       const archived = [scopeId, ...outcome.children.map((child) => child.scopeId)];
       const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
       if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
       this.armOrphanHostnames(tenantId, archived);
-      return outcome;
+      return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));
     };
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, lifecycle: this.lifecycleCutOver(tenantId) })).then(armArchived);
@@ -5324,7 +5384,7 @@ export class ControlPlaneDO extends DurableObject {
     if (perEnvironment) return perEnvironment;
     const candidates = this.peerCandidates(tenant, vertical);
     const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
-    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
+    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated, contractListOf(binding?.contracts).length > 0);
   }
 
   /** The caller's rows, as the kernel's name rule reads them. */
@@ -5582,25 +5642,23 @@ export class ControlPlaneDO extends DurableObject {
     if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
       return { ok: false as const, code: 'not_found' as const, message: 'calling app is not a live primary scope in this tenant' };
     }
+    const tenant = this.peerTenant(tenantId);
+    const scopes = this.peerCandidates(tenant, vertical);
+    const write = peerBindingWrite(this.heldPeerBindings(tenantId, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
+    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
+    const held = contractsColumnAfter(contracts, write.held?.contracts);
     if (targetScopeId !== null) {
-      const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; parent_scope_id: string | null } | undefined;
-      // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
+      // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+      // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+      const target = scopes.find((s) => s.id === targetScopeId);
+      if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
-    const tenant = this.peerTenant(tenantId);
-    const write = peerBindingWrite(
-      this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
-    );
     const previous = write.held?.target_scope_id ?? null;
     if (keepHeld && previous !== null && previous !== targetScopeId) {
       return { ok: false as const, code: 'conflict' as const, message: peerBindingHeldMessage(previous) };
     }
-    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
-    const held = contractsColumnAfter(contracts, write.held?.contracts);
     const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
     for (const name of write.drop) {
       this.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, callerScopeId, name);
@@ -5613,7 +5671,10 @@ export class ControlPlaneDO extends DurableObject {
         tenantId, callerScopeId, vertical, targetScopeId, held,
       );
     }
-    return { ok: true as const, changed, previous };
+    const answer = { ok: true as const, changed, previous };
+    if (!changed || (held === null && !write.held?.contracts)) return answer;
+    // A contract binding moved: what the old target and the new one last delivered names another list.
+    return this.armingReconciles(answer, [previous, targetScopeId]);
   }
 
   /**
@@ -6793,7 +6854,7 @@ export class ControlPlaneDO extends DurableObject {
     judge?: (tenantId: string | undefined) => void,
   ): Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
-    if (cut !== null) return this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge);
+    if (cut !== null) return this.armingReconcile(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), scopeId, { wrote: (moved) => moved });
     const now = new Date().toISOString();
     const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
     let confirmedTenant: string | undefined;
@@ -6832,7 +6893,7 @@ export class ControlPlaneDO extends DurableObject {
       // RPC ends, leaving the copy in the directory until the next reserve pass.
       await this.handOverScopeCopy(confirmedTenant, scopeId, Date.parse(now));
     }
-    return written;
+    return this.armingReconcile(written, scopeId, { wrote: (moved) => moved });
   }
 
   /**
@@ -7260,19 +7321,23 @@ export class ControlPlaneDO extends DurableObject {
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
     // App contracts step 5b: and the contract bindings it delivered, which the sweep compares with the rows now.
+    // A receipt cleared by its caller (a restore, a rewind) is new work: the scope's data was replaced.
+    // Judged on the argument as passed, since an owed switch clears a run's own receipt below.
+    const receipt = versionId !== null;
     const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
-      return this.scopeStep(cut, () => {
-        const receipt = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+      return this.armingReconcile(this.scopeStep(cut, () => {
+        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
-          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
+          kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
-      }).then(() => undefined);
+      }).then(() => undefined), scopeId, { receipt });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
+    return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
   /**
@@ -8492,12 +8557,12 @@ export class ControlPlaneDO extends DurableObject {
     // mark here, in one exclusive step. A receipt cleared with no record after it costs one more reconcile; a
     // record and mark with the receipt standing would leave a mark nothing settles.
     if (this.scopesCutOver(row.tenantId)) {
-      return this.scopeStep(row.tenantId, async () => {
+      return this.armingReconcile(this.scopeStep(row.tenantId, async () => {
         await this.scopeFirst<null>(row.tenantId, { kind: 'clearReceipt', scopeId: row.scopeId });
         return intent(false);
-      });
+      }), row.scopeId);
     }
-    return intent(true);
+    return this.armingReconcile(intent(true), row.scopeId);
   }
 
   /**
