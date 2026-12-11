@@ -7,6 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../../src/control-plane-do.js';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
+import { definePlatformDeliveryBrokerDO } from '../../src/delivery-broker-platform.js';
 import { defineEgressGate, EGRESS_CLAIMED_TENANT_HEADER, type EgressGateLine } from '../../src/egress-gate.js';
 import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
 import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
@@ -45,6 +46,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   EGRESS_SCOPE: DurableObjectNamespace;
   /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
   OBJECT_SCOPE: DurableObjectNamespace;
+  /** The platform's delivery broker in the app that runs both classes. */
+  TWO_CLASS_BROKER: DurableObjectNamespace;
   /** The same, with the move switch off. */
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
@@ -79,6 +82,21 @@ const ObjectFormBase = defineScopeDO(MODULES, {}, { permissions });
 export class ObjectScopeDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+/**
+ * The platform's broker in that app, with its two bindings as an upload would name them: the object
+ * form as `SCOPE`, the supervisor class beside it.
+ */
+export class TwoClassBrokerDO extends definePlatformDeliveryBrokerDO() {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, {
+      ...env,
+      SCOPE: env.OBJECT_SCOPE,
+      SUBSTRAT_SCOPE_SUPERVISED: env.SCOPE,
+      CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+    });
   }
 }
 /** The typed twin: a home type with a `room` child, as the supervisor and as the object form. */

@@ -55,6 +55,7 @@ import { defineDeliveryBrokerDO, type DeliveryBrokerDOClass } from './delivery-b
 import { CloudflareScopeHost } from './host.js';
 import { supervisorRelayRouter, type SupervisorRelayBinding } from './supervisor-relay-router.js';
 import { lakeWriterBound, shipLakeFromScript, type LakeWriterEnv } from './lake-writer.js';
+import { servingScopeStub } from './scope-facet-move.js';
 
 /** What the platform's broker reads from the script's env. */
 export interface PlatformBrokerEnv extends LakeWriterEnv {
@@ -92,7 +93,11 @@ export function platformBrokerRelay(
 ): Pick<BrokerRelayOptions, 'router' | 'exports' | 'local' | 'resume'> | null {
   const binding = (env as Record<string, unknown>)[SUPERVISOR_RELAY_BINDING] as SupervisorRelayBinding | undefined;
   if (!binding || !host || !env.SCOPE) return null;
-  const scopes = new CloudflareScopeHost({ scope: env.SCOPE, ...(host.permissions ? { permissions: host.permissions } : {}) });
+  const scopes = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    ...(env.SUBSTRAT_SCOPE_SUPERVISED ? { supervisedScope: env.SUBSTRAT_SCOPE_SUPERVISED } : {}),
+    ...(host.permissions ? { permissions: host.permissions } : {}),
+  });
   for (const registration of host.modules) scopes.registerModule(registration);
   return { router: supervisorRelayRouter(binding), ...relayScopeEnds(scopes.relayScopeDoors()) };
 }
@@ -108,7 +113,7 @@ export interface ScopeDeliveryRpc {
 function scopeOf(env: PlatformBrokerEnv, scopeId: string): ScopeDeliveryRpc {
   const ns = env.SCOPE;
   if (!ns) throw new Error('the platform delivery broker reaches scopes through the SCOPE namespace, and this script binds none');
-  return ns.get(ns.idFromName(scopeId)) as unknown as ScopeDeliveryRpc;
+  return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, env.SUBSTRAT_SCOPE_SUPERVISED);
 }
 
 /**

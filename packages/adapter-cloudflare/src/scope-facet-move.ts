@@ -123,6 +123,36 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
 }
 
+/**
+ * The stub of the object that serves a scope: how everything in the script that holds the scope
+ * namespace addresses one (the scope host, the delivery broker, the lake writer). `supervised` is the
+ * supervisor class's namespace in an app that runs both (`SCOPE_SUPERVISED_BINDING`). Without it the
+ * answer is the plain stub of the one class there is. With it, every call first asks the object form's
+ * object which class serves the scope and is made there, so a stub never outlives a move or a
+ * rollback. Never thenable, so it can be returned from an async function as itself.
+ */
+export function servingScopeStub<T extends object>(
+  scopes: DurableObjectNamespace,
+  scopeId: string,
+  supervised: DurableObjectNamespace | undefined,
+): T {
+  const objectForm = scopes.get(scopes.idFromName(scopeId)) as unknown as T & { scopeClassHere(): Promise<ScopeClass> };
+  if (!supervised) return objectForm;
+  return new Proxy(
+    {},
+    {
+      get(_target, method) {
+        if (typeof method !== 'string' || method === 'then') return undefined;
+        return async (...args: unknown[]) => {
+          const target =
+            (await objectForm.scopeClassHere()) === 'supervised' ? supervised.get(supervised.idFromName(scopeId)) : objectForm;
+          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
+        };
+      },
+    },
+  ) as T;
+}
+
 /** How long a wake waits after a failed move before it tries again, by attempts so far, ms. */
 export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000];
 export const facetMoveBackoffMs = (attempts: number): number =>

@@ -217,7 +217,9 @@ later claim wrote, seal one, or move the route:
 
 A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) reads the record in
 the object form's object before every call to a scope and makes the call where it says, so a route
-never outlives a move or a rollback. It runs a move (`moveScopeIntoFacetLocal`) or a rollback
+never outlives a move or a rollback. The delivery broker (as an object and behind its supervisor),
+its relay and the lake writer address a scope the same way (`servingScopeStub`), wherever the script
+binds the supervisor class as `SUBSTRAT_SCOPE_SUPERVISED`. The host runs a move (`moveScopeIntoFacetLocal`) or a rollback
 (`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
@@ -246,8 +248,8 @@ over the object form's storage (forward fence) and the object form over a superv
 fence).
 
 **Not built.** A generated entry and an upload exporting and binding the two classes side by side;
-the record read by the platform's other callers that address a scope (the delivery broker's delivery
-into a scope, the scope object id recorded for cost); a queue that registers moves in stages (test
+the supervised object's id recorded for cost beside the object form's, since a moved scope is billed
+for both and the directory asks each scope for one id, once per script; a queue that registers moves in stages (test
 tenants, a few customers, then waves) and counts progress; a plan for a scope too large for one
 wake; pending work (intents, retries, job runs) settled across the two copies in the moment between
 the load and the tombstone, where both hold it; the live-read sockets a supervisor holds closed

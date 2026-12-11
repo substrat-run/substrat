@@ -10,8 +10,10 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { brokerName, ulid, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
+import { platformBrokerRelay } from '../src/delivery-broker-platform.js';
 import { CloudflareScopeHost } from '../src/host.js';
+import { shipLakeFromScript } from '../src/lake-writer.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
@@ -25,7 +27,7 @@ import {
   type FacetMoveSide,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
-import type { FixtureEnv } from './fixture/worker.js';
+import { PLATFORM_CONTROL_PLANE_URL, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 const owner = principalId.parse(ulid());
@@ -462,6 +464,75 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // And the scope can move again from the object it came back to.
     await routed.moveScopeIntoFacetLocal(s);
     expect(await count(routed, t, s)).toBe(3);
+  });
+});
+
+/**
+ * What else in the app's script addresses a scope by its id, without a host: the delivery broker, its
+ * relay and the lake writer. Read in the object form, a moved scope is a tombstone: it refuses the
+ * broker's reads, so a message would be retried until it was a dead letter, and holds no events to ship.
+ */
+describe('the delivery broker and the lake writer follow a moved scope', () => {
+  const both = { SCOPE: e.OBJECT_SCOPE, SUBSTRAT_SCOPE_SUPERVISED: e.SCOPE };
+  const movedScope = async () => {
+    const { t, s } = await existingScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    return { t, s };
+  };
+
+  it('the broker drives an intent pending in the facet', async () => {
+    const { t, s } = await movedScope();
+    const id = (await invoke(routed, t, s, 'facets/request', { slug: 'after-move' })) as string;
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== PLATFORM_CONTROL_PLANE_URL) return realFetch(input, init);
+      asked.push((JSON.parse(String(init?.body)) as { scopeId: string }).scopeId);
+      // The tenant is not live: the intent is the drain's, and the broker is done with it.
+      return Response.json({ broker: 'declined' });
+    });
+    try {
+      const broker = e.TWO_CLASS_BROKER.get(e.TWO_CLASS_BROKER.idFromName(brokerName(t, 'facets-fixture'))) as unknown as {
+        handOff(messages: BrokerMessage[], options: { mode: 'live' }): Promise<unknown>;
+        counts(): Promise<BrokerCountDay[]>;
+      };
+      const message: BrokerMessage = { id, kind: 'intent', tenantId: t, scopeId: s, type: 'provision-sibling', body: '{}', committedAt: new Date().toISOString() };
+      await broker.handOff([message], { mode: 'live' });
+      await vi.waitFor(async () => expect(await broker.counts()).toContainEqual(expect.objectContaining({ receiver: 'live', outcome: 'delivered', n: 1 })), { timeout: 10_000 });
+      expect(asked).toEqual([s]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('the lake writer ships the events in the facet', async () => {
+    const { t, s } = await movedScope();
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'after-move' });
+    const rows: { scope_id?: unknown; entity_id?: unknown }[] = [];
+    const marked: string[] = [];
+    const answer = await shipLakeFromScript(
+      {
+        ...both,
+        SUBSTRAT_OUTBOX_LAKE: { send: async (batch: typeof rows) => void rows.push(...batch) },
+        SUBSTRAT_LAKE_SEALER: {
+          seal: async () => ({ ok: true, seal: 'off', cells: [] }),
+          markShipped: async (_t, _s, ids) => (marked.push(...ids), { ok: true, drained: ids.length }),
+        },
+      },
+      { id: ulid(), tenantId: t, scopeId: s },
+    );
+    expect(answer).toBe('shipping');
+    expect(rows).toHaveLength(3);
+    expect(marked).toHaveLength(3);
+  });
+
+  it("the broker's relay reads its exports through a host that follows the record", async () => {
+    const { t, s } = await movedScope();
+    const relay = platformBrokerRelay({ ...both, SUBSTRAT_BROKER_RELAY: {} as never }, { modules: MODULES, permissions })!;
+    const id = ulid();
+    const message: BrokerMessage = { id, kind: 'event', tenantId: t, scopeId: s, type: 'facets.note-touched', body: '{"schema_version":1}', committedAt: new Date().toISOString() };
+    expect(await relay.exports.exportOne({ tenantId: t, scopeId: s, consumer: 'sibling', message })).toMatchObject({ outcome: 'unexported' });
   });
 });
 
