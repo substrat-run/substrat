@@ -685,8 +685,9 @@ defaults. A clean-room preview has no parent settings to carry.
 
 A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
 calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
-environment. The app's builders give one (`substrat environment connector-recording`, `PUT
-/verticals/:slug/environments/:name/connector-recordings/:provider`). One not marked `scrubbed` is refused,
+environment. Staff give one (`substrat environment connector-recording`, `PUT
+/verticals/:slug/environments/:name/connector-recordings/:provider`); whether the app's own builder may is
+open (#4482), and until then it is refused. One not marked `scrubbed` is refused,
 by the CLI and by the directory; one that is marked the directory scrubs again, so the mark is not taken on
 trust. The headers and bodies the connector sent are dropped, since a replay matches on method and URL alone
 (kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider, never the recording. Production holds none.

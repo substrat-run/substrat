@@ -3583,9 +3583,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'POST', re: /\/verticals\/[^/]+\/environments\/[^/]+\/serve$/ },
     // #3530 step 6: an environment given connections of its own, or that taken back; owner-checked too.
     { method: 'PUT', re: /\/verticals\/[^/]+\/environments\/[^/]+\/effects$/ },
-    // D-93 Q3: an environment's connector recordings, owner-checked in the handler like the rest.
-    { method: 'PUT', re: /\/verticals\/[^/]+\/environments\/[^/]+\/connector-recordings\/[^/]+$/ },
-    { method: 'DELETE', re: /\/verticals\/[^/]+\/environments\/[^/]+\/connector-recordings\/[^/]+$/ },
     // The open changes of the builder's OWN vertical (`substrat changes`): its pull requests or
     // hosted chat branches, checks and previews. Owner-checked in the handler like the previews.
     { method: 'GET', re: /\/verticals\/[^/]+\/changes$/ },
