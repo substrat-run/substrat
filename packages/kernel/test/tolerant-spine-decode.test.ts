@@ -155,6 +155,7 @@ function strictHistoryOf(row: RawOutboxRow): HistoryEntry {
     version: row.version,
     causedBy: row.caused_by as EventId | null,
     invocationId: row.invocation_id,
+    entitySeq: row.entity_seq ?? null,
   };
 }
 
