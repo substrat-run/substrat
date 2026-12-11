@@ -182,7 +182,7 @@ export function Billing({ teamId, canRead, names }: { teamId: string; canRead: b
   const refused = !canRead || shownUsage?.error === 'forbidden';
   return (
     <Page maxWidth={960}>
-      <PageTitle title="Billing" subtitle="What this team has used over the last 30 closed days. Nothing here is charged yet." />
+      <PageTitle title="Billing" subtitle="What this team has used over the last 30 closed days. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged." />
       {/* D-88: its own read, shown only where the plane answers it; a failed metered read does not hide it. */}
       {!refused && <Allowance teamId={teamId} />}
       {!refused && <PaymentCard teamId={teamId} />}

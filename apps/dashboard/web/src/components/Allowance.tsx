@@ -15,7 +15,7 @@ const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'shor
 
 /**
  * D-88: this month's usage at the platform's price against the team's free allowance. A plane with the
- * allowance switched off (501) shows nothing, so Billing reads as before. Nothing is charged yet.
+ * allowance switched off (501) shows nothing, so Billing reads as before. Usage over the allowance is charged monthly from January 2027 (D-88).
  */
 export function Allowance({ teamId }: { teamId: string }) {
   const [result, setResult] = useState<Result | null>(null);
@@ -94,7 +94,7 @@ export function Allowance({ teamId }: { teamId: string }) {
         {allowance === null
           ? 'No free allowance applies to this month.'
           : over
-            ? `${usd(reading.overUsd!)} over the free allowance${reading.lowerBound ? ' so far' : ''}. Nothing is charged yet.`
+            ? `${usd(reading.overUsd!)} over the free allowance${reading.lowerBound ? ' so far' : ''}. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged.`
             : `${usd(reading.remainingUsd!)} of the free allowance left${reading.lowerBound ? ' at most' : ''}.`}
         {' '}Apps {atLeast}{usd(reading.platform.usedUsd)}{Number(reading.platform.previewUsd) > 0 ? ` (previews ${usd(reading.platform.previewUsd)}, at cost)` : ''} · models {usd(reading.models.usedUsd)}.
       </p>
