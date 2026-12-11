@@ -13399,6 +13399,22 @@ export function scopeHostContractSuite(
       };
       const createdAtOf = async (slug: string) => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)!.createdAt;
 
+      it('a registration for one scope is refused on an app not recorded as built for it, which keeps what it declared (D-94)', async () => {
+        const owner = await newOwner();
+        const [store, other] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+        const [own, built] = [newSlug(), newSlug()];
+        const board = { name: 'Board', source: 'cli' as const, ownerTenant: owner };
+        await host.admin.registerVertical(staff, { ...board, slug: own, provides: ['kept'] });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        for (const slug of [own, built]) {
+          await expect(host.admin.registerVertical(staff, { ...board, slug, builtForScope: other })).rejects.toThrow(/was not built for scope/);
+        }
+        const rows = await host.admin.listVerticals(staff);
+        expect(rows.find((v) => v.slug === own)).toMatchObject({ provides: ['kept'] });
+        expect(rows.find((v) => v.slug === built)?.builtForScope).toBe(store);
+      });
+
       it('opens a period with the registration and closes it with the delete; a slug registered again opens a new one', async () => {
         const [first, second] = [await newOwner(), await newOwner()];
         const slug = newSlug();

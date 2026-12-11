@@ -2,7 +2,7 @@ import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_DEPLOYMENTS, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { removalRefusalDetail } from './lib/bound-scopes';
 import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
@@ -317,6 +317,15 @@ export function App() {
   const loadPeopleChoices = useCallback(
     (verticalSlug: string): Promise<PeopleMasterChoices> =>
       DEV_MOCK || !currentTeamId ? Promise.resolve({ master: null, candidates: [] }) : teamApi(currentTeamId).peopleMasterChoices({ verticalSlug }),
+    [currentTeamId],
+  );
+
+  // App-contracts guard 2: what an install of a vertical would bind its contract uses to, for the form.
+  const loadContractChoices = useCallback(
+    (verticalSlug: string): Promise<ContractChoices> =>
+      DEV_MOCK || !currentTeamId
+        ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null })
+        : teamApi(currentTeamId).contractChoices({ verticalSlug }),
     [currentTeamId],
   );
 
@@ -1148,6 +1157,7 @@ export function App() {
           onCreate={createApp}
           loadModelCatalog={loadModelCatalog}
           loadPeopleChoices={loadPeopleChoices}
+          loadContractChoices={loadContractChoices}
         />
       ) : route.section === 'apps' && openApp ? (
         <AppDetail
