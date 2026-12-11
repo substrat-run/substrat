@@ -48,7 +48,7 @@
  *      scripts/lake-provision.mjs under a 30-minute token minted for the step and deleted after it, and
  *      each stream's id into the env file for the deploy and CI. A lake that differs from its
  *      declaration stops the run: Cloudflare cannot update a stream or a sink, and a recreate drops
- *      history, so that is a person's `pnpm lake:provision --recreate`. A test env binds no stream.
+ *      history, so that is a person's `pnpm lake:provision --recreate --apply`. A test env binds no stream.
  *   3. Placeholder scripts. The platform workers bind each other in a cycle (the control plane
  *      binds the builder and the router, which bind it back), and Cloudflare refuses a binding
  *      to a script that does not exist — so a brand-new env cannot deploy any of them first. A
@@ -1089,7 +1089,7 @@ async function main() {
         delete env.CLOUDFLARE_API_KEY;
         delete env.CLOUDFLARE_EMAIL;
         for (const { name, lake } of lakes) {
-          const args = ['scripts/lake-provision.mjs', '--lake', name, '--file', FILE_REL, '--no-epilogue'];
+          const args = ['scripts/lake-provision.mjs', '--lake', name, '--file', FILE_REL, '--no-epilogue', '--apply'];
           console.log(`  $ node ${args.join(' ')}`);
           const r = spawnSync('node', args, { cwd: ROOT, env, stdio: 'inherit' });
           if (r.status !== 0) {
