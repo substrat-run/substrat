@@ -1,5 +1,73 @@
 # @substrat-run/control-plane
 
+## 0.20.12
+
+### Patch Changes
+
+- de7f52f: An install binds each contract its app uses to a live install that offers it, as its peer binding for that install's app (`POST /tenants/:tenantId/scopes/:scopeId/contract-bindings`), refusing what the plan refuses, two installs of one app, and a different choice than a binding already held. Archiving an install a contract binding names is refused, through the archive route and through an app's own archive request, and so is moving it onto another app. `GET /tenants/:tenantId/scopes/:scopeId/bound-installs` answers that refusal before anything is removed: the dashboard's Delete reads it first, and Retire, there and in the console, archives before it releases a hostname. Deleting an organization clears the bindings between apps that hold each other, so none of them keeps serving, and logs one it could not take down.
+- 7be92d2: While a deployment accepts both credentials, a platform call with a valid one is served when the store that remembers used envelopes fails; the failure is counted.
+- 6791e31: An event edge can reach the app's home scope where a tenant has several live installs, as a peer call already does (K-64, #3625), behind a setting that is off by default: `homeScopeEnds` on the cross-app sweep options (read by the sweep, the router kick and the edge health read) and `eventEdgeHomeScope` on both hosts (read by the replay lever). The control plane sets both from `EVENT_EDGE_HOME_SCOPE=on`. A second install is then told that its edge's events reach the home scope. Off, an end with several installs stays ambiguous and its edge runs nothing, as before.
+- 3c42929: A scope with more domain events than one scheduled pass ships no longer falls behind: the pass hands the rest to that scope's drain object, which ships batch after batch until it has caught up, and the pass's log line says how far behind a scope is. Kernel: `PlatformSweepOptions.eventDrainBacklog`, and `backlogRunning` and `behindSince` on the event-drain report.
+- 50072ee: A mail an app asks for is claimed before it is sent, so two drains holding the same request no longer send it twice, and a send whose settle was lost is settled instead of repeated.
+- 7f9e0ac: A team's payment standings apply in the order the billing app raised them: a newer standing waits while an older one for the same team is still being retried.
+- 88d77e5: The control plane no longer reads `MANAGED_TENANT_USAGE`, `PASS_APPLICATION_RESTORE` or `VERTICAL_PURGE_DUE`: each held its final value in production past its soak, so managed-tenant usage, the pass-box application restore and due-by-event schedules are simply on. The adapter's doc comments say where `SUBSTRAT_PURGE_DUE` now comes from.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+- 6e36215: The wire walk skips a version that has no stored manifest (`no-manifest`) and names it, instead of reporting it as a failure on every pass.
+- Updated dependencies [be34991]
+- Updated dependencies [de7f52f]
+- Updated dependencies [49ca6ab]
+- Updated dependencies [7be92d2]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [a284763]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [3c42929]
+- Updated dependencies [50072ee]
+- Updated dependencies [6ce4608]
+- Updated dependencies [7f9e0ac]
+- Updated dependencies [88d77e5]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+- Updated dependencies [6e36215]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/vertical-host@0.259.0
+  - @substrat-run/control-plane-api@0.259.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+
+## 0.20.11
+
+### Patch Changes
+
+- 84d0fe2: The D-88 change gate reads a team's month in a fixed number of rounds however many tenants the team manages, and keeps it for 60 seconds per team (`billingGateCache`, `gateAllowanceCache`); the card is still read on every change.
+- 1a2b441: `DELIVERY_BROKER_LIVE` takes `all` beside exact `<tenant id>:<app>` entries, so the issuer whose mail the broker carries can be named while every tenant is live (K-74).
+- de3d6a1: K-68: a tenant's directory object projects its summary into the registry (the staff team list) from its alarm, at most every four minutes and only after a write, behind `DIRECTORY_TENANT_SUMMARY` (off by default).
+- d89bf7f: Deleting a preview no longer fails with 503 when its scope object is cold or was wiped a moment before: a wiped object keeps its nonce tables, and the control plane signs a call again and resends it once when the platform's entry could not verify it.
+- c06762e: The scheduled pass runs one at a time and once per cron slot: a slot delivered again beside a later one does nothing and logs one line (#4189).
+- 7746a8f: The studio can ask for its sign-in at the issuer a scope signs in at (D-94), naming the tenant and the scope: `POST /internal/builder/studio-sign-in` (`ControlPlaneClient.studioSignIn`, `studioSignInFor` in control-plane-api), off until `STUDIO_TENANT_SIGN_IN` names the studio's hostname. A managed tenant's scope reap also removes the studio's client at its manager's auth-servers.
+- Updated dependencies [6bc5f69]
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [b423028]
+- Updated dependencies [84d0fe2]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [6c06d47]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [bc9631f]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+- Updated dependencies [1e7d581]
+- Updated dependencies [f64d399]
+  - @substrat-run/control-plane-api@0.258.0
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/vertical-host@0.258.0
+
 ## 0.20.10
 
 ### Patch Changes

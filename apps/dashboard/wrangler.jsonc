@@ -18,6 +18,10 @@
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*"]
 	},
+	// K-68: the namespace the dashboard's OWN directory publishes a login's teams to (the route read
+	// model's `m:` keys), never the router's, so each namespace keeps one writer. Inert until
+	// LOGIN_TEAMS_FROM_KV is on (src/worker.ts). The id is resolved by tools/wrangler-config.mjs.
+	"kv_namespaces": [{ "binding": "ROUTES", "id": "${CF_KV_DASHBOARD_ROUTES_ID}" }],
 	"durable_objects": {
 		"bindings": [
 			// The Dashboard runs its customers' DASHBOARD scopes — the platform
@@ -135,6 +139,7 @@
 				{ "tag": "v2", "new_sqlite_classes": ["GithubRepoLinkDO"] },
 				{ "tag": "v3", "new_sqlite_classes": ["SweeperDO"] }
 			],
+			"kv_namespaces": [{ "binding": "ROUTES", "id": "${CF_KV_DASHBOARD_ROUTES_ID_TEST}" }], // differs: the test namespace
 			// Provision against the TEST control plane, not prod.
 			"services": [
 				{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" } // differs
@@ -147,6 +152,8 @@
 				// Off in prod (absent above) — flipping it changes how a live app
 				// answers ctx.check, so it is a config decision, not a deploy.
 				"SCOPE_LOCAL_PERMISSIONS": "1", // differs
+				// D-88 (#3186), TEST only, with the control plane's BILLING_GATE: see the prod entry.
+				"BILLING_TEAM_LIMIT": "on", // differs
 				"AI_EXPLANATIONS": "1" // same as prod
 			},
 			"send_email": [{ "name": "EMAIL" }],

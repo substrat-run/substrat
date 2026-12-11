@@ -109,6 +109,7 @@ import {
   migrationFenceContractSuite,
   permMod,
   inputParseContractSuite,
+  readTogetherContractSuite,
   spineGuardContractSuite,
   sqlLimitsContractSuite,
 } from '@substrat-run/contract-tests';
@@ -1818,6 +1819,16 @@ migrationFenceContractSuite('adapter-cloudflare', async () => {
 // `ctx.check`, which an allow-all cannot answer. `parseMod` is in
 // `contractTestModules`, so the ScopeDO carries it at code time.
 inputParseContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// #4361: many reads over one moment, in the DO's one transaction and its nested ones.
+readTogetherContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

@@ -171,7 +171,7 @@ under one name never satisfies a use under another (C2).
 **Guard 2: the tenant's admin confirms the match at install.** The install review of
 [plugin-listing.md](plugin-listing.md) §5 (#3613) already shows the admin the host contracts a
 plugin uses. It gains one row per use: the contract, the install that offers it, and that the shapes
-fit. When more than one live install offers it, the admin picks one. For a plugin the admin picks
+fit. When more than one active install offers it, the admin picks one. For a plugin the admin picks
 its host once, and every use binds to that install (§4). A shape cannot prove meaning,
 so a person does.
 
@@ -190,6 +190,59 @@ other:
 Both kinds of declaration keep working until every app has moved. Nothing in this proposal removes
 one.
 
+**How the binding is recorded** (build step 3, 2026-12-10): as the caller
+install's peer binding, the row #1720 introduced and K-63's people step writes, so no table is added.
+The row is keyed by (tenant, caller install, app) and names one target install.
+
+- **One app, one row, whichever of its names the row carries.** A workspace's own app is registered as
+  `<workspace>/<name>`, while an app calling it declares the bare name. The row is written under the name
+  the caller's running version declares in `calls`, so its calls find it, and under the registered name
+  where it declares none, or where the declared name already means another app: one it holds a row for, or
+  one registered as exactly that name. Every read finds the row under either name, and writing it under one takes the
+  row under the other along (kernel `peerBindingName`, `peerBindingFor`, `peerBindingWrite`).
+- A plugin's uses all bind to one install, so a plugin holds one row, for its host's app.
+- An app holds one row per app whose install it binds a use to. Uses that would need two different
+  installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
+  the contracts, rather than one row overwriting the other. The admin picks one install of that app
+  for every contract it offers.
+- A use is bound to one install, the last one a person picked. Picking another app's install that offers
+  a contract the app uses takes that contract off the row that held it, so a plugin moved to another
+  host on the panel has that one host, and the old one no longer admits it. The old row stays as the
+  app's pick for calls. The install's binding moves nothing: it is refused while another install holds
+  the contract.
+- A row the install already holds is never replaced by a binding: a different choice is refused, and
+  the binding is moved on the app's peers panel, as a peer binding is today.
+- Picking an install on that panel binds the contracts the app's running version uses and that
+  install offers with a fitting shape, and no other. A contract a later version adds is admitted once
+  a person picks the install again: a person confirms a match (guard 2), an update does not.
+- Both ends are active when the row is written; the plan counts only active installs. A row whose
+  target was archived stops working and stays, and binding to the same install again makes it work.
+- The retire guard reads the same row: an install is not archived while a live install whose running
+  version uses a contract the first one offers holds a row naming it that carries the contract and is not
+  invalidated. The same holds for an app's own request to archive one of its installs, and for moving
+  an install onto another app, since the row names the app its target runs.
+- The dashboard's install makes the binding as its last step, after the people step, with the
+  admin's choice where one is needed. The install route judges the preflight's plan by the same
+  decision first, so an install the binding would refuse is refused before anything is made; a
+  refusal at the step itself (something moved since, or a resume) is recorded on the step and the
+  install completes, as the people step's does.
+- **The people master and the contract choice are one choice where they come from one app**, since both are
+  the one row: at install and at resume the dashboard answers either from the other, and refuses two
+  installs of that app before anything is made (`oneInstallChoice`). A plugin's people come from its host,
+  whichever of the master's names that app has.
+- The offering install converges on the directory's rows. A binding records its contracts on its row,
+  and every reconcile and provision of an install carries the live bindings to it: its deployment
+  writes or revives a marker for each, tombstones every other, and seats the offered keys. A seated key
+  is never taken back, and admits nothing without its marker. The install's receipt keeps the list that
+  was delivered, and an install whose receipt names another list than the directory holds is reconciled
+  by the next pass, so a delivery that failed, a caller archived and back, and a binding cleared and
+  made again all arrive the same way. A suspended caller stays listed, since its calls are refused
+  before any door.
+- A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
+  more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
+  before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
+  down before their host.
+
 **What the platform refuses:**
 
 | When | Refused |
@@ -199,10 +252,10 @@ one.
 | Push | A schema outside the comparable subset |
 | Push | A plugin that declares no use: it has no host (§4) |
 | Push of a new version | An offer that no longer fits a use bound to it in some tenant, naming the tenant's install and the field |
-| Install | An app with a use that no live install in the tenant offers with a fitting shape, naming the contract |
+| Install | An app with a use that no active install in the tenant offers with a fitting shape, naming the contract |
 | Install | A plugin whose uses would bind to installs of more than one app, naming the apps. Its host is one install, which offers everything it uses |
 | Install | A plugin with a use bound to an install of a plugin, naming that install (D-84: a plugin does not depend on another plugin) |
-| Retire | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
+| Retire, or move onto another app | An install while a live install is bound to one of its offers, naming that install. It is the answer `adopt-major` gives about the apps a move would break |
 
 **Visibility** follows the app that defines a contract. A listed app's definitions can be used by
 anyone. A private app's can be used only within its owner's workspace, and anyone else asking is
@@ -274,13 +327,17 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
 3. **The install refusal, the binding and the retire guard** (#3611, rewritten onto contracts),
    with a plugin's two refusals: uses bound to more than one app, and a use bound to a plugin. The
    first pair is Todo offering `@substrat/identity.person@1` and Notes using it.
-4. **The push check against bound installs.** After 2 and 3.
+4. **The push check against bound installs.** After 2 and 3. Built 2026-12-10: both control-plane
+   push routes refuse, before the upload, a version whose offer no longer fits, or no longer
+   offers, a use bound to one of the app's installs in any tenant, where the version running now
+   did fit it; a confined pusher is shown its own workspace's installs and the others as a count.
 5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
    its plugins in `peers`. After 3. Built in two parts. The first is the door: a module manifest's
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its
    section in `PERMISSIONS.md`, and both hosts admitting an install bound for an offered contract
    by a `bound:<contract>` marker on the host's scope naming the caller's install. The second is
    the control plane seating that marker and the offered keys when it binds, and taking both back
-   when it unbinds or retires the caller, with Todo offering and Notes using
-   `@substrat/identity.person@1`.
+   when it unbinds or retires the caller. Todo offering and Notes using
+   `@substrat/identity.person@1` is declared ahead of it, with Todo still naming Notes in `peers`
+   until the binding admits it.
 6. **The install review row** (#3613). After 3.

@@ -28,7 +28,7 @@ describe('renderEntry', () => {
     const order = [
       "app.use(\n  '*',\n  invocationLog<Env>({",
       'door.mount(app);',
-      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules }, reads: true });',
       'mountPlatformSurface<Env>(app, {',
       "app.all('/internal/*'",
       "app.all('*'",
@@ -64,7 +64,7 @@ describe('renderEntry', () => {
     expect(out).toContain("  join: (scope, who) => scope.invoke('shop/join', { displayName: who.display }),");
     expect(out).toContain('  world: WORLD,\n  attachments: true,\n});');
     expect(out).toContain(
-      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });',
+      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules }, reads: true });',
     );
   });
 
@@ -82,7 +82,7 @@ describe('renderEntry', () => {
     const order = [
       'door.mount(app);',
       'mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });',
-      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules }, reads: true });',
       "app.all('/internal/*'",
       "app.all('*'",
     ].map((s) => out.indexOf(s));
@@ -202,6 +202,18 @@ describe('renderEntry', () => {
     expect(object).not.toMatch(/supervisor|SCOPE_LOADER|SCOPE_FACET/i);
   });
 
+  it('runs both scope classes when only new scopes are supervised, the object form as it was (#3466)', () => {
+    const object = renderEntry(BASE);
+    const out = renderEntry({ ...BASE, supervisor: { app: 'todo', newScopesOnly: true } });
+    const scopeClass = (s: string) => s.match(/^export const ScopeDO = [^]*?;$/m)?.[0];
+    expect(scopeClass(out)).toBe(scopeClass(object));
+    expect(out).toContain("export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'todo' });");
+    expect(out).toContain('  SCOPE_SUPERVISED: DurableObjectNamespace;\n');
+    expect(out).toMatch(/ supervisedScope: env\.SCOPE_SUPERVISED,\n +newScopes: 'supervised',\n/);
+    // `scopes: "supervised"` has one class, so its host is told of no other.
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|newScopes/);
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
     ["a sign-up giving the owner seat's role", { signUp: { role: 'admin' } }, /owner seat's role/],
@@ -233,6 +245,7 @@ describe('renderEntry', () => {
       /a supervised scope cannot read the profile copy/,
     ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named SupervisedScopeDO', { operations: [{ from: './a.js', names: ['SupervisedScopeDO'] }] }, /"SupervisedScopeDO" is a name/],
     ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(EntryEmitError);

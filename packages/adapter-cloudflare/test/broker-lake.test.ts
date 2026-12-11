@@ -19,7 +19,10 @@ import {
 } from '@substrat-run/contracts';
 import { brokerLakeContractSuite, type LakeShipHandler } from '@substrat-run/contract-tests';
 import { brokerName, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
-import { askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
+import { askControlPlaneToDrain, askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
+import { scopePromptOf } from '../src/scope-prompt.js';
+import { kickPlatformDrain } from '../src/scope-sweeper-do.js';
+import { kickControlPlane } from '../src/scope-wake.js';
 import { lakeWriterBound, sealCallsOf, shipLakeFromScript } from '../src/lake-writer.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
@@ -94,6 +97,45 @@ describe('the lake receiver’s ask of the control plane (A6)', () => {
     await expect(askControlPlaneToShip(env0, ask)).rejects.toMatchObject({ status: 502 });
     await expect(askControlPlaneToShip({}, ask)).rejects.toMatchObject({ status: 503 });
   });
+});
+
+it('reads what the control plane answered a broker’s ask for the drain: not live, run, or run and come back for', async () => {
+  const answers: unknown[] = [{ broker: 'declined', brokerKept: true }, { brokerKept: true }, { brokerKept: 'yes' }, {}];
+  const answered = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
+  const env0 = { CONTROL_PLANE_URL: 'https://control-plane.drain.test', PLATFORM_SECRET: 'secret' };
+  const got = [];
+  for (let i = 0; i < 4; i++) got.push(await askControlPlaneToDrain(env0, { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) }));
+  answered.mockRestore();
+  // One from before it kept anything says neither, and its broker goes on retrying.
+  expect(got).toEqual(['not-live', 'kept', 'driven', 'driven']);
+});
+
+it('asks over the drain door where the script is given one, every ask of the four, and then never with the credential', async () => {
+  const origin = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+  const asked: { url: string; headers: [string, string][]; body: Record<string, unknown> }[] = [];
+  let status = 200;
+  const door = {
+    fetch: async (url: string, init: RequestInit) => {
+      asked.push({ url, headers: [...new Headers(init.headers)], body: JSON.parse(String(init.body)) });
+      return Response.json({ brokerKept: true, brokerLake: 'shipping', wake: { events: 'scope' } }, { status });
+    },
+  };
+  // The secret stays on every script until it is withdrawn, so the door has to win beside it.
+  const env0 = { SUBSTRAT_SCOPE_PROMPTS: door, CONTROL_PLANE_URL: 'https://control-plane.door.test', PLATFORM_SECRET: 'secret' };
+  const ask = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+  const wake = () => kickControlPlane(scopePromptOf(env0)!, { ...ask, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true });
+  expect(await askControlPlaneToDrain(env0, ask)).toBe('kept');
+  expect(await askControlPlaneToShip(env0, ask)).toBe('shipping');
+  expect(await wake()).toEqual({ events: 'scope' });
+  await kickPlatformDrain(env0, ask.tenantId, ask.scopeId);
+  expect(asked).toHaveLength(4);
+  for (const a of asked) expect(a).toMatchObject({ url: 'https://control-plane/internal/drain-scope', headers: [['content-type', 'application/json']], body: ask });
+  // A door that refuses is the answer: the credential is not tried after it.
+  status = 503;
+  await expect(askControlPlaneToDrain(env0, ask)).rejects.toMatchObject({ status: 503 });
+  expect(await wake()).toBeNull();
+  expect(origin).not.toHaveBeenCalled();
+  origin.mockRestore();
 });
 
 describe('the lake writer on the app’s own script (K-74)', () => {

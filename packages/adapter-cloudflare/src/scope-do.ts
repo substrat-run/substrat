@@ -306,6 +306,8 @@ import {
   assertIfMatch,
   type InvokeOptions,
   OUTBOX_ENTITY_INDEX,
+  ENTITY_SEQ_SQL,
+  entitySeqParams,
   SCHEDULE_STATE_DDL,
   SCHEDULE_STATE_REBUILD,
   scheduleStateHasKind,
@@ -446,6 +448,7 @@ import {
   type FacetMoveSide,
   type ScopeClass,
   type ScopeClassRecord,
+  type ScopeWorkState,
 } from './scope-facet-move.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -455,6 +458,8 @@ import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, 
 import {
   actorOf,
   admitPeer,
+  applyContractBindings,
+  boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
   collectPeers,
@@ -462,6 +467,8 @@ import {
   peerSubjectRef,
   subjectGrantState,
   type RecordedOffCarry,
+  type ContractBindingTo,
+  type ContractBindingsApplied,
   type OfferDeclarations,
   type PeerDeclarations,
   assertNoSecret,
@@ -573,6 +580,13 @@ import {
   checkHeldOperationsOf,
   countChecks,
   noteUncheckedCompletion,
+  assertReadsTogether,
+  READ_TOGETHER_LIMITS,
+  runReadsTogether,
+  type HeldCursors,
+  type ReadTogetherOptions,
+  type TogetherAnswer,
+  type TogetherRead,
   type CheckTally,
   registerTrashTargets,
   withheldKeysFor,
@@ -680,6 +694,7 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -741,6 +756,8 @@ export interface ScopeDoEnv {
    */
   CONTROL_PLANE_URL?: string;
   PLATFORM_SECRET?: string;
+  /** K-58 step 6 (#3374): the control plane's drain door, which the same asks go over where it is bound (`scopePromptOf`). */
+  SUBSTRAT_SCOPE_PROMPTS?: ScopePromptEnv['SUBSTRAT_SCOPE_PROMPTS'];
   /**
    * K-74: the app's delivery brokers (`defineDeliveryBrokerDO`), one per (tenant, app). Bound, every
    * commit hands off the events the scope emitted and the intents it raised; unbound, nothing is
@@ -765,8 +782,8 @@ export interface ScopeDoEnv {
    * alarm runs them for this scope alone, through the vertical's own host once a pass has left them to
    * it, or by asking this deployment's scope sweeper (`SWEEPER`) to; the sweeper's pass then runs
    * none, and only re-arms the alarm, which makes it the safety net. Unset (the default), or with no
-   * `SWEEPER` bound, the pass runs them on their cadence, as before. The uploader binds it from the
-   * control plane's `VERTICAL_PURGE_DUE` (`PURGE_DUE_BINDING`).
+   * `SWEEPER` bound, the pass runs them on their cadence, as before. The hosted control plane's
+   * uploader binds it on every script it uploads or serves (`PURGE_DUE_BINDING`).
    */
   SUBSTRAT_PURGE_DUE?: string;
   /**
@@ -801,7 +818,7 @@ export interface ScopeDoEnv {
    * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
    * supervisor exported under a class name of its own beside the object form. Bound by no upload.
    */
-  SUBSTRAT_SCOPE_SUPERVISED?: DurableObjectNamespace;
+  SCOPE_SUPERVISED?: DurableObjectNamespace;
 }
 
 /**
@@ -1089,6 +1106,10 @@ const KERNEL_DDL = `
     -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
     -- the row predates the column.
     trace_id TEXT,
+    -- K-75: the event's place in its entity's own stream, the count of the entity's events up to and
+    -- including this one (kernel entity-seq.ts). NULL = the row predates the column; an entity with
+    -- such rows is numbered from past them.
+    entity_seq INTEGER,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read - MAX(occurred_at) per type, every pass,
@@ -1693,6 +1714,8 @@ class WriteRevision {
   private written = 0;
   /** Inside `untracked`: a capture's own bookkeeping, which nothing here counts. */
   private bypass = false;
+  /** The cursors a batched read opened, for the rows they read (`rowsRead` grows as one is drained); null outside one. */
+  private cursors: { readonly rowsRead: number }[] | null = null;
   readonly sql: SqlStorage;
   /** The handle every statement runs on: the runtime's, under the scope-work meter when there is one (#3316). */
   private readonly raw: SqlStorage;
@@ -1713,7 +1736,7 @@ class WriteRevision {
   ) {
     const raw = counted ? counted(runtime) : runtime;
     this.raw = raw;
-    const exec = (query: string, ...bindings: unknown[]) => {
+    const run = (query: string, ...bindings: unknown[]) => {
       if (this.bypass) {
         // Enforced, not trusted, as `bookkeeping` is: a write here that is not the capture's own
         // would be one the revision never saw.
@@ -1742,6 +1765,11 @@ class WriteRevision {
         if (!this.covered) this.bump();
       }
       return raw.exec(query, ...bindings);
+    };
+    const exec = (query: string, ...bindings: unknown[]) => {
+      const cursor = run(query, ...bindings);
+      this.cursors?.push(cursor);
+      return cursor;
     };
     this.sql = new Proxy(raw, {
       get(target, prop) {
@@ -1822,6 +1850,17 @@ class WriteRevision {
     });
   }
 
+  /** Run `fn`, giving it the rows read through this handle since it began. One at a time. */
+  async countingRows<T>(fn: (rowsRead: () => number) => Promise<T>): Promise<T> {
+    const cursors: { readonly rowsRead: number }[] = [];
+    this.cursors = cursors;
+    try {
+      return await fn(() => cursors.reduce((sum, c) => sum + c.rowsRead, 0));
+    } finally {
+      this.cursors = null;
+    }
+  }
+
   /** How many write statements this handle has run (see `written`). */
   get statementsWritten(): number {
     return this.written;
@@ -1837,6 +1876,9 @@ class WriteRevision {
     return known;
   }
 }
+
+/** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
+export type TogetherAnswerWire = Exclude<TogetherAnswer, { error: unknown }> | { readonly id: string; readonly failure: WireFailure };
 
 /** What a write into a wiped copy answers (#1722): the scope's data lives in another script now. */
 const CARRIED_AWAY_WRITE_REFUSAL =
@@ -2485,7 +2527,8 @@ function scopeClass(
       this.checker = boundToPeerDeclarations(
         createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
         () => this.peers,
-        () => this.offers,
+        // App contracts step 5: a bound install holds the keys its live markers open here.
+        (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
       );
     }
 
@@ -3786,6 +3829,32 @@ function scopeClass(
       });
     }
 
+    /**
+     * App contracts step 5b: converge this scope's bound markers on the directory's contract
+     * bindings to it, and seat each bound contract's offered keys for the caller's app
+     * (`applyContractBindings`). Its own unit, after the provision or seat that carried the list.
+     * A scope that does not serve `tenantId` is refused, as `seatTuplesFor` refuses it.
+     */
+    async applyContractBindingsFor(
+      tenantId: TenantId,
+      scopeId: string,
+      bindings: readonly ContractBindingTo[],
+    ): Promise<ContractBindingsApplied | { refused: 'tenant' }> {
+      return this.queue.enqueue(async () => {
+        const reaped = await this.isReaped();
+        return this.revision.transactionSync(() => {
+          if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
+          return applyContractBindings(this.switchSql(), {
+            scopeId,
+            bindings,
+            peers: this.peers,
+            offers: this.offers,
+            at: new Date().toISOString(),
+          });
+        });
+      });
+    }
+
     /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
     private replaceEntitlementsIn(tenantId: string, entitlements: readonly ProjectedEntitlementRow[]): void {
       this.sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ?`, tenantId);
@@ -3956,6 +4025,165 @@ function scopeClass(
 
     async revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean> {
       return this.revokeTuple(subject, relation, object, at);
+    }
+
+    /** The scope-local entitlement gate (#304): what `invoke` and `readTogether` ask before an operation runs. */
+    private assertEntitled(
+      operation: string,
+      requiredEntitlement: string | undefined,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      requestId: string | undefined,
+    ): void {
+      if (!requiredEntitlement || this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
+      const held = this.sql
+        .exec(
+          `SELECT 1 FROM _substrat_entitlements
+           WHERE tenant_id = ? AND entitlement_key = ? AND (expires_at IS NULL OR expires_at > ?)`,
+          tenantId,
+          requiredEntitlement,
+          new Date().toISOString(),
+        )
+        .toArray()[0];
+      if (!held) {
+        // The whole projected set, so the operator's line names required AND held (#691);
+        // the caller reads the operation and the key only (#3105). Only read on the failure
+        // path — the hot path stays the single lookup above.
+        const now = new Date().toISOString();
+        const all = this.sql
+          .exec(
+            `SELECT entitlement_key, expires_at FROM _substrat_entitlements
+             WHERE tenant_id = ? ORDER BY entitlement_key`,
+            tenantId,
+          )
+          .toArray() as { entitlement_key: string; expires_at: string | null }[];
+        throw refuseEntitlement({
+          operation,
+          requiredKey: requiredEntitlement,
+          held: all.map((r) => ({
+            key: r.entitlement_key,
+            expired: r.expires_at !== null && r.expires_at <= now,
+          })),
+          tenantId,
+          scopeId,
+          requestId,
+        });
+      }
+    }
+
+    /**
+     * `ScopeStub.readTogether` on this object: the kernel's `runReadsTogether` in one queued body and one
+     * storage transaction that never commits. A run here is `invoke`'s run without what only a write
+     * needs: no idempotency, no `If-Match`, no drain. A method of its own, so an object running older
+     * code refuses the call and never runs a read without the session or the ceiling it was sent with.
+     */
+    async readTogether(
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      reads: TogetherRead[],
+      /** The entitlement each operation needs, where it needs one — `invoke`'s `requiredEntitlement`. */
+      entitlements: Record<string, string>,
+      options: ReadTogetherOptions | undefined,
+      impersonation: ImpersonationSession | undefined,
+      verifiedEmail: string | null,
+      delegation: ScopeDelegation | undefined,
+      /** #2029: the instance the peer door's gate read, for a person acting through another app. */
+      doorInstance: string | undefined,
+    ): Promise<{ answers: TogetherAnswerWire[] } | { failure: WireFailure } | typeof SYSTEM_DOOR_MOVED> {
+      try {
+        const limits = { ...READ_TOGETHER_LIMITS, ...options?.limits };
+        assertReadsTogether(reads, limits);
+        const delegated = parseScopeDelegation(delegation);
+        await this.ensureMigrations();
+        return await this.queue.enqueue(async () => {
+          this.invocationId = options?.invocationId ?? null;
+          this.traceId = callTraceIdOf(options?.traceId);
+          try {
+            if (delegated?.via !== undefined) {
+              this.assertPeerDoor(delegated.via.vertical, doorInstance);
+              admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+            }
+            const at = instant.parse(new Date().toISOString());
+            const run = async (operation: string, input: unknown, cursors: HeldCursors): Promise<unknown> => {
+              const handler = this.operations.get(operation);
+              if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
+              const declaredBy = this.operationModule.get(operation);
+              if (declaredBy !== undefined && !this.runs(declaredBy)) throw operationNotInScopeType(operation, this.scopeType());
+              assertImpersonationAdmitted(impersonation, operation, this.operationImpersonationRefused);
+              this.assertEntitled(operation, entitlements[operation], tenantId, scopeId, options?.invocationId);
+              const schema = this.operationInput.get(operation);
+              const parsed = schema ? schema.parse(input) : input;
+              const checks: CheckTally = { calls: 0 };
+              const ctx = this.operationContext(
+                principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
+                operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
+                delegationCeilingOf(delegated), delegated,
+              );
+              ctx.pageContinuation = () => cursors;
+              await refuseTrashedTarget(
+                { sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check, now: ctx.now() },
+                operation, this.operationTarget.get(operation), parsed,
+              );
+              await this.runGuards(operation, ctx, parsed);
+              checks.calls = 0;
+              const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+              noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
+              return result;
+            };
+
+            let done: Awaited<ReturnType<typeof runReadsTogether>> | undefined;
+            const rollback = new Error('batched read rollback');
+            try {
+              await this.revision.transaction(() =>
+                this.revision.countingRows(async (rowsRead) => {
+                  done = await runReadsTogether(
+                    {
+                      discard: async <T>(fn: () => Promise<T>) => {
+                        // Thrown on success too: the runtime offers no other way to throw a transaction away.
+                        let found: { value: T } | undefined;
+                        try {
+                          await this.revision.transaction(async () => {
+                            found = { value: await fn() };
+                            throw rollback;
+                          });
+                        } catch (err) {
+                          if (err !== rollback) throw err;
+                        }
+                        return found!.value;
+                      },
+                      run,
+                      rowsRead,
+                      rowsChanged: () => totalChanges(doSpineSql(this.sql)),
+                    },
+                    reads,
+                    limits,
+                  );
+                  throw rollback;
+                }),
+              );
+            } catch (err) {
+              if (err !== rollback) throw err;
+            }
+            const { answers, failures } = done!;
+            // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
+            const subject: CheckSubject = { kind: 'principal', id: principal };
+            for (const { operation, error } of failures) {
+              if (error instanceof PermissionDenied) {
+                this.recordDenial(subject, tenantId, operation, error, this.invocationId, impersonation, delegated);
+              }
+              this.recordRefusal(subject, tenantId, scopeId, operation, error, this.invocationId, impersonation);
+            }
+            return { answers: answers.map((a) => ('error' in a ? { id: a.id, failure: toWireFailure(a.error) } : a)) };
+          } finally {
+            this.invocationId = null;
+            this.traceId = null;
+          }
+        });
+      } catch (err) {
+        if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
+        return { failure: toWireFailure(err) };
+      }
     }
 
     /** The coordinator uses this name so an older deployment refuses before running the operation. */
@@ -4267,41 +4495,7 @@ function scopeClass(
       // the coordinator fails closed against the CP. Only active once entitlements have been
       // projected (the `entitlements_enforced` marker) — before that the scope trusts upstream,
       // exactly as it did pre-#304, so a not-yet-back-filled scope is never wrongly denied.
-      if (requiredEntitlement && this.permissionSource() === 'local' && this.entitlementsEnforced()) {
-        const held = this.sql
-          .exec(
-            `SELECT 1 FROM _substrat_entitlements
-             WHERE tenant_id = ? AND entitlement_key = ? AND (expires_at IS NULL OR expires_at > ?)`,
-            tenantId,
-            requiredEntitlement,
-            new Date().toISOString(),
-          )
-          .toArray()[0];
-        if (!held) {
-          // The whole projected set, so the operator's line names required AND held (#691);
-          // the caller reads the operation and the key only (#3105). Only read on the failure
-          // path — the hot path stays the single lookup above.
-          const now = new Date().toISOString();
-          const all = this.sql
-            .exec(
-              `SELECT entitlement_key, expires_at FROM _substrat_entitlements
-               WHERE tenant_id = ? ORDER BY entitlement_key`,
-              tenantId,
-            )
-            .toArray() as { entitlement_key: string; expires_at: string | null }[];
-          throw refuseEntitlement({
-            operation,
-            requiredKey: requiredEntitlement,
-            held: all.map((r) => ({
-              key: r.entitlement_key,
-              expired: r.expires_at !== null && r.expires_at <= now,
-            })),
-            tenantId,
-            scopeId,
-            requestId: invokeOptions?.invocationId,
-          });
-        }
-      }
+      this.assertEntitled(operation, requiredEntitlement, tenantId, scopeId, invokeOptions?.invocationId);
       // #893: parse, don't trust — at the scope door, from the operation's own
       // declaration. Outside the queue and outside the transaction: a malformed
       // call takes no turn and opens nothing. Guards read the parsed input too,
@@ -4915,7 +5109,7 @@ function scopeClass(
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
-      if (runtime === 'object' && this.env.SUBSTRAT_SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
+      if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       await this.armLiveExpiry();
       await this.runScopeWake();
       await this.retryHandoff();
@@ -5060,7 +5254,7 @@ function scopeClass(
         ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
-        wake: Boolean(env.CONTROL_PLANE_URL && env.PLATFORM_SECRET),
+        wake: scopePromptOf(env) !== null,
       };
     }
 
@@ -5391,20 +5585,18 @@ function scopeClass(
     }
 
     /**
-     * K-69: a scope with the control plane's origin and secret asks for its own drains, or null when
-     * it has neither. #3466: a facet asks through its supervisor, which holds both: the secret never
-     * enters the facet.
+     * K-69: a scope with a control plane to ask (`scopePromptOf`) asks for its own drains, or null when
+     * it has none. #3466: a facet asks through its supervisor, which holds the binding and the secret:
+     * neither enters the facet.
      */
     private wakeKick(): ((body: WakeKick, timeoutMs?: number) => Promise<WakeAnswer | null>) | null {
       if (runtime === 'facet') {
         const handle = this.platformSwitches().wake ? this.platformHandle() : null;
         return handle ? (body, timeoutMs) => handle.kick(body, timeoutMs) : null;
       }
-      const url = this.env.CONTROL_PLANE_URL;
-      const secret = this.env.PLATFORM_SECRET;
-      if (!url || !secret) return null;
-      const transport = { controlPlaneUrl: url, secret };
-      return (body, timeoutMs) => kickControlPlane(transport, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
+      const ask = scopePromptOf(this.env);
+      if (!ask) return null;
+      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
     }
 
     /**
@@ -5473,7 +5665,13 @@ function scopeClass(
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
         // that broker's, and (K-74) whether its events go to the relay as well.
-        if (answered) await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
+        if (answered) {
+          const wentLive = await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
+          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
+          if (wentLive && this.wakeWork().pendingIntents) {
+            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
+          }
+        }
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
         const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
         if (!next) {
@@ -5677,6 +5875,7 @@ function scopeClass(
      * answer carried it. Going on from off seeds the handoff at what the scope holds now: the drain
      * delivers everything committed before, and the broker sees only what follows. Off stops the
      * handoff; what the broker already holds stays with it, owed the receivers it was owed.
+     * Answers whether this made the scope live, from which on the drain holds its intents for the broker.
      *
      * Public for the platform and the suites; a caller in the script can only change which receivers
      * its own next messages are owed, never what the control plane lets the broker drive.
@@ -5688,7 +5887,7 @@ function scopeClass(
       environment?: string,
       lake?: boolean,
       relay?: boolean,
-    ): Promise<void> {
+    ): Promise<boolean> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
@@ -5696,18 +5895,19 @@ function scopeClass(
       const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
       if (next === prior) {
         this.noteDeliveryMode(prior);
-        return;
+        return false;
       }
       if (!next) {
         await this.ctx.storage.delete(DELIVERY_MODE_KEY);
         this.noteDeliveryMode(null);
-        return;
+        return false;
       }
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       this.noteDeliveryMode(next);
       // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
       if (seeded) await this.handOffCommitted(tenantId, scopeId);
+      return next.mode === 'live' && prior?.mode !== 'live';
     }
 
     /**
@@ -8087,7 +8287,7 @@ function scopeClass(
      * unqueued read as the line above: nothing here decides a write.
      */
     async peerGrantsStatus(): Promise<PeerGrantsRow[]> {
-      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers);
+      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers, this.offers);
     }
 
     /**
@@ -10931,6 +11131,9 @@ function scopeClass(
         // §11: the trace column on a DO created before it. Nullable, and the null is honestly
         // "none was carried" for every legacy row: a past call's trace cannot be recovered.
         'ALTER TABLE _substrat_outbox ADD COLUMN trace_id TEXT',
+        // K-75: the sequence column on a DO created before it. Nullable and not filled in: an entity's
+        // numbering starts at its next event, past the rows it has.
+        'ALTER TABLE _substrat_outbox ADD COLUMN entity_seq INTEGER',
         // #1525: the invocation a fired schedule ran in, on a scope DO created before
         // the column. Nullable, and the null is honestly "no call was carried" for
         // every legacy row — a past run's id cannot be recovered afterwards, exactly
@@ -11991,7 +12194,34 @@ function scopeClass(
       }
       if (away !== null) return { refused: 'no-rows' };
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
+      await this.armAlarmBy(Date.now());
       return { class: 'object' };
+    }
+
+    /**
+     * Serve a scope nobody holds yet from the facet (`newScopes: 'supervised'` on the host), asked
+     * before its first provision or load writes anything. This object is sealed as a move seals it and
+     * the record written, so the scope is from then on a moved one in every respect: routed by the
+     * record, rolled back the same way, and refused, never served empty, by a release that runs the
+     * object form alone. An object that holds anything of a scope (a receipt, roles, rows, a carry's
+     * tombstone, a reap's) keeps it: the answer is then who serves it, and nothing is written.
+     */
+    async beginSupervisedHere(): Promise<{ class: ScopeClass }> {
+      this.assertObjectForm('beginSupervisedHere');
+      if (await this.isReaped()) return { class: 'object' };
+      // Sealed already: by a move, by an earlier call of this one, or by a carry to another script.
+      if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { class: await this.scopeClassHere() };
+      // From here to the seal nothing awaits, so no other call writes between the check and the seal.
+      if (this.provisionedFor() !== null || this.holdsRoles() || this.holdsData()) return { class: 'object' };
+      this.sql.exec(
+        'INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)',
+        CARRIED_AWAY_KEY,
+        JSON.stringify({ to: classMoveTarget('supervised'), at: new Date().toISOString() } satisfies CarriedAway),
+      );
+      this.carriedAwayCopy = true;
+      await this.recordSupervised();
+      return { class: 'supervised' };
     }
 
     /**
@@ -12075,6 +12305,50 @@ function scopeClass(
       }
     }
 
+    /** Track B: this scope's unfinished work as key-value storage holds it, for a move to carry. Reads only. */
+    async scopeWorkState(): Promise<ScopeWorkState> {
+      const { storage } = this.ctx;
+      return {
+        deliveryMode: (await storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null,
+        handoff: (await storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
+        wake: (await storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null,
+        dueAlarm: (await storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+      };
+    }
+
+    /**
+     * Track B: hold the source's unfinished work as this scope's own, replacing whatever an earlier
+     * stay left here, and wake for it. On a move's target, after its load and before the source is
+     * sealed; refused under a superseded attempt's token, as its load is. Until the route moves the
+     * wake finds nothing to do that the source is not asked for too: every drain is asked of the
+     * control plane, which reads the route, and the broker drops a message it already holds.
+     */
+    async takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }> {
+      const { storage } = this.ctx;
+      if (fence !== undefined) {
+        try {
+          this.admitTransitionFence(fence);
+        } catch {
+          return { refused: 'superseded' };
+        }
+      }
+      const entries: [string, unknown][] = [
+        [DELIVERY_MODE_KEY, state.deliveryMode],
+        [DELIVERY_HANDOFF_KEY, state.handoff],
+        [SCOPE_WAKE_KEY, state.wake],
+        [PURGE_ALARM_KEY, state.dueAlarm],
+      ];
+      storage.transactionSync(() => {
+        for (const [key, value] of entries) {
+          if (value === null) storage.kv.delete(key);
+          else storage.kv.put(key, value);
+        }
+      });
+      this.noteDeliveryMode(state.deliveryMode);
+      if (entries.some(([, value]) => value !== null)) await this.armAlarmBy(Date.now());
+      return { taken: true };
+    }
+
     /**
      * Admit a scope class move's load or tombstone under its fencing token, inside that write's
      * transaction: refused when a later claim was issued here (the object form) or has written here
@@ -12130,7 +12404,7 @@ function scopeClass(
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */
     private facetMoveTarget(): DurableObjectNamespace | null {
-      const target = this.env.SUBSTRAT_SCOPE_SUPERVISED;
+      const target = this.env.SCOPE_SUPERVISED;
       return this.env.SUBSTRAT_SCOPE_FACET_MOVE === 'on' && target ? target : null;
     }
 
@@ -12245,6 +12519,17 @@ function scopeClass(
       // permanent fence rather than a lock: any later write to this DO is refused
       // whenever it arrives, without coordinating with the lifecycle that killed it.
       await this.ctx.storage.put(REAPED_MARKER, true);
+      // The nonce tables are built when the object starts, and the wipe took them. A signed call to
+      // this object while it still runs (a delete retried over several scripts) claims its nonce
+      // before anything else, so without them it is refused until the object is evicted. Suspended, as
+      // the start's own DDL is: the revision's row went with the wipe, so there is nothing to advance.
+      const suspended = this.revisionSuspended;
+      this.revisionSuspended = true;
+      try {
+        this.sql.exec(WIRE_NONCE_DDL);
+      } finally {
+        this.revisionSuspended = suspended;
+      }
     }
 
     /** Whether this scope's storage was destroyed — see `destroyStorage`. */
@@ -12883,8 +13168,8 @@ function scopeClass(
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, entity_seq, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${ENTITY_SEQ_SQL}, ?)`,
           full.id,
           full.type,
           full.schemaVersion,
@@ -12912,6 +13197,8 @@ function scopeClass(
           this.invocationId,
           // §11: the call's trace, a fact about the call like the invocation above.
           this.traceId,
+          // K-75: the event's place in its entity's own stream.
+          ...entitySeqParams(full.entity),
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       };

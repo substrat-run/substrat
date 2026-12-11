@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EmittedAppContracts, EmittedContractOffer } from '@substrat-run/contracts';
-import { contractBindingPlan, useMisfits, type OfferingInstall } from '../src/contract-binding.js';
+import { contractBindingPlan, contractBindingTargets, oneInstallChoice, useMisfits, type OfferingInstall } from '../src/contract-binding.js';
+import { offeringInstallsIn, type ContractInstall } from '../src/install-preflight.js';
 
 /**
  * App-contracts §4–§6 (D-84, D-89), step 3's read: which live install each use would bind to, and
@@ -18,10 +19,11 @@ const use = (fields: Record<string, string>) => ({ operations: { resolve: { inpu
 const offer = (fields: Record<string, string>): EmittedContractOffer => ({
   operations: { resolve: { operation: 'x/resolve', input: obj({ sub: 'string' }), output: obj(fields) } },
 });
-const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false): OfferingInstall => ({
+const install = (scopeId: string, app: string, offers: Record<string, EmittedContractOffer>, plugin = false, child = false): OfferingInstall => ({
   scopeId,
   app,
   plugin,
+  child,
   offers,
 });
 
@@ -90,10 +92,21 @@ describe('contractBindingPlan — what an install would bind, and what it would 
     expect(plan(declared, [todoA, todoC]).hosts).toEqual(['s-todo-a', 's-todo-c']);
   });
 
+  it("lets a plugin choose a child scope of the app as its host, and binds an app's use to none (D-94)", () => {
+    const store = install('s-store', 'todo', todoB.offers, false, true);
+    const uses = { [PERSON]: use({ id: 'string' }) };
+    expect(plan({ plugin: true, uses }, [todoB, store]).hosts).toEqual(['s-store', 's-todo-b']);
+    expect(plan({ uses }, [todoB, store]).uses[0]!.candidates.map((c) => c.scopeId)).toEqual(['s-todo-b']);
+  });
+
   it('binds an app built for one scope to that scope alone (D-94)', () => {
     const declared = { plugin: true as const, uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } };
     const todoC = install('s-todo-c', 'todo', todoA.offers);
     expect(plan(declared, [todoA, todoC], 's-todo-c')).toMatchObject({ hosts: ['s-todo-c'], refusals: [] });
+    // Built for a store: that child scope is its one host, with the app's home scope beside it.
+    const store = install('s-store', 'todo', todoA.offers, false, true);
+    const built = plan(declared, [todoA, store], 's-store');
+    expect([built.hosts, contractBindingTargets(built)]).toMatchObject([['s-store'], { bind: [{ targetScopeId: 's-store' }] }]);
     // Another install fits, and its own scope has none: the refusal names the scope, not a missing offer.
     expect(plan(declared, [todoA], 's-todo-c')).toMatchObject({ hosts: [], refusals: [{ code: 'built_for_another_scope', scopeId: 's-todo-c' }] });
     expect(plan(declared, [crm], 's-todo-c').refusals[0]).toMatchObject({ code: 'contract_not_offered' });
@@ -101,5 +114,94 @@ describe('contractBindingPlan — what an install would bind, and what it would 
 
   it("lets an app use a plugin's offer, as a host calls its plugin", () => {
     expect(plan({ uses: { [PERSON]: use({ id: 'string' }) } }, [board]).refusals).toEqual([]);
+  });
+});
+
+it('marks a child scope as one, which the plan gives to a plugin alone (K-64, D-94)', () => {
+  const held = (id: string, parentScopeId: string | null) =>
+    ({ scope: { id, parentScopeId }, app: 'todo', declared: { offers: todoA.offers } }) as unknown as ContractInstall;
+  expect(offeringInstallsIn([held('s-home', null), held('s-child', 's-home')]).map((i) => [i.scopeId, i.child])).toEqual([['s-home', false], ['s-child', true]]);
+});
+
+describe('contractBindingTargets — the rows an install writes, from its plan and the admin\'s choice', () => {
+  const pluginUses = { plugin: true as const, uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } };
+  const todoC = install('s-todo-c', 'todo', todoA.offers);
+  const targets = (declared: EmittedAppContracts, installs: OfferingInstall[], choice?: Parameters<typeof contractBindingTargets>[1]) =>
+    contractBindingTargets(contractBindingPlan(declared, installs, null), choice);
+
+  it('binds a plugin to its one host with every contract it uses, and an app once per offering app', () => {
+    expect(targets(pluginUses, [todoA, crm])).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-a', contracts: [PERSON, LISTS] }] });
+    expect(targets({ uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } }, [todoB, crm], {})).toEqual({
+      bind: [
+        { app: 'crm', targetScopeId: 's-crm', contracts: [LISTS] },
+        { app: 'todo', targetScopeId: 's-todo-b', contracts: [PERSON] },
+      ],
+    });
+    expect(targets(pluginUses, [todoA, todoC], { host: 's-todo-c' })).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-c', contracts: [PERSON, LISTS] }] });
+  });
+
+  it("binds a plugin to the app's home scope unless a child scope is named, so adding one changes no install (D-94)", () => {
+    const store = install('s-store', 'todo', todoA.offers, false, true);
+    const bound = (installs: OfferingInstall[], host?: string) => targets(pluginUses, installs, host ? { host } : undefined);
+    expect(bound([todoA, store])).toMatchObject({ bind: [{ targetScopeId: 's-todo-a' }] });
+    expect(bound([todoA, store], 's-store')).toMatchObject({ bind: [{ targetScopeId: 's-store' }] });
+    expect(bound([todoA, todoC, store])).toMatchObject({ refused: { code: 'choice_required' } });
+  });
+
+  it.each([
+    ['what the plan refuses', { uses: { [PERSON]: use({ id: 'string' }) } }, [crm], undefined, 'contract_not_offered'],
+    ['a plugin with two hosts and no choice', pluginUses, [todoA, todoC], undefined, 'choice_required'],
+    ['a plugin host that is not one', pluginUses, [todoA, crm], { host: 's-crm' }, 'choice_invalid'],
+    ['a plugin chosen per use', pluginUses, [todoA], { uses: { [PERSON]: 's-todo-a' } }, 'choice_invalid'],
+    ['an app given a host', { uses: { [LISTS]: use({ id: 'string' }) } }, [crm], { host: 's-crm' }, 'choice_invalid'],
+    ['an app choosing for a contract it does not use', { uses: { [LISTS]: use({ id: 'string' }) } }, [crm], { uses: { [PERSON]: 's-todo-a' } }, 'choice_invalid'],
+    ['an app use with two fitting installs and no choice', { uses: { [LISTS]: use({ id: 'string' }) } }, [crm, todoA], undefined, 'choice_required'],
+    [
+      'an app whose uses would need two installs of one app',
+      { uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } },
+      [todoA, todoC],
+      { uses: { [PERSON]: 's-todo-a', [LISTS]: 's-todo-c' } },
+      'two_installs_of_one_app',
+    ],
+  ] as const)('refuses %s', (_, declared, installs, choice, code) => {
+    expect(targets(declared, [...installs], choice)).toMatchObject({ refused: { code } });
+  });
+});
+
+describe("oneInstallChoice — the people master and the contract choice, where both come from one app", () => {
+  const both = { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) };
+  const plugin: EmittedAppContracts = { plugin: true, uses: both };
+  const todoC = install('s-todo-c', 'todo', todoA.offers);
+  const old = install('s-todo-old', 'todo', {});
+  const pinned = install('s-pinned', 'acme/todo', todoA.offers);
+  const choose = (declared: EmittedAppContracts, installs: OfferingInstall[], choice?: Parameters<typeof oneInstallChoice>[1], chosen?: string) =>
+    oneInstallChoice(contractBindingPlan(declared, installs, null), choice, {
+      master: 'todo',
+      installs: installs.filter((i) => i.app === 'todo' || i.app === 'acme/todo').map(({ scopeId, app }) => ({ scopeId, app })),
+      ...(chosen ? { chosen } : {}),
+    });
+
+  it.each([
+    ["takes the people's install as a plugin's host", plugin, [todoA, todoC], undefined, 's-todo-c', { contracts: { host: 's-todo-c' }, peopleMaster: 's-todo-c' }],
+    ["takes it for each use only its app's installs fit", { uses: both }, [todoA, todoC], undefined, 's-todo-c', { contracts: { uses: { [PERSON]: 's-todo-c', [LISTS]: 's-todo-c' } }, peopleMaster: 's-todo-c' }],
+    ["takes the people from the plugin's host", plugin, [todoA, todoC], { host: 's-todo-c' }, undefined, { contracts: { host: 's-todo-c' }, peopleMaster: 's-todo-c' }],
+    ['takes the people from the one install that fits, beside an older one', plugin, [todoA, old], undefined, undefined, { contracts: {}, peopleMaster: 's-todo-a' }],
+    ["takes a plugin's people from its host, also where another app has exactly the master's name", plugin, [old, pinned], undefined, undefined, { contracts: {}, peopleMaster: 's-pinned' }],
+    ["leaves an app's people with the app named exactly, when its contracts bind to another of that name", { uses: both }, [old, pinned], undefined, undefined, { contracts: {} }],
+    ['keeps two apps apart: people from one, contracts from the other', plugin, [old, pinned], undefined, 's-todo-old', { contracts: {}, peopleMaster: 's-todo-old' }],
+  ] as const)('%s', (_, declared, installs, choice, chosen, expected) => {
+    expect(choose(declared, [...installs], choice, chosen)).toEqual(expected);
+  });
+
+  it.each([
+    ['a host and a people install of one app that differ', [todoA, todoC], { host: 's-todo-a' }, 's-todo-c'],
+    ['people from an install of the app that cannot be the host', [todoA, old], undefined, 's-todo-old'],
+    ["people from the workspace's own app, where the host is the app named exactly: one name, two installs", [todoA, install('s-pinned', 'acme/todo', {})], undefined, 's-pinned'],
+  ] as const)('refuses %s', (_, installs, choice, chosen) => {
+    expect(choose(plugin, [...installs], choice, chosen)).toMatchObject({ refused: { code: 'people_elsewhere' } });
+  });
+
+  it('asks for a use two apps offer, whichever install the people come from', () => {
+    expect(choose({ uses: { [LISTS]: use({ id: 'string' }) } }, [todoA, crm], undefined, 's-todo-a')).toMatchObject({ refused: { code: 'choice_required' } });
   });
 });

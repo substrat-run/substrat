@@ -17,11 +17,15 @@ tracking: ["#2992", "#2993", "#2994", "#2995", "#2996"]
 > and the scope-types tracking issue #2992 together as one question (§7.1, §7.2, §5.8). It answers
 > #2992's five questions and **supersedes K-53**. Nothing in it is built.
 >
-> **Owner decision 2026-12-08: how the router knows a store proof is real ([#2996](https://github.com/substrat-run/substrat/issues/2996)).** For now the router asks the scope it routes to: one round trip, and no new key. It moves to a platform signer once the supervisor runs scope code (Track B). A key the scope holds would break "a deployed app holds public keys only" (K-58). Built behind the router's `STORE_PROOF_CONFIRM` setting, off in every environment (#4173).
+> **Owner decision 2026-12-08: how the router knows a store proof is real ([#2996](https://github.com/substrat-run/substrat/issues/2996)).** For now the router asks the scope it routes to: one round trip, and no new key. It moves to a platform signer once the supervisor runs scope code (Track B). A key the scope holds would break "a deployed app holds public keys only" (K-58). Built (#4173). The router always asks: there is no setting.
 >
 > **Owner decision 2026-12-08: an app calling its own child scope as itself ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** A child type admits the app only when it declares `accepts: ['app']`, and it is off unless declared. Built for operations (#4255): `getChildScope` with an app actor opens the child as `system:<moduleId>` where the type accepts `app`, on both hosts. Not built: the child's store as the app, since a store proof is minted only by a person's operation, and the router hop into a child.
 >
-> **Owner decision 2026-12-10: the child's store as the app, and the router hop into a child ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** The app reaches a child's store as itself only where the child's type accepts `app`, as for operations; not built yet. A call into a child over the router is not built and is no longer part of the target: a child follows its parent onto its script (`CHILD_SCOPES_FOLLOW`), so a deployed app's host code reaches its children in its own deployment.
+> **Owner decision 2026-12-10: the child's store as the app, and the router hop into a child ([#2995](https://github.com/substrat-run/substrat/issues/2995)).** The app reaches a child's store as itself only where the child's type accepts `app`, as for operations; built on 2026-12-10, with a proof the module's system door mints in the child. A call into a child over the router is not built and is no longer part of the target: a child follows its parent onto its script (`CHILD_SCOPES_FOLLOW`), so a deployed app's host code reaches its children in its own deployment.
+>
+> A child's **store** call does leave through the router, because a store is its own script. The router admits it for an active child of the dispatched scope, of the same app and on the same script, judged by the parent link in the directory. By the owner's decision of 2026-12-11 a signed-in person reaches it too: they are signed into the child's store under the dispatched scope's recorded sign-in, so an erasure in the child looks for their actors at the parent too. The router keeps an admission for three minutes, so it can still admit a child suspended within that time; the app's own child door refuses that call before it leaves.
+>
+> **Owner decision 2026-12-11: what stays outside the home scope ([#3625](https://github.com/substrat-run/substrat/issues/3625)).** An event edge's ends are the two apps' home scopes, always. Three things do not move there. Where a tenant has several installs of the app that owns the people, the tenant chooses which one, never the platform (K-63). The database per tenant that an app opts into (`tenantStores`) and the attachment bucket per tenant and app stay as they are: each belongs to one app, and the bucket holds each scope's own files.
 
 **One rule holds the rest together: nothing crosses a Durable Object's boundary inside a
 transaction, and everything that crosses one passes the door.** A call into another scope, or into a
@@ -105,9 +109,10 @@ costs latency, not correctness.
 
 ## Not built
 
-All of it: scope types, the parent link and its intent, the proof the router requires for a store
-call, the calling app and the actor as signed claims (with the amendments to K-58 and K-52), and either
-form of a tenant-wide data layer. Scope-grain stores, the driver rename and K-49's door as it stands today are unchanged by it.
+When this record was ratified, none of it was built. What has been built since, and what is still
+missing, is kept in [the target document](../target-architecture.md), row by row. Either form of a
+tenant-wide data layer is not built. Scope-grain stores, the driver rename and K-49's door are
+unchanged by this record.
 
 ## Revisit
 

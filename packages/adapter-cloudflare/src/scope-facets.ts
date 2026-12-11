@@ -153,7 +153,7 @@ export interface ScopePlatformSwitches {
   readonly intentCaps?: string;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
-  /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
+  /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
   readonly wake: boolean;
   /**
    * `CONTROL_PLANE` is bound: a permission check in a scope whose permission source is still the
@@ -275,9 +275,9 @@ export const SCOPE_RPC_METHODS = [
   'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
-  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
+  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
-  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'readTogether',
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
@@ -314,7 +314,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'scopeClassHere', 'setScopeClassHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
@@ -332,6 +332,7 @@ export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
  */
 export const SCOPE_CALL_TENANT_ARG = {
   admission: 0,
+  applyContractBindingsFor: 0,
   applyDeliveryMode: 0,
   assignScopeRoleBoundedFor: 0,
   attachmentAdd: 2,
@@ -368,6 +369,7 @@ export const SCOPE_CALL_TENANT_ARG = {
   peerCovers: 0,
   principalHoldings: 1,
   processStepCheck: 1,
+  readTogether: 1,
   reservedRoleRefusalFor: 0,
   revokeBecomeCapabilityFor: 0,
   revokeScopeRolesBoundedFor: 0,

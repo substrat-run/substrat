@@ -1,5 +1,42 @@
 # @substrat-run/contract-tests
 
+## 0.259.0
+
+### Minor Changes
+
+- 6791e31: An event edge can reach the app's home scope where a tenant has several live installs, as a peer call already does (K-64, #3625), behind a setting that is off by default: `homeScopeEnds` on the cross-app sweep options (read by the sweep, the router kick and the edge health read) and `eventEdgeHomeScope` on both hosts (read by the replay lever). The control plane sets both from `EVENT_EDGE_HOME_SCOPE=on`. A second install is then told that its edge's events reach the home scope. Off, an end with several installs stays ambiguous and its edge runs nothing, as before.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- 16bd071: D-88's serving hold: `HostAdmin.setServingHold` holds every tenant a team's payer pays for until a given instant, and a tenant provisioned under a held team is held too. A held tenant's routes answer 503 with `Retry-After` at the hold's end, and its peer calls are refused. Nothing sets a hold yet.
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3c42929]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/kernel@0.259.0
+
+## 0.258.0
+
+### Minor Changes
+
+- d6cd8c2: Where a child scope's type accepts `app`, the app reaches the child's store as itself (K-64, #2995): `getChildScopeStore` with `actor: { kind: 'app', moduleId }` spends a proof that module's system door minted in the child with `ctx.storeProof`, checked against the module's own `system:` grants there. The proof is recorded as the app through that module (`appStoreProofMinter`), a name no person's id can take: no person's door spends it, and a direct `getScopeStore` refuses it. Such a call carries no person's token. A child type that does not accept `app` refuses it, as for operations.
+
+### Patch Changes
+
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+
 ## 0.257.0
 
 ### Minor Changes

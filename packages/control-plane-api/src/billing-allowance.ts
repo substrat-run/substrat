@@ -29,6 +29,9 @@ type TenantPlatformUsage = z.input<typeof tenantPlatformUsage>;
  */
 export const ALLOWANCE_MONTHS_BACK = 2;
 
+/** The first month the overage charge admits (D-88, amended 2026-12-11): usage before it is never charged. */
+export const OVERAGE_FIRST_MONTH = '2027-01';
+
 const DAY_MS = 86_400_000;
 const monthOf = (day: string) => day.slice(0, 7);
 const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
@@ -215,6 +218,54 @@ export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed =
     'and has no card on file, so changes are paused: add a card in Billing to make changes again. ' +
     'Apps already running keep serving.'
   );
+}
+
+/**
+ * How long D-88's gate trusts a team's month once read (#3186): 60 seconds. The month is a lower bound
+ * that only grows (closed days and calls so far), so a stale figure can only be lower than the truth.
+ * What a stale read can allow: a team that crosses its allowance keeps making changes for up to this
+ * long after the read that found it under. What it cannot do: refuse a team early, or refuse a team
+ * that has just added a card, since the card (`payment-method`) is read fresh on every change and is
+ * never cached. A new month is a new key, so a month's refusal never outlives its month.
+ */
+export const GATE_ALLOWANCE_TTL_MS = 60_000;
+
+/** The most teams one isolate keeps a month for; past it the oldest read is dropped first. */
+export const GATE_ALLOWANCE_CACHE_MAX = 1000;
+
+/**
+ * A short-lived memory of each team's month for D-88's gate, one per isolate (#3186): the control
+ * plane builds its API per request, so the worker holds one of these for the isolate's life and hands
+ * it in. It keeps settled figures only, never a read in flight: a read's I/O belongs to the request
+ * that started it, and a cancelled request can leave it pending for good, so sharing it would hang every
+ * change the team asks about until the TTL ran out. Two changes that miss at once therefore each read.
+ * A read that throws keeps nothing, so the next change asks again (the gate lets a change through on a
+ * failed read).
+ */
+export interface GateAllowanceCache {
+  /** The team's month under `key`, read by `load` when absent or older than the TTL. */
+  read<T>(key: string, load: () => Promise<T>): Promise<T>;
+}
+
+export function gateAllowanceCache({
+  ttlMs = GATE_ALLOWANCE_TTL_MS,
+  max = GATE_ALLOWANCE_CACHE_MAX,
+  now = Date.now,
+}: { ttlMs?: number; max?: number; now?: () => number } = {}): GateAllowanceCache {
+  const held = new Map<string, { at: number; value: unknown }>();
+  return {
+    async read<T>(key: string, load: () => Promise<T>): Promise<T> {
+      // Stamped when the read began, so the TTL counts from when the figure was read.
+      const at = now();
+      const hit = held.get(key);
+      if (hit && at - hit.at < ttlMs) return hit.value as T;
+      const value = await load();
+      held.delete(key);
+      held.set(key, { at, value });
+      while (held.size > max) held.delete(held.keys().next().value!);
+      return value;
+    },
+  };
 }
 
 /** One line of a team-month's overage invoice, in whole cents; the free allowance is a negative line. */

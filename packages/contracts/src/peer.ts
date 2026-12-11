@@ -131,8 +131,7 @@ export const verticalResolution = z.discriminatedUnion('outcome', [
     instance: verticalInstance,
     /**
      * Present only when the home scope was chosen among several live installs: how many there are
-     * (#3625). What needs the tenant's ONE install (an edge's ends, its replay lever) reads a
-     * resolution carrying it as ambiguous, since a grant naming a slug cannot tell installs apart.
+     * (#3625). An event edge's ends and its replay lever take the home scope as a peer call does.
      */
     among: z.number().int().min(2).optional(),
   }),
@@ -153,8 +152,33 @@ export const peerBinding = z.object({
   vertical: verticalSlug,
   targetScopeId: scopeId,
   invalidated: z.boolean(),
+  /**
+   * App contracts step 5: the contracts a contract binding was made for, sorted. Absent on a peer or
+   * people binding, which admits by the target's `peers` declaration instead.
+   */
+  contracts: z.array(z.string().min(1)).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
+
+/**
+ * App contracts step 5b: one live contract binding to a target scope, as the platform's directory
+ * reads it and a reconcile delivers it to the target's deployment — the caller install's scope, its
+ * app, and the contracts it is bound for there. The target writes one bound marker per contract and
+ * seats each one's offered keys for `vertical:<app>`; a marker the list no longer names is tombstoned.
+ */
+export const contractBindingTo = z.object({
+  callerScopeId: scopeId,
+  vertical: verticalSlug,
+  /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
+  tenantSlug: z.string().min(1).optional(),
+  contracts: z.array(z.string().min(1)).min(1),
+});
+
+/** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */
+export const contractBindingsApplied = z.object({
+  bound: z.number().int().nonnegative(),
+  unbound: z.number().int().nonnegative(),
+});
 
 /**
  * K-63, target §4: what an install's binding of a dependent to its master found or did.

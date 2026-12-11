@@ -36,6 +36,9 @@ import {
   CONNECTOR_DESCRIBE_PATH,
   CONNECTOR_PROBE_PATH,
   isConnectionLevelConnectorRole,
+  isServingHeld,
+  SERVING_HELD_DETAIL,
+  servingHeldRetryAfter,
   type ConnectionLevelConnectorRole,
   connectorCallRequest,
   connectorCallTarget,
@@ -88,7 +91,7 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
@@ -194,22 +197,8 @@ export interface Env {
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
-  /**
-   * K-67: use envelope v2 with the app actor for this exact rebuilt store script, or for every one at
-   * `all`. Unset sends version 1 to every store.
-   */
-  STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
-  /**
-   * B5 (owner decision 2026-12-08): exactly `on` asks the scope a store call names, through the
-   * deployment the call came from, whether its proof is one that scope's door spent, before the call
-   * is signed to the store; a call whose proof the scope does not confirm, or whose scope cannot be
-   * asked, is refused. Anything else, absent included, checks only that a proof is present, as before.
-   * Not set in any committed config: a person turns it on once every deployment making store calls
-   * serves `/internal/store-proof-confirm` and the egress worker passes the dispatch's deployment.
-   */
-  STORE_PROOF_CONFIRM?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
@@ -299,6 +288,12 @@ interface OutboundPolicy {
    * change them, which is the entire reason a peer needs no credential of its own.
    */
   scope: string;
+  /**
+   * #3476: the one connection a connection-level connector call (`probe`, `sweep-connection`) is made
+   * for, set beside an empty `scope`. The egress worker injects that connection's credential for the
+   * call and no other's. Absent on every other dispatch.
+   */
+  connection?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -802,11 +797,11 @@ async function enforceRateLimits(
  * media type a vertical answers, with `error` beside `detail` until that window closes. The
  * sentence is the one these routes always answered, so a caller reading the text still can.
  */
-function answerProblem(status: number, detail: string): Response {
+function answerProblem(status: number, detail: string, headers?: Readonly<Record<string, string>>): Response {
   // The 404 is the taxonomy's `not_found`, as a vertical's scope gate answers it, so a request that
   // raced the directory reads the same from either side; the rest have no code and say so.
   const body = status === 404 ? toProblem(substratError('not_found', detail)) : problemForStatus(status, detail);
-  return sizedJson(body, { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  return sizedJson(body, { status, headers: { ...headers, 'content-type': PROBLEM_CONTENT_TYPE } });
 }
 
 /**
@@ -1020,6 +1015,20 @@ async function serveRouted(
   /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
   const handed: { deploymentRef?: string } = {};
   try {
+    // D-88's serving ceiling: a held tenant's apps serve nothing until the hold lapses, judged on this
+    // router's clock, so the month turning ends it with no write. Answered before the rate limits and
+    // the dispatch, so nothing of the app runs. The visitor reads only that the app is temporarily
+    // unavailable and when to retry; the request is recorded under the tenant as `serving_held`, so
+    // the team's own views say why.
+    const at = Date.now();
+    if (target.servingHeldUntil !== null && isServingHeld(target.servingHeldUntil, at)) {
+      const held = answerProblem(503, SERVING_HELD_DETAIL, { 'retry-after': String(servingHeldRetryAfter(target.servingHeldUntil, at)) });
+      status = 503;
+      threw = false;
+      invocation = { ...invocation, problemCode: 'serving_held' };
+      size = responseSizeOf(request, held);
+      return held;
+    }
     // #130: counted before the dispatch. A refusal is still recorded below, under the
     // tenant and with its problem code, so a tenant's own view shows why it was refused.
     const limit = await enforceRateLimits(env, request, target, opts.address);
@@ -1297,12 +1306,12 @@ export async function handlePeerCall(
   // which is why the last resort is a structured `unavailable` rather than a throw.
   let response: Response;
   try {
-    response = await target.fetch(await invocation());
+    response = await sendRouterCall(decision.deploymentRef, target, invocation);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
@@ -1555,10 +1564,10 @@ export async function carryRelay(
   let response: Response;
   try {
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (e) {
       if (!isTransientDispatchFailure(e)) throw e;
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     }
   } catch (e) {
     // Not sent at all: the sending broker retries, and meets the same setting until it changes.
@@ -1644,6 +1653,9 @@ export async function handleConnectorCall(
     // policy, and egress reads an empty one as "no identity": a peer call or a store call from it is
     // refused, and a relay call carries no caller. Nothing it could name would be truer.
     scope: target.scopeId ?? '',
+    // #3476: which connection that call is for, the one identity it has. `incoherenceOf` held it to
+    // the target's tenant and app. A probe-candidate has none: nothing is stored yet.
+    ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
@@ -1696,12 +1708,12 @@ export async function handleConnectorCall(
   // that reached the vertical may have landed rows.
   let response: Response;
   try {
-    response = await deployment.fetch(await call());
+    response = await sendRouterCall(target.deploymentRef, deployment, call);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await deployment.fetch(await call());
+      response = await sendRouterCall(target.deploymentRef, deployment, call);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;

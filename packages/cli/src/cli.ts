@@ -29,7 +29,7 @@
 import { bindConnectionScope, listConnectionBindings } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
-import { ask } from './prompt.js';
+import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
 import {
@@ -106,6 +106,7 @@ import {
   generatedEntryRequired,
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
+import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
@@ -205,13 +206,15 @@ Usage:
   substrat review <id> [--wait]                print your review in the checklist's report
                                                shape; --wait polls until it has run (10 min)
   substrat review list                         list your reviews (a builder: its workspace's)
-  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>] [--connectors live|record|replay]
+  substrat dev      [dir] [--no-trace] [--no-models] [--any-outbound] [--tenant <slug>] [--connectors live|record|replay]
                                                run the project's dev script with local request traces;
                                                a project with substrat.usesModels reaches Workers AI
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
-                                               answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--tenant <slug>]
+                                               answers them from the recording; the app's own calls
+                                               are refused a host package.json substrat.outbound
+                                               does not declare, as hosted: --any-outbound sends them
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -221,7 +224,8 @@ Usage:
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
-                                               peers, each signs in as the OIDC client named by its slug
+                                               peers, each signs in as the OIDC client named by its slug;
+                                               outbound calls are held as with dev
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -263,11 +267,12 @@ Usage:
                                                written by hand (no substrat.entry), naming
                                                the remedy; off by default, so a
                                                hand-written entry still pushes
-                                               --async-build (or SUBSTRAT_ASYNC_BUILD=1)
-                                               has the platform accept the build and
-                                               answer at once; the push follows it to
-                                               the version and prints the same. A
-                                               platform that cannot builds while it waits
+                                               The platform accepts the build and answers
+                                               at once, and the push follows it to the
+                                               version, so one that stops first loses
+                                               nothing. A platform that cannot builds
+                                               while the push waits, and so does one told
+                                               to with SUBSTRAT_ASYNC_BUILD=0
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -436,8 +441,8 @@ Usage:
                                               rows (estimated first); --sample-over-cap <n>
                                               copies that sample instead of being refused.
                                               Takes push's own overrides too: --skip-lint,
-                                              --allow-unserved-ui, --allow-unswept-schedules,
-                                              --require-data-loss-check and --async-build
+                                              --allow-unserved-ui, --allow-unswept-schedules
+                                              and --require-data-loss-check
                     [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]
                                               a push to a named environment is judged by the
                                               permission and migration checkpoints against the
@@ -478,11 +483,13 @@ Usage:
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
                                               or pair it by name again. Never production (D-83)
-  substrat environment set <name> <KEY>=<value> [--slug <s>]
+  substrat environment set <name> <KEY>[=<value>] [--slug <s>]
                                               give the environment its own value for a setting
-                                              the app declares (not a secret or a model choice).
-                                              Delivered now and on every serve, over the value
-                                              the app carries from production
+                                              the app declares (not a model choice). Delivered
+                                              now and on every serve, over the value the app
+                                              carries from production. A secret is given with no
+                                              =<value>: it is asked for without echo, or read
+                                              from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
                                               stop delivering it; the app keeps its last value
                                               until a serve carries production's or none
@@ -511,12 +518,19 @@ Usage:
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
+  substrat client [dir] [--check]             emit the typed browser client substrat.client
+                                              declares, rendered by the @substrat-run/model-emit
+                                              the project pins. Offline; --check writes nothing
+                                              and exits 1 when the checked-in file has drifted
+                                              or is missing
   substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
                                               from the source, PERMISSIONS.md with the
                                               @substrat-run/model-emit the project pins. --check
                                               writes nothing and exits 1 when one differs, is
                                               missing, or has no renderer pinned: the check
                                               the platform build refuses a release on (D-76)
+                                              A declared substrat.client is emitted and
+                                              held here too
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -904,7 +918,7 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, rather than holding the request (#2951).
+    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
     asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
@@ -1700,7 +1714,7 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and may follow an accepted build as a push does (#2951).
+        // …and follows an accepted build as a push does (#2951).
         asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
@@ -1794,7 +1808,7 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
     '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
-    '       substrat environment set <name> <KEY>=<value> [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>[=<value>] [--slug <slug>]\n' +
     '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
@@ -1879,19 +1893,26 @@ async function cmdEnvironment(): Promise<void> {
     // D-83 (#3530): a setting the environment holds of its own, never production's.
     const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
     const eq = isSet && arg ? arg.indexOf('=') : -1;
-    const key = isSet ? (eq > 0 ? arg!.slice(0, eq) : undefined) : arg;
+    const key = eq >= 0 ? arg!.slice(0, eq) : arg;
     if (!key) {
       console.error(usage);
       process.exit(1);
     }
-    const value = isSet ? arg!.slice(eq + 1) : null;
-    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value });
+    // With no '=<value>' the value is asked for, so a secret reaches neither the screen nor the history.
+    const value = isUnset ? null : eq >= 0 ? arg!.slice(eq + 1) : await readHidden(`${key} (not shown): `);
+    if (value === undefined) {
+      console.error(`no value given for '${key}': nothing was changed`);
+      process.exit(1);
+    }
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
         ? r.changed
-          ? `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          ? r.secret
+            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
+            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
           : `'${name}' had no '${key}' of its own`
-        : `${r.changed ? '✓' : '='} '${name}' holds its own '${key}'` +
+        : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
     return;
@@ -2124,8 +2145,44 @@ async function cmdEntry(): Promise<void> {
 }
 
 /**
+ * `substrat client [dir] [--check]` — the app's typed browser client (#4361), emitted by the
+ * project's own model-emit. Offline. Exit 1 is a file to re-emit, exit 2 a setup to fix.
+ */
+async function cmdClient(): Promise<void> {
+  try {
+    const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    if (result.code !== 0) process.exit(result.code);
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
+ * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ */
+async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
+  if (!declaresClient(dir)) return 0;
+  try {
+    const result = await emitClients(dir, { check });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    return result.code;
+  } catch (err) {
+    if (!(err instanceof ClientRendererMissing)) throw err;
+    console.log(`– substrat.client was not looked at: ${err.message}`);
+    return 0;
+  }
+}
+
+/**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
+ * An app that declares a browser client has it held here too; the platform build does not ask.
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2133,10 +2190,12 @@ async function cmdSurface(): Promise<void> {
     if (argv.includes('--check')) {
       const report = await checkSurface(dir);
       (report.refused ? console.error : console.log)(formatSurfaceReport(report));
-      if (report.refused) process.exit(1);
+      const client = await surfaceClient(dir, true);
+      if (report.refused || client !== 0) process.exit(1);
       return;
     }
     console.log(formatSurfaceWrite(await writeSurface(dir)));
+    await surfaceClient(dir, false);
   } catch (err) {
     if (err instanceof CannotRun) {
       console.error(`error: ${err.message}`);
@@ -2271,9 +2330,10 @@ async function main(): Promise<void> {
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
-        dir: positional(0, ['no-trace', 'no-models']),
+        dir: positional(0, ['no-trace', 'no-models', 'any-outbound']),
         trace: !argv.includes('--no-trace'),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
@@ -2282,11 +2342,12 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models']),
+        dir: positional(0, ['no-models', 'any-outbound']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;
@@ -2359,6 +2420,8 @@ async function main(): Promise<void> {
       return cmdPlan();
     case 'entry':
       return cmdEntry();
+    case 'client':
+      return cmdClient();
     case 'surface':
       return cmdSurface();
     case 'version':

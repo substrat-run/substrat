@@ -3,6 +3,7 @@ import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './sco
 import type { ModuleLog } from './module-log.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
+import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
@@ -255,6 +256,7 @@ import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayR
 import type { MeterDayFilter, MeterDayTakeFilter, MeterDayTakeInput, MeterDayTakeResult } from './meter-days.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
+import type { EnvironmentSettingWrite } from './app-environments.js';
 import type { OnSubjectErased } from './module-erasure.js';
 import type {
   SystemSwitchReassert,
@@ -267,6 +269,7 @@ import type { EntityVersion } from './entity-version.js';
 import type { UndrainedEvents } from './outbox-event.js';
 import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
+import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
@@ -1203,6 +1206,18 @@ export interface ScopeStub {
    * Not counted as a check (#2387).
    */
   heldPermissions?(): Promise<PermissionKey[]>;
+  /**
+   * Many declared reads over one moment of the scope, each answered or refused on its own
+   * (`read-together.ts` holds the rules). Everything runs in one transaction that is rolled back, so
+   * a read that writes is not answered here: it is told to use `invoke`.
+   *
+   * The caller names which operations are reads. The host does not know, and needs not: what a
+   * write would leave behind is rolled back either way.
+   *
+   * Present only on a stub minted for a person, impersonated or delegated ones included. Absent on
+   * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
+   */
+  readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
 }
 
 /**
@@ -1223,8 +1238,8 @@ export interface ChildScopeCaller {
    * Who the call acts as. A person, as the parent's own door named them: every check in the child is
    * their own grants there. Or the app itself (K-64), where the child's type declares `accepts:
    * ['app']`: the call runs through `moduleId`'s system door in the child, so every check is that
-   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes a
-   * person only.
+   * module's own `system:` grants in the child, never the parent's. `getChildScopeStore` takes either:
+   * the app's store call spends a proof that module's system door minted in the child.
    */
   readonly actor:
     | { readonly kind: 'person'; readonly principal: PrincipalId }
@@ -1349,6 +1364,11 @@ export interface ReconcileOutcome {
    * unknown: every such shape of the version counts as bound.
    */
   boundShapes?: string[];
+  /**
+   * App contracts step 5b: the contract bindings the reconcile delivered (`seatedContractsOf`). Absent
+   * reads as none, so an install the directory holds bindings to is reconciled again.
+   */
+  contracts?: string[];
 }
 
 export type MigrateScopeOutcome =
@@ -2022,6 +2042,14 @@ export interface EmittedPayload {
 }
 
 /**
+ * K-68: the tenant a connection belongs to, named by a caller that has it (the connection's row, the
+ * route, the callback's state), so a hosted directory routes the call by it instead of looking it up.
+ */
+export interface ConnectionOfTenant {
+  tenantId: TenantId;
+}
+
+/**
  * Admin surface for enforcement input (design doc §4; control-plane.md §4.4).
  *
  * Every mutation is a control-plane action: it takes a `PlatformActorId` — the
@@ -2043,6 +2071,15 @@ export interface EmittedPayload {
  * store, so the contract is async everywhere. (`registerModule`/`defineOperation`
  * stay sync — they are code-time bookkeeping, not control-plane state.)
  */
+/** `HostAdmin.claimServingCheck`'s answer: the payer it claimed, and what the check reads first. */
+export interface ServingCheckClaim {
+  payer: TenantId;
+  /** The notice the payer's owners were last sent (`'YYYY-MM:warn'` or `'YYYY-MM:stop'`), or null. */
+  notice: string | null;
+  /** The payer's serving hold (`setServingHold`), or null. */
+  heldUntil: string | null;
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -3436,19 +3473,45 @@ export interface HostAdmin {
   /** Resolve for one caller at execution time. An explicit stale binding refuses without fallback. */
   resolvePeerInstance(tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerInstanceResolution>;
 
-  /** Read the caller's explicit choice, if any. Tenant-scoped and recorded as an admin read. */
+  /**
+   * Read the caller's explicit choice for the app `vertical` names, if any, whichever of the app's names
+   * its row carries (`peerBindingFor`); the answer's `vertical` is the row's. Tenant-scoped and recorded as an admin read.
+   */
   peerBinding(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string): Promise<PeerBinding | undefined>;
   /** Every explicit target choice this calling scope currently holds. */
   peerBindings(actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId): Promise<PeerBinding[]>;
 
-  /** Bind or clear this caller's target. Both endpoints are checked in the directory at write. */
+  /**
+   * Bind or clear this caller's target. Both endpoints are checked in the directory at write. A caller holds
+   * one row per app: a row it has for the app under its other name goes with the write (`peerBindingWrite`).
+   * `contracts` (app-contracts step 5) records the contracts a contract binding was made for, which
+   * the target's provision turns into bound markers; absent keeps what the row already records, so a
+   * binding moved to another install of the app keeps them, and an empty list records none. A cleared
+   * binding takes them with it.
+   * `keepHeld` is a writer that may make a binding and never move one: a row already naming another
+   * install is refused (`conflict`), judged in the write's own transaction, so of two such writes at
+   * once the later cannot take the row off the earlier.
+   */
   setPeerBinding(
     actor: PlatformActorId,
     tenantId: TenantId,
     callerScopeId: ScopeId,
     vertical: string,
     targetScopeId: ScopeId | null,
+    contracts?: readonly string[],
+    how?: { readonly keepHeld?: boolean },
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
+  /**
+   * App contracts step 5: the live contract bindings pointing at `targetScopeId`
+   * (`contractBindingsToIn`), which a provision or reconcile of that scope delivers so its bound
+   * markers converge on them. Recorded as an admin read.
+   */
+  contractBindingsTo(actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId): Promise<ContractBindingTo[]>;
+  /**
+   * The same for every install of the fleet that holds one, in one read (`contractBindingTargetsIn`):
+   * what the provision reconcile compares each install's recorded list with. Recorded as an admin read.
+   */
+  contractBindingTargets(actor: PlatformActorId): Promise<ContractBindingsOfTarget[]>;
 
   // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
 
@@ -3575,14 +3638,38 @@ export interface HostAdmin {
    * #3530, kernel `setEnvironmentSettingIn`): a choice a person makes per environment. `prod` and a name
    * that is no environment are `not_found`. Whether the app declares `key`, as neither a secret nor a model
    * choice, is the caller's to judge first. Audited (never the value) when it changed; `changed: false`
-   * writes nothing. Delivering it to the environment's scope is the caller's too.
+   * writes nothing. Delivering it to the environment's scope is the caller's too. A value set replaces a
+   * secret of the same key, and `null` takes away either kind (`hadSecret` says it was one).
    */
   setEnvironmentSetting(
     actor: PlatformActorId,
     input: { tenantId: TenantId; vertical: string; name: string },
     key: string,
     value: string | null,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: ScopeId | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * Give a named environment its own value for the SECRET setting `key` (D-83, #3530, kernel
+   * `setEnvironmentSecretIn`): sealed by the host's `SecretBox` before it reaches the directory, and never
+   * read back but by `openEnvironmentSecrets`. A host with no seal key refuses (`unavailable`) and stores
+   * nothing. Otherwise judged, audited (as `setEnvironmentSetting`, with `secret: true`) and delivered as
+   * `setEnvironmentSetting` is. Replaces a plain value of the same key. Always `changed`.
+   */
+  setEnvironmentSecret(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string,
+  ): Promise<EnvironmentSettingWrite>;
+  /**
+   * The plaintext of the secrets `keys` names that the environment holds, to deliver into its own scope
+   * and for nothing else: no route may answer it. One that does not open under this host's key fails the
+   * read, naming the key (`unavailable`).
+   */
+  openEnvironmentSecrets(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    keys: readonly string[],
+  ): Promise<Record<string, string>>;
   /**
    * Which connections the scope's outside effects may go through (#3530 step 6, kernel
    * `connectionReachIn`): `all` for an install, `own` for the scope of a named environment given
@@ -3621,6 +3708,44 @@ export interface HostAdmin {
    * immutable here by omission — renaming display must not orphan a vertical.
    */
   setTenantName(actor: PlatformActorId, tenantId: TenantId, name: string): Promise<void>;
+  /**
+   * D-88's serving ceiling (amended 2026-12-09): hold a paying team's apps from serving until
+   * `until`, or release them (`until` null). `tenantId` may be any tenant: the hold is the PAYER's
+   * (`payerOf`, the root of its provisioning chain), and one statement writes it onto every tenant
+   * that payer pays for (`payerSql`), the payer included, so each tenant's route reads only its own
+   * row (K-68: a tenant's directory object holds no other tenant). Releasing through a managed
+   * tenant therefore releases the whole team. A tenant provisioned later copies its provisioner's
+   * hold at creation, which under this write is the payer's. `until` is when the hold lapses on its
+   * own (the next UTC month's first instant): the router serves again from then without a write.
+   * Audited as one admin row naming the payer, with the hold before and after.
+   *
+   * Optional: an adapter built before the ceiling still satisfies `HostAdmin`, and a host without it
+   * holds nobody. Unknown tenant: `not_found`.
+   */
+  setServingHold?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The serving hold on a tenant's own row (`setServingHold`): when it lapses, or null for none. Unknown tenant: null. */
+  servingHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
+   * D-88's serving ceiling check, its throttle: claim the check for the PAYER of `tenantId` at `at`,
+   * unless it last ran after `notBefore`. One statement, so two writers of one team's usage in the
+   * same window run one check between them. Answers the payer, the notice its owners were last sent
+   * (`recordServingNotice`) and its hold, or null when the claim lost (checked too recently).
+   * Optional, as `setServingHold`. Unknown tenant: `not_found`.
+   */
+  claimServingCheck?(actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string): Promise<ServingCheckClaim | null>;
+  /**
+   * D-88's serving ceiling: the payers of `tenantIds`, each once, that a check is due for (none since
+   * `notBefore`), the longest unchecked first and one never checked before any other. A walk that stops
+   * early therefore starts the next one where it stopped, since each claim moves its payer to the back.
+   * Reads only. An id no tenant has is left out. Optional, as `setServingHold`.
+   */
+  servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
+  /**
+   * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
+   * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
+   * goes once a month however many checks see it. Not audited: the hold it accompanies is.
+   */
+  recordServingNotice?(actor: PlatformActorId, payer: TenantId, notice: string): Promise<boolean>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
@@ -3995,8 +4120,8 @@ export interface HostAdmin {
    *
    * The producer is resolved HERE, from the directory, in this scope's tenant, by the sweep's
    * own rule (`importCursorSourceOf`). The caller names a vertical, never a scope. The consumer
-   * must itself be its vertical's one primary instance, since a fork or a preview is no end of
-   * an edge. Audited as an admin write, with an intent row before the move and its outcome after,
+   * must itself be its vertical's home scope in the tenant, since a fork, a preview or a second
+   * install is no end of an edge. Audited as an admin write, with an intent row before the move and its outcome after,
    * both carrying the act's `replayId`.
    *
    * Takes effect on the next pass: a sweep or a kick reads from the new watermark. A pass already
@@ -4818,8 +4943,10 @@ export interface HostAdmin {
    * that returns a public key, and an audit row per provision would say nothing
    * a reader could act on. Every USE of the private half is already attributable
    * — it happens inside a connector dispatch, against a named connection.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  connectionSealingKey(id: ConnectionId): Promise<ProjectedConnectionKey>;
+  connectionSealingKey(id: ConnectionId, of?: ConnectionOfTenant): Promise<ProjectedConnectionKey>;
 
   /**
    * Every live connection's public sealing key for one (tenant, vertical) — the
@@ -4848,22 +4975,24 @@ export interface HostAdmin {
    *
    * `expiresAt`: a date replaces the connection's expiry, `null` clears it (the credential
    * that had one was replaced by one that has none), and omitted keeps it.
+   *
+   * `opts.tenantId` names the connection's tenant, as `ConnectionOfTenant` does (K-68).
    */
   updateConnectionSecret(
     actor: PlatformActorId,
     id: ConnectionId,
     secret: ConnectionSecret,
     expiresAt?: string | null,
-    opts?: { rotatedBy?: string },
+    opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
   ): Promise<void>;
 
   /**
    * Withdraw a connection. Tombstones like K-21 rather than deleting: a
    * credential that once had access is evidence of why an access was allowed.
    * Terminal — a replacement is a new connection, which is why the uniqueness
-   * constraint ignores revoked rows.
+   * constraint ignores revoked rows. `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  revokeConnection(actor: PlatformActorId, id: ConnectionId): Promise<void>;
+  revokeConnection(actor: PlatformActorId, id: ConnectionId, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * A vertical's MAILED connect link (connections.md §3.5.4) — the row that makes a consent
@@ -4936,8 +5065,10 @@ export interface HostAdmin {
    * exactly as before). Each host hands the call, alongside the line, to its
    * `ConnectorCallRecorder` — one data point per call, fire-and-forget; see
    * `connector-calls.ts`.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68), as on the connector state calls below.
    */
-  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome): Promise<void>;
+  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * Durable, connection-scoped state a connector keeps for itself — the home a
@@ -4957,8 +5088,14 @@ export interface HostAdmin {
    * one write per dispatch, the same class as `recordConnectionUse`. Rows die
    * with the connection (revoke cascades).
    */
-  putConnectorState(id: ConnectionId, key: string, value: unknown): Promise<void>;
-  getConnectorState(id: ConnectionId, key: string): Promise<unknown | undefined>;
+  /**
+   * The connector state calls below each take an optional last argument naming the connection's
+   * tenant (`ConnectionOfTenant`). K-68: a hosted directory reaches a connection through its tenant's
+   * object, and a call that names the tenant is routed by it instead of looked up; one naming a tenant
+   * the connection does not belong to is refused. A host with one store ignores it.
+   */
+  putConnectorState(id: ConnectionId, key: string, value: unknown, of?: ConnectionOfTenant): Promise<void>;
+  getConnectorState(id: ConnectionId, key: string, of?: ConnectionOfTenant): Promise<unknown | undefined>;
   /**
    * Compare-and-set on one state row: write `value` only if the row still holds
    * `expected` — the value a `getConnectorState` returned, or `undefined` for a
@@ -4970,7 +5107,7 @@ export interface HostAdmin {
    * The comparison is of the JSON the row holds, so `expected` is the parsed
    * value handed back unchanged, never one rebuilt from parts.
    */
-  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown): Promise<boolean>;
+  swapConnectorState(id: ConnectionId, key: string, expected: unknown, value: unknown, of?: ConnectionOfTenant): Promise<boolean>;
   /**
    * Write a batch of state rows only if one OTHER row, the fence, still holds `fence.expected`
    * (compared as `swapConnectorState` compares: the JSON the row holds, `undefined` for a row that
@@ -4987,6 +5124,7 @@ export interface HostAdmin {
     id: ConnectionId,
     fence: { key: string; expected: unknown },
     writes: readonly { key: string; value: unknown }[],
+    of?: ConnectionOfTenant,
   ): Promise<boolean>;
   /**
    * Every state row for a connection, optionally narrowed to keys under a
@@ -5005,6 +5143,7 @@ export interface HostAdmin {
   listConnectorState(
     id: ConnectionId,
     prefix?: string,
+    of?: ConnectionOfTenant,
   ): Promise<{ key: string; value: unknown }[]>;
 
   linkIdentity(actor: PlatformActorId, input: IdentityLink): Promise<void>;
@@ -6304,8 +6443,11 @@ export interface ScopeHost {
    * It checks what `getChildScope` checks, before anything else: the caller's scope is the child's own
    * parent in the same tenant (`not_found` otherwise), the child's type accepts `parent`, the parent
    * is active, and the child's lifecycle gates. Then it is `getScopeStore`'s door, with the proof
-   * redeemed as `caller.actor`'s person. It grants nothing: a proof minted by anyone else, or in any
-   * other scope, is refused as it is at the direct door.
+   * redeemed as `caller.actor`'s person. For the app as itself (K-64), where the child's type accepts
+   * `app`, the proof is one `actor.moduleId`'s system door minted in the child, checked against that
+   * module's own `system:` grants there; such a call carries no person's token. It grants nothing: a
+   * proof minted by anyone else, or in any other scope, is refused as it is at the direct door, and the
+   * direct door spends no proof the app minted.
    *
    * OPTIONAL, like `getChildScope`: a caller feature-detects it.
    */
@@ -6626,8 +6768,10 @@ export interface ScopeHost {
    * holds, but it is **not a person**: an operation invoked this way should read
    * the event actor (`{ connection }`), and a module that attributes domain
    * data to `ctx.principal` will be recording a connector.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
    */
-  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeStub>;
+  getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId, of?: ConnectionOfTenant): Promise<ScopeStub>;
 
   /**
    * The attachment surface for a CONNECTION on a scope (#476) — the connector's
@@ -6661,6 +6805,8 @@ export interface ScopeHost {
      * (the return path, a poll driver) the ordinary permission check applies.
      */
     forEvent?: { eventId: string },
+    /** The connection's tenant (`ConnectionOfTenant`, K-68). */
+    of?: ConnectionOfTenant,
   ): Promise<ScopeAttachments>;
 
   /**

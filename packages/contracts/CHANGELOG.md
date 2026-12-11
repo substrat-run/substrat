@@ -1,5 +1,26 @@
 # @substrat-run/contracts
 
+## 0.253.0
+
+### Minor Changes
+
+- be34991: A connector that declares `injectsConnectionCalls` holds no credential in its probe or its whole-connection sweep either: the platform injects it for the one connection the call is made for.
+- 16bd071: D-88's serving hold: `HostAdmin.setServingHold` holds every tenant a team's payer pays for until a given instant, and a tenant provisioned under a held team is held too. A held tenant's routes answer 503 with `Retry-After` at the hold's end, and its peer calls are refused. Nothing sets a hold yet.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- 6ce4608: An outside connector release whose live approval records an isolation condition unmet is refused on every use (#2614).
+
+## 0.252.0
+
+### Minor Changes
+
+- 586b68e: The install preflight reports, for an app that uses contracts, which live install of the tenant each use would bind to and what an install would be refused for (`contracts`), read from the offers the tenant's installs run. It refuses nothing yet. `appContractsOfManifestJson` reads a stored manifest's contracts.
+- 9b4fb38: An app can declare the contracts it defines, offers and uses, and that it is a plugin, in its model: `appContractsOf` renders them for `emitModel`, and `emittedModel` refuses a malformed contract name, a schema outside the comparable subset, and a plugin that uses no contract. Nothing binds an install on them yet.
+- 95ead02: A module manifest can declare the contracts it `offers`, each with the operations serving it and the keys they check (`offersDeclaredBy` reads them off the model). `PERMISSIONS.md` renders them in an "Offered to bound installs" section. Both scope hosts' peer doors admit an install a tenant bound for an offered contract (a `bound:<contract>` marker naming that install, `boundMarker`) to that contract's operations alone, and the checker lets it hold only the keys of the contracts a live marker binds it for on that scope (`boundOfferedKeys`). Nothing seats a marker yet. The bump classifier reads that section, so a changed offer is a flagged minor rather than an unread section judged major.
+- 5b27b96: Add the studio client protocol (`STUDIO_CLIENT_PATH`, `studioClientEnsure`, `studioClientRemove`): the platform registers the studio's sign-in client at a tenant's issuer, one per tenant (D-94).
+
 ## 0.251.0
 
 ### Minor Changes

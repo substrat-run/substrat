@@ -1,4 +1,4 @@
-Status: approved v0.3 · Last updated: 2026-12-10 · v0.2 approved by the owner 2026-12-09; v0.3 records what the build decided (own turn table, section 9b)
+Status: approved v0.3, v0.4 for review · Last updated: 2026-12-10 · v0.2 approved by the owner 2026-12-09; v0.3 records what the build decided (own turn table, section 9b); v0.4 adds forgetting the conversation, which the owner asked for 2026-12-10 (section 7)
 
 # Start: dialogen på hemsidan
 
@@ -146,6 +146,14 @@ Allt besökaren skriver räknas som text som kommer utifrån, och kan innehålla
 
 **Rensning:** en dialog som ingen tagit över läggs i papperskorgen efter 30 dagar och raderas ett dygn senare med kärnans rensning, tillsammans med sina turer och sitt utkast. Ett övertaget utkasts samtal raderas inte.
 
+**Glömma samtalet:** besökaren kan när som helst välja "Glöm samtalet" och bekräfta det. Då raderas dialogen, dess turer, utkastet och delningslänken direkt, och kakan med dialognyckeln tas bort, så att en omladdning börjar tomt. Har någon redan tagit över utkastet är det den personens, och det står kvar. Då slutar bara nyckeln gälla, så att samtalet försvinner från webbläsaren. Det här är en vanlig radering av raderna, inte plattformens radering av en person: besökaren är ett anonymt delat konto, så det är dialogen som raderas, inte en person.
+
+Det som finns kvar efteråt:
+
+- **Händelserna.** Varje steg lämnar en händelse i loggen, och den står kvar. Ingen av start-händelserna bär något besökaren skrev, bara id, nummer, läge, status och version. Glömningen lämnar själv en händelse med dialogens id.
+- **Räknarna.** Timkvot, dygnskostnad och besökarkvot påverkas inte. Besökarkvotens hash försvinner efter två dygn som vanligt.
+- **Loggar.** Plattformens anropsloggar och modellvärdens loggar har sin egen lagringstid. De bär inte samtalets text.
+
 Migreringarna kan bara byggas på i efterhand, aldrig ändras. Det här är det billiga tillfället att ändra formen.
 
 ## 8. Scenariot testet ska spela upp
@@ -171,6 +179,8 @@ Migreringarna kan bara byggas på i efterhand, aldrig ändras. Det här är det 
 - När dygnstaket nås mitt i en dialog går den över till guidat läge och blir klar.
 - Ingen i tenanten `acme` ser något hos Substrat.
 - Ett utkast som ingen tagit över är borta efter 30 dagar.
+- När besökaren glömt samtalet finns varken turer, utkast eller delningslänk kvar, nyckeln öppnar ingenting, och en ny dialog börjar tom. Besökare B:s nyckel kan inte glömma A:s samtal.
+- Att glömma ett övertaget samtal tar bara bort nyckeln. Ägarens utkast står kvar.
 
 Tester som väntar på en tidsgräns ska inte vänta på riktigt. De använder en klocka i testet.
 
@@ -260,7 +270,7 @@ Det här bygger vi medvetet inte nu:
 
 | Role | What they can do |
 | --- | --- |
-| `besokare` | `dialog:starta` — Start a dialog on the homepage<br>`dialog:svara` — Answer in a dialog and read it, given its dialog key<br>`utkast:dela` — Make a read-only share link to a dialog's draft, given its dialog key<br>`utkast:redigera` — Change a dialog's draft, given its dialog key |
+| `besokare` | `dialog:glomma` — Forget a dialog for good, given its dialog key: its turns, its draft and its share link are deleted. A claimed draft stays its owner’s; only the key stops working<br>`dialog:starta` — Start a dialog on the homepage<br>`dialog:svara` — Answer in a dialog and read it, given its dialog key<br>`utkast:dela` — Make a read-only share link to a dialog's draft, given its dialog key<br>`utkast:redigera` — Change a dialog's draft, given its dialog key |
 | `lanklasare` | `utkast:las-delat` — Read a draft, given its share key. Nothing else |
 | `start-personal` | `start:raknare` — See the counters: dialogs per day and mode, model cost per day, claimed drafts. Never a conversation or a draft |
 | `utkastagare` | `utkast:ta-over` — Claim the draft of a dialog you hold the key to |
@@ -337,3 +347,5 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-10: Vertikalen flyttade in i Substrats repo som `demos/start`. Modulens id blev paketnamnet `@substrat-run/demo-start` och rättighetsnyckeln `start`; tabeller och nycklar är oförändrade.
 - 2026-12-10: Ny operation `start/rakna-anrop` under den redan systemreserverade nyckeln `dialog:assistera`: ett modellanrop som fått ett pris men inget användbart svar räknas mot dygnstaket innan dialogen går guidad. Ingen nyckel eller roll ändrades.
 - 2026-12-10: `start/dialog` svarar för ett övertaget utkast bara med att det är övertaget och dess id, så dialognyckeln läser varken utkastet eller samtalet efter övertagandet.
+- 2026-12-10: Ny nyckel `dialog:glomma` hos rollen `besokare`, för den nya operationen `start/glom` (besökaren glömmer sitt samtal; ägarens önskemål 2026-12-10, se avsnitt 7). Ingen migrering: inga tabeller eller kolumner ändrades.
+- 2026-12-11: `start/utga` körs när något har gått ut i stället för varje timme (`due: 'event'`): en ny dialog skriver när dess utkast och dess dygnsräkning går ut, och varje körning skriver nästa tid. Schemat håller samma nyckel som förut, ingen roll ändrades och ingen migrering behövdes. Timtakten gäller kvar där värden saknar scopets alarm.

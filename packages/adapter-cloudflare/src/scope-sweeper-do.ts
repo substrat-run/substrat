@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
   ExecutorDrainReport,
@@ -260,8 +260,8 @@ export interface ScopeSweeperDo {
  * which can be sooner. A scope noted during a running pass, after the pass read its roster, waits for
  * the rest of that pass plus one `intervalMs`.
  *
- * - With `SUBSTRAT_PURGE_DUE=event` off (the binding the uploader adds from the control plane's
- *   `VERTICAL_PURGE_DUE`), the pass is the only driver of everything here, so `intervalMs` is the
+ * - With `SUBSTRAT_PURGE_DUE=event` off (the binding the hosted uploader adds to every script it
+ *   uploads; a script uploaded before it, or a self-hosted one, may lack it), the pass is the only driver of everything here, so `intervalMs` is the
  *   latency of every schedule, purge, executor retry and, with `runJobs`, every job run. A deployment
  *   that starts job runs must set `runJobs`, or they are never driven.
  * - With it on, a scope's purges run from its own alarm from the first commit that bins a row. A
@@ -660,11 +660,5 @@ export async function runScopeDueWork(
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
 export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const platform = env as { CONTROL_PLANE_URL?: string; PLATFORM_SECRET?: string };
-  if (!platform.CONTROL_PLANE_URL || !platform.PLATFORM_SECRET) return;
-  await fetch(new URL('/internal/drain-scope', platform.CONTROL_PLANE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platform.PLATFORM_SECRET },
-    body: JSON.stringify({ tenantId, scopeId, platformRequests: true, exports: false }),
-  });
+  await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
 }

@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -1868,6 +1868,9 @@ describe('control-plane API', () => {
     expect(snap.kind).toBe('archive');
     expect(snap.status).toBe('active');
     expect(snap.expiresAt).toBe(expiresAt);
+    // One asked for with no expiry is kept.
+    const unending = await djson(`/tenants/${t1}/scopes/${sV2}/snapshots`, 'POST', {});
+    expect(await unending.json()).toMatchObject({ status: 'active', expiresAt: null });
 
     // Reap: the primary is refused BEFORE any delegation; the fork's wipe reaches
     // the vertical, then the row disappears here.
@@ -1980,11 +1983,30 @@ describe('control-plane API', () => {
     expect(cross.status).toBe(200);
     expect(snaps).toHaveLength(1);
     expect(((await cross.json()) as { verticalVersionId: string }).verticalVersionId).toBe(vB);
+    const forks = async () => (await host.admin.listScopes(staff, { tenantId: t1 })).filter((s) => s.forkedFrom === sV3);
+    const endsInThirtyDays = (at: string | null) =>
+      expect(Math.abs(Date.parse(at!) - Date.now() - PRE_PROMOTE_SNAPSHOT_TTL_MS)).toBeLessThan(60_000);
+    const [whole] = await forks();
+    expect(whole?.status).toBe('active');
+    endsInThirtyDays(whole!.expiresAt);
 
     // gB → gB2 is code-only: the flag is set but the digest is unchanged — no snapshot.
     const code = await djson(`/tenants/${t1}/scopes/${sV3}/version`, 'POST', { versionId: vB2, snapshot: true });
     expect(code.status).toBe(200);
     expect(snaps).toHaveLength(1);
+
+    // A copy that dies half-way leaves a fork the GC reaps, whoever asked for it and whatever
+    // expiry they named: here the bind's own, and a manual one asked to be kept.
+    fakeVertical.snapshotScope = async () => {
+      throw new ControlPlaneError(409, 'the copy died');
+    };
+    for (const [path, body] of [['version', { versionId: vA, snapshot: true }], ['snapshots', {}]] as const) {
+      const before = new Set((await forks()).map((s) => s.id));
+      expect((await djson(`/tenants/${t1}/scopes/${sV3}/${path}`, 'POST', body)).status).toBe(409);
+      const left = (await forks()).filter((s) => !before.has(s.id));
+      expect(left).toMatchObject([{ status: 'provisioning' }]);
+      endsInThirtyDays(left[0]!.expiresAt);
+    }
   });
 
   // -- per-PR previews (preview-and-snapshots.md §2/§9, D-43) ----------------
@@ -3394,6 +3416,27 @@ describe('control-plane API', () => {
     const fullDump = (await full.json()) as { masked: boolean; tables: { name: string; rows: unknown[][] }[] };
     expect(fullDump.masked).toBe(false);
     expect(fullDump.tables.find((t) => t.name === 'customers')!.rows).toEqual(customerRows);
+  });
+
+  it("exports read an app's scope in pages, never whole", async () => {
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `paged-export-${ulid().toLowerCase()}`, name: 'Paged Export Co' });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, s);
+    const jobs = { name: 'jobs', ddl: 'CREATE TABLE jobs (title TEXT)', columns: ['title'] };
+    const paged = {
+      exportScope: async () => { throw new Error('the whole scope was asked for'); },
+      exportScopePage: async (_s: string, cursor: string | null) => ({
+        tables: [{ ...jobs, rows: [[cursor === null ? 'first' : 'second']] }],
+        next: cursor === null ? 'p2' : null, loadStamp: null, revision: 'r0',
+      }),
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': paged } });
+    const read = async (path: string) => (await delegated.request(path, { headers: auth })).json();
+    const whole = { ...jobs, rows: [['first'], ['second']] };
+    expect(await read(`/tenants/${t}/scopes/${s}/export?full=true`)).toMatchObject({ tables: [whole] });
+    expect(await read(`/tenants/${t}/export?full=true`)).toMatchObject({ data: [{ tables: [whole] }] });
   });
 
   it('refuses to export a jurisdiction-pinned scope (K-32)', async () => {
@@ -5366,6 +5409,23 @@ describe('control-plane API — deploy', () => {
     expect(older.status).toBe(201);
     expect('supplyBroker' in deployed.at(-1)!.bundle).toBe(false);
     expect(JSON.parse((await host.admin.versionManifest(staff, v.verticalSlug, (await older.json()).id))!)).toMatchObject({ platformBroker: false });
+  });
+
+  it('H (#3473): refuses, where the plane requires it, a push whose version would still need the drain; never an issuer', async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    // No broker (an older kernel), and a broker whose scopes predate the hand-off (#4281): both still need the drain.
+    for (const body of ['export default {}', `${broker} export default {}`]) {
+      const res = await pushRequired('fsm-handoff', form(manifest(), 'worker.js', body));
+      expect(res.status).toBe(422);
+      expect(((await res.json()) as { detail: string }).detail).toContain('adapter-cloudflare to 0.255.0 or later');
+    }
+    const handsOff = `${broker} class S { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    expect((await pushRequired('fsm-handoff', form(manifest(), 'worker.js', handsOff))).status).toBe(201);
+    // An issuer runs no kernel scope, and the switch off (the default) accepts the old version, as before.
+    expect((await pushRequired('fsm-issuer', form(manifest({ provides: ['oidc-issuer'] })))).status).toBe(201);
+    expect((await push('fsm-handoff', form(manifest({ version: '0.1.1' })))).status).toBe(201);
   });
 
   /**

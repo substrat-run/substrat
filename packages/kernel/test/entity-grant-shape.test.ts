@@ -28,7 +28,7 @@ describe('a declared entity-grant shape, topped up (#2071)', () => {
       id TEXT PRIMARY KEY, type TEXT, schema_version INTEGER, occurred_at TEXT, tenant_id TEXT,
       scope_id TEXT, actor TEXT, entity_type TEXT, entity_id TEXT, pii_class TEXT, subject_id TEXT,
       authorization TEXT, impersonation TEXT, operation TEXT, version TEXT, caused_by TEXT,
-      invocation_id TEXT, payload TEXT
+      invocation_id TEXT, entity_seq INTEGER, payload TEXT
     )`);
     const sql: SwitchSql = {
       all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],

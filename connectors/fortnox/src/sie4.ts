@@ -41,6 +41,9 @@ export const CP437_HIGH =
   '\u03b1\u00df\u0393\u03c0\u03a3\u03c3\u00b5\u03c4\u03a6\u0398\u03a9\u03b4\u221e\u03c6\u03b5\u2229' +
   '\u2261\u00b1\u2265\u2264\u2320\u2321\u00f7\u2248\u00b0\u2219\u00b7\u221a\u207f\u00b2\u25a0\u00a0';
 
+/** How many bytes {@link decodeSie} turns into text at a time: few enough to be one call's arguments. */
+export const DECODE_BLOCK_BYTES = 8192;
+
 /**
  * Decode a SIE file's bytes, honouring the charset it declares in `#FORMAT`.
  *
@@ -81,13 +84,16 @@ export function decodeSie(bytes: ArrayBuffer | Uint8Array): string {
     );
   }
 
-  let out = '';
-  for (const byte of view) {
-    // The index is provably in range (0x00–0x7F took the other branch), so the
-    // fallback is unreachable; it is here only because the compiler cannot see that.
-    out += byte < 0x80 ? String.fromCharCode(byte) : (CP437_HIGH[byte - 0x80] ?? '\ufffd');
+  // In blocks, never `out += character`: V8 links a node per append, all of them alive until the
+  // string is flattened, so a 2 MB file held 40 MB of a Worker's 128 MB (#4189).
+  const blocks: string[] = [];
+  for (let at = 0; at < view.length; at += DECODE_BLOCK_BYTES) {
+    const codes = Uint16Array.from(view.subarray(at, at + DECODE_BLOCK_BYTES), (byte) =>
+      byte < 0x80 ? byte : CP437_HIGH.charCodeAt(byte - 0x80),
+    );
+    blocks.push(String.fromCharCode(...codes));
   }
-  return out;
+  return blocks.join('');
 }
 
 /** A parsed `#KONTO` — the chart of accounts. */
@@ -210,23 +216,20 @@ export function splitSieLine(line: string): string[] {
       continue;
     }
     if (ch === '"') {
+      // Cut whole, never `out += character`: as in `decodeSie`, that held about 20 bytes a character
+      // for every text of the year (#4189). Only an escape starts a new piece.
       let out = '';
       i += 1;
-      while (i < line.length) {
-        const c = line[i]!;
-        if (c === '\\' && i + 1 < line.length) {
-          out += line[i + 1];
+      let from = i;
+      while (i < line.length && line[i] !== '"') {
+        if (line[i] === '\\' && i + 1 < line.length) {
+          out += line.slice(from, i);
+          from = i + 1;
           i += 2;
-          continue;
-        }
-        if (c === '"') {
-          i += 1;
-          break;
-        }
-        out += c;
-        i += 1;
+        } else i += 1;
       }
-      fields.push(out);
+      fields.push(out + line.slice(from, i));
+      i += 1;
       continue;
     }
     let start = i;
@@ -287,8 +290,21 @@ export function sieAmount(raw: string | undefined): string {
   return frac === '' ? `${sign}${int}` : `${sign}${int}.${frac}`;
 }
 
+/** What a SIE4 document says beside its vouchers. */
+export type SieHeader = Omit<SieLedger, 'vouchers'>;
+
 /**
- * Parse a SIE4 document.
+ * Parse a SIE4 document whole. A year of vouchers is many times its file once parsed, so a caller
+ * with a memory limit reads with {@link readSie4} instead.
+ */
+export function parseSie4(text: string): SieLedger {
+  const vouchers: SieVoucher[] = [];
+  return { ...readSie4(text, (voucher) => vouchers.push(voucher)), vouchers };
+}
+
+/**
+ * Read a SIE4 document line by line, handing each voucher to `onVoucher` as it ends and keeping none
+ * (#4189). Without `onVoucher` the vouchers are stepped over unread.
  *
  * Tolerant by design: an unknown post is skipped, a malformed `#TRANS` outside a
  * voucher is ignored rather than fatal, and a voucher block that never closes still
@@ -296,8 +312,8 @@ export function sieAmount(raw: string | undefined): string {
  * is worse than one that reports what it could read — the caller can see the totals
  * and the account coverage, which is where a real problem shows up anyway.
  */
-export function parseSie4(text: string): SieLedger {
-  const ledger: SieLedger = {
+export function readSie4(text: string, onVoucher?: (voucher: SieVoucher) => void): SieHeader {
+  const ledger: SieHeader = {
     company: '',
     organizationNumber: '',
     currency: 'SEK',
@@ -305,26 +321,25 @@ export function parseSie4(text: string): SieLedger {
     accounts: [],
     dimensions: [],
     objects: [],
-    vouchers: [],
   };
 
   let current: SieVoucher | null = null;
-  let inBlock = false;
+  const endVoucher = () => {
+    if (current !== null) onVoucher?.(current);
+    current = null;
+  };
 
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === '') continue;
+  for (let at = 0, end = 0; at < text.length; at = end + 1) {
+    end = text.indexOf('\n', at);
+    if (end === -1) end = text.length;
+    const line = text.slice(at, end).trim();
 
-    if (line === '{') {
-      inBlock = true;
-      continue;
-    }
     if (line === '}') {
-      inBlock = false;
-      current = null;
+      endVoucher();
       continue;
     }
     if (!line.startsWith('#')) continue;
+    if (onVoucher === undefined && (line.startsWith('#VER') || line.startsWith('#TRANS'))) continue;
 
     const fields = splitSieLine(line);
     const post = fields[0];
@@ -359,6 +374,7 @@ export function parseSie4(text: string): SieLedger {
         break;
       case '#VER': {
         // `#VER <serie> <nr> <datum> [text] [regdatum] [sign]`
+        endVoucher();
         current = {
           series: fields[1] ?? '',
           number: fields[2] ?? '',
@@ -366,7 +382,6 @@ export function parseSie4(text: string): SieLedger {
           text: fields[4] ?? '',
           transactions: [],
         };
-        ledger.vouchers.push(current);
         break;
       }
       case '#TRANS': {
@@ -390,8 +405,8 @@ export function parseSie4(text: string): SieLedger {
       default:
         break;
     }
-    void inBlock;
   }
+  endVoucher();
 
   return ledger;
 }

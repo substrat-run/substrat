@@ -3,8 +3,16 @@ export {
   tenantCredentialPin,
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
+  servingCeilingOf,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor } from './api.js';
+export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export {
+  SERVING_CEILING_USD_DEFAULT,
+  SERVING_CEILING_WARN_SHARE,
+  SERVING_CHECK_INTERVAL_MS,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
 export {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -206,6 +214,7 @@ export {
   type ProvisionSiblingResult,
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
+export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   removeManagedSignIn,
@@ -246,6 +255,7 @@ export {
   type TenantDueEvidenceReading,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
 export {
   sendEmailHandler,
   sendFailureStatus,
@@ -253,6 +263,8 @@ export {
   MAX_EMAIL_SEND_ATTEMPTS,
   EMAIL_RETRY_BASE_MS,
   EMAIL_RETRY_MAX_MS,
+  EMAIL_QUOTA_WAIT_MS,
+  EMAIL_QUOTA_WAIT_ROOM,
   ENVIRONMENT_OWN_MAIL_UNWIRED,
   ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   type EmailSent,
@@ -286,6 +298,21 @@ export {
 } from './platform-scope-stores.js';
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
+export {
+  contractBindingTargets,
+  oneInstallChoice,
+  refusalText,
+  type ContractBindingAnswer,
+  type ContractBindingChoice,
+  type ContractBindingDecision,
+  type ContractBindingPlan,
+  type ContractBindingRefusal,
+  type ContractBindingTarget,
+  type InstallChoice,
+  type PeopleChoice,
+  type PlannedUse,
+  type UseCandidate,
+} from './contract-binding.js';
 export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
 export {
   assertSandboxContract,
@@ -327,6 +354,7 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   admitOutsideConnectorRelease,
@@ -618,6 +646,7 @@ export {
   readAdminLogHistory,
   readWholeAdminLog,
   type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.

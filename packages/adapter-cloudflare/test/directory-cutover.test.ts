@@ -36,10 +36,19 @@ async function verified(more?: (sql: SqlStorage, w: World) => void): Promise<{ d
     sql.exec(`DELETE FROM directory_mirror_outbox`);
     return w;
   });
-  await directory.settleDirectoryBackfill();
+  await refilled(directory);
   await compareAgain(directory);
   await directory.settleDirectoryMirror();
   return { directory, world };
+}
+
+/** The backfill settled until it has nothing left to do: one settle stops early where a pass defers. */
+async function refilled(directory: Directory): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if ((await directory.settleDirectoryBackfill())?.length === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the backfill did not finish');
 }
 
 /**
@@ -232,7 +241,10 @@ describe('directory cut-over (K-68 step 3e)', () => {
       refused: expect.stringMatching(/finished in an earlier run.*compare again$/),
     });
 
-    // Compared again, every family read: admitted, and every one frozen in.
+    // Compared again, every family read: admitted, and every one frozen in. The moved `since` starts a new
+    // backfill run from the directory's alarm, and a comparison that began before it refilled the tenant is refused.
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
   });
@@ -950,6 +962,41 @@ const withMeridianScope = (sql: SqlStorage, w: World): void => {
 };
 
 describe('directory cut-over, connections (K-68 step 3e)', () => {
+  it('a connection call that names its tenant is held to it: the right one is served, another is refused before anything is written', async () => {
+    // A directory with no cut-over: the check holds whichever store has the connection.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`named-${ulid()}`)) as unknown as Directory;
+    const world = { t: ulid(), other: ulid(), connection: `conn-${ulid()}` };
+    await runInDurableObject(directory as unknown as DurableObjectStub, (_i, state) => {
+      for (const id of [world.t, world.other]) insertOf(state.storage.sql, 'tenants', { tenant_id: id, slug: `n-${id.toLowerCase()}`, name: 'N', status: 'active', created_at: NOW });
+      insertOf(state.storage.sql, '_substrat_connections', { id: world.connection, tenant_id: world.t });
+    });
+    await directory.putConnectorState(world.connection, 'named', '"mine"', NOW, world.t);
+    expect(await directory.getConnectorState(world.connection, 'named', world.t)).toBe('"mine"');
+    expect(await directory.listConnectorState(world.connection, 'named', world.t)).toEqual([{ key: 'named', value: '"mine"' }]);
+    expect(await directory.recordConnectionUse(world.connection, null, NOW, world.t)).toMatchObject({ tenantId: world.t });
+    const key = { connectionId: world.connection, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };
+    expect(await directory.insertConnectionKey(key, world.t)).toEqual({ key_id: 'sk-1', public_key: 'pub-1' });
+    await directory.updateConnectionSecret(world.connection, 'k1', 'sealed-mine', null, NOW, entry(world.t, 'reconnect') as never);
+    for (const call of [
+      () => directory.recordConnectionUse(world.connection, 'boom', NOW, world.other),
+      () => directory.putConnectorState(world.connection, 'named', '"theirs"', NOW, world.other),
+      () => directory.swapConnectorState(world.connection, 'named', '"mine"', '"theirs"', NOW, world.other),
+      () => directory.putConnectorStateFenced(world.connection, 'named', '"mine"', [{ key: 'named', value: '"theirs"' }], NOW, world.other),
+      () => directory.getConnectorState(world.connection, 'named', world.other),
+      () => directory.listConnectorState(world.connection, undefined, world.other),
+      () => directory.readConnection(world.connection, world.other),
+      () => directory.readConnectionKeys(world.connection, world.other),
+      () => directory.insertConnectionKey({ ...key, keyId: 'sk-2' }, world.other),
+      () => directory.updateConnectionSecret(world.connection, 'k2', 'sealed-theirs', FAR, NOW, entry(world.other, 'reconnect') as never),
+      () => directory.revokeConnection(world.connection, NOW, entry(world.other, 'disconnect') as never),
+    ]) {
+      await expect(call).rejects.toThrow(/does not belong to tenant/);
+    }
+    expect(await directory.getConnectorState(world.connection, 'named')).toBe('"mine"');
+    expect(await directory.readConnection(world.connection, world.t)).toMatchObject({ last_error: null, expires_at: null, revoked_at: null });
+    expect((await directory.readConnectionKeys(world.connection, world.t)).map((k) => k.key_id)).toEqual(['sk-1']);
+  });
+
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withMeridianScope);
     const t = world.t;
@@ -1273,7 +1320,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const deadline = entry(t, 'setScopeExpiry');
     expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);
     expect(await adminIds(directory, [deadline.id])).toEqual([deadline.id]);
-    await directory.markScopeProvisioned(a, 'ver-1');
+    // With the contract bindings its reconcile delivered (app contracts step 5b), in the object's row.
+    await directory.markScopeProvisioned(a, 'ver-1', true, [], undefined, ['notes S a']);
+    const receipt = await runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT bound_shapes FROM scopes WHERE scope_id = ?`, a).toArray());
+    expect(receipt).toEqual([{ bound_shapes: '{"version":"ver-1","types":[],"contracts":["notes S a"]}' }]);
 
     // Archived, then fenced and claimed: the directory's lifecycle revision rides the object's write.
     expect(await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive')).toMatchObject({ ok: true, children: [] });

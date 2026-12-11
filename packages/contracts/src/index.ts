@@ -22,6 +22,7 @@ export * from './ids.js';
 export * from './registry.js';
 // D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
 export * from './contract-shape.js';
+export * from './schema-shape.js';
 // D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
 export * from './app-contracts.js';
 export * from './release-version.js';
@@ -32,7 +33,6 @@ export * from './script-names.js';
 export {
   SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
-  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -46,10 +46,8 @@ export {
   scopeStoreBodyDigest,
   scopeStoreEnvelopeAdmits,
   scopeStoreEnvelopeFresh,
-  STORE_SETTING_ALL,
   STORE_STAGE_MAX_AGE_MS,
   STORE_CALL_MAX_BYTES,
-  storeSettingSelects,
   STORE_DUMP_PAGE_MAX_BYTES,
   STORE_FENCE_DRAINING_CODE,
   STORE_FENCED_CODE,
@@ -62,7 +60,6 @@ export {
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
-  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
@@ -103,6 +100,7 @@ export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
 export * from './egress-deny.js';
+export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
@@ -162,6 +160,7 @@ export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
 export * from './pass-public-reads.js';
+export * from './scope-prompts.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';

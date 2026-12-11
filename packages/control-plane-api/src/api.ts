@@ -1,4 +1,4 @@
-import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -228,7 +228,7 @@ import type {
 import {
   defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
-import { upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
+import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
@@ -297,11 +297,14 @@ import {
   REGISTRY_TENANTS_PAGE_MAX,
   type RegistryTenantPage,
   type RegistryTenantQuery,
+  peerBindingName,
+  samePeerVertical,
 } from '@substrat-run/kernel';
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
+import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import {
@@ -309,9 +312,23 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
-import { scopeBuildRefusal } from './scope-build.js';
+import { scopeBuildRefusal, scopePushTarget } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
-import { builtForScopeOf, installPreflightOf } from './install-preflight.js';
+import {
+  BINDABLE_INSTALL_STATUSES,
+  boundUseBreakRefusal,
+  boundUseBreaksOf,
+  builtForScopeOf,
+  contractInstallsOf,
+  installBoundRefusal,
+  installPreflightOf,
+  offeringInstallsIn,
+  retireBlockersOf,
+  runningContractsOf,
+  usesContracts,
+} from './install-preflight.js';
+import { contractBindingPlan, contractBindingTargets, boundContractsWith, heldBindingsOf, sameContracts, targetsWithOtherContracts, usesMovedBy, type ContractBindingAnswer } from './contract-binding.js';
+import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -330,9 +347,11 @@ import {
   readAdminLogHistoryPage,
   readDirectoryHistory,
   readWholeAdminLog,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
+import { modelUsageReads } from './model-usage-history.js';
+import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
@@ -529,7 +548,7 @@ import {
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
-import { deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
+import { brokerHandOffRefusal, deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -538,7 +557,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -555,7 +574,16 @@ import { unboundConnectorVersions, unboundCredentialRefusal } from './credential
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
-import { allowanceWindow, foldTeamAllowance, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import {
+  holdsCard,
+  releaseServingHoldOnCard,
+  SERVING_CEILING_USD_DEFAULT,
+  servingCeilingCheck,
+  servingNoticeFor,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
+import { allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -793,9 +821,10 @@ export interface ControlPlaneApiOptions {
   /**
    * K-70: whether history before the directory's window is read from the lake (`directory-lake-
    * reads.ts`): `off` (the default) reads only the directory, `compare` also reads the lake and
-   * logs a difference, `on` reads the lake for it. Needs `lakeQuery`; without it, `off`.
+   * logs a difference, `on` reads the lake for it. One mode for every data set, or a mode per data
+   * set. Needs `lakeQuery`; without it, `off`.
    */
-  directoryLakeReads?: DirectoryLakeReads;
+  directoryLakeReads?: DirectoryLakeReadsSetting;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -922,6 +951,13 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * The actor the platform's service token resolves to. The builder hands a built release over on it,
+   * and only from this actor is the name of the one who pushed it taken (`PUSHED_BY_HEADER`): a person
+   * on staff, whose own name the audit rows carry, cannot write them in another's. Absent, the name is
+   * ignored and the release is recorded as the caller's.
+   */
+  serviceActor?: PlatformActorId;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
   /** The largest request, as sent, read whole to judge whether its build can be accepted: `ACCEPTED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
@@ -937,6 +973,13 @@ export interface ControlPlaneApiOptions {
    * accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * K-74, H (#3473): refuse a push whose version would still need the drain: one the platform could not
+   * give its delivery broker, or whose scopes do not hand a sweeper's report to it
+   * (`brokerHandOffRefusal`). An issuer is never refused here. Absent ⇒ off: such a version is accepted
+   * and keeps the drain, as before. A version accepted while it was off is never refused at a later upload.
+   */
+  brokerHandOffRequired?: boolean;
   /**
    * D-83 (#3530): let a person pair a named environment with an environment of another name of a target
    * app (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`). Absent ⇒ off: the `PUT` is
@@ -1076,6 +1119,26 @@ export interface ControlPlaneApiOptions {
    */
   billingGate?: 'on';
   /**
+   * D-88's serving ceiling (amended 2026-12-09, #3186): whether a team with no card on file is held
+   * from serving once its month reaches `billingServingCeilingUsd`, until a card is added or the
+   * month turns. The check runs when the team's usage is written (a model-usage line, the cost rollup
+   * recording its day), at most once per 15 minutes per team, on the team's payer. Past 80% its
+   * owners are told once a month, and at the ceiling once more (`servingNotify`). Absent ⇒ nothing is
+   * held (the default), and the allowance read carries no `servingCeiling`.
+   */
+  billingServingCeiling?: 'on';
+  /** The ceiling in USD, a decimal string. Default `SERVING_CEILING_USD_DEFAULT` (50). */
+  billingServingCeilingUsd?: string;
+  /** Tells a team's owners of a warning or a stop; absent ⇒ the check holds and tells nobody. */
+  servingNotify?: (notice: ServingNotice) => Promise<void>;
+  /**
+   * D-88's gate (#3186): where the gate keeps each team's month for `GATE_ALLOWANCE_TTL_MS`, so a
+   * team's changes do not each read its whole month. The plane builds its API per request, so the
+   * worker holds one per isolate (`gateAllowanceCache()`) and hands it in. Absent ⇒ every change reads
+   * the month. The card is never kept: it is read on every change.
+   */
+  billingGateCache?: GateAllowanceCache;
+  /**
    * D-88 (#3186): a team's card on file, saved through the billing app's own Stripe connection
    * (`GET|POST /tenants/:tenantId/billing/card`, `POST …/card/portal`, `POST …/card/refresh`). See
    * `billing-card.ts`. Absent ⇒ the routes answer 501 (the default), and Billing offers no card. The
@@ -1084,9 +1147,8 @@ export interface ControlPlaneApiOptions {
   billingCard?: BillingCardOptions;
   /**
    * D-80 (#3439): a manager's list of the tenants it provisioned
-   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. Its own
-   * setting rather than `managedTenantUsage`'s, so it ships off where that one is on. Unset, the
-   * route answers 501.
+   * (`GET /tenants/:tenantId/managed-tenants`), the directory read by `provisionedByTenant`. The
+   * hosted control plane always has it on. Unset, the route answers 501.
    */
   managedTenantList?: 'on';
   /**
@@ -1112,6 +1174,12 @@ export interface ControlPlaneApiOptions {
    * serving script with values of its own. Absent ⇒ only the dry run answers (the default).
    */
   versionRewrap?: 'on';
+  /**
+   * K-58 step 7 (W6): which apps' serving uploads are given values of their own (Q10) in place of the
+   * shared legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`.
+   * Absent ⇒ off (the default), and every upload carries the shared ones as before.
+   */
+  wireCredentialWithdraw?: string;
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -1560,6 +1628,13 @@ class EnvironmentServeBehindScript extends ControlPlaneError {
   }
 }
 
+/** A promote whose copy of an installed app, taken before its version record moves, failed. The new code is live. */
+class PrePromoteCopyFailed extends Error {
+  constructor(cause: unknown) {
+    super(messageOfThrow(cause), { cause });
+  }
+}
+
 class ServeRecordBehindScript extends ControlPlaneError {
   constructor(slug: string) {
     super(
@@ -1739,6 +1814,27 @@ function narrowToCaller<T extends { tenantId: string }>(
 }
 
 /**
+ * App-contracts §6 (build step 4): a push of a version of `slug` whose offers no longer fit a use
+ * bound to an install of it, in any tenant, refused before anything is uploaded or published, with
+ * the breaks narrowed to the caller as the export-break listing is. `pushedFor` is the workspace a
+ * staff call pushes for: the studio's release and an accepted build's are the platform's own calls,
+ * and that workspace reads their refusal. Null when nothing breaks.
+ */
+async function boundUseRefusal(
+  c: Context<{ Variables: Vars }>,
+  slug: string,
+  manifestJson: string,
+  pushedFor: TenantId | null = null,
+): Promise<Response | null> {
+  const breaks = await boundUseBreaksOf({ admin: c.var.admin, actor: c.get('actor') }, slug, appContractsOfManifestJson(manifestJson)?.offers);
+  if (breaks.length === 0) return null;
+  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')) ?? pushedFor);
+  return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+    contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
+  });
+}
+
+/**
  * The promote answer's `storeBackfill` (#825), present only when the backfill has something to
  * say, and narrowed to what the caller may see ({@link narrowToCaller}).
  */
@@ -1814,12 +1910,12 @@ const addSiblingScopeBody = z.object({
 });
 
 /**
- * D-83 (#3530): why the app's version, as `manifestJson` declares it, does not let a named environment
- * hold `key` of its own, or null when it does. Only a declared setting that is neither a secret, which
- * the directory row would hold in the clear, nor a model choice, which is priced and judged against the
- * platform's catalogue where an install's is set.
+ * D-83 (#3530): whether the app's version, as `manifestJson` declares it, lets a named environment hold
+ * `key` of its own, and as which kind: a declared secret is sealed before it is stored. `refused` says why
+ * not: the version declares no such setting, or it is a model choice, which is priced and judged against
+ * the platform's catalogue where an install's is set.
  */
-export function environmentSettingRefusal(manifestJson: string | null, key: string): string | null {
+export function environmentSettingKind(manifestJson: string | null, key: string): 'plain' | 'secret' | { refused: string } {
   let specs: EnvVarSpec[] = [];
   try {
     const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
@@ -1828,10 +1924,9 @@ export function environmentSettingRefusal(manifestJson: string | null, key: stri
     // An unreadable manifest declares nothing.
   }
   const spec = specs.find((s) => s.key === key);
-  if (!spec) return `the version this environment serves declares no setting '${key}'`;
-  if (spec.secret) return `'${key}' is a secret, and an environment holds no secret of its own yet`;
-  if (spec.kind === 'model') return `'${key}' is a model choice, which an environment does not hold of its own`;
-  return null;
+  if (!spec) return { refused: `the version this environment serves declares no setting '${key}'` };
+  if (spec.kind === 'model') return { refused: `'${key}' is a model choice, which an environment does not hold of its own` };
+  return spec.secret ? 'secret' : 'plain';
 }
 
 const configureInstanceBody = z.object({
@@ -1986,6 +2081,19 @@ const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: t
 //               what keeps every pre-#493 caller (and self-host) working unchanged
 /** #3613: what a staff admission may carry: the install review it was made on. */
 const admitVersionBody = z.object({ review: admissionReview.optional() }).strict();
+
+/**
+ * The spine tables whose rows say a scope holds state: adapter-cloudflare's `HOLDS_DATA_TABLES`, the
+ * set a scope object judges itself by. Any other spine row can be in a store that merely woke.
+ */
+const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', '_substrat_tuples', '_substrat_outbox', '_substrat_schedule_state']);
+
+/** Whether any row in these dumped tables says the scope they are of holds state, its modules' own included. */
+const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
+  tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
+
+/** A reap's backup that holds none of the scope's data (`backupScope`). */
+class EmptyScopeBackup extends ControlPlaneError {}
 
 const reapScopeBody = z
   .object({
@@ -2393,10 +2501,225 @@ async function markupScheduleFor(admin: HostAdmin, actor: PlatformActorId, tenan
   return admin.listMarkup(actor, tenantId ? { tenantId } : undefined);
 }
 
+/**
+ * #3316: the readings one platform-usage fold takes over `window`, for one tenant or all, or null
+ * when this plane keeps no cost rollup, request or storage history, or markup schedule.
+ */
+export async function platformUsageInputsOf(
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  window: { since: string; until: string },
+  tenantId?: TenantId,
+  shared?: MonthSharedReads,
+): Promise<PlatformUsageInputs | null> {
+  // Every source or none: a host without request or storage history would read as zero usage.
+  if (!admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
+  const schedule = shared?.markup ?? (await markupScheduleFor(admin, actor, tenantId));
+  if (!schedule) return null;
+  const filter = { ...(tenantId ? { tenantId } : {}), ...window };
+  // The day ledger first: a day's marker and its rows commit together, so every day it calls
+  // read has its rows in the totals read after it. Read the other way, a day committed between
+  // the two reads would count as read with no usage. A ledger read once for a whole team was read
+  // before any of the team's totals, so it holds the same.
+  const reads = shared?.reads ?? (await admin.listCostRollupDays(actor, window));
+  // K-70: a window may start before the directory's.
+  const rollups = rollupReads(directoryHistoryDepsOf(options, admin, actor));
+  const [costs, requests, storage] = await Promise.all([
+    rollups.sumCostDays!(actor, filter),
+    rollups.listRequestDays!(actor, { ...filter, limit: REQUEST_ROLLUP_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= REQUEST_ROLLUP_LIMIT_MAX })),
+    admin.listScopeStorage(actor, { ...filter, limit: STORAGE_HISTORY_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= STORAGE_HISTORY_LIMIT_MAX })),
+  ]);
+  return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
+}
+
+/**
+ * What `readTeamAllowanceOf` takes from the API's options: the model margin, the review scope, and where
+ * rows older than the directory's window are read (K-70). The last two matter for a closed month
+ * alone; a caller that only reads the current one need not name them.
+ */
+export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage' | 'lakeQuery' | 'directoryLakeReads'>;
+
+/** K-70: what a history read across the directory's window takes from the API's options. */
+const directoryHistoryDepsOf = (options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>, admin: HostAdmin, actor: PlatformActorId) => ({
+  admin,
+  actor,
+  lake: options.lakeQuery,
+  mode: options.directoryLakeReads ?? 'off',
+  nowMs: Date.now(),
+  report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
+});
+
+/**
+ * One tenant's own month at the platform's price: its closed days of platform usage and its model
+ * calls so far. Null when this plane keeps no cost rollup, request or storage history, or markup
+ * schedule (every source or none, as platform usage asks: a host missing one would read as less usage).
+ */
+async function readOwnMonthOf(
+  options: AllowanceReadOptions,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  window: AllowanceWindow,
+  shared?: MonthSharedReads,
+): Promise<OwnMonth | null> {
+  const markup = shared?.markup ?? (await markupScheduleFor(admin, actor, tenantId));
+  if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
+  // The closed days and the calls so far are apart, so they are read side by side.
+  const [platform, models] = await Promise.all([
+    window.lastClosedDay === null
+      ? null
+      : platformUsageInputsOf(options, admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId, { markup, ...(shared ? { reads: shared.reads } : {}) })
+          .then((inputs) => (inputs ? foldTenantPlatformUsage(inputs, tenantId) : null)),
+    // K-70: a closed month may start before the directory's window.
+    modelUsageReads(directoryHistoryDepsOf(options, admin, actor)).summarizeModelUsage(
+      actor,
+      { tenantId, since: window.modelsSince, until: window.modelsUntil },
+      platformModelMarginFor(markup, window.modelsUntil, options.modelMarginPercent ?? DEFAULT_MODEL_MARGIN_PERCENT),
+      { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
+    ),
+  ]);
+  return { platform, models: models.totals };
+}
+
+/**
+ * Every tenant below `team`, up to `managedMax + 1` (which tells a team past the ceiling from one
+ * exactly at it), level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep. A level's
+ * managers are listed side by side, so the walk takes one round per level however many tenants a
+ * level holds, and each manager's own tenants are paged. Kept in parent order, so the tenants
+ * counted when a team is past the ceiling are the ones a walk in order would count.
+ */
+async function tenantsBelow(admin: HostAdmin, actor: PlatformActorId, team: TenantId, managedMax: number): Promise<Tenant[]> {
+  const provisioned: Tenant[] = [];
+  let level: TenantId[] = [team];
+  for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= managedMax; depth++) {
+    const wanted = managedMax + 1 - provisioned.length;
+    const pages = await Promise.all(level.map(async (parent) => {
+      const found: Tenant[] = [];
+      let cursor: string | undefined;
+      while (found.length < wanted) {
+        const limit = Math.min(MANAGED_LIST_PAGE, wanted - found.length);
+        const page = await admin.listTenants(actor, { provisionedByTenant: parent, limit, ...(cursor ? { cursor } : {}) });
+        found.push(...page);
+        const last = page.at(-1);
+        if (page.length < limit || !last) break;
+        cursor = last.id;
+      }
+      return found;
+    }));
+    const next = pages.flat().slice(0, wanted);
+    provisioned.push(...next);
+    level = next.map((t) => t.id);
+  }
+  return provisioned;
+}
+
+/**
+ * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it
+ * (and the gate, the overage charge and the serving ceiling's check read it), or null when this plane
+ * keeps none of the sources (`readOwnMonthOf`). D-80: the team's month counts every tenant it
+ * provisioned, each read on its own and itemised, against the team's one allowance, so the gate, the
+ * overage charge and the serving ceiling bill the team for them; `managedMax` at most (the view's
+ * `MANAGED_MONTHS_MAX` unless a caller asks for more, as the overage charge does), past which the
+ * figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
+ * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
+ * names the team it is billed through and has no allowance of its own.
+ */
+export async function readTeamAllowanceOf(
+  options: AllowanceReadOptions,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  window: AllowanceWindow,
+  now: Date,
+  managedMax: number = MANAGED_MONTHS_MAX,
+  root = false,
+): Promise<TeamBillingAllowance | null> {
+  if (!admin.listMarkup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
+  // A fixed number of rounds whatever the team's size: who pays, the readings every tenant's month
+  // shares (the whole markup schedule, which prices each tenant by its own rows as its filtered read
+  // does, and the month's day ledger) and the tenants below it, side by side; then every month.
+  // `root` is a caller that already walked the chain to this team (the gate).
+  const [payer, markup, reads, provisioned] = await Promise.all([
+    root ? tenantId : payerOf(admin, actor, tenantId),
+    markupScheduleFor(admin, actor),
+    window.lastClosedDay === null ? [] : admin.listCostRollupDays(actor, { since: window.firstDay, until: window.lastClosedDay }),
+    tenantsBelow(admin, actor, tenantId, managedMax),
+  ]);
+  if (!markup) return null;
+  const shared: MonthSharedReads = { markup, reads };
+  const readAt = now.toISOString();
+  if (payer !== null && payer !== tenantId) {
+    const own = await readOwnMonthOf(options, admin, actor, tenantId, window, shared);
+    return own ? teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer })) : null;
+  }
+  const counted = provisioned.slice(0, managedMax);
+  // The team's own month and each managed tenant's, `MONTH_READS_IN_FLIGHT` at a time: the view and
+  // the gate read every one at once, the overage charge's larger walk in rounds of that many.
+  const months = await inFlight([tenantId, ...counted.map((t) => t.id)], MONTH_READS_IN_FLIGHT, (t) => readOwnMonthOf(options, admin, actor, t, window, shared));
+  const [own, ...managedMonths] = months;
+  if (!own) return null;
+  const tenants: ManagedMonth[] = counted.map((t, k) => {
+    const month = managedMonths[k];
+    const folded = month ? foldTeamAllowance({ window, readAt, ...month }) : null;
+    return { id: t.id, slug: t.slug, name: t.name, usedUsd: folded?.usedUsd ?? '0', lowerBound: folded?.lowerBound ?? true };
+  });
+  return teamBillingAllowance.parse(foldTeamAllowance({
+    window, readAt, ...own, managed: { tenants, truncated: provisioned.length > managedMax },
+  }));
+}
+
+/** What the serving ceiling takes from the API's options. */
+export type ServingCeilingApiOptions = AllowanceReadOptions &
+  Pick<ControlPlaneApiOptions, 'billingServingCeiling' | 'billingServingCeilingUsd' | 'servingNotify'>;
+
+/**
+ * D-88's serving ceiling check, as the API and every other writer of a team's usage (the drain, a
+ * review, the cost rollup) build it from the same options: null while it is switched off.
+ */
+export function servingCeilingOf(options: ServingCeilingApiOptions): ServingCeilingCheck | null {
+  if (options.billingServingCeiling !== 'on') return null;
+  return servingCeilingCheck({
+    ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT,
+    readAllowance: (admin, actor, payer, window, now) => readTeamAllowanceOf(options, admin, actor, payer, window, now, MANAGED_MONTHS_MAX, true),
+    ...(options.servingNotify ? { notify: options.servingNotify } : {}),
+  });
+}
+
 /** The platform's `model-calls` rate on `at`'s day: the summary's headline rate. */
 function platformModelMarginFor(markup: readonly MarkupRow[] | null, at: string, fallback: number): number {
   const percent = markup ? markupPercentFor(markup, { tenantId: null, dimension: 'model-calls', kind: 'live', day: at.slice(0, 10) }) : null;
   return percent ?? fallback;
+}
+
+/**
+ * The readings every tenant's month in one team shares (D-88, #3186): the markup schedule, whole or
+ * the tenant's own rows, and the closed days' cost-rollup ledger. A team reads them once, not once a
+ * tenant.
+ */
+interface MonthSharedReads {
+  markup: MarkupRow[];
+  reads?: Awaited<ReturnType<NonNullable<HostAdmin['listCostRollupDays']>>>;
+}
+
+/**
+ * How many tenants' months one team read has in flight at once (D-88, #3186): every one a view or the
+ * gate counts (`MANAGED_MONTHS_MAX` and the team), so neither waits on a tenant before reading the
+ * next; the overage charge's longer walk goes in rounds of this many.
+ */
+const MONTH_READS_IN_FLIGHT = MANAGED_MONTHS_MAX + 1;
+
+/** `fn` over `items`, at most `limit` at once, the results in the items' order. */
+async function inFlight<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  }));
+  return out;
 }
 
 /**
@@ -2564,6 +2887,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
+  // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
+  // The installs bound to this one by a contract: what an archive of it is refused for.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -4094,6 +4421,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
     await c.var.admin.grantEntitlement(c.get('actor'), tenantId, key, plan);
+    if (key === PAYMENT_METHOD_ENTITLEMENT) await releaseServingHoldOnCard(c.var.admin, c.get('actor'), tenantId);
     return c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantId));
   });
 
@@ -4286,7 +4614,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
     // One row past the page says whether the window holds more than it returned.
-    const rows = await admin.listRequestDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listRequestDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
@@ -4340,7 +4668,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
-    const rows = await admin.listCostDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listCostDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
@@ -4485,28 +4813,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = new Date(Date.parse(`${q.until}T00:00:00Z`) - (q.days - 1) * 86_400_000).toISOString().slice(0, 10);
     return { since, until: q.until };
   };
-  const platformUsageInputs = async (
-    admin: HostAdmin,
-    actor: PlatformActorId,
-    window: { since: string; until: string },
-    tenantId?: TenantId,
-  ): Promise<PlatformUsageInputs | null> => {
-    // Every source or none: a host without request or storage history would read as zero usage.
-    if (!admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
-    const schedule = await markupScheduleFor(admin, actor, tenantId);
-    if (!schedule) return null;
-    const filter = { ...(tenantId ? { tenantId } : {}), ...window };
-    // The day ledger first: a day's marker and its rows commit together, so every day it calls
-    // read has its rows in the totals read after it. Read the other way, a day committed between
-    // the two reads would count as read with no usage.
-    const reads = await admin.listCostRollupDays(actor, window);
-    const [costs, requests, storage] = await Promise.all([
-      admin.sumCostDays(actor, filter),
-      admin.listRequestDays(actor, { ...filter, limit: REQUEST_ROLLUP_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= REQUEST_ROLLUP_LIMIT_MAX })),
-      admin.listScopeStorage(actor, { ...filter, limit: STORAGE_HISTORY_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= STORAGE_HISTORY_LIMIT_MAX })),
-    ]);
-    return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
-  };
   // K-69 (#3316, owner decisions 2026-12-08 and 2026-12-10): the fixed cadence's rows, for the "scheduled
   // wakes" line the tenant fold carves out of the rows. Read live from the scope-work dataset as #3908
   // reads it, never stored. Anything short of a whole answer counts nothing, so the rows stay where they
@@ -4529,7 +4835,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const window = platformWindow(c);
     if (window instanceof Response) return window;
     const [inputs, scheduledWork] = await Promise.all([
-      platformUsageInputs(c.var.admin, c.get('actor'), window, tenantId),
+      platformUsageInputsOf(options, c.var.admin, c.get('actor'), window, tenantId),
       scheduledWorkOf(tenantId, window),
     ]);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
@@ -4538,99 +4844,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/meters/platform-costs', async (c) => {
     const window = platformWindow(c);
     if (window instanceof Response) return window;
-    const inputs = await platformUsageInputs(c.var.admin, c.get('actor'), window);
+    const inputs = await platformUsageInputsOf(options, c.var.admin, c.get('actor'), window);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
   });
 
-  /**
-   * One tenant's own month at the platform's price: its closed days of platform usage and its model
-   * calls so far. Null when this plane keeps no cost rollup, request or storage history, or markup
-   * schedule (every source or none, as platform usage asks: a host missing one would read as less usage).
-   */
-  const readOwnMonth = async (
-    admin: HostAdmin,
-    actor: PlatformActorId,
-    tenantId: TenantId,
-    window: AllowanceWindow,
-  ): Promise<OwnMonth | null> => {
-    const markup = await markupScheduleFor(admin, actor, tenantId);
-    if (!markup || !admin.sumCostDays || !admin.listCostRollupDays || !admin.listRequestDays || !admin.listScopeStorage) return null;
-    let platform = null;
-    if (window.lastClosedDay !== null) {
-      const inputs = await platformUsageInputs(admin, actor, { since: window.firstDay, until: window.lastClosedDay }, tenantId);
-      if (inputs) platform = foldTenantPlatformUsage(inputs, tenantId);
-    }
-    const models = await admin.summarizeModelUsage(
-      actor,
-      { tenantId, since: window.modelsSince, until: window.modelsUntil },
-      platformModelMargin(markup, window.modelsUntil),
-      { markup, ...(options.reviewUsage?.zeroRated ? { zeroRatedScopes: [options.reviewUsage.scope] } : {}) },
-    );
-    return { platform, models: models.totals };
-  };
-
-  /**
-   * D-88 (#3186): a team's month against its free allowance, as `GET …/billing/allowance` answers it,
-   * or null when this plane keeps none of the sources (`readOwnMonth`). D-80: the team's month counts
-   * every tenant it provisioned, each read on its own and itemised, against the team's one allowance,
-   * so the gate and the overage charge bill the team for them; `managedMax` at most (the view's
-   * `MANAGED_MONTHS_MAX` unless a caller asks for more, as the overage charge does), past which the
-   * figure is a lower bound. Every tenant below the team counts, a tenant its managed tenant
-   * provisioned included, since the root of the chain pays (`payerOf`). A managed tenant's own month
-   * names the team it is billed through and has no allowance of its own.
-   */
-  const readTeamAllowance = async (
+  /** D-88 (#3186): a team's month against its free allowance (`readTeamAllowanceOf`). */
+  const readTeamAllowance = (
     admin: HostAdmin,
     actor: PlatformActorId,
     tenantId: TenantId,
     window: AllowanceWindow,
     now: Date,
     managedMax: number = MANAGED_MONTHS_MAX,
-  ): Promise<TeamBillingAllowance | null> => {
-    const own = await readOwnMonth(admin, actor, tenantId, window);
-    if (!own) return null;
-    const readAt = now.toISOString();
-    const payer = await payerOf(admin, actor, tenantId);
-    if (payer !== null && payer !== tenantId) {
-      return teamBillingAllowance.parse(foldTeamAllowance({ window, readAt, ...own, billedThrough: payer }));
-    }
-    // Every tenant below the team, level by level: the chain is at most `PAYER_ANCESTORS_MAX` deep.
-    // Each manager's tenants are paged, and the walk stops at `managedMax + 1`, which tells a team
-    // past the ceiling from one exactly at it.
-    const provisioned: Tenant[] = [];
-    let level: TenantId[] = [tenantId];
-    for (let depth = 0; depth < PAYER_ANCESTORS_MAX && level.length > 0 && provisioned.length <= managedMax; depth++) {
-      const next: Tenant[] = [];
-      for (const parent of level) {
-        let cursor: string | undefined;
-        while (provisioned.length + next.length <= managedMax) {
-          const limit = Math.min(MANAGED_LIST_PAGE, managedMax + 1 - provisioned.length - next.length);
-          const page = await admin.listTenants(actor, { provisionedByTenant: parent, limit, ...(cursor ? { cursor } : {}) });
-          next.push(...page);
-          const last = page.at(-1);
-          if (page.length < limit || !last) break;
-          cursor = last.id;
-        }
-        if (provisioned.length + next.length > managedMax) break;
-      }
-      provisioned.push(...next);
-      level = next.map((t) => t.id);
-    }
-    const tenants: ManagedMonth[] = [];
-    // A few at a time: each is several directory reads.
-    for (let i = 0; i < Math.min(provisioned.length, managedMax); i += 5) {
-      const batch = provisioned.slice(i, Math.min(i + 5, managedMax));
-      tenants.push(...(await Promise.all(batch.map(async (t) => {
-        const month = await readOwnMonth(admin, actor, t.id, window);
-        const folded = month ? foldTeamAllowance({ window, readAt, ...month }) : null;
-        return { id: t.id, slug: t.slug, name: t.name, usedUsd: folded?.usedUsd ?? '0', lowerBound: folded?.lowerBound ?? true };
-      }))));
-    }
-    return teamBillingAllowance.parse(foldTeamAllowance({
-      window, readAt, ...own, managed: { tenants, truncated: provisioned.length > managedMax },
-    }));
-  };
+    root = false,
+  ): Promise<TeamBillingAllowance | null> => readTeamAllowanceOf(options, admin, actor, tenantId, window, now, managedMax, root);
+  /** D-88's serving ceiling check, or null while it is switched off. */
+  const servingCeiling = servingCeilingOf(options);
 
   /**
    * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
@@ -4649,15 +4879,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const actor = c.get('actor');
       const tenant = await admin.getTenant(actor, tenantId);
       if (!tenant) return null;
-      // D-80: the root of the provisioning chain pays, so its card and month decide.
-      const team = (await payerOf(admin, actor, tenantId)) ?? tenantId;
+      // D-80: the root of the provisioning chain pays, so its card and month decide. A team that
+      // provisioned itself is its own root, with no chain to walk.
+      const team = tenant.provisionedByTenant ? ((await payerOf(admin, actor, tenantId)) ?? tenantId) : tenantId;
       const now = new Date();
       const at = now.toISOString();
       const grants = await admin.listEntitlements(actor, team);
       if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
       const window = allowanceWindow(at.slice(0, 7), now);
       if (typeof window === 'string') return null;
-      const allowance = await readTeamAllowance(admin, actor, team, window, now);
+      // The card above is read on every change; the month may be the one this isolate read for the
+      // team in the last `GATE_ALLOWANCE_TTL_MS` (`billingGateCache`).
+      const load = () => readTeamAllowance(admin, actor, team, window, now, MANAGED_MONTHS_MAX, true);
+      const allowance = await (options.billingGateCache ? options.billingGateCache.read(`${team} ${window.month}`, load) : load());
       detail = allowance ? paymentRequiredDetail(allowance, team !== tenantId) : null;
     } catch (e) {
       console.warn(JSON.stringify({ event: 'billing-gate.read-failed', tenantId, error: e instanceof Error ? e.message : String(e) }));
@@ -4682,7 +4916,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const allowance = await readTeamAllowance(c.var.admin, c.get('actor'), tenantId, window, now);
     if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+    // D-88's serving ceiling, for Billing's banner: the ceiling, and the team's hold while it lasts.
+    // The hold is written onto every tenant the payer pays for, so the tenant's own row answers it.
+    // Shown to a team that pays for itself with no card, which the ceiling applies to, and to any
+    // tenant held (a managed one is held by its manager's month, which this reading is not).
+    if (servingCeiling && window.current && c.var.admin.servingHoldOf) {
+      const actor = c.get('actor');
+      const at = now.toISOString();
+      const until = await c.var.admin.servingHoldOf(actor, tenantId);
+      const heldUntil = until !== null && until > at ? instant.parse(until) : null;
+      const tenant = await c.var.admin.getTenant(actor, tenantId);
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      if (heldUntil !== null || applies) {
+        allowance.servingCeiling = { ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT, heldUntil };
+      }
+    }
     return c.json(allowance);
+  });
+
+  // D-88's serving ceiling: staff release a team's hold. It acts on the team's payer, whichever of
+  // its tenants is named, and releases every tenant the payer pays for (audited once, as
+  // `setServingHold`). The month's notice becomes `cleared`, so the check does not hold the team
+  // again before the month turns. Staff only, on neither allowlist.
+  app.post('/tenants/:tenantId/billing/serving-hold/clear', async (c) => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    const admin = c.var.admin;
+    if (!admin.setServingHold || !admin.recordServingNotice) return refuseStatus(c, 501, 'this control plane keeps no serving hold');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const actor = c.get('actor');
+    if (!(await admin.getTenant(actor, tenantId))) return refuse(c, 'not_found', 'no such tenant');
+    const { payer, tenants } = await admin.setServingHold(actor, tenantId, null);
+    await admin.recordServingNotice(actor, payer, servingNoticeFor(new Date().toISOString().slice(0, 7), 'cleared'));
+    return c.json({ payer, tenants });
   });
 
   // D-88's gate (#3186), as the builder studio asks it before a change it makes for a team: 200
@@ -4773,7 +5038,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
   // tenant registry's page). A team is charged only when it holds a card now, its month is settled
   // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
-  // nothing; a managed tenant (D-80) is its manager's. The connector keeps one charge per team-month,
+  // nothing; a managed tenant (D-80) is its manager's, and a team staff exempted with an end date reads
+  // `exempt`, since no card stands behind its grant. The connector keeps one charge per team-month,
   // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
   // Behind `billingOverage`.
   //
@@ -4801,6 +5067,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const now = options.billingOverage.now?.() ?? new Date();
     const managedMax = options.billingOverage.managedMax ?? OVERAGE_MANAGED_MAX;
     if (month.data >= now.toISOString().slice(0, 7)) return refuse(c, 'validation_failed', 'only a month that has ended is charged');
+    if (month.data < OVERAGE_FIRST_MONTH) return refuse(c, 'validation_failed', `${OVERAGE_FIRST_MONTH} is the first month charged; usage before it is never charged`);
     const window = allowanceWindow(month.data, now);
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const admin = c.var.admin;
@@ -4821,8 +5088,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const at = now.toISOString();
       const grants = await admin.listEntitlements(actor, tenant.id);
-      if (!grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) {
+      const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
+      if (!grant) {
         results.push({ tenantId: tenant.id, outcome: 'no-card' });
+        continue;
+      }
+      // A saved card's grant never ends (`setPaymentStandingHandler`); one with an end date is an
+      // exemption staff gave, with no card behind it.
+      if (grant.expiresAt != null) {
+        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${grant.expiresAt}` });
         continue;
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
@@ -4917,7 +5191,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const actor = c.get('actor');
-    const rows = await admin.listMeterDays(actor, {
+    const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listMeterDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       since,
       until: q.until,
@@ -5380,7 +5654,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const rows = await c.var.admin.listConnections(c.get('actor'), { tenantId, includeRevoked: true });
     const row = rows.find((r) => r.id === id);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
-    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id);
+    if (row.status !== 'revoked') await c.var.admin.revokeConnection(c.get('actor'), row.id, { tenantId });
     return c.body(null, 204);
   });
 
@@ -6029,26 +6303,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * under it. Refuses (503), before anything is erased, when the keys are unusable, the deployment
    * cannot be reached or answers no logins, or there are more actors than one store erasure takes.
    * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
+   *
+   * A child scope's store (K-64) is called by host code of its parent, so the router signed the person
+   * by the parent's recorded sign-in and the parent holds their login, for the same principal: for a
+   * child both are read at the parent too.
    */
   const foundStoreActors = async (c: ReqCtx, scope: Scope, ref: string | null, subjectId: string): Promise<string[] | undefined> => {
     const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
     if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
-    if (!keys || keys.length === 0 || !c.var.admin.scopeSignIn) return undefined;
-    const signIn = await c.var.admin.scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
-    if (!signIn) return undefined;
+    const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
+    if (!keys || keys.length === 0 || !scopeSignIn) return undefined;
     const unfound = (why: string) =>
       new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
-    // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
-    const deployment = ref ? await options.resolveVerticalRef?.(ref) : await verticalForScope(c, scope);
-    if (!deployment) throw unfound('no deployment resolves for the scope');
-    let subs: string[];
-    try {
-      subs = await deployment.personLogins({ tenantId: scope.tenantId, scopeId: scope.id, principal: subjectId });
-    } catch (e) {
-      throw unfound(e instanceof Error ? e.message : String(e));
+    /** The person's actors as the router signs them for a call dispatched to `at`. */
+    const actorsAt = async (at: Scope, atRef: string | null): Promise<string[]> => {
+      const signIn = await scopeSignIn(c.get('actor'), at.tenantId, at.id);
+      if (!signIn) return [];
+      // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
+      const deployment = atRef ? await options.resolveVerticalRef?.(atRef) : await verticalForScope(c, at);
+      if (!deployment) throw unfound('no deployment resolves for the scope');
+      let subs: string[];
+      try {
+        subs = await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId });
+      } catch (e) {
+        throw unfound(e instanceof Error ? e.message : String(e));
+      }
+      return (await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat();
+    };
+    const found = await actorsAt(scope, ref);
+    if (scope.parentScopeId) {
+      const parent = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.parentScopeId);
+      if (!parent) throw unfound('its parent scope has no record');
+      found.push(...(await actorsAt(parent, await routeOf(c, parent))));
     }
-    if (subs.length === 0) return undefined;
-    const actors = [...new Set((await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat())];
+    if (found.length === 0) return undefined;
+    const actors = [...new Set(found)];
     if (actors.length > STORE_ERASE_ACTORS_MAX) throw unfound(`${actors.length} store actors, more than one store erasure takes`);
     return actors;
   };
@@ -6622,7 +6911,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             if (!client) throw new ControlPlaneError(501, 'a pre-promote snapshot needs the scope’s serving deployment');
             await orchestratedSnapshot(c, s.tenantId, s, {
               expiresAt: prePromoteSnapshotExpiresAt(Date.now()),
-            }, { client, via: 'serving-script' });
+            }, { client, via: 'serving-script' }).catch((e: unknown) => {
+              throw new PrePromoteCopyFailed(e);
+            });
           }
           await c.var.admin.bindScopeVersion(actor, s.tenantId, s.id, versionId, {
             acknowledge,
@@ -6701,6 +6992,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to rebind');
+    }
+    // App-contracts §6: a binding names the app its target runs, so moving a bound install onto
+    // another app leaves the install bound to it with nothing, as archiving it would.
+    if (scope.vertical !== target) {
+      const refusal = installBoundRefusal(await retireBlockersOf({ admin: c.var.admin, actor }, scope));
+      if (refusal) throw new ControlPlaneError(409, refusal);
     }
     const serving = await c.var.admin.verticalServing(actor, target);
     if (!serving) {
@@ -9197,6 +9494,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
   const REACTIVATIONS: ReadonlySet<string> = new Set(['activate', 'unsuspend', 'unarchive']);
+  /** App-contracts §6: the live installs a contract binding points at `scope`. A copy, or a scope already taken down, has none. */
+  const boundToThis = (c: ReqCtx, scope: Scope): Promise<string[]> => retireBlockersOf({ admin: c.var.admin, actor: c.get('actor') }, scope);
+
+  // What an archive of this install would be refused for, read before anything is taken down: a
+  // removal clears more than the scope (hostnames, the dashboard's row), and the archive's own 409
+  // comes too late for those. `refusal` is that 409's sentence, null when nothing is bound.
+  app.get('/tenants/:tenantId/scopes/:scopeId/bound-installs', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    const installs = await boundToThis(c, scope);
+    return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
   for (const [action, run] of Object.entries(transitions)) {
     app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, async (c) => {
       const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -9240,6 +9552,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             return refuse(c, 'unavailable', error);
           }
         }
+      }
+      // App-contracts §6, the retire guard: an install another live install's contract binding names
+      // is not archived from under it. The binding is the caller's to move first.
+      if (action === 'archive') {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
+        if (refusal) return refuse(c, 'conflict', refusal);
       }
       await run(c.var.admin, c.get('actor'), tenantId, scopeId);
       return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));
@@ -9315,7 +9634,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Directory row FIRST, as `provisioning` (K-31's two-phase shape, used as
     // intended): a crash between the row and the data copy leaves an inert
     // provisioning row — which, carrying provenance and an expiry, the GC sweep
-    // eventually reaps — never copied data with no record.
+    // eventually reaps — never copied data with no record. A snapshot asked to be kept
+    // (no `expiresAt`) is born with one too, cleared once the copy is whole.
+    const kept = opts.expiresAt === undefined;
     await c.var.host.provisionScope(actor, {
       tenantId,
       scopeId: snapId,
@@ -9325,7 +9646,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       jurisdiction: scope.jurisdiction,
       forkedFrom: scope.id,
       forkedAt: new Date().toISOString(),
-      expiresAt: opts.expiresAt,
+      expiresAt: opts.expiresAt ?? prePromoteSnapshotExpiresAt(Date.now()),
     });
     const moveId = ref ? ulid() : null;
     let replay: StoreErasureReplay | undefined;
@@ -9357,6 +9678,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               move: moveId && ref
                 ? { moveId, ref, servingRef: deployment.via === 'bound-version' ? null : ref, leaseMs: copyLeaseMs }
                 : null,
+              ...(kept ? { kept: true as const } : {}),
             };
             const record = newStoreMoveJob(
               { id: storeMoveJobId('store-snapshot', tenantId, snapId), kind: 'store-snapshot', place: to, actor, snapshot: pin },
@@ -9380,7 +9702,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           replay = await replayPlatformStoreErasures(c, { ...scope, id: snapId }, scope.id);
         }
       }
-      await c.var.admin.activateScope(actor, tenantId, snapId);
       // Bound to the SOURCE's current version: source and fork share a deployment, so
       // the fork resolves to the DO namespace its bytes actually live in.
       if (scope.verticalVersionId) {
@@ -9395,10 +9716,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await c.var.admin.setScopeServingRef(actor, tenantId, snapId, deployment.via === 'bound-version' ? null : ref,
           { confirmMove: { moveId, source: 'retained' } });
       }
+      if (kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, snapId, null);
+      // Last, so an active fork is a finished one and a failure above leaves it `provisioning`.
+      await c.var.admin.activateScope(actor, tenantId, snapId);
     } catch (e) {
       if (moveId && ref) {
         await c.var.admin.settleScopeScriptCopy(actor, tenantId, snapId, ref, moveId, 'retained').catch(() => undefined);
       }
+      await expireHalfMade(c, tenantId, snapId);
       throw e;
     }
     return { snapId, replay };
@@ -9413,6 +9738,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     stores: job.plan?.stores.length ?? job.moved?.length ?? 0,
     startedAt: new Date(job.spec.startedAt).toISOString(),
   });
+
+  /**
+   * Put back the expiry of a fork whose snapshot, asked to be kept, stopped between clearing it and the
+   * activation, so a half-made copy still goes. An active fork is finished and left alone. Best effort.
+   */
+  const expireHalfMade = async (c: ReqCtx, tenantId: TenantId, fork: ScopeId): Promise<void> => {
+    try {
+      const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, fork);
+      if (record?.status !== 'provisioning' || record.expiresAt) return;
+      await c.var.admin.setScopeExpiresAt(c.get('actor'), tenantId, fork, prePromoteSnapshotExpiresAt(Date.now()));
+    } catch {
+      // The failure being answered is the caller's; this one leaves a copy nothing serves.
+    }
+  };
 
   /**
    * Give up a snapshot a job was staging (#2854): every stage it made at the fork's stores goes, best
@@ -9431,18 +9770,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId),
         move.ref, move.moveId, 'retained').catch(() => undefined);
     }
+    await expireHalfMade(c, tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId));
     await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
   };
 
   /**
    * Finish a snapshot whose stores a job staged (#2854), in the order a snapshot taken in one request
-   * runs: the stages committed, the source's erasures replayed, then the fork activated, bound to the
-   * version pinned at its start and routed onto the script its bytes were copied into, which confirms
-   * the copy. Before anything is committed it is refused, and given up, when the stages may have lapsed
-   * at the driver, when the fork is no longer the `provisioning` copy of `source` the job was started
-   * for (a sweep reaped it), or when its copy's lease can no longer be renewed. A failure past that
-   * settles the copy `retained` and forgets the job; the fork is left `provisioning`, as a snapshot that
-   * fails in its request leaves it.
+   * runs: the stages committed, the source's erasures replayed, then the fork bound to the version
+   * pinned at its start, routed onto the script its bytes were copied into, which confirms the copy,
+   * its expiry cleared when it was asked to be kept, and activated last: an active fork is a finished
+   * one, whether or not a job still names it. Before anything is committed it is refused, and given up,
+   * when the stages may have lapsed at the driver, when the fork is no longer the `provisioning` copy of
+   * `source` the job was started for (a sweep reaped it), or when its copy's lease can no longer be
+   * renewed. A failure past that settles the copy `retained` and forgets the job; the fork is left
+   * `provisioning`, with an expiry, as a snapshot that fails in its request leaves it.
    */
   const finishSnapshotJob = async (c: ReqCtx, source: Scope, job: StoreMoveJobRecord): Promise<StoreErasureReplay | undefined> => {
     const actor = c.get('actor');
@@ -9478,16 +9819,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           );
         }
       }
-      await c.var.admin.activateScope(actor, tenantId, fork);
       if (pin.versionId) await c.var.admin.bindScopeVersion(actor, tenantId, fork, pin.versionId);
       if (pin.move) {
         await c.var.admin.setScopeServingRef(actor, tenantId, fork, pin.move.servingRef,
           { confirmMove: { moveId: pin.move.moveId, source: 'retained' } });
       }
+      if (pin.kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, fork, null);
+      await c.var.admin.activateScope(actor, tenantId, fork);
     } catch (e) {
       if (pin.move) {
         await c.var.admin.settleScopeScriptCopy(actor, tenantId, fork, pin.move.ref, pin.move.moveId, 'retained').catch(() => undefined);
       }
+      await expireHalfMade(c, tenantId, fork);
       await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
       throw e;
     }
@@ -9522,6 +9865,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (job.status !== 'done') {
       await giveUpSnapshotJob(c, job);
       return refuseStatus(c, job.error?.status ?? 500, job.error?.message ?? `snapshot ${snapshotId} of scope ${source.id} did not finish`);
+    }
+    // Finished by a call that could not forget its job, whose claim may still hold.
+    const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
+    if (fork?.status === 'active' && fork.forkedFrom === source.id) {
+      await jobs.forget(jobId).catch(() => undefined);
+      return c.json(fork, 201);
     }
     const claimed = await jobs.claim(jobId, STORE_RESTORE_FINISH_HOLD_MS);
     if (!claimed) return refuseStatus(c, 409, `snapshot ${snapshotId} of scope ${source.id} is being finished by another call`);
@@ -9793,11 +10142,64 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     startedAt: new Date(job.spec.startedAt).toISOString(),
   });
 
-  /** A backup taken whole in this request, as a reap needs it: past the store budget it refuses (409). */
+  /**
+   * The copy a reap wipes on: a backup taken whole in this request (past the store budget it refuses,
+   * 409) that holds what the reap destroys. Both refusals are the last thing between a scope and an
+   * unrecoverable wipe, so neither stores a backup, and `backup: false` is the way past each.
+   *
+   * - A **kept copy** in another script (#1722) holds writes the scope's own store never took. The
+   *   reap wipes every script the copy ledger names, and the backup reads only the one the scope
+   *   routes to. The ledger names the candidates and each one's store answers: resolving a copy
+   *   clears the store's marker and leaves the ledger's row. A store that cannot answer refuses.
+   * - An **empty copy** of a scope that ran a version: the store the scope routes to is one it was
+   *   moved to without its rows. A scope that never had a version has nothing to lose, and reaps.
+   *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
+   *   records the copy that holds the data.
+   */
   const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
-    const taken = await takeBackup(c, tenantId, scope, undefined);
-    if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-    return taken.backup;
+    const route = await routeOf(c, scope);
+    // By script: one script can carry several ledger entries, and it holds one copy.
+    const candidates = new Set(
+      (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
+        .filter((copy) => copy.state === 'kept' && copy.scriptRef !== route)
+        .map((copy) => copy.scriptRef),
+    );
+    const kept: string[] = [];
+    for (const script of candidates) {
+      if (await (await keptHolder(script)).keptCopy(scope.id)) kept.push(script);
+    }
+    if (kept.length > 0) {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
+          `(${kept.join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
+          `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
+      );
+    }
+    try {
+      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null });
+      if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
+      return taken.backup;
+    } catch (e) {
+      const earlier = e instanceof EmptyScopeBackup ? await backupSinceArchive(tenantId, scope) : null;
+      if (earlier) return earlier;
+      throw e;
+    }
+  };
+
+  /** The newest backup taken since `scope` was archived, if it holds the scope's data. */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope): Promise<ScopeBackup | null> => {
+    const store = options.scopeBackups;
+    const since = scope.archivedAt;
+    if (!store || !since) return null;
+    const key = { tenantId, scopeId: scope.id };
+    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+    const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
+    if (!newest || !held) return null;
+    for (let at = 0; at < held.entries; at++) {
+      if (holdsScopeData((await held.entry(at)).tables)) return newest;
+    }
+    return null;
   };
 
   /**
@@ -9810,6 +10212,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     tenantId: TenantId,
     scope: Scope,
     jobs: StoreMoveJobs | undefined,
+    /** Refuse (409) a copy that holds nothing, with nothing kept: what a reap asks (`backupScope`). */
+    opts: { refuseEmpty?: boolean } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -9851,6 +10255,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // stores are read later still, up to the job's limit.
     let stores: MovedStore[] = [];
     try {
+      if (opts.refuseEmpty && !backup.holdsData()) {
+        throw new EmptyScopeBackup(
+          409,
+          `the backup of scope ${scope.id} holds none of the app's data: the store it was read from has no migration, grant, event ` +
+            `or row, so the app's data may be in the script of an earlier version. It was NOT reaped. ` +
+            `Reap this scope with backup=false to accept an unrecoverable wipe`,
+        );
+      }
       if (reach) {
         const what = `scope ${scope.id}'s stores`;
         const ends = backupEnds(reach.caller, reach.place, writer);
@@ -9901,11 +10313,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    let last = { stageId: '', entries: 0, tables: new Set<string>() };
-    const took = (stageId: string, seq: number, tables: readonly { name: string }[]) => {
-      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set() };
+    let last = { stageId: '', entries: 0, tables: new Set<string>(), holdsData: false };
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[] }[]) => {
+      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set(), holdsData: false };
       last.entries = Math.max(last.entries, seq + 1);
       for (const t of tables) last.tables.add(t.name);
+      last.holdsData ||= holdsScopeData(tables);
     };
     return {
       dest: {
@@ -9923,6 +10336,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       commit: (storeEntries: readonly ScopeBackupStoreEntries[]) =>
         writer.commit({ stageId: last.stageId, entries: last.entries, tables: last.tables.size, storeEntries }),
+      /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
+      holdsData: () => last.holdsData,
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),
@@ -10132,7 +10547,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // K-67: an erasure that names no sign-in finds the person's own, where a store may hold a session
     // bound to them: the issuer the directory records for the scope (which the router verified the
-    // person against), and each login the app's identity directory binds to the subject there. Only
+    // person against), and each login the app's identity directory binds to the subject there, for a
+    // child scope at its parent too. Only
     // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
     // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
     if (!named.signIns && reach && reach.stores.length > 0) {
@@ -11003,7 +11419,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // one canonical path either way.
       const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
       const vertical = await verticalForScope(c, scope);
-      const tables = vertical ? await vertical.exportScope(scopeId) : dump.tables;
+      const tables = vertical ? await readScopeForExport(vertical, scopeId, exportBudget(), { retry: retryTransient }) : dump.tables;
       if (full) {
         // Store tables are opaque. The platform reads them from the store script (#2207); a
         // store it cannot name or reach refuses the pull rather than omitting it.
@@ -11103,10 +11519,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const mask = full ? undefined : await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
       const live = scopes.filter((s) => s.status !== 'reaped');
       const data: ScopeDump[] = [];
+      // One file, so one budget across every scope in it.
+      const budget = exportBudget(TENANT_EXPORT_MAX_BYTES);
       for (const scope of live) {
         const dump = await c.var.admin.exportScope(actor, tenantId, scope.id);
         const vertical = await verticalForScope(c, scope);
-        const tables = vertical ? await vertical.exportScope(scope.id) : dump.tables;
+        const tables = vertical ? await readScopeForExport(vertical, scope.id, budget, { retry: retryTransient }) : dump.tables;
         data.push({
           ...dump,
           tables: mask ? await maskDump(tables, mask) : tables,
@@ -11734,14 +12152,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // caller that does not own the app, as the rebind review withholds it (#2347), and stays in the
   // digest. 409 when nothing serves yet.
   app.get('/tenants/:tenantId/install-review', async (c) => {
-    tenantIdSchema.parse(c.req.param('tenantId'));
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const vertical = z.string().min(1).parse(c.req.query('vertical'));
     const p = c.get('principal');
     const actor = c.get('actor');
     if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
     const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
-    return c.json(review);
+    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
+    const binding = usesContracts(review.contracts)
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(c.var.admin, actor, vertical))
+      : null;
+    return c.json({ ...review, binding });
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
@@ -11963,7 +12385,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const kept = await holder.keptCopy(scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
-    const tables = await holder.exportScope(scopeId);
+    const tables = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
     if (full === 'true') return c.json({ ...dump, tables, masked: false, script, kept });
     const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
     return c.json({ ...dump, tables: await maskDump(tables, mask), masked: true, script, kept });
@@ -12214,7 +12636,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             // Asked again after the carry: a promote landing since the first question would
             // otherwise leave an archive behind for a bind the host then refuses.
             await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
-            await orchestratedSnapshot(c, tenantId, scope, {});
+            await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) });
           } catch (e) {
             // #1722: no bind follows, so the copy the carry restored is reached by nothing.
             if (carried) await dropUnboundCopy(c, scope, versionId, carried);
@@ -12254,14 +12676,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
-  const adminLogHistoryDeps = (admin: HostAdmin, actor: PlatformActorId) => ({
-    admin,
-    actor,
-    lake: options.lakeQuery,
-    mode: options.directoryLakeReads ?? 'off',
-    nowMs: Date.now(),
-    report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
-  });
+  const adminLogHistoryDeps = (admin: HostAdmin, actor: PlatformActorId) => directoryHistoryDepsOf(options, admin, actor);
 
   // -- directory lake backfill (K-70) ---------------------------------------------------------
   // Ships the rows a directory data set held before its capture was switched on, one page per
@@ -12482,12 +12897,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #2185: a provision carries no shapes and reconciles none, so its retirements count as
         // finished only when the version retires nothing; otherwise the sweep reconciles it. A
         // registry that cannot be read is not finished, never a failed provision.
+        const delivered = { seatedContracts: instance.seatedContracts };
         const outcome = provisioned.vertical
           ? await reviewedEntityGrants(c.var.admin, c.get('actor'), provisioned.vertical, provisioned.verticalVersionId).then(
-              (shapes) => reconcileOutcomeOf(shapes, null),
+              (shapes) => reconcileOutcomeOf(shapes, delivered),
               () => ({ retirementsFinished: false }),
             )
-          : reconcileOutcomeOf(undefined, null);
+          : reconcileOutcomeOf(undefined, delivered);
         await c.var.admin.markScopeProvisioned(
           c.get('actor'),
           input.tenantId,
@@ -12941,6 +13357,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
       scopeStores = checked.data.scopeStores;
+      const broken = await boundUseRefusal(c, slug, input.manifestJson);
+      if (broken) return broken;
     }
     // #2210: publishing records the version's store bindings for the whole vertical's lifecycle
     // (backup, wipe, erasure, the meter), so its store scripts are put in place first, as a push
@@ -13529,6 +13947,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
     // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
     // keeps the values' digests, which is what the control plane accepts the platform one against.
+    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's serving script. The script
+    // gets values minted for it alone, as the re-wrap gives them: the entry hands its own checks that
+    // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
+    // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
+    // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // New values every serving upload: the script takes them before its record names their digests,
+    // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
+    // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
+    if (kind === 'serving' && !bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
+      const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
+      if (withdraw.refused) {
+        recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });
+      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null) {
+        bundle = { ...bundle, ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } };
+      }
+    }
     const own = bundle.ownLegacyValues;
     if (own) {
       if (wire.record.envelope === null || wire.record.withheld !== null) {
@@ -14812,6 +15246,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     if (channel === 'prod') {
+      /** Whether the new code is live: what failed after it is not a failed serve, and is not said to be. */
+      let served = false;
       try {
         // K-65 (#3539): a release into an earlier major is served on its script. No install is
         // adopted or rebound (each one on that script runs it from the record). The store backfill
@@ -14819,6 +15255,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // installs on its script alone.
         if (earlierMajor !== undefined) {
           await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
+          served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           await startWarmup();
           const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
@@ -14830,6 +15267,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           });
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, earlierMajorEndsAt ? { earlierMajorEndsAt } : {});
+        served = true;
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a
         // dispatch-backed vertical (#321), in the correct order (serve → adopt → rebind),
@@ -14845,24 +15283,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // The serve, the adopt and the backfill reach every install of the vertical, whoever's, so
         // what failed is withheld from a confined caller (#2540), and the tenant the backstop would
         // have filed it under reads only the sentence.
-        // #2577: a serve refused after its upload already runs the new code, so neither says which code runs.
-        const sentence = (reference: string) =>
-          e instanceof ServeRecordBehindScript
-            ? `promoted, but the in-place serve failed — another serve changed the serving record while this one ` +
+        // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
+        const copyFailed = e instanceof PrePromoteCopyFailed;
+        const sentence = (reference: string): string => {
+          if (e instanceof ServeRecordBehindScript) {
+            return (
+              `promoted, but the in-place serve failed — another serve changed the serving record while this one ` +
               `added a Durable Object class, so promoting again cannot land until the record is repaired (reference ${reference})`
-            : `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
+            );
+          }
+          if (copyFailed) {
+            return (
+              `promoted and live, but the safety copy of an installed app failed, so no copy of it from before this ` +
+              `version exists. To go back, rewind the app to the point it recorded before it migrated. Promote again ` +
+              `to finish moving the installs (reference ${reference})`
+            );
+          }
+          // A release into an earlier major moves no install (K-65).
+          if (served && earlierMajor !== undefined) return `promoted and live, but the promote did not finish — promote again to retry (reference ${reference})`;
+          if (served) return `promoted and live, but moving the installed apps onto it did not finish — promote again to retry (reference ${reference})`;
+          return `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
+        };
         const withheld = withheldFailure(
           c,
           {
             operation: 'promote.serve',
-            stage: 'serve-in-place',
+            stage: copyFailed ? 'pre-promote-copy' : !served ? 'serve-in-place' : earlierMajor === undefined ? 'adopt' : 'after-serve',
             vertical: slug,
             version: versionId,
             tenantId: (await failureSubject(c)).tenantId,
             status: 502,
             message: messageOfThrow(e),
           },
-          e,
+          // What failed the copy, not its wrapper: the row reads who refused, and why, off it.
+          copyFailed ? e.cause : e,
           sentence,
         );
         c.set('failureRecorded', true);
@@ -15048,27 +15502,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * the form's `tenant` pin.
    */
   /**
-   * The version of `slug` labelled `label` that build `buildId` published, if one did: how a
-   * repeated hand-over of an accepted build's release is told from a new one (#2951). A label is
-   * unique per vertical, so at most one version carries it; the newest twenty are read, as a repeat
-   * arrives within the build's two hours. One past them is published again and refused by the label,
-   * which is still not a second version.
+   * The version of `slug` labelled `label`, and whether build `buildId` published it: how a repeated
+   * hand-over of an accepted build's release is told from one whose label another build has taken
+   * (#2951). A label is unique per vertical, so at most one version carries it; the newest twenty are
+   * read, as a repeat arrives within the build's two hours. One past them is uploaded again and
+   * refused by the registry, which is still not a second version.
    */
-  const versionPublishedBy = async (c: Context<{ Variables: Vars }>, slug: string, label: string, buildId: string) => {
-    const candidate = (await c.var.admin.listVersions(c.get('actor'), slug, { limit: 20, order: 'desc' })).find((v) => v.version === label);
-    if (!candidate) return undefined;
-    const stored = await c.var.admin.versionManifest(c.get('actor'), slug, candidate.id);
+  const versionLabelled = async (c: Context<{ Variables: Vars }>, slug: string, label: string, buildId: string) => {
+    const version = (await c.var.admin.listVersions(c.get('actor'), slug, { limit: 20, order: 'desc' })).find((v) => v.version === label);
+    if (!version) return undefined;
+    const stored = await c.var.admin.versionManifest(c.get('actor'), slug, version.id);
     try {
-      return stored && (JSON.parse(stored) as { build?: { id?: unknown } }).build?.id === buildId ? candidate : undefined;
+      return { version, byThisBuild: Boolean(stored) && (JSON.parse(stored!) as { build?: { id?: unknown } }).build?.id === buildId };
     } catch {
-      return undefined;
+      return { version, byThisBuild: false };
     }
   };
 
   const publishRelease = async (
     c: Context<{ Variables: Vars }>,
     form: FormData,
-    { bare, built, requestedVersion }: { bare: string; built?: BuiltSource; requestedVersion?: string },
+    { bare, built, requestedVersion, builtForScope }: { bare: string; built?: BuiltSource; requestedVersion?: string; builtForScope?: ScopeId },
   ): Promise<Response> => {
     const p = c.get('principal');
     const raw = form.get('manifest');
@@ -15171,6 +15625,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', `app '${slug}' is not owned by workspace '${pin}'`);
       }
       ownerTenant = workspace.id;
+      // D-94: a release accepted for a scope builder is handed over by the builder, so the bounds that
+      // person has are judged here as they are for a push of theirs that waited.
+      if (builtForScope) {
+        const existing = existingOwner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), slug);
+        const refusal = await scopeBuildRefusal(c.var.admin, c.get('actor'), { tenantId: workspace.id, scopeId: builtForScope }, slug, existing, raw);
+        if (refusal) return refuse(c, 'forbidden', refusal);
+      }
     } else {
       // No pin: the raw slug is the identity and an existing owner is preserved
       // (null ⇒ platform-owned for a first-party vertical) — unchanged staff behavior.
@@ -15233,6 +15694,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         );
       }
     }
+
+    // App-contracts §6 (build step 4): a version that breaks a contract use bound to an install of
+    // this app is refused here, before the upload, so a refused push leaves no script behind.
+    const broken = await boundUseRefusal(c, slug, raw, pin ? ownerTenant : null);
+    if (broken) return broken;
 
     // Two kinds of part in one body (#340): worker MODULES (unprefixed) and static ASSETS
     // (`asset:<served path>`). Splitting on the prefix — rather than on content type or on
@@ -15324,6 +15790,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
     // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
     const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
+    // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
+    const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
+    if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
@@ -15459,7 +15928,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ownerTenant,
         // D-94: the scope a scope builder's first push registers the app for. Written only when the
         // row is created; a re-registration leaves it as it is.
-        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : {}),
+        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : builtForScope ? { builtForScope } : {}),
         // The vertical's declared config surface rides to the registry, so the dashboard
         // renders a settings form for a pushed vertical exactly like a builtin.
         ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
@@ -15567,18 +16036,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the body is held: only the scalars before the snapshot are read and parsed here, every
       // decision below is made on them, and the body streams through to the builder, its shape
       // checked as it passes (`streamedSourceBody`). The builder parses the same bytes and refuses a
-      // request whose scalars differ from the ones judged here. A request whose client asked for the
-      // build to be accepted is still read whole when it is small enough, as sent, to be: an accepted
-      // build keeps its snapshot, and its paths and framing count against the request, not the
-      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
+      // request whose scalars differ from the ones judged here. A build its client asked to have
+      // accepted streams the same way, whatever its size, when the build service keeps a snapshot as
+      // it arrives (`acceptStream`); with one that does not, it is read whole when it is small enough,
+      // as sent, to be accepted (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
       // (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`): by its declared length before any of it is read, and
       // by counting as it is read when it declares none, so an older client's large push is refused
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
       const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
-      // D-94: a scope builder's build is waited for, so its bounds are judged here, before the
-      // release publishes (`publishRelease`), never by a builder publishing an accepted build later.
-      const acceptable = Boolean(sourceBuilds.accept) && asked && !(p.kind === 'builder' && p.scope);
+      const acceptable = Boolean(sourceBuilds.accept) && asked;
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
@@ -15586,8 +16053,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
+      const acceptStreams = acceptable && sourceBuilds.acceptStream !== undefined;
       const streams = sentLast && sourceBuilds.buildStream !== undefined &&
-        !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
+        (acceptStreams || !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax));
       if (streams && declaredBytes > sourceRequestBytesMax) {
         return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
       }
@@ -15601,7 +16069,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (streams) {
         streamed = await streamedSourceBody(c.req.raw.body, sourceRequestBytesMax);
         input = streamed.scalars;
-        // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
+        // Not read here, so never accepted by its size: it is accepted as it streams, or built so.
         submittedBytes = Number.POSITIVE_INFINITY;
       } else {
         received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax, sentLast);
@@ -15626,6 +16094,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        // D-94: judged here too, and not only at the publish: a build saves the source it is given, so
+        // one that starts for an app that is not theirs, or a closed scope, has already left it there.
+        if (p.kind === 'builder' && p.scope) {
+          const existing = owner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), sourceSlug);
+          const target = await scopePushTarget(c.var.admin, c.get('actor'), { tenantId: p.tenantId, scopeId: p.scope.scopeId }, sourceSlug, existing);
+          if ('refusal' in target) return refuse(c, 'forbidden', target.refusal);
+        }
         sourceTenant ??= owner ?? null;
         const paused = await paymentRefusal(c, confinedTenant(p));
         if (paused) return paused;
@@ -15638,10 +16113,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // above, the pin and ownership checks, has been judged for the caller by then. A preference is
         // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
         // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-        if (sourceBuilds.accept && received !== undefined && sourceTenant && acceptable && submittedBytes <= acceptedSourceBytesMax) {
-          // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
-          const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX` in a request that was read whole.
+        const acceptor = sourceTenant;
+        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
+        // replaces no project of the tenant's, a never-released one included. An accepted build keeps the
+        // scope, and its release is judged within that scope's bounds when the builder hands it over.
+        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
+        const pushedBy = { actor: c.get('actor'), ...(builtForScope ? { builtForScope } : {}) };
+        const accepting = !acceptor || !acceptable ? undefined
+          : streamed && acceptStreams
+            ? streamed.accept((snapshot) => sourceBuilds.acceptStream!(acceptor, sourceSlug, streamed!.scalars, snapshot, pushedBy))
+            : sourceBuilds.accept && received !== undefined && submittedBytes <= acceptedSourceBytesMax
+              // Parsed again whole, since it is sent on whole: one at most `acceptedSourceBytesMax`.
+              ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)), pushedBy)
+              : undefined;
+        if (accepting && sourceTenant) {
           received = undefined;
           logDeployBuild('accepted', sourceSlug, sourceTenant);
           const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
@@ -15653,8 +16139,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const buildTenant = sourceTenant ?? 'platform';
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
-          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
-          : sourceBuilds.build(buildTenant, sourceSlug, input, received);
+          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
+          : sourceBuilds.build(buildTenant, sourceSlug, input, received, builtForScope);
         received = undefined;
         built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
         // A metering failure never fails the deploy: the release is built and the caller wants it.
@@ -17215,14 +17701,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
     // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
-    // carry. A key the version being served does not declare, or declares secret or a model choice, stays
-    // on the environment's row and is not delivered; `substrat environment ls` still lists it.
+    // carry. A key the version being served does not declare, or declares a model choice, stays held and
+    // is not delivered; `substrat environment ls` still lists it. Neither is a plain value for a key this
+    // version declares secret: it was never sealed, so it waits to be set again. A sealed secret whose key
+    // is declared plain is delivered. A secret that does not open fails the serve's delivery, naming it.
     const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
-      const own = environment?.settings;
-      if (!own || Object.keys(own).length === 0) return;
+      const own = Object.entries(environment?.settings ?? {});
+      const secretKeys = environment?.secrets ?? [];
+      if (own.length === 0 && secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
-      const entries = Object.entries(own)
-        .filter(([key]) => environmentSettingRefusal(manifest, key) === null)
+      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key) === 'string');
+      const opened = opening.length === 0 ? {}
+        : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
+      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key) === 'plain'), ...Object.entries(opened)]
         .map(([key, value]) => ({ key, value }));
       if (entries.length === 0) return;
       const deliverTo = target;
@@ -18443,10 +18934,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
-  // Judged against the version the environment serves (declared, not secret, not a model choice), held on
-  // its row (`setEnvironmentSetting`, audited without the value), and delivered to its scope at once and
-  // again on every serve after what the app carries from production, so its own value wins. A delivery
-  // that fails leaves the value held, and the next serve delivers it; the answer says which happened.
+  // Judged against the version the environment serves (declared, not a model choice), held on its row, or
+  // sealed beside it when that version declares the key secret (`setEnvironmentSecret`), audited without
+  // the value, and delivered to its scope at once and again on every serve after what the app carries from
+  // production, so its own value wins. A delivery that fails leaves the value held, and the next serve
+  // delivers it; the answer says which happened, and never the value.
   app.put('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
@@ -18462,9 +18954,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope?.verticalVersionId) {
       return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
     }
-    const refusal = environmentSettingRefusal(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
-    if (refusal) return refuse(c, 'validation_failed', refusal);
-    const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, parsed.data.value);
+    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    if (typeof kind === 'object') return refuse(c, 'validation_failed', kind.refused);
+    const secret = kind === 'secret';
+    if (secret && parsed.data.secret === false) {
+      return refuse(c, 'validation_failed', `'${key}' is a secret, and nothing was stored: run 'substrat environment set ${name} ${key}' ` +
+        'with no value, which asks for it. If the value you gave is in use, replace it at its provider, since your shell may keep it in its history');
+    }
+    const input = { tenantId, vertical: slug, name };
+    const out = secret
+      ? await c.var.admin.setEnvironmentSecret(actor, input, key, parsed.data.value)
+      : await c.var.admin.setEnvironmentSetting(actor, input, key, parsed.data.value);
     let delivered = false;
     let note: string | undefined;
     const vertical = await verticalForScope(c, scope);
@@ -18479,18 +18979,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
       }
     }
-    return c.json({ name, key, set: true, changed: out.changed, delivered, ...(note ? { note } : {}) });
+    return c.json({ name, key, set: true, changed: out.changed, ...(secret ? { secret: true } : {}), delivered, ...(note ? { note } : {}) });
   });
   // Stops delivering the environment's own value. The configure door only writes, so the running app keeps
   // the value it was last given until something replaces it: for a key the app carries from production,
-  // production's value at the environment's next serve.
+  // production's value at the environment's next serve. Nothing is ever carried for a secret, so the answer
+  // says where to end one.
   app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
     const name = c.req.param('name');
     const key = c.req.param('key');
     const out = await c.var.admin.setEnvironmentSetting(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, key, null);
-    return c.json({ name, key, set: false, changed: out.changed });
+    return c.json({
+      name, key, set: false, changed: out.changed,
+      ...(out.hadSecret
+        ? { secret: true, note: `the running app keeps the '${key}' it was last given: revoke it at its provider if it must stop working now` }
+        : {}),
+    });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
@@ -18727,15 +19233,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.peerGrantsStatus(actor, { tenantId, scopeId }));
   });
 
+  /** The contracts a person's pick of `target` carries (`boundContractsWith`), beside all `scope`'s app uses; undefined when it uses none. */
+  const pickedContracts = async (c: ReqCtx, scope: Scope, target: Scope): Promise<{ carried: string[]; used: string[] } | undefined> => {
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    const own = await runningContractsOf(deps, scope);
+    if (!usesContracts(own)) return undefined;
+    const declared = await runningContractsOf(deps, target);
+    const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
+    return { carried: offering ? boundContractsWith(own, offering, await builtForScopeOf(deps.admin, deps.actor, scope.vertical!)) : [], used: Object.keys(own.uses ?? {}) };
+  };
+
   /**
    * One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. Every route that
    * makes, moves or clears a binding writes here, so this is where an app built for one scope (D-94)
    * is held to it. Clearing is refused as well: an unbound call resolves by name to the app's home scope.
    */
-  const auditedPeerBinding = (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
+  const auditedPeerBinding = (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    vertical: string,
+    targetScopeId: ScopeId | null,
+    /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
+    contracts?: readonly string[],
+    /** The write may make a binding, never move one a write beside this one made. */
+    how?: { readonly keepHeld?: boolean },
+  ) => {
     const actor = c.get('actor');
     const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical, targetScopeId };
+    const base = { tenantId, scopeId, operationId, vertical, targetScopeId, ...(contracts ? { contracts: [...contracts] } : {}) };
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
@@ -18745,9 +19271,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
         }
         try {
-          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId);
+          return await c.var.admin.setPeerBinding(actor, tenantId, scopeId, vertical, targetScopeId, contracts, how);
         } catch (e) {
           if (errorCodeOf(e) === 'not_found') throw new ControlPlaneError(404, e instanceof Error ? e.message : String(e));
+          if (errorCodeOf(e) === 'conflict') throw new ControlPlaneError(409, `binding_held: ${e instanceof Error ? e.message : String(e)}; change it on the app's peers panel`);
           throw e;
         }
       },
@@ -18757,6 +19284,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ? { ...base, phase: 'applied', changed: row.result.changed, previousScopeId: row.result.previous }
           : { ...base, ...row }),
     });
+  };
+
+  /**
+   * The name `scope`'s binding to an install of `app` is written under: the kernel's one rule
+   * (`peerBindingName`), over the `calls` of the version the scope runs. Every route that writes a
+   * peer binding names its row here. A name that already means another app to the scope is not this
+   * app's, by the rule a call reads it with (`peerBindingFor`): the app of the row under that name, else the
+   * app registered as exactly it, where one is live. So is one of `alongside`, the apps the same request
+   * binds. Except the name `asked` by itself, which a person picks an install for and so decides.
+   */
+  const bindingNameOf = async (c: ReqCtx, scope: Scope, app: string, how: { asked?: string; alongside?: readonly string[] } = {}): Promise<string> => {
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const declared = scope.vertical && versionId ? callsOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId)) : null;
+    const tenantSlug = (await admin.getTenant(actor, scope.tenantId))?.slug ?? null;
+    const rows = await admin.peerBindings(actor, scope.tenantId, scope.id);
+    const appNow = async (name: string): Promise<string | null | undefined> => {
+      const row = rows.find((b) => b.vertical === name);
+      if (row) return (await admin.getScopeRecord(actor, scope.tenantId, row.targetScopeId))?.vertical;
+      return (await admin.resolveVerticalInstance(scope.tenantId, name)).outcome === 'not-installed' ? app : name;
+    };
+    const elsewhere = [...(how.alongside ?? [])];
+    for (const name of declared ?? []) {
+      if (name !== app && samePeerVertical(app, name, tenantSlug) && (await appNow(name)) !== app) elsewhere.push(name);
+    }
+    return peerBindingName({ app, tenantSlug, declared: declared ?? [], elsewhere: elsewhere.filter((n) => n !== how.asked), ...(how.asked !== undefined ? { asked: how.asked } : {}) });
   };
 
   // #1720: a caller's explicit target is a tenant decision. The dashboard checks its own
@@ -18783,8 +19336,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (pin !== tenantId) return refuse(c, 'forbidden', 'forbidden');
     const body = peerBindingBody.parse(await c.req.json());
     const actor = c.get('actor');
-    if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
-    const done = await auditedPeerBinding(c, tenantId, scopeId, body.vertical, body.targetScopeId);
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    // A pick the name does not reach is written as asked, and the directory refuses it. A clear names no
+    // app: the directory clears the row the name reaches.
+    const target = body.targetScopeId === null ? null : await c.var.admin.getScopeRecord(actor, tenantId, body.targetScopeId);
+    const app = target?.vertical;
+    const reaches = app && samePeerVertical(app, body.vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null);
+    const name = reaches ? await bindingNameOf(c, scope, app, { asked: body.vertical }) : body.vertical;
+    // Step 5b: a person picking an install here binds the contracts the app's running version uses and
+    // that install offers with a fitting shape, and no other. So a binding cleared and made again admits
+    // as before, and picking the same install again is how a person admits a use a later version added
+    // (guard 2: a person confirms a match, an update does not). An app that uses none passes none.
+    const contracts = reaches ? await pickedContracts(c, scope, target!) : undefined;
+    const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
+    let done = await auditedPeerBinding(c, tenantId, scopeId, name, body.targetScopeId, contracts?.carried);
+    // A use is bound to one install, so the rows of other apps this pick takes a use from are written with
+    // it: else the install it left would still admit this one (`usesMovedBy`).
+    for (const { row, to, contracts: left } of contracts ? usesMovedBy(rows, { name, app: app!, ...contracts }) : []) {
+      if ('error' in done) break;
+      const { changed, previous } = done.result;
+      const moved = await auditedPeerBinding(c, tenantId, scopeId, row.vertical, to, left);
+      done = 'error' in moved ? moved : { ...done, result: { changed: changed || moved.result.changed, previous } };
+    }
+    // The markers move with the rows: every install whose contracts changed is reconciled, also when a later
+    // row failed, since the rows before it stand.
+    if (contracts?.carried.length || rows.some((b) => b.contracts?.length)) {
+      for (const id of targetsWithOtherContracts(rows, await c.var.admin.peerBindings(actor, tenantId, scopeId))) {
+        await seatContractTarget({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, { tenantId, scopeId: id });
+      }
+    }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
@@ -18807,10 +19388,92 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('done' in plan) return c.json(plan.done);
     // Not 404: a caller reads 404 here as a control plane that predates the route.
     if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
-    const { master, targetScopeId } = plan.bind;
-    const done = await auditedPeerBinding(c, tenantId, scopeId, master, targetScopeId);
+    const { master, app, targetScopeId } = plan.bind;
+    const name = await bindingNameOf(c, scope, app, { asked: master });
+    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId);
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
+  });
+
+  // D-84, D-89, app-contracts §6: the install binding each contract the app USES to one live install
+  // that offers it with a fitting shape, written as the scope's peer binding for that install's app
+  // (`contract-binding.ts` says what the row means). The tenant's alone, as people-master. The body
+  // names the admin's choice: a plugin's `host`, or the install per use (`uses`); without one, only a
+  // single fitting candidate is bound. Anything the plan refuses, a choice it does not offer, two
+  // installs of one app, or a binding already held to another install is a 409 and writes nothing.
+  const contractBindingBody = z
+    .object({ host: scopeIdSchema.optional(), uses: z.record(z.string(), scopeIdSchema).optional() })
+    .strict();
+  app.post('/tenants/:tenantId/scopes/:scopeId/contract-bindings', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const body = await readJsonBody(c, contractBindingBody);
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    // The install's own declaration first: most use nothing, and the walk over the tenant's installs,
+    // a manifest read per running version, is then never made. The dashboard runs this on every install.
+    const noUses: ContractBindingAnswer = { outcome: 'no-uses', bindings: [] };
+    if (!usesContracts(await runningContractsOf({ admin: c.var.admin, actor }, scope))) return c.json(noUses);
+    // The plan counts only installs a row can be written for, and the caller is one end of the row.
+    if (!BINDABLE_INSTALL_STATUSES.includes(scope.status)) {
+      return refuse(c, 'conflict', `app_not_active: this app is ${scope.status}; its contracts are bound while it is active`);
+    }
+    const installs = await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES);
+    // Not among the tenant's primary installs (a fork, a preview): nothing to bind.
+    const own = installs.find((i) => i.scope.id === scopeId)?.declared ?? null;
+    if (!usesContracts(own)) return c.json(noUses);
+    const plan = contractBindingPlan(own, offeringInstallsIn(installs.filter((i) => i.scope.id !== scopeId)), await builtForScopeOf(c.var.admin, actor, scope.vertical!));
+    const decision = contractBindingTargets(plan, body);
+    if ('refused' in decision) return refuse(c, 'conflict', `${decision.refused.code}: ${decision.refused.message}`);
+    // Every row is judged before any is written, so a refusal leaves the scope as it was. A row already
+    // held to the same install is written again only to record contracts it does not carry yet (a
+    // people binding made before the contract binding, say): the target is never moved here.
+    const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
+    // Each row stands under the name the app's calls use (`bindingNameOf`).
+    const toWrite = [];
+    for (const target of decision.bind) {
+      const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
+      if (held && held.targetScopeId !== target.targetScopeId) {
+        return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);
+      }
+      // A contract held by another app's live install is refused too: a use has one install, a plugin one host.
+      const other = rows.find((b) => b.app !== target.app && !b.invalidated && b.contracts?.some((x) => target.contracts.includes(x)));
+      if (other) {
+        return refuse(c, 'conflict', `binding_held: this app is already bound to ${other.targetScopeId} (${other.app}) for a contract ${target.app} would be bound for; change it on the app's peers panel`);
+      }
+      const name = await bindingNameOf(c, scope, target.app, { alongside: decision.bind.filter((t) => t !== target).map((t) => t.app) });
+      // Also the same install whose row stopped working when that install was archived, or stands under the
+      // app's other name.
+      if (!held || held.invalidated || held.vertical !== name || !sameContracts(held.contracts, target.contracts)) toWrite.push({ ...target, name });
+    }
+    const written: { app: string; operationId: string; auditWarning?: string }[] = [];
+    for (const target of toWrite) {
+      const done = await auditedPeerBinding(c, tenantId, scopeId, target.name, scopeIdSchema.parse(target.targetScopeId), target.contracts, { keepHeld: true });
+      if ('error' in done) {
+        // Either end left `active` since the plan. Not 404: a caller reads 404 here as a control
+        // plane that predates the route. What was written before it is kept by the next call.
+        const error = done.error instanceof ControlPlaneError && done.error.status === 404
+          ? new ControlPlaneError(409, `binding_unavailable: ${target.app} (${target.targetScopeId}): ${done.error.message}`)
+          : done.error;
+        return auditedAnswer(c, { ...done, error }, 'the contract binding', () => c.body(null));
+      }
+      written.push({ app: target.app, operationId: done.operationId, ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}) });
+    }
+    // Step 5b: each target is reconciled now, so its peer door admits the install at once. Also one
+    // whose row was held already, whose seat may have failed. One that cannot be reached now is
+    // `pending`, and the sweep finds it due (`seatContractTarget`).
+    const bindings = [];
+    for (const target of decision.bind) {
+      const seated = await seatContractTarget(
+        { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
+        { tenantId, scopeId: scopeIdSchema.parse(target.targetScopeId) },
+      );
+      bindings.push({ ...target, written: written.find((w) => w.app === target.app) ?? null, seated });
+    }
+    const answer: ContractBindingAnswer = { outcome: 'bound', bindings };
+    return c.json(answer);
   });
 
   // Orgs: the portal-customer grouping (§4.1). Creating one mints no permission —
@@ -18918,7 +19581,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/builder-builds/:tenantId/:buildId', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
-    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'));
+    // `scopeId` names the workspace of a scope whose own people build for it (D-94); absent, the tenant's.
+    const named = c.req.query('scopeId');
+    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
   });
 
@@ -18945,7 +19610,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } else {
       return refuse(c, 'forbidden', 'forbidden');
     }
-    const record = await options.sourceBuilds.record(tenantId, buildId);
+    const record = await options.sourceBuilds.record(tenantId, buildId, p.kind === 'builder' ? p.scope?.scopeId : undefined);
     if (!record || (record.slug !== null && record.slug !== slug)) return refuse(c, 'not_found', 'no such build');
     let progress: SourceDeployProgress;
     if (record.outcome === 'building') {
@@ -18978,7 +19643,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
     // A snapshot can be tens of MB: read past Hono's body cache, as the deploy route does.
     let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
-    // No caller waits here to build it for, so a snapshot the builder cannot yet keep is refused.
+    // No caller waits here to build it for, so a snapshot too large to accept read whole is refused.
     const submitted = submittedSourceBytes(input);
     if (submitted > acceptedSourceBytesMax) {
       return refuseStatus(c, 413, `the submitted source is ${submitted} bytes, more than the ${acceptedSourceBytesMax} a build is accepted for; pin a revision, or deploy it through POST /verticals/:slug/deploy without asking for an answer at once`);
@@ -18992,7 +19657,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     verticalSlug.parse(slug);
     const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const accepting = options.sourceBuilds.accept(tenant.id, slug, input);
+    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor') });
     input = undefined;
     const { buildId } = await interruptedFiled(c, accepting, { operation: 'build.accept', stage: 'interrupted', vertical: slug, tenantId: tenant.id });
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);
@@ -19022,6 +19687,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const tenantId = form.get('tenant');
     if (typeof tenantId !== 'string' || !tenantId) return refuse(c, 'validation_failed', 'tenant is required');
+    // D-94: the scope the build was accepted for, when a scope builder pushed it.
+    const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
+    const builtForScope = named === undefined ? undefined : scopeIdSchema.parse(named);
+    // The actor whose push the build was accepted for: what this publishes is recorded as theirs, as it
+    // would be had they waited. The control plane verified them then, and takes the name back from the
+    // builder alone (`serviceActor`). A build accepted before the name was kept names nobody.
+    const pushedBy = c.req.header(PUSHED_BY_HEADER);
+    if (pushedBy !== undefined && c.get('actor') === options.serviceActor) c.set('actor', platformActorIdSchema.parse(pushedBy));
     if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
     let decoded: unknown = null;
@@ -19052,11 +19725,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
     const built: BuiltSource = { form, ...result.data };
-    const replayed = typeof label === 'string' ? await versionPublishedBy(c, slug, label, buildId) : undefined;
-    if (replayed) {
-      return c.json({ ...replayed, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+    const taken = typeof label === 'string' ? await versionLabelled(c, slug, label, buildId) : undefined;
+    // Refused before anything is uploaded: the registry takes a label once, and no repeat changes that.
+    if (taken && !taken.byThisBuild) {
+      return refuse(c, 'conflict', `version '${taken.version.version}' of '${slug}' is already published, by another build (version id ${taken.version.id}); push again under another version, or bind that one`);
     }
-    return publishRelease(c, form, { bare: slug, built, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
+    if (taken) {
+      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+    }
+    return publishRelease(c, form, { bare: slug, built, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------
@@ -19249,7 +19926,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!(await c.var.admin.getTenant(c.get('actor'), input.line.attribution.tenant))) {
       return refuse(c, 'not_found', 'no such tenant');
     }
-    return c.json(await c.var.admin.recordModelUsage(input));
+    const recorded = await c.var.admin.recordModelUsage(input);
+    // D-88's serving ceiling: the team's usage moved, so its payer is checked (throttled, never throws).
+    if (recorded.recorded) await servingCeiling?.afterUsage(c.var.admin, c.get('actor'), input.line.attribution.tenant);
+    return c.json(recorded);
   });
 
   // Folded per (tenant, vertical, model) with the platform's margin applied at read
@@ -19266,7 +19946,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3316: each line at the model-calls row in force for its tenant on its day; the summary's
     // `marginPercent` is the platform's rate on the window's last day.
     const markup = await markupScheduleFor(c.var.admin, c.get('actor'), q.tenantId);
-    const summary = await c.var.admin.summarizeModelUsage(
+    const summary = await modelUsageReads(adminLogHistoryDeps(c.var.admin, c.get('actor'))).summarizeModelUsage(
       c.get('actor'),
       { ...(q.tenantId ? { tenantId: q.tenantId } : {}), since, until },
       platformModelMargin(markup, until),
@@ -19319,7 +19999,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'validation_failed', `at most ${MODEL_RECONCILIATION_MAX_DAYS} days per read`);
     }
     const result = await reconcileModelDays(
-      { admin: c.var.admin, actor: c.get('actor'), reader: recon.reader, gatewayProviders: recon.gatewayProviders },
+      {
+        admin: {
+          listModelUsage: modelUsageReads(adminLogHistoryDeps(c.var.admin, c.get('actor'))).listModelUsage,
+          getTenant: (actor, id) => c.var.admin.getTenant(actor, id),
+        },
+        actor: c.get('actor'), reader: recon.reader, gatewayProviders: recon.gatewayProviders,
+      },
       days,
     );
     return c.json(modelReconciliation.parse({ since, until, days: result }));

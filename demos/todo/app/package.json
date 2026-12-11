@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo-app",
-  "version": "0.1.73",
+  "version": "0.1.75",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,8 +10,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@substrat-run/app-client": "workspace:*",
     "@substrat-run/elements": "workspace:*",
     "@substrat-run/ui": "workspace:*",
+    "@tanstack/query-core": "^5.90.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"
   },

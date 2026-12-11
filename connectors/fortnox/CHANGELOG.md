@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.16.1
+
+### Patch Changes
+
+- 3a6f2d1: Decoding a SIE4 export holds about the file's own size in memory, not twenty times it.
+
 ## 0.16.0
 
 ### Minor Changes

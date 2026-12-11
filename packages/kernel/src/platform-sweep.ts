@@ -1,4 +1,4 @@
-import { drainedEvent, instant, scopeId as scopeIdSchema, substratError } from '@substrat-run/contracts';
+import { drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
@@ -10,6 +10,7 @@ import type {
   Scope,
   StaleScopeFindingKind,
   ScopeId,
+  ScopeStatus,
   TenantId,
   DrainedEvent,
   LakeSealedPayload,
@@ -26,7 +27,7 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import {
@@ -72,13 +73,12 @@ import {
 } from './cost-rollup.js';
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
-import { budgetedFetch, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
-import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
-import { soleInstance } from './sole-instance.js';
+import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -105,7 +105,8 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike }): Promise<unknown>;
+  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
+  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
 }
 
 /**
@@ -169,10 +170,26 @@ interface SweepFailure {
   landing?: boolean;
 }
 
+/** #3324: a connection's share of the pass ran out. Not a failure of what it was landing, so never said as one. */
+const spentSentence = (spent: 'time' | 'size'): string => `this connection's ${spent} limit for one pass ran out`;
+
+/** What became of the bindings a poll did not finish: those that failed, then those the pass's share ran out on. */
+function pollSaid(failed: readonly { error: string; said?: string }[], found: number): string[] {
+  const spent = failed.map((f) => budgetSpentIn(f.error)).find((s) => s !== null);
+  const refused = failed.filter((f) => budgetSpentIn(f.error) === null);
+  const of = counted(found, 'binding');
+  return [
+    ...(refused.length > 0 ? [`${refused.length} of ${of} did not land${saidOf(refused)}`] : []),
+    ...(spent ? [`${spentSentence(spent)} before ${failed.length - refused.length} of ${of} finished; what was landed is kept`] : []),
+  ];
+}
+
 /** #3235: what a failed binding's tenant row says, in the platform's words. */
 function tenantSentence(provider: string, f: SweepFailure): string {
   if (f.landing) return `the ${provider} connection's declared landing could not be granted or bound for this app`;
   const said = f.said ? `: ${f.said.slice(0, SAID_LIMIT)}` : '';
+  const spent = budgetSpentIn(f.error);
+  if (spent) return `${spentSentence(spent)} before the ${provider} sweep finished in this app; what it landed is kept`;
   return `the ${provider} sweep did not land in this app${said}`;
 }
 
@@ -531,6 +548,23 @@ export interface PlatformSweepOptions {
    * `event-drain` error and ships nothing for it either. UNSET: the phase ships every scope.
    */
   eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
+  /**
+   * #4364: who ships the rest of a scope whose batch came back full. The pass ships one batch per
+   * scope and never loops, so without this a scope that writes faster than one batch a pass falls
+   * behind for good. UNSET: the rest waits for the next pass, as it always has.
+   *
+   * - `handOver` is called once the pass has shipped AND stamped a full batch, so nothing of it is
+   *   still in flight when the other runner reads.
+   * - `resume` is asked when the pass read events of a scope, before it ships them: `true` means the
+   *   other runner has the scope, or had it a moment ago, so this read may hold events it is
+   *   shipping. The pass then ships nothing for the scope, and the other runner was asked to finish.
+   *   It costs nothing for a scope with no events. A throw is that scope's `event-drain` error, and
+   *   ships nothing for it: a late event is recoverable, a second copy in the lake is not.
+   */
+  eventDrainBacklog?: {
+    handOver: (scope: Scope) => Promise<void>;
+    resume: (scope: Scope) => Promise<boolean>;
+  };
   /**
    * Days a drained outbox row is kept before the drain phase prunes it (#1334). Default
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
@@ -1164,10 +1198,11 @@ export interface RequestRollupSweepReport {
  */
 export interface ScopeObjectsSweepOptions {
   /**
-   * The object id the target's data script derives for it: 64 lowercase hex characters. A throw
+   * The object id the target's data script derives for it: 64 lowercase hex characters. An app that
+   * runs both scope classes (#3466) has an object of each, and answers both. A throw
    * (a deployment built before the route, an unreachable script) is the target's failed attempt.
    */
-  read: (target: ScopeObjectTarget) => Promise<string>;
+  read: (target: ScopeObjectTarget) => Promise<string | readonly string[]>;
   /** The most scopes asked per pass. Default `SCOPE_OBJECTS_PER_PASS`. */
   batch?: number;
   /** How long a failed scope waits before it is asked again. Default `SCOPE_OBJECT_RETRY_MS`. */
@@ -1211,6 +1246,12 @@ export interface CostRollupSweepOptions {
   pruneBatch?: number;
   /** The instant the pass judges days against. Default the wall clock. */
   now?: () => string;
+  /**
+   * Called once for each day the pass records, after its rows are written: D-88's serving ceiling
+   * reads the teams with usage on it (#3186). A throw is reported as the day's error and changes
+   * nothing the pass recorded; the next day is still read.
+   */
+  onRecorded?: (day: string) => Promise<void>;
 }
 
 /** What the cost rollup did in one pass (#3316): the request rollup's report, without saturation. */
@@ -1442,6 +1483,17 @@ export interface EventDrainReport {
    */
   delegated?: number;
   /**
+   * #4364: scopes whose events another runner is still shipping (`eventDrainBacklog`), so the pass
+   * shipped nothing for them. ABSENT when none.
+   */
+  backlogRunning?: number;
+  /**
+   * #4364: how far behind the worst scope with more waiting is (`incomplete` or `backlogRunning`):
+   * its events up to about this instant have shipped, and later ones are still waiting. Read off the batch in hand, so it costs no read. ABSENT when
+   * no scope has more waiting.
+   */
+  behindSince?: string;
+  /**
    * Scopes whose deployment cannot prune yet: it predates the verb (#1334), so their drained rows
    * stay until it is redeployed. ABSENT when none. Not an error: nothing failed, and nothing is lost.
    */
@@ -1550,7 +1602,7 @@ export const CROSS_VERTICAL_CONSUMERS_PER_PASS = 100;
  * - `paused`: one side refused the other. The producer's principal check or the consumer's
  *   door answered no, so nothing moved and the backlog waits in the producer's outbox.
  * - `unresolved`: the platform could not name both ends. The producer is not installed in
- *   the tenant, or either vertical has more than one primary instance there.
+ *   the tenant, the consumer is not its app's home scope there, or an app has several installs there and its home scope is not active.
  * - `stale`: the consumer's watermark moved under this pass, and the batch was refused.
  * - `failed`: a transport or host error. Also in `errors`.
  */
@@ -2101,6 +2153,7 @@ async function runPlatformSweepPass(
       (s) => isPrimaryScope(s) && !failedThisPass.has(s.id),
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
+    const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
@@ -2108,8 +2161,8 @@ async function runPlatformSweepPass(
       // The one rule (`provisionReconcileTarget`), shared with the on-wake reconcile (K-69) and
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
-      // not reported for the version it runs is behind too.
-      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null);
+      // not reported for the version it runs is behind too, as is one whose contract bindings moved.
+      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null, contractsTo && (contractsTo.get(s.id) ?? []));
       if (!due) continue;
       // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
       // version, is the wake's: counted here, never reconciled here.
@@ -2488,14 +2541,21 @@ async function runPlatformSweepPass(
         // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
         const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
         if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
-        const { shipped, skipped, held } = delegated
-          ? { shipped: 0, skipped: undefined, held: undefined }
+        const backlog = options.eventDrainBacklog;
+        const { shipped, skipped, held, left } = delegated
+          ? { shipped: 0, skipped: undefined, held: undefined, left: undefined }
           : await drainScopeEvents(host, options, sink, {
               tenantId: s.tenantId,
               scopeId: s.id,
               budget,
               ...(holdFrom ? { holdFrom } : {}),
+              ...(backlog ? { ownedElsewhere: () => backlog.resume(s) } : {}),
             });
+        if (left) {
+          const { behindSince } = report.eventDrain!;
+          if (behindSince === undefined || left.behindSince < behindSince) report.eventDrain!.behindSince = left.behindSince;
+          if (left.elsewhere) report.eventDrain!.backlogRunning = (report.eventDrain!.backlogRunning ?? 0) + 1;
+        }
         if (held) {
           report.eventDrain!.check!.held += 1;
           report.eventDrain!.check!.heldEvents += held;
@@ -2506,9 +2566,12 @@ async function runPlatformSweepPass(
         if (shipped > 0) {
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
-          // A full batch means the scope has more waiting. Reported, never looped:
-          // one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) report.eventDrain!.incomplete += 1;
+          // A full batch means the scope has more waiting. Reported and handed over (#4364), never
+          // looped: one busy scope must not starve every other scope in the pass.
+          if (shipped === budget) {
+            report.eventDrain!.incomplete += 1;
+            await backlog?.handOver(s);
+          }
         }
         if (host.admin.pruneDrainedEvents) {
           const pruned = await host.admin.pruneDrainedEvents(options.actor, s.tenantId, s.id, {
@@ -2689,16 +2752,14 @@ async function sweepCrossVertical(
   //
   // A producer-scoped run reads only that tenant's scopes: both ends of an edge are in one
   // tenant, so nothing outside it can be a consumer of this producer or change how it resolves.
-  const scopes = (
-    await listScopes({ status: 'active', ...(only ? { tenantId: only.tenantId } : {}) })
-  ).filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  const { scopes, judged } = edgeScopes(await listScopes({ status: [...EDGE_SCOPE_STATUSES], ...(only ? { tenantId: only.tenantId } : {}) }));
   // The kick names a scope, and the edges run are the ones whose producer RESOLVES to it. A
   // fork, a preview, a second install or a scope of another tenant is not a producer, so a
   // kick naming one runs nothing (the sweep would resolve the same way).
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? resolveVerticalInstanceFrom(judged, exactIn(named.tenantId), named.vertical) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2824,7 +2885,7 @@ async function sweepCrossVertical(
     // Sequential per consumer: its edges share the consumer's serialization queue anyway,
     // and one consumer with many sources must not hold more than one slot of the pass.
     for (const [from, wants] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      record(await sweepEdge(reach, scopes, consumer, from, wants, state, budget));
+      record(await sweepEdge(reach, judged, consumer, from, wants, state, budget));
     }
   });
   return out;
@@ -2912,16 +2973,28 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
-/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
-function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
-  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
+/**
+ * The scope statuses an edge's ends are judged over: every live one (all but `archived` and `reaped`,
+ * as `isHomeScopeCandidate` reads it). A suspended home scope is what makes several others
+ * `ambiguous`: left out of the list, the next install would take its events (K-64, #3625). A peer call's directory read holds them too.
+ */
+const EDGE_SCOPE_STATUSES: readonly ScopeStatus[] = scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped');
+
+/**
+ * The listed scopes an edge reads: `judged`, the primary ones its ends resolve over, and `scopes`, the
+ * active ones among them, which alone are asked, read from or delivered to.
+ */
+function edgeScopes(listed: readonly Scope[]): Record<'scopes' | 'judged', (Scope & { vertical: string })[]> {
+  const judged = listed.filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  return { judged, scopes: judged.filter((s) => s.status === 'active') };
 }
 
 /**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
- * (`resolveVerticalInstanceFrom`: same tenant, active, primary; two are `ambiguous`, refused rather
- * than guessed). The producer is who is read. The consumer is who the producer's grant names, and a
- * grant naming a slug cannot tell two installs of it apart. Shared by the sweep and the health read,
+ * (`resolveVerticalInstanceFrom`: same tenant, active, primary, and of several the app's home scope,
+ * as a peer call's target is, K-64). Several without an active home scope are `ambiguous`,
+ * refused rather than guessed. The producer is who is read. The consumer is who the producer's grant
+ * names: a grant naming a slug means that app's home scope. Shared by the sweep and the health read,
  * so the view cannot disagree with the next pass about where an edge points, or why it points
  * nowhere.
  *
@@ -2936,19 +3009,20 @@ function edgeEnds(
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
-  if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
-    return {
-      reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
-    };
+  const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
+  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id) {
+    return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
   }
-  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
+  if (self.outcome !== 'resolved') {
+    return { reason: `'${vertical}' has several installs and no active home scope in this tenant — delivery waits until it has one` };
+  }
+  const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
     return {
       reason:
         producer.outcome === 'not-installed'
           ? `'${from}' is not installed in this tenant`
-          : `this tenant has more than one primary instance of '${from}' — delivery waits until one is chosen`,
+          : `'${from}' has several installs and no active home scope in this tenant — delivery waits until it has one`,
     };
   }
   return { source: { vertical: from, scopeId: producer.instance.scopeId } };
@@ -3142,17 +3216,15 @@ export async function crossVerticalHealth(
   };
 
   const listed = await (async () => {
-      const scopes = (await host.admin.listScopes(actor, { status: 'active', tenantId })).filter(
-        (s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null,
-      );
-      if (options.focus === undefined) return { scopes, candidates: await candidatesOf(scopes, { known }) };
+      const { scopes, judged } = edgeScopes(await host.admin.listScopes(actor, { status: [...EDGE_SCOPE_STATUSES], tenantId }));
+      if (options.focus === undefined) return { judged, candidates: await candidatesOf(scopes, { known }) };
       const focus = scopes.find((s) => s.id === options.focus);
-      if (!focus) return { scopes, candidates: [] as readonly Scope[] };
+      if (!focus) return { judged, candidates: [] as readonly Scope[] };
       const [into, outOf] = await Promise.all([
         candidatesOf([focus], { known }),
         candidatesOf(scopes, { from: focus.vertical, known }),
       ]);
-      return { scopes, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
+      return { judged, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
     })().then(
       (v) => ({ ok: true as const, ...v }),
       (err: unknown) => ({ ok: false as const, error: message(err) }),
@@ -3161,7 +3233,7 @@ export async function crossVerticalHealth(
     report.unavailable = `could not list this tenant's apps that import events: ${listed.error}`;
     return report;
   }
-  const { scopes, candidates } = listed;
+  const { judged, candidates } = listed;
   const focusScope = 'focus' in listed ? listed.focus : undefined;
   const focusVertical = focusScope?.vertical;
 
@@ -3239,7 +3311,7 @@ export async function crossVerticalHealth(
     });
 
     async function edgeHealthOf(from: string, wants: WantedEvent[]): Promise<EdgeHealth> {
-      const ends = edgeEnds(scopes, consumer, from);
+      const ends = edgeEnds(judged, consumer, from);
       if ('reason' in ends) return edge(from, { state: 'unresolved', reason: ends.reason });
       const { source } = ends;
       const cursor = state.cursors.find((c) => c.source === source.scopeId) ?? null;
@@ -3377,8 +3449,26 @@ export async function drainScopeEvents(
    * `brokerOverdueBefore` (G, #3473) counts the held events older than it (`overdue`): those the
    * backstop's own hold would have shipped, which a retired scope leaves to its broker instead.
    */
-  input: { tenantId: TenantId; scopeId: ScopeId; budget: number; holdFrom?: string; brokerHoldFrom?: string; brokerOverdueBefore?: string },
-): Promise<{ shipped: number; skipped?: UndrainedSkipped; held?: number; overdue?: number }> {
+  input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    budget: number;
+    holdFrom?: string;
+    brokerHoldFrom?: string;
+    brokerOverdueBefore?: string;
+    /** #4364: asked after the read and before the ship, only when there is something to ship. `true` ships nothing. */
+    ownedElsewhere?: () => Promise<boolean>;
+  },
+): Promise<{
+  shipped: number;
+  /** Events the scope really stamped. ABSENT when nothing shipped. Fewer than `shipped`: some were stamped already. */
+  stamped?: number;
+  skipped?: UndrainedSkipped;
+  held?: number;
+  overdue?: number;
+  /** #4364: the scope has more waiting, since about this instant; `elsewhere`, another runner ships it. */
+  left?: { behindSince: string; elsewhere?: true };
+}> {
   const read = await host.admin.readUndrainedEvents(
     options.actor,
     input.tenantId,
@@ -3408,17 +3498,27 @@ export async function drainScopeEvents(
     : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
   const late = overdue > 0 ? { overdue } : {};
   if (due.length === 0) return { shipped: 0, skipped, held, ...late };
+  if (input.ownedElsewhere && (await input.ownedElsewhere())) {
+    return { shipped: 0, skipped, left: { behindSince: due[0]!.occurredAt, elsewhere: true } };
+  }
   // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
   // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
   const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
   await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
-  await host.admin.markEventsDrained(
+  const stamped = await host.admin.markEventsDrained(
     options.actor,
     input.tenantId,
     input.scopeId,
     due.map((e) => e.id),
   );
-  return { shipped: due.length, skipped, ...(held > 0 ? { held } : {}), ...late };
+  return {
+    shipped: due.length,
+    stamped,
+    skipped,
+    ...(held > 0 ? { held } : {}),
+    ...late,
+    ...(due.length === input.budget ? { left: { behindSince: due[due.length - 1]!.occurredAt } } : {}),
+  };
 }
 
 /**
@@ -3942,9 +4042,10 @@ async function sweepScopeObjects(
       out.asked += 1;
       const attemptedAt = new Date().toISOString();
       try {
-        const objectId = await options.read(target);
-        await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
-        out.recorded += 1;
+        for (const objectId of [await options.read(target)].flat()) {
+          await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
+          out.recorded += 1;
+        }
       } catch (err) {
         out.failed += 1;
         const error = message(err);
@@ -3995,6 +4096,11 @@ async function sweepCostRollup(
           out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
+          if (rollup.onRecorded) {
+            await rollup.onRecorded(day).catch((err: unknown) => {
+              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, error: message(err) });
+            });
+          }
         } catch (err) {
           const error = message(err);
           const attemptedAt = now();
@@ -4597,10 +4703,17 @@ async function sweepConnections(
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, { fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }) });
+      result = await sweeper(host, c.id, {
+        fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
+        of: { tenantId: c.tenantId },
+      });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
-      fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);
+      const spent = budgetSpentIn(message(err));
+      fail(
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingFailures, { error: message(err) }],
+      );
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -4619,7 +4732,7 @@ async function sweepConnections(
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       fail(
-        [...landingSaid, ...(pollFailed.length > 0 ? [`${pollFailed.length} of ${counted(answer!.found, 'binding')} did not land${saidOf(pollFailed)}`] : [])],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );

@@ -38,7 +38,7 @@ function bodyOf(bytes: number, fill = 'x'): string {
 }
 
 async function headersFor(body: string, extra: Record<string, string> = {}): Promise<Headers> {
-  const issued = await issueScopeStoreEnvelope({ privateKey: caller.privateKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'put', body });
+  const issued = await issueScopeStoreEnvelope({ privateKey: caller.privateKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'put', body });
   return new Headers({ 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature, ...extra });
 }
 

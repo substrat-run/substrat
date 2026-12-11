@@ -19,7 +19,11 @@
  *   the child did not exist, and a child reached through its parent only refuses a direct request;
  * - a child's store is reached the same way (K-64's store rule unchanged): a proof the person mints in
  *   the child, under their own key there, spent through the parent's door as that person, and the
- *   direct store door refuses a child reached through its parent only;
+ *   direct store door refuses a child reached through its parent only. The app reaches it as itself
+ *   where the type accepts `app`, with a proof its module's system door minted under the module's own
+ *   grants in the child, which no person's door and no direct door spends;
+ * - another app reaches a child only through a binding made for a contract (D-84 as D-94 amends it),
+ *   never by name, and not while the parent is suspended;
  * - archiving a parent archives its children, none comes back while it is archived, and no child
  *   outlives a reaped parent: a host that reaps them itself does (the pure host), and a host whose
  *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
@@ -41,7 +45,7 @@ import {
   type StoreProof,
   type TenantId,
 } from '@substrat-run/contracts';
-import { SIBLING_OF_HOME_REASON, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStoreRunner, type ScopeStub } from '@substrat-run/kernel';
+import { SIBLING_OF_HOME_REASON, appStoreProofMinter, ulid, type ChildScopeCaller, type ScopeHost, type ScopeStoreRunner, type ScopeStub } from '@substrat-run/kernel';
 import { counterScopeStoreRunner } from './counter-runner.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import {
@@ -130,6 +134,26 @@ export function childScopesContractSuite(
       await state.fixture.cleanup();
     });
 
+    it("is never a peer binding's target, and refusing it leaves the caller's other app bound", async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const install = async (vertical: string) => {
+        const id = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+        return id;
+      };
+      // The workspace's own app of the same bare name, which that name reaches once no install of the exact one is live.
+      const ownName = `cs-${t.toLowerCase()}/${VERTICAL}`;
+      const [caller, own] = [await install('caller'), await install(ownName)];
+      await host.admin.setPeerBinding(staff, t, caller, ownName, own);
+      await host.admin.suspendScope(staff, t, home);
+      await expect(host.admin.setPeerBinding(staff, t, caller, VERTICAL, child)).rejects.toThrow(/not a live primary instance/);
+      expect((await host.admin.peerBindings(staff, t, caller)).map((b) => [b.vertical, b.targetScopeId])).toEqual([[ownName, own]]);
+    });
+
     it("records the link on the child's record, and fixes it at provisioning", async () => {
       const { host, t } = state;
       expect(await host.admin.getScopeRecord(staff, t, state.record)).toMatchObject({ parentScopeId: state.home, scopeType: 'record' });
@@ -207,13 +231,42 @@ export function childScopesContractSuite(
       // Off unless declared: a ledger child does not accept it. Reach still follows the link.
       await expect(asApp(state.home, state.ledger)).rejects.toMatchObject({ code: 'forbidden' });
       await expect(asApp(state.otherHome, state.record)).rejects.toMatchObject({ code: 'not_found' });
-      // The app is no person: it carries no person's delegation, and reaches no child's store as itself.
+      // The app is no person: it carries no person's delegation.
       await expect(
         host.getChildScope!({ parentScopeId: state.home, actor: app }, t, state.record, { delegation: { actor: 'client-a', scope: [SCOPE_TYPE_READ_NOTE] } }),
       ).rejects.toMatchObject({ code: 'validation_failed' });
-      await expect(host.getChildScopeStore!({ parentScopeId: state.home, actor: app }, t, state.record, SCOPE_TYPE_STORE)).rejects.toMatchObject({
+    });
+
+    it("reaches a child's store as the app where its type accepts 'app', with a proof its module's system door minted there", async () => {
+      const { host, t } = state;
+      const mod = moduleId.parse(SCOPE_TYPE_RECORD_MODULE_ID);
+      const app = { kind: 'app', moduleId: mod } as const;
+      // A child of its own: the grant below must not reach the record child the other cases read.
+      const child = await provisioned(host, t, { type: 'record', parent: state.home });
+      const mint = async (operation: string): Promise<StoreProof> =>
+        (await host.getChildScope!({ parentScopeId: state.home, actor: app }, t, child)).invoke<StoreProof>('scope-type/mint', {
+          binding: SCOPE_TYPE_STORE,
+          operation,
+        });
+      const store = () => host.getChildScopeStore!({ parentScopeId: state.home, actor: app }, t, child, SCOPE_TYPE_STORE);
+      // The key is checked against the module's own `system:` grants in the child, and it holds none yet.
+      await expect(mint('increment')).rejects.toMatchObject({ code: 'permission_denied' });
+      await host.admin.grantToSystem(staff, { moduleId: mod, permission: SCOPE_TYPE_READ_NOTE, node: { tenantId: t, scopeId: child }, grantedBy: staff });
+      await expect((await store()).invoke('increment', { by: 3 }, await mint('increment'))).resolves.toBe(3);
+      // The app's proof is no person's to spend, and the direct door never spends under the app's name.
+      const appProof = await mint('read');
+      const asPerson = await host.getChildScopeStore!({ parentScopeId: state.home, actor: { kind: 'person', principal: state.reader } }, t, child, SCOPE_TYPE_STORE);
+      await expect(asPerson.invoke('read', undefined, appProof)).rejects.toMatchObject({ code: 'forbidden', extensions: { reason: 'store_proof_refused' } });
+      await expect(host.getScopeStore(appStoreProofMinter(mod) as PrincipalId, t, child, SCOPE_TYPE_STORE)).rejects.toMatchObject({
         code: 'validation_failed',
       });
+      // Off unless declared: a ledger child does not accept the app. A store call as the app carries no person's token.
+      await expect(host.getChildScopeStore!({ parentScopeId: state.home, actor: app }, t, state.ledger, SCOPE_TYPE_STORE)).rejects.toMatchObject({
+        code: 'forbidden',
+      });
+      await expect(
+        host.getChildScopeStore!({ parentScopeId: state.home, actor: app }, t, child, SCOPE_TYPE_STORE, { onBehalf: { token: 'a-token' } }),
+      ).rejects.toMatchObject({ code: 'validation_failed' });
     });
 
     it("refuses the public system door into a child its type keeps behind the parent, as getScope does (K-64)", async () => {
@@ -264,6 +317,30 @@ export function childScopesContractSuite(
         operation: 'read',
       });
       await expect((await host.getScopeStore(state.reader, t, state.ledger, SCOPE_TYPE_STORE)).invoke('read', undefined, direct)).resolves.toBe(0);
+    });
+
+    it('is the target of a binding made for a contract, and of no other, while its parent is active (D-94)', async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: 'child-scope-plugin' });
+      await host.admin.activateScope(staff, t, caller);
+      const bind = (target: ScopeId, contracts?: string[]) => host.admin.setPeerBinding(staff, t, caller, VERTICAL, target, contracts);
+      const reached = async () => {
+        const r = await host.admin.resolvePeerInstance(t, caller, VERTICAL);
+        return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+      };
+      // By name, the app is its home scope; a binding that names no contract cannot name the child.
+      expect(await reached()).toBe(home);
+      await expect(bind(child)).rejects.toMatchObject({ code: 'not_found' });
+      await bind(child, ['@acme/notes.store@1']);
+      expect(await reached()).toBe(child);
+      await host.admin.suspendScope(staff, t, home);
+      expect(await reached()).toBe('bound-unavailable');
+      await host.admin.unsuspendScope(staff, t, home);
+      expect(await reached()).toBe(child);
     });
 
     it('archives the children with their parent, brings none back while it is archived, and reaps them with it', async () => {

@@ -230,6 +230,15 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
   });
 
+  // #4374, step B: a quota of 1 leaves an app's mail no place at all (80% of it, rounded down).
+  it('refuses an app the part of the daily quota kept for sign-in mail, as a rate limit', async () => {
+    const before = sent.length;
+    const res = await viaGateway('/internal/email/send', mail(tA, sA), callerHeader(tA, sA), { PLATFORM_MAIL_DAILY_QUOTA: '1' });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: 'rate_limited', detail: expect.stringContaining('kept for sign-in mail') });
+    expect(sent).toHaveLength(before);
+  });
+
   describe("a named environment's own mail through the relay (#3530 step 6)", () => {
     const ON = { ENVIRONMENT_OWN_MAIL: 'on' };
     const from = 'office@acme.example';
@@ -482,12 +491,13 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
 
     // Last in the file: it moves this isolate's window ahead of the clock the cases above ran on.
-    it('a value no record holds costs the directory one read of the held digests a minute, and no scope read', async () => {
+    it('a value no record holds costs the directory one read of the held digests per floor, and no scope read; one an upload just gave is accepted after the floor (W6)', async () => {
       const reads = { held: 0, scope: 0 };
-      const known = await deploymentCredentialDigest('known-value');
+      const held = new Map([[await deploymentCredentialDigest('known-value'), { vertical, deploymentRef: 'held-script' }]]);
+      const fresh = { vertical, deploymentRef: 'fresh-script' };
       const values = {
-        held: async () => (reads.held++, new Map([[known, { vertical, deploymentRef: 'held-script' }]])),
-        servingScript: async () => (reads.scope++, undefined),
+        held: async () => (reads.held++, new Map(held)),
+        servingScript: async () => (reads.scope++, fresh),
       };
       const call = (v: string, at: number) =>
         platformCallRefusalFor(new Request('https://cp.test/x', { headers: { 'x-substrat-platform': v } }), { PLATFORM_SECRET: SECRET }, { proofSuffices: false }, { tenantId: tA, scopeId: sA }, values, at);
@@ -497,6 +507,15 @@ describe('the relay holds a proven caller to its own scope', () => {
       // A held value reads the scope, and is refused for one its script does not serve.
       expect((await call('known-value', t0 + 10))?.status).toBe(403);
       expect(reads).toEqual({ held: 1, scope: 1 });
+      // A serving upload gives a new value just after this isolate read the set: refused inside the
+      // floor with no read, then one read past it lets it in; the misses that follow wait for the next floor.
+      held.set(await deploymentCredentialDigest('fresh-value'), fresh);
+      expect((await call('fresh-value', t0 + 1_000))?.status).toBe(403);
+      expect(reads).toEqual({ held: 1, scope: 1 });
+      expect(await call('fresh-value', t0 + 5_000)).toBeUndefined();
+      expect(reads).toEqual({ held: 2, scope: 2 });
+      for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + 5_001 + i))?.status).toBe(403);
+      expect(reads).toEqual({ held: 2, scope: 2 });
     });
   });
 });

@@ -196,6 +196,15 @@ export const SOURCE_SNAPSHOT_LAST = 'last';
  */
 export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 
+/**
+ * How the control plane sends the builder a snapshot to accept without either of them holding it
+ * (`SourceBuildService.acceptStream`): one line of JSON, `{ slug, scalars }`, then the snapshot's JSON
+ * byte for byte as the client sent it, then `SOURCE_STREAM_END`. JSON holds no raw NUL, so a body cut
+ * short, its client gone or refused midway, is told from a whole one by its last byte.
+ */
+export const SOURCE_STREAM_TYPE = 'application/x-substrat-source';
+export const SOURCE_STREAM_END = 0x00;
+
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
   z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
@@ -361,6 +370,27 @@ export const sourceBuilderToolchain = z.object({
 });
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 
+/**
+ * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
+ * The studio keeps such a person's projects apart from their tenant's, in a workspace of the scope's
+ * own, so the builder has to be told which one holds the source.
+ */
+export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
+
+/**
+ * The audited actor whose push an accepted build is: sent by the control plane that verified it, kept
+ * with the build, and named back at the hand-over, so the release is recorded as published by them
+ * and not by the builder. The control plane takes it from the platform's own service actor alone.
+ */
+export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
+
+/** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
+export interface SourcePush {
+  actor: string;
+  /** The one scope the pusher may build for (D-94); absent for anybody else. */
+  builtForScope?: string;
+}
+
 export interface SourceBuildService {
   /**
    * The package versions the builder builds with; null when the builder does not say (one from
@@ -379,8 +409,11 @@ export interface SourceBuildService {
    * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
    * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
    * encoded all at once went over its isolate's memory limit on a push.
+   *
+   * `builtForScope` (here and on the reads below) names the scope whose workspace holds the source,
+   * for a caller that may build for that scope alone (D-94).
    */
-  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string): Promise<BuiltSource>;
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string, builtForScope?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
@@ -388,8 +421,20 @@ export interface SourceBuildService {
    * tree. Once built, the builder keeps the release and hands it to the control plane, which
    * publishes it as a deploy does and meters its minutes. Optional: a service from before it has
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
+   *
+   * Whose `push` it is stays with the build and is named at the hand-over: the release is recorded as
+   * that actor's and, with a scope, judged within its bounds (D-94). A builder that would lose the
+   * scope refuses the build.
    */
-  accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  accept?(tenantId: string, slug: string, request: SourceBuildRequest, push: SourcePush): Promise<SourceBuildAccepted>;
+  /**
+   * `accept` for a snapshot the caller has not parsed, of any size the contract allows: `snapshot` is
+   * its JSON as the client sent it, checked by the caller as it streams (one it refuses errors the
+   * stream, and nothing is accepted), and `scalars` the rest of the request. The builder keeps it as
+   * it arrives and parses it in the build, so a snapshot the contract refuses fails the build rather
+   * than the accept. Optional: without it, only what `accept` takes is accepted.
+   */
+  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>, push: SourcePush): Promise<SourceBuildAccepted>;
   /**
    * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
    * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the
@@ -398,10 +443,10 @@ export interface SourceBuildService {
    * a request whose scalars differ from these. Optional: a service without it is sent the body read
    * whole (`build`).
    */
-  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>): Promise<BuiltSource>;
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
-  /** Null when the tenant's builder holds no record of that build. */
-  record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;
+  /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
+  record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
   /**

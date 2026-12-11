@@ -166,7 +166,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   id the platform signs for that person on a store call. A control plane that cannot compute it
   answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
   plane finds them itself: the issuer the platform records for the scope, and each login the app's
-  own directory binds to the person there. An app that cannot say (a deployment pushed before the
+  own directory binds to the person there. For a child scope it looks at the parent too, since the
+  parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
@@ -212,7 +213,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
   turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
   its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
-  through. Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  through. The card is read on every change; the month is kept for 60 seconds per team, so a team that
+  crosses its allowance can still make changes for up to a minute, while a card it adds counts at once.
+  Behind the control plane's `BILLING_GATE=on`; unset, nothing is
   refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
@@ -264,8 +267,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
   ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
   and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
-  builder's credential is refused, and a tenant that provisioned none lists none. A control plane
-  run without it, which is the default everywhere, answers `501`.
+  builder's credential is refused, and a tenant that provisioned none lists none. The hosted platform
+  has it on. A control plane run without it, which is the default, answers `501`.
 - **A managed tenant's usage, read by its manager** —
   `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
   path with the usage of one tenant it provisioned: the same window, sections and states as the
@@ -326,7 +329,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   for staff from the summary each tenant's directory object projects into the registry, never by
   walking them. A tenant object projects its summary only where the control plane's
   `DIRECTORY_TENANT_SUMMARY` is on, which it is not by default, so until then the list is empty,
-  `asOf` is null, and `GET /tenants` stays the staff list: `?q=` matches a slug prefix or any part of the name, `?status=` and
+  `asOf` is null, and `GET /tenants` stays the staff list. Once it is on, a tenant enters the list on
+  its next write, or when staff run the backfill page by page (`POST /api/directory-split/summary/backfill?after=&limit=`,
+  `after` the answer's `next`), which asks each tenant object to project once: `?q=` matches a slug prefix or any part of the name, `?status=` and
   `?provisionedByTenant=` narrow it, and `?after=&limit=` pages it (at most 200). A removed tenant is
   left out unless `?status=deleted` asks for it. The page says when its rows were true (`asOf`, the
   oldest row's, and `consistency: 'eventual'`). `GET /directory-registry/hostnames/:hostname` answers

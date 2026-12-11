@@ -5,13 +5,14 @@
 
 # Permission snapshot — @substrat-run/demo-start
 
-11 keys · 1 modules · 5 roles
+12 keys · 1 modules · 5 roles
 
 ## 1. Registry — every key a registered manifest declares
 
 | Key | Description | Declared by | Reserved to a system principal |
 | --- | --- | --- | --- |
 | `dialog:assistera` | Write the assistant's side of a dialog and fill in its draft, inside a turn the visitor opened. For the assistant's system principal only | `@substrat-run/demo-start` | yes |
+| `dialog:glomma` | Forget a dialog for good, given its dialog key: its turns, its draft and its share link are deleted. A claimed draft stays its owner’s; only the key stops working | `@substrat-run/demo-start` | — |
 | `dialog:starta` | Start a dialog on the homepage | `@substrat-run/demo-start` | — |
 | `dialog:svara` | Answer in a dialog and read it, given its dialog key | `@substrat-run/demo-start` | — |
 | `start:raknare` | See the counters: dialogs per day and mode, model cost per day, claimed drafts. Never a conversation or a draft | `@substrat-run/demo-start` | — |
@@ -29,7 +30,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 
 | Role | Permissions |
 | --- | --- |
-| `besokare` | `dialog:starta`, `dialog:svara`, `utkast:dela`, `utkast:redigera` |
+| `besokare` | `dialog:glomma`, `dialog:starta`, `dialog:svara`, `utkast:dela`, `utkast:redigera` |
 | `lanklasare` | `utkast:las-delat` |
 | `start-personal` | `start:raknare` |
 | `utkastagare` | `utkast:ta-over` |
@@ -49,6 +50,7 @@ do is exactly the keys shown. Widening one lands here, in the reviewed diff.
 | Key | Held by |
 | --- | --- |
 | `dialog:assistera` | `assistent` |
+| `dialog:glomma` | `besokare` |
 | `dialog:starta` | `besokare` |
 | `dialog:svara` | `besokare` |
 | `start:raknare` | `start-personal` |
@@ -78,7 +80,7 @@ schedule can do exactly this and no more.
 | Operation | Cadence | System principal | Permissions |
 | --- | --- | --- | --- |
 | `start/radera-dialog` — purges a trashed `dialog` after 1 days | every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
-| `start/utga` | every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
+| `start/utga` | when its work is due, else every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
 
 A purge horizon's grant is scope-wide, and narrower than it reads: a key the system
 principal holds only for a purge is refused to it everywhere except the purge sweep's own
@@ -101,6 +103,7 @@ shapes.
 | `start/dygnstak` | `dialog:assistera` | the scope | `@substrat-run/demo-start` |
 | `start/forbered-svar` | `dialog:assistera` | the scope | `@substrat-run/demo-start` |
 | `start/ga-over-till-guidat` | `dialog:assistera` | the scope | `@substrat-run/demo-start` |
+| `start/glom` | `dialog:glomma` | the scope | `@substrat-run/demo-start` |
 | `start/las-delat` | `utkast:las-delat` | the scope | `@substrat-run/demo-start` |
 | `start/mina-utkast` | `utkast:las` | each row, by a proof walk: a person holds utkast:las on the drafts they claimed and nothing at the node | `@substrat-run/demo-start` |
 | `start/radera-dialog` | `start:rensa` | one `dialog`, id from `dialogId` | `@substrat-run/demo-start` |

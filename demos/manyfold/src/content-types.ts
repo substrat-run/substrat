@@ -125,9 +125,6 @@ export const POST = defineContentType({
 });
 
 export const CONTENT_TYPES: ContentTypeDef[] = [PAGE, POST, SNIPPET, AUTHOR];
-export const CONTENT_TYPE_BY_KEY: ReadonlyMap<string, ContentTypeDef> = new Map(
-  CONTENT_TYPES.map((t) => [t.key, t]),
-);
 
 // ── Body validation (built from the definition) ─────────────────────────────
 

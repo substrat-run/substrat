@@ -7,7 +7,10 @@
  * - `DELIVERY_BROKER_LIVE`: the tenants or exact tenant/app pairs for which the broker handles intents. Live
  *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
  *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
- *   what it still owed (`declined`).
+ *   what it still owed (`declined`). `all` follows the running version: a production install is live only
+ *   while its version is recorded as handing everything to the broker (the verdict `leaves`, the one
+ *   `DELIVERY_DRAIN_RETIRED` asks for), and joins by itself when such a version is promoted. Any other
+ *   install keeps the mode it has without `all`. A tenant or pair named here is live as named, unjudged.
  * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. A serving
  *   production install qualifies only if the platform recorded its version's broker at upload.
  *   Existing live selectors still take precedence.
@@ -45,13 +48,18 @@
  *   gives the drain back its backstop at the next kick.
  * - `DELIVERY_BROKER_RELAY` (K-74, the relay's sending half): the tenants or exact tenant/app pairs
  *   whose scopes owe their events to their app's relay as well, which hands each to every app of the
- *   tenant importing its type. Like the lake, it means something only where the app is live, and
- *   only for production's scopes: a named environment's events cross by #1705's sweep, as before.
+ *   tenant importing its type. Like the lake, it means something only where the app is live.
+ *   Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is on as well (below).
  *   It is the scope's half only: a broker relays only where the uploader gave its script the
  *   router's binding (`SUPERVISOR_RELAY_SERVICE`), so the control plane tells no scope to owe the
  *   relay while that is unset. Removing an entry stops owing new events to the relay; one already
  *   owed is still relayed, and the receiving scope's import door drops a repeat by event id, so the
  *   sweep carrying it as well imports it once. **Off by default.**
+ * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
+ *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
+ *   switch of the same name, which carries them to the environment's pair: turn the router's on
+ *   first, since a router that is off refuses them and the broker retries. #1705's sweep runs between
+ *   installs alone, so while this is off an environment's event reaches no other app. **Off by default.**
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
@@ -83,7 +91,7 @@ export function parseTenantSwitch(name: string, value: unknown): TenantSwitch {
 
 const holds = (s: TenantSwitch, tenant: string) => s.all || s.tenants.has(tenant);
 
-/** Legacy tenant entries and exact `<tenant id>:<registry app slug>` entries can share a list. */
+/** Legacy tenant entries, `all`, and exact `<tenant id>:<registry app slug>` entries can share a list. */
 function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
   if (typeof value !== 'string' || !value.includes(':')) {
     return { tenants: parseTenantSwitch(name, value), apps: new Set() };
@@ -102,8 +110,11 @@ function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; 
     }
     apps.add(entry);
   }
-  if (apps.size && tenantEntries.some((entry) => entry === 'all' || entry === 'off')) {
-    throw new Error(`${name}: all and off must stand alone`);
+  // `all` may stand beside exact pairs: every tenant is selected, and a pair still names its app where only
+  // an exact entry counts (`hasLiveApp`: the issuer whose mail the broker carries, K-74). `off` beside an
+  // entry says two things at once.
+  if (apps.size && tenantEntries.some((entry) => entry === 'off')) {
+    throw new Error(`${name}: off must stand alone`);
   }
   return { tenants: parseTenantSwitch(name, tenantEntries.join(',')), apps };
 }
@@ -118,13 +129,22 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
     DELIVERY_DRAIN_RETIRED?: string;
     DELIVERY_BROKER_RELAY?: string;
+    ENVIRONMENT_BROKER_RELAY?: string;
   },
-  allowAdditionalTenant = true,
+  /** False: the same switches without what only a proven version gets (the additional tenants and live's `all`). */
+  provisional = true,
 ): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
-  /** Whether live depends solely on the new tenant opt-in and needs a serving capability check. */
-  liveFromAdditionalTenant(tenantId: string, app?: string | null): boolean;
-  /** A tenant/app pair named explicitly in the live switch. Broad entries do not count. */
+  /**
+   * What the running version has to be recorded as for this tenant and app to be live, or null when live
+   * is named here or not selected. `broker`: it carries the platform's broker (the additional tenants).
+   * `leaves`: it hands a sweeper's report to the broker too (live's `all`). Without that record the
+   * switches read with `provisional` false decide. `install`: the scope is a live production install,
+   * the only kind `all` judges; under it a named environment or an issuer is asked for nothing, though
+   * its tenant be an additional one too, since neither has a version the registry can place.
+   */
+  liveProofFor(tenantId: string, app: string | null | undefined, install: boolean): 'broker' | 'leaves' | null;
+  /** A tenant/app pair named explicitly in the live switch. Broad entries (a tenant, `all`) do not count. */
   hasLiveApp(tenantId: string, app: string | null): boolean;
   /**
    * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
@@ -141,8 +161,9 @@ export function deliveryBrokerSwitchesOf(
   /** G (#3473): the drain no longer runs this tenant and app's intents. Only ever true where `modeFor` is `live`. */
   drainRetiredFor(tenantId: string, app?: string | null): boolean;
   /**
-   * K-74: whether this tenant and app's production scopes owe their events to the relay. Only ever
-   * true where `modeFor` is `live`; a named environment never does.
+   * K-74: whether this tenant and app's scopes in `environment` (production when omitted) owe their
+   * events to the relay. Only ever true where `modeFor` is `live`; a named environment needs
+   * `ENVIRONMENT_BROKER_RELAY` as well.
    */
   relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
@@ -156,8 +177,10 @@ export function deliveryBrokerSwitchesOf(
   };
   const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
   const none = { tenants: OFF, apps: new Set<string>() };
-  const live = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
-  const additionalLive = allowAdditionalTenant ? read(() => {
+  const named = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
+  const everyTenant = named.tenants.all;
+  const live = everyTenant && !provisional ? { ...named, tenants: OFF } : named;
+  const additionalLive = provisional ? read(() => {
     const parsed = parseTenantSwitch('DELIVERY_BROKER_LIVE_TENANTS', env.DELIVERY_BROKER_LIVE_TENANTS);
     if (parsed.all) throw new Error('DELIVERY_BROKER_LIVE_TENANTS: expected explicit tenant IDs');
     return parsed;
@@ -176,7 +199,11 @@ export function deliveryBrokerSwitchesOf(
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
-    liveFromAdditionalTenant: (tenantId, app) => holds(additionalLive, tenantId) && !listed(live, tenantId, app),
+    liveProofFor: (tenantId, app, install) => {
+      if (everyTenant && !install) return null;
+      if (everyTenant ? !!app && named.apps.has(`${tenantId}:${app}`) : listed(named, tenantId, app)) return null;
+      return holds(additionalLive, tenantId) ? 'broker' : everyTenant ? 'leaves' : null;
+    },
     hasLiveApp: (tenantId, app) => app !== null && live.apps.has(`${tenantId}:${app}`),
     lakeFor: (tenantId, app, environment) =>
       environment === undefined || environment === PRODUCTION_ENVIRONMENT
@@ -185,15 +212,17 @@ export function deliveryBrokerSwitchesOf(
     lakeEnvironmentsFor,
     drainRetiredFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(retired, tenantId, app),
     relayFor: (tenantId, app, environment) =>
-      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || env.ENVIRONMENT_BROKER_RELAY === 'on') &&
+      modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
   };
 }
 
 /**
  * How young a live tenant's intent is left to its broker by a kick that is not the broker's. The
- * broker asks within a second of the handoff and retries on its policy for about 25 minutes, so ten
- * minutes is several of its attempts; past it, any kick runs the intent, as before A5. It is also
- * the longest a cut-over can delay an intent handed off in shadow and still pending.
+ * broker asks within a second of the handoff, and the drain object it asked comes back for what stays
+ * pending (`BROKER_INTENT_RETURNS_MS`), so ten minutes is several attempts; past it, any kick runs the
+ * intent, as before A5. It is also the longest a cut-over can delay an intent handed off in shadow and
+ * still pending.
  */
 export const BROKER_LIVE_HOLD_MS = 10 * 60_000;
 

@@ -339,6 +339,57 @@ export function deliveryPolicyContractSuite(
       expect(await broker.deadLetters()).toEqual([]);
     });
 
+    it('K-74: a resend ends the pause of the receiver it goes back to, whose next send is still one probe', async () => {
+      const { broker, message, answers, delivered, attempts } = await fresh();
+      const lost = message();
+      let down = true;
+      answers((receiver) => {
+        if (receiver === 'plain' && down) throw new DeliveryFailure('down', { status: 503 });
+      });
+      await broker.handOff([lost]);
+      for (const wait of [400, 800, 1_600, 0]) {
+        await broker.deliverDue();
+        fixture.advance(wait);
+      }
+      // Its fourth failure was the last of its attempts, and the one that pauses the receiver for 10 s.
+      const plain = async () => (await broker.deliveryQueue({ receiver: 'plain' })).receivers[0];
+      expect(await plain()).toMatchObject({ state: 'paused', blockedUntil: fixture.now() + 10_000, dead: 1 });
+
+      // Still down: one probe goes, fails, and the pause doubles.
+      expect(await broker.resend(lost.id)).toBe(1);
+      await broker.deliverDue();
+      expect(attempts('plain')).toBe(5);
+      expect(await plain()).toMatchObject({ state: 'paused', blockedUntil: fixture.now() + 20_000 });
+      for (const wait of [20_000, 40_000, 40_000]) {
+        fixture.advance(wait);
+        await broker.deliverDue();
+      }
+      expect(await plain()).toMatchObject({ state: 'paused', dead: 1 });
+
+      // Fixed and resent: delivered with no wait on the clock.
+      down = false;
+      expect(await broker.resend(lost.id)).toBe(1);
+      await broker.deliverDue();
+      expect(delivered('plain')).toEqual([lost.id]);
+    });
+
+    it('K-74: a resend waits out a slow-down, which the receiver asked for itself', async () => {
+      const { broker, message, answers, delivered } = await fresh();
+      const [lost, slowed] = [message(), message()];
+      answers((receiver, m) => {
+        if (receiver === 'plain') throw new DeliveryFailure('no', { status: m.id === lost.id ? 422 : 429 });
+      });
+      await broker.handOff([lost, slowed]);
+      await broker.deliverDue();
+      answers(() => {});
+      expect(await broker.resend(lost.id, 'plain')).toBe(1);
+      await broker.deliverDue();
+      expect(delivered('plain')).toEqual([]);
+      fixture.advance(2_000);
+      await broker.deliverDue();
+      expect(delivered('plain')).toEqual([lost.id, slowed.id]);
+    });
+
     it('a refusal dead-letters at once; discarding the dead head lets its lane move on, and a second discard changes nothing', async () => {
       const { broker, message, answers, delivered } = await fresh();
       const [k17a, k17b] = [message('17'), message('17')];

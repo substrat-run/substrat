@@ -177,7 +177,7 @@ script and the reason, and the pass goes on to the next one. What each script's 
 | `would-change` | A dry run: these settings would change. |
 | `updated` | Changed, read back, and recorded. |
 | `held` | An earlier pass held it, below. Not read. |
-| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. |
+| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. Or `no-manifest`, a script with no record whose version was uploaded before manifests were stored, so the walk can't tell. It stays as it is until it is pushed again. |
 | `failed` | Not done, with `reason`. |
 
 In an environment where `WIRE_KEYS_ROLLOUT` was never set, a pass makes no call to the runtime at all
@@ -315,13 +315,67 @@ most a setting or a vertical, never a key, a key id or a tenant.
   digests, never the values, and the control plane accepts the platform one only for the scopes that
   script serves. **Apply only once the router and the control plane sign every call they make to it**
   (every answer says so): a script holding values of its own refuses a call no envelope proves. A
-  later ordinary push or serve of the script gives it the shared credentials again. An install routed
+  later ordinary push or serve of the script gives it the shared credentials again, unless
+  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. An install routed
   to a version's own archive script is not reached; the readiness report still names that script.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
   confirming pass immediately before any flip or drop, and run the report after it. Every page says
   so (`asOf`).
+
+## Withdrawing the shared credentials from an app
+
+K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
+read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every **serving** upload of
+an app it names (a promote, a serve, a re-serve) carry two values minted for that script alone in
+place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
+digests, never the values. The platform entry hands the app's own checks that value for a call an
+envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
+serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each serving
+upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
+
+- **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
+  or that is given no lists, keeps the shared ones: it could be reached on nothing else.
+- **A version's own script keeps the shared ones**, so a preview routed to it still works. The
+  readiness report still names those scripts for the withdrawal.
+- **Before naming an app**, the router and the control plane must sign every call they make to it
+  (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
+  A script holding values of its own refuses a call no envelope proves, `dual` or not.
+- **It takes effect at the app's next serving upload.** A walk does not upload, so promote or serve the
+  app again (or wait for its owner's next promote). The record then reads `perDeployment`, and the
+  readiness report stops naming that script's up-calls.
+- **Check it:** one request to the app answers as before, and its `wire` line reads
+  `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
+  matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
+- **Every serving upload opens a short window.** The script takes its new values before its record
+  names their digests, and an isolate of the control plane reads those again on an unknown value at
+  most every 5 seconds. For about that long after each serving upload (plus the record write), its
+  up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
+  may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
+  the outgoing upload still running with the old values are refused once an isolate reads the new record.
+- **Revert:** set it back (or delete it) and serve the app again: the upload carries the shared ones,
+  and its record drops the digests. A value the control plane has accepted stays accepted for up to a
+  minute on an isolate that read it.
+
+The router still sends the shared value to such a script until the legacy headers are removed (W10).
+
+## The drain prompts without the credential
+
+A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With
+`SCOPE_PROMPTS_SERVICE` set on a control plane to that control plane's own Worker service name, every
+upload and in-place serve binds the drain door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the
+binding's props, and a script whose `@substrat-run/adapter-cloudflare` knows the door asks over it and
+sends no credential. No committed config and no env file carries the setting.
+
+- **When.** Only after a control plane that serves `ScopePrompts` is deployed: before that, an ask over
+  the binding has nothing to answer it. It reaches a script at its next upload, so nothing changes
+  until then.
+- **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
+  up-calls, and its `up-call` lines of that family stop while its intents are still drained.
+- **Revert.** Delete the setting and serve the app again: the upload leaves the binding out, and the
+  script asks on the credential. A script that still holds the door keeps working meanwhile, since the
+  control plane answers it whatever the setting says.
 
 ## The router signing version 2
 

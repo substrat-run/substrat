@@ -46,7 +46,6 @@ import {
 import { resolvePolicy } from './delivery-policy.js';
 import { domainEventOf, type OutboxEnvelopeRow } from './outbox-event.js';
 import type { ImportHandler } from './scope-host.js';
-import { soleInstance } from './sole-instance.js';
 import { ulidCeiling } from './ulid.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -400,9 +399,9 @@ export const IMPORT_RECORD_SQL = `
 /**
  * The producer end of the edge a lever moves, resolved by the sweep's own rule (#1705 PR 3).
  *
- * Both ends must be their tenant's one primary instance, exactly as `sweepEdge` requires. A
- * watermark on any other pair is one no pass reads, so a move there would report success and
- * change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
+ * Both ends must be the app's instance in the tenant, its home scope among several installs (K-64),
+ * exactly as `sweepEdge` requires. A watermark on any other pair is one no pass reads, so a move
+ * there would report success and change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
  * CONSUMER's tenant, so a producer in another tenant is not found rather than moved.
  */
 export async function importCursorSourceOf(
@@ -416,15 +415,12 @@ export async function importCursorSourceOf(
   if (from === consumer.vertical) {
     throw substratError('precondition_failed', `'${from}' is this scope's own app — an edge names ANOTHER app`);
   }
-  // `soleInstance`: the sweep's own reading, so a home scope chosen among several installs (#3625)
-  // is no end here either, and a move is never recorded on an edge no pass runs.
-  const [selfAnswer, producerAnswer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
-  const self = soleInstance(selfAnswer);
-  const producer = soleInstance(producerAnswer);
+  // The sweep's own reading, so a move is never recorded on an edge no pass runs.
+  const [self, producer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.scopeId) {
     throw substratError(
       'precondition_failed',
-      `scope ${consumer.scopeId} is not its tenant's one primary instance of '${consumer.vertical}' — ` +
+      `scope ${consumer.scopeId} is not its tenant's home scope of '${consumer.vertical}' — ` +
         `a fork, a preview or a second install is no end of an edge`,
     );
   }
@@ -433,7 +429,7 @@ export async function importCursorSourceOf(
       producer.outcome === 'not-installed' ? 'not_found' : 'precondition_failed',
       producer.outcome === 'not-installed'
         ? `'${from}' is not installed in this tenant`
-        : `this tenant has more than one primary instance of '${from}' — the edge waits until one is chosen`,
+        : `'${from}' has several installs and no active home scope in this tenant — the edge waits until it has one`,
     );
   }
   return { vertical: from, scopeId: producer.instance.scopeId };

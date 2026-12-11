@@ -21,7 +21,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
   wireEnvelopeMinOf,
   wireEnvelopeTag,
@@ -61,6 +61,8 @@ export interface WireUploadSettings {
    * week (`wireCutoverWindowOf`). Unset reads as the week; anything else holds the flip and reads as it.
    */
   readonly cutoverWindowHours?: string;
+  /** Whether an upload gives its script the drain door (`SCOPE_PROMPTS_SERVICE`, #3374), which its drain asks then take. */
+  readonly scopePrompts?: boolean;
 }
 
 /**
@@ -120,6 +122,18 @@ export function wireKeysRolloutOf(value: unknown): WireKeysRollout | { readonly 
   return { kind: 'canary', vertical };
 }
 
+/**
+ * K-58 step 7 (W6): whether an app's serving uploads are given values of their own in place of the
+ * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
+ * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
+ * script as it is rather than reaching one it did not name.
+ */
+export function wireCredentialWithdrawFor(value: unknown, vertical: string): { readonly withdraw: boolean; readonly refused?: string } {
+  const setting = wireKeysRolloutOf(value);
+  if ('refused' in setting) return { withdraw: false, refused: setting.refused };
+  return { withdraw: setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical) };
+}
+
 /** What one upload gives its deployment, and the record of it. */
 export interface WireUpload {
   /** The vertical and the script the upload goes to. */
@@ -150,7 +164,7 @@ export async function wireUploadFor(
 ): Promise<WireUpload> {
   // The up-calls are read from the modules as uploaded: the platform's sweeper and broker, which
   // the uploader adds, make one of them (`withPlatformEntry` is what the uploader runs, and is pure).
-  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules) };
+  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules, settings?.scopePrompts === true) };
   return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry }, downChannel);
 }
 
@@ -205,14 +219,20 @@ const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegE
  * The up-call families (`WIRE_UP_CALLS`) whose route path the script modules write as text, in that
  * table's order. Every script module is read, the platform's included, since the supplied sweeper
  * makes one; an asset or a data module is not. Text only: a path assembled at run time is not seen.
+ *
+ * With `scopePrompts`, the script is given the drain door (#3374), and a module that names the door's
+ * binding beside the drain route asks over it (`scopePromptOf`, which is the one place a kernel that
+ * knows the door writes the route), so its drain prompt is no credential up-call. A module from before
+ * the door names the route alone and still counts.
  */
-export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][]): WireUpCall[] {
+export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][], scopePrompts = false): WireUpCall[] {
   const decoder = new TextDecoder();
   const found = new Set<WireUpCall>();
   for (const m of modules) {
     if (!isScriptModule(m)) continue;
     const text = decoder.decode(m.content);
     for (const [family, pattern] of UP_CALL_PATTERNS) {
+      if (family === 'drain-prompt' && scopePrompts && text.includes(SCOPE_PROMPTS_BINDING)) continue;
       if (!found.has(family) && pattern.test(text)) found.add(family);
     }
   }

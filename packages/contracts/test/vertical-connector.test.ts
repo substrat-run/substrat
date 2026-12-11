@@ -217,8 +217,12 @@ describe('vertical-defined connectors', () => {
       expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
       const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } });
       for (const role of ['bind', 'sweep', 'dispatch'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toEqual({ ...opened, secret: {} });
-      // A connection-level call serves no scope, so nothing could be injected for it: it keeps the credential.
-      for (const role of ['probe', 'sweep-connection'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+      // A version pushed before injectsConnectionCalls reads the credential in its probe: it keeps it.
+      for (const role of ['probe', 'sweep-connection'] as const) {
+        expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+        expect(callConnectionFor({ credential: 'injected', injectsConnectionCalls: true }, role, opened)).toEqual({ ...opened, secret: {} });
+      }
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [user, injected], injectsConnectionCalls: true }).error?.issues[0]?.path).toEqual(['injectsConnectionCalls']);
       expect(callConnectionFor({}, 'bind', opened)).toBe(opened);
     });
 

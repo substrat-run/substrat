@@ -1150,23 +1150,15 @@ export function verticalEventsContractSuite(
       await expect(lever(t, c, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL } });
     });
 
-    it('the lever moves no edge with two installs at either end, the home scope included: the sweep runs none (#3625)', async () => {
-      // A peer call reaches the home scope among several installs; an edge does not, and the lever
-      // reads the sweep's rule, so a move is never recorded on an edge no pass runs.
+    it('among several installs the lever moves the edge between the home scopes, and no second install (K-64, #3625)', async () => {
       const t = await newTenant();
+      const homeCrm = await install(t, CRM_VERTICAL);
       await install(t, CRM_VERTICAL);
-      await install(t, CRM_VERTICAL);
-      const c = await install(t, BOARD_VERTICAL);
-      expect(String(await refusal(lever(t, c, skip('now'))))).toMatch(/more than one primary instance of/);
-      expect((await fx.consumer.admin.importState(staff, t, c)).cursors).toEqual([]);
-
-      const u = await newTenant();
-      await install(u, CRM_VERTICAL);
-      const consumers = [await install(u, BOARD_VERTICAL), await install(u, BOARD_VERTICAL)];
-      for (const cu of consumers) {
-        expect(String(await refusal(lever(u, cu, skip('now'))))).toMatch(/not its tenant's one primary instance/);
-        expect((await fx.consumer.admin.importState(staff, u, cu)).cursors).toEqual([]);
-      }
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const second = await install(t, BOARD_VERTICAL);
+      expect(String(await refusal(lever(t, second, skip('now'))))).toMatch(/not its tenant's home scope of/);
+      expect((await fx.consumer.admin.importState(staff, t, second)).cursors).toEqual([]);
+      await expect(lever(t, homeBoard, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL, scopeId: homeCrm } });
     });
 
     it('a replay without its acknowledgement never reaches the store', async () => {
@@ -1903,7 +1895,7 @@ export function verticalEventsContractSuite(
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([one, two]);
     });
 
-    it('a fork is neither read nor fed, and two primary installs are refused rather than guessed between', async () => {
+    it('a fork is neither read nor fed, and a second install takes nothing from the home scope', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);
       const c = await install(t, BOARD_VERTICAL);
@@ -1915,15 +1907,66 @@ export function verticalEventsContractSuite(
       expect(into(first.report, c)).toMatchObject({ state: 'delivered', producer: { scopeId: p } });
       expect((await board(t, c)).associations.map((r) => r.name)).toEqual(['Before the fork']);
 
-      // A SECOND primary crm install: which one is "the" CRM is now a choice nobody made.
+      // A second crm install changes no end: the first stays the home scope (K-64).
       await install(t, CRM_VERTICAL);
       await create(t, p, 'After the second install');
       const { report } = await sweep();
-      expect(into(report, c)).toMatchObject({
-        state: 'unresolved',
-        reason: expect.stringContaining(`more than one primary instance of '${CRM_VERTICAL}'`),
-      });
-      expect((await board(t, c)).associations).toHaveLength(1);
+      expect(into(report, c)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: p } });
+      expect((await board(t, c)).associations).toHaveLength(2);
+    });
+
+    it("an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
+      const t = await newTenant();
+      // The earliest live install of each app is its home scope.
+      const homeCrm = await install(t, CRM_VERTICAL);
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const secondCrm = await install(t, CRM_VERTICAL);
+      const secondBoard = await install(t, BOARD_VERTICAL);
+      await create(t, homeCrm, 'From the home crm');
+      await create(t, secondCrm, 'From the second crm');
+
+      const { report } = await sweep();
+      expect(into(report, homeBoard)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: homeCrm } });
+      expect((await board(t, homeBoard)).associations.map((r) => r.name)).toEqual(['From the home crm']);
+      // The second install is no end: the producer's grant names the app, whose home scope takes its events.
+      expect(into(report, secondBoard)).toMatchObject({ state: 'unresolved', reason: expect.stringContaining(`home scope of '${BOARD_VERTICAL}'`) });
+      expect((await board(t, secondBoard)).associations).toEqual([]);
+    });
+
+    it('with the home scope suspended, the one other active install is the end, as a peer call answers it (K-64)', async () => {
+      const t = await newTenant();
+      const home = await install(t, CRM_VERTICAL);
+      const other = await install(t, CRM_VERTICAL);
+      const b = await install(t, BOARD_VERTICAL);
+      await create(t, other, 'From the other crm');
+      await hostFor(CRM_VERTICAL).admin.suspendScope(staff, t, home);
+      const { report } = await sweep();
+      expect(into(report, b)).toMatchObject({ state: 'delivered', producer: { scopeId: other } });
+    });
+
+    it.each([
+      ['producer', CRM_VERTICAL],
+      ['consumer', BOARD_VERTICAL],
+    ])('a suspended home scope of the %s is not stood in for where several others are active (K-64, #3625)', async (_end, app) => {
+      const t = await newTenant();
+      const home = await install(t, app);
+      const later = [await install(t, app), await install(t, app)];
+      const other = await install(t, app === CRM_VERTICAL ? BOARD_VERTICAL : CRM_VERTICAL);
+      const [crms, boards] = app === CRM_VERTICAL ? [later, [other]] : [[other], later];
+      for (const c of crms) await create(t, c, 'Waiting');
+      await hostFor(app).admin.suspendScope(staff, t, home);
+
+      // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`'${app}' has several installs and no active home scope`) };
+      const { report } = await sweep();
+      const seen = await health(t);
+      for (const b of boards) {
+        expect(into(report, b)).toMatchObject(waits);
+        expect(seen.edges.find((e) => e.consumer.scopeId === b)).toMatchObject(waits);
+        expect((await board(t, b)).associations).toEqual([]);
+      }
+      // A suspended scope is judged, never asked.
+      expect(seen.edges.map((e) => e.consumer.scopeId)).not.toContain(home);
     });
   });
 }

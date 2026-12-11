@@ -99,6 +99,7 @@ import {
   directoryObjectExportConfigOf,
   exportsFrom,
   ensureDirectoryObjectExport,
+  expireDirectoryObjectExports,
   readDirectoryObjectExportState,
   runDirectoryObjectExport,
   type DirectoryObjectExportConfig,
@@ -289,7 +290,10 @@ abstract class DirectoryObjectBase extends DurableObject {
   override async alarm(): Promise<void> {
     // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
     if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
-    else await this.runExport(this.exportConfig);
+    else {
+      await this.runExport(this.exportConfig);
+      await expireDirectoryObjectExports(this.ctx.storage, this.exportIdentity(), this.exportConfig, Date.now());
+    }
     if (this.kind === 'tenant') {
       if (!this.summaryConfig) clearDirectorySummaryDue(this.sql);
       else await this.runSummaryProjection(this.summaryConfig);
@@ -306,6 +310,23 @@ abstract class DirectoryObjectBase extends DurableObject {
   /** K-68: what this tenant object knows of its summaries, or null where the projection was never on. Reads only. */
   summaryStatus(): DirectorySummaryState | null {
     return readDirectorySummaryState(this.sql);
+  }
+
+  /**
+   * K-68: make this tenant object's summary due if the registry has never had it — the backfill for a
+   * tenant at rest since the projection was switched on, which no write would otherwise arm (a staff
+   * pass, `requestTenantSummaries` on the directory). The arm a write makes, without the write, so it
+   * is idempotent: an object that projected and has not changed since is left alone, and one that has
+   * changed is already due. Writes nothing but the due time.
+   */
+  requestSummary(): { outcome: DirectorySummaryRequestOutcome } {
+    if (!this.summaryConfig) return { outcome: 'off' };
+    if (!this.projectsHere()) return { outcome: 'not-projecting' };
+    const state = readDirectorySummaryState(this.sql);
+    if (state?.projectedAt && state.changeSeq <= state.projectedSeq) return { outcome: 'projected' };
+    armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
+    armDirectoryObjectAlarm(this.ctx.storage);
+    return { outcome: 'due' };
   }
 
   /** D-78: one export if one is owed (`runDirectoryObjectExport`), as this object. */
@@ -627,6 +648,13 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     });
   }
 }
+
+/**
+ * What a tenant object answers when asked for its summary (`requestSummary`): the projection is off in
+ * it, it is not one that projects (unbound, or held in a jurisdiction), the registry already has it as
+ * it is, or a summary is now due.
+ */
+export type DirectorySummaryRequestOutcome = 'off' | 'not-projecting' | 'projected' | 'due';
 
 /** The registry's stub. */
 export function registryStub(ns: DurableObjectNamespace<DirectoryRegistryDO>): DurableObjectStub<DirectoryRegistryDO> {

@@ -1,6 +1,7 @@
 import {
   addDecimal,
   compareDecimal,
+  instant,
   listLimitOf,
   mulDecimal,
   pageOf,
@@ -49,6 +50,9 @@ type Op<K extends keyof typeof startOperations> = OperationHandler<
 >;
 
 const DAG_MS = 86_400_000;
+
+/** The expiry schedule, due by event: what makes it due names it (`ctx.scheduleDue`). */
+const UTGANG = 'start/utga';
 
 const SLUT: Record<'sv' | 'en', string> = {
   sv: 'Tack! Utkastet är klart. Du kan ändra i det, dela det med en kollega, eller logga in och spara det.',
@@ -194,6 +198,13 @@ async function egenDialog(ctx: OperationContext, dialogId: string, nyckel: strin
   return row;
 }
 
+/** A dialog's rows, for good: its turns, its draft, then the dialog. The expiry purge and forgetting share it. */
+function raderaRader(ctx: OperationContext, dialogId: string): void {
+  ctx.sql.exec('DELETE FROM start_turer WHERE dialog_id = ?', [dialogId]);
+  ctx.sql.exec('DELETE FROM start_utkast WHERE dialog_id = ?', [dialogId]);
+  ctx.sql.exec('DELETE FROM start_dialoger WHERE id = ?', [dialogId]);
+}
+
 /** A visitor's write: refused once the draft is claimed, which hands it to the person who claimed it. */
 function inteOvertagen(dialog: DialogRow): void {
   if (dialog.status === 'overtagen') throw conflict('overtagen', 'this draft has been claimed; its owner edits it now');
@@ -231,6 +242,8 @@ function dygnssalt(ctx: OperationContext, dag: string): string {
 // ── The module ──────────────────────────────────────────────────────────────
 
 export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleRegistration {
+  /** When the expiry pass deletes `dag`'s visitor counts and salt: the first instant whose `kvotDagar` back is a later day. */
+  const kvotenRensas = (dag: string) => plusDagar(`${dag}T00:00:00.000Z`, limits.kvotDagar + 1);
   const tackAtt = (ctx: OperationContext) => compareDecimal(dygnskostnadSek(ctx, dagOf(ctx.now())), limits.dygnstakSek) >= 0;
 
   /**
@@ -315,6 +328,9 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
       plusDagar(now, limits.dagarTillUtgang),
       now,
     ]);
+    // What the expiry pass has to do for this dialog: its draft's date, and its day's counts and salt.
+    ctx.scheduleDue?.(UTGANG, instant.parse(plusDagar(now, limits.dagarTillUtgang)));
+    ctx.scheduleDue?.(UTGANG, instant.parse(kvotenRensas(dag)));
     // Both modes open with the homepage's own question.
     const fraga = skrivTur(ctx, id, 'guide', fragaFor(input.sprak, 'arbetssatt'));
 
@@ -644,6 +660,15 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
     const fore = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM start_besokarkvot WHERE dag < ?', [grans])[0]?.n ?? 0;
     ctx.sql.exec('DELETE FROM start_besokarkvot WHERE dag < ?', [grans]);
     ctx.sql.exec('DELETE FROM start_dygnssalt WHERE dag < ?', [grans]);
+    // The run cleared its date: the earliest draft and the earliest day left write the next, which is
+    // now when the run was full and drafts past their date remain.
+    const utkast = ctx.sql.query<{ at: string | null }>(
+      `SELECT MIN(u.gar_ut) AS at FROM start_utkast u JOIN start_dialoger d ON d.id = u.dialog_id
+        WHERE u.overtagen_av IS NULL AND d.status != 'utgangen'`,
+    )[0]?.at;
+    const salt = ctx.sql.query<{ dag: string | null }>('SELECT MIN(dag) AS dag FROM start_dygnssalt')[0]?.dag;
+    if (utkast) ctx.scheduleDue?.(UTGANG, instant.parse(utkast < now ? now : utkast));
+    if (salt) ctx.scheduleDue?.(UTGANG, instant.parse(kvotenRensas(salt)));
     return { utgangna: ids.length, rensade_kvoter: fore };
   };
 
@@ -657,9 +682,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
       [row.id],
     )[0]!.n;
     if (agd > 0) throw conflict('overtagen', 'a claimed draft is not deleted with its dialog');
-    ctx.sql.exec('DELETE FROM start_turer WHERE dialog_id = ?', [row.id]);
-    ctx.sql.exec('DELETE FROM start_utkast WHERE dialog_id = ?', [row.id]);
-    ctx.sql.exec('DELETE FROM start_dialoger WHERE id = ?', [row.id]);
+    raderaRader(ctx, row.id);
     ctx.emit({
       type: 'start.dialog-raderad',
       schemaVersion: 1,
@@ -668,6 +691,29 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
       payload: { id: row.id },
     });
     return { id: row.id, deleted: true };
+  };
+
+  /**
+   * Forget, at the visitor's word. An unclaimed dialog goes the way an expired one does, now rather
+   * than after 30 days: its turns, its draft (and with it the share key's hash), and the dialog row.
+   * A claimed draft is its owner's and stays, with the conversation that made it; the dialog key is
+   * retired instead, by a hash nobody holds the key to, so no copy of the cookie opens it again.
+   * The event names the id and nothing the visitor wrote.
+   */
+  const glom: Op<'start/glom'> = async (ctx, input) => {
+    assertAllowed(await ctx.check(START_PERM.glomma));
+    const row = await egenDialog(ctx, input.dialogId, input.nyckel);
+    const glomd = row.status !== 'overtagen';
+    if (glomd) raderaRader(ctx, row.id);
+    else ctx.sql.exec('UPDATE start_dialoger SET nyckel_hash = ? WHERE id = ?', [await sha256(slumpnyckel()), row.id]);
+    ctx.emit({
+      type: 'start.dialog-glomd',
+      schemaVersion: 1,
+      entity: dialogRef(row.id),
+      piiClass: 'none',
+      payload: { id: row.id, glomd },
+    });
+    return { id: row.id, glomd };
   };
 
   const bound = operationsFor(startOperations)({
@@ -689,6 +735,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
     'start/raknare': raknare,
     'start/utga': utga,
     'start/radera-dialog': raderaDialog,
+    'start/glom': glom,
   });
 
   return { manifest: startManifest, migrations: startMigrations, ...bound };

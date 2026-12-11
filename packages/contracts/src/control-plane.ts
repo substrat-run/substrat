@@ -145,6 +145,7 @@ export const adminAction = z.enum([
   // exactly as suspend/unsuspend are — the reap that follows is its own action below.
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
+  'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
   // tombstone. Irreversible, so it only leaves `deleting`, never `active`. The tenant-level
@@ -339,7 +340,7 @@ export const adminAction = z.enum([
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
-  // Names the app, the preview's scope and the key; never the value, which a person typed.
+  // Names the app, the preview's scope and the key, and whether it is held as a secret; never the value.
   'setEnvironmentSetting',
   // D-94 — the platform let a login build in the studio for a scope, because the app holding it
   // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
@@ -863,6 +864,8 @@ export const peerBindingAudit = z.object({
   previousScopeId: scopeId.nullable().optional(),
   changed: z.boolean().optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
+  /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
+  contracts: z.array(z.string().min(1)).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
@@ -1051,7 +1054,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
@@ -1068,7 +1071,7 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
@@ -2876,7 +2879,11 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * built before; until then a bundle naming the path is counted as making the call.
  */
 export const WIRE_UP_CALLS = {
-  /** A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt. */
+  /**
+   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
+   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
+   * and a script uploaded with the door asks over it, so such a module is not counted.
+   */
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],

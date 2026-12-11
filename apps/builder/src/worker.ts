@@ -63,6 +63,7 @@ import {
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
 import { teamsFor, type Team } from './teams.js';
+import { studioAgentName } from './scope-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -78,7 +79,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -124,12 +125,6 @@ export interface Env extends OidcEnv, StaffEnv {
 	 * D-66) instead of holding its request open for the whole build. Off by default.
 	 */
 	STUDIO_ASYNC_BUILD?: string;
-	/**
-	 * `on` lists the files this deploy's image holds (`GET /internal/held-files`, #4196), so a push
-	 * names them by content instead of sending them. Off by default; turned on once the image with
-	 * the store has rolled out.
-	 */
-	SOURCE_HELD_FILES?: string;
 	/**
 	 * D-94: `on` lets a person sign in to the studio at the issuer a scope of an app signs in at
 	 * (`/api/auth/tenant/:tenantId/scope/:scopeId/login`, tenant-sign-in.ts). Unset, or anything else, that route is
@@ -259,14 +254,23 @@ app.all('/internal/*', async (c) => {
 	// The team's Sandbox objects, for the cost rollup's container backfill (#3316).
 	const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';
 	// A build accepted without a waiting client (#2951): the agent answers once it is stored.
-	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
+	// One for a scope (D-94) has a path of its own, so a builder that would lose the scope answers 404.
+	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
+	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
+	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
+	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
+	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	if (acceptScopeBuild && !builtFor) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} is required`);
+	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
+	if (acceptScopeBuild) url.pathname = '/internal/builds';
 	const request = new Request(url, c.req.raw);
-	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant));
+	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
 		const acceptId = ulid();
 		request.headers.set(BUILD_ID_HEADER, acceptId);
@@ -293,7 +297,7 @@ app.all('/internal/*', async (c) => {
 		// A new stub, since the one that threw stays broken. The answer does not wait on it: the
 		// caller's failure row carries the same text if the agent is still down (#2931).
 		c.executionCtx.waitUntil(
-			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(tenant))
+			c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName))
 				.fetch(new Request('https://builder/internal/build-interrupted', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json', 'x-substrat-tenant': tenant },
@@ -393,8 +397,9 @@ app.get('/api/auth/callback', async (c, next) => {
 		setCookie(c, TENANT_PERSON_COOKIE, person, flowCookie(origin, TENANT_PERSON_MAXAGE));
 		return c.redirect(safePath(returnTo) ?? '/');
 	} catch (error) {
-		// The issuer refused the held secret (another ask ended it, or the client went with a reap):
-		// the next sign-in asks for a new one.
+		// The issuer refused the held secret (another ask ended it, or the client went with a reap
+		// during this round): the next sign-in asks for a new one. A client gone before the round
+		// began never gets here; its held answer ends with its age (`HELD_SIGN_IN_TTL_MS`).
 		if (held && clientRefused(error)) {
 			await c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(target.tenantId)).fetch(
 				new Request('https://agent/internal/studio-sign-in', {

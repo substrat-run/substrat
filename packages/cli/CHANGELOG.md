@@ -1,5 +1,36 @@
 # @substrat-run/cli
 
+## 0.88.0
+
+### Minor Changes
+
+- a2f0da0: `substrat client [dir]` writes the typed browser client an app declares as `substrat.client`, rendered by the model-emit it pins; `--check` exits 1 when the file has drifted. `substrat surface` holds it too.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [cc5ea32]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/model-view@0.13.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.87.1
+
+### Patch Changes
+
+- b9b452c: `substrat serve` no longer now and then fails to start with `EADDRINUSE`: the port it picks for a worker is never one it serves on, a peer's, or the issuer's.
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/model-view@0.12.0
+  - @substrat-run/control-plane-client@0.15.0
+
 ## 0.87.0
 
 ### Minor Changes

@@ -349,6 +349,11 @@ const findingRuleIn = z
     message: 'a suppress rule names at least one of kind, operation, code or subject',
   });
 
+/** An install's contract choice, as the control plane's contract-bindings route takes it. */
+const contractChoice = z
+  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .strict();
+
 /** What the install form posts. */
 export const installAppInput = z.object({
   verticalSlug,
@@ -366,6 +371,12 @@ export const installAppInput = z.object({
    * (`dashboard/people-master-choices` lists them). Absent ⇒ bound only when there is exactly one.
    */
   peopleMaster: z.string().min(1).optional(),
+  /**
+   * The app's contract choice (app-contracts §6): a plugin's host, or the install each of an app's uses
+   * binds to, where several of the team's installs fit. Absent ⇒ bound only where one fits; an install
+   * the binding would refuse is refused before anything is made.
+   */
+  contracts: contractChoice.optional(),
 });
 
 /**
@@ -376,6 +387,20 @@ export const installAppInput = z.object({
 export const peopleMasterChoices = z.object({
   master: z.string().nullable(),
   candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+});
+
+/**
+ * App-contracts §5 guard 2: what a new install of an app would bind its contract uses to, for the
+ * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
+ * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
+ * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
+ * `plugin: false` and nothing to choose.
+ */
+export const contractChoices = z.object({
+  plugin: z.boolean(),
+  hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  refusal: z.string().nullable(),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -439,6 +464,8 @@ export const appEnvironmentRow = z.object({
    * what production carries onto it. Empty for production, and for an environment that holds none.
    */
   settings: z.record(z.string(), z.string()),
+  /** The declared keys of the secrets a named environment holds of its own: names only, a value is never read back. */
+  secrets: z.array(z.string()),
   createdAt: z.string().nullable(),
 });
 
@@ -1108,6 +1135,8 @@ export const billingAllowanceOut = z.object({
   models: z.object({
     usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
   }),
+  // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
+  servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
 });
 export const billingCardOut = z.object({ hasCard: z.boolean() });
 /** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
@@ -1503,7 +1532,9 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/retry-app': {
     summary: 'Re-provision a failed app under a fresh scope (409 unless it failed)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // Both choices as the install takes them: the failed attempt's are not kept, and a retry whose
+    // contract uses cannot be bound is refused (409) with the failed app left as it is.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/retry' },
     status: 201,
@@ -1511,7 +1542,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/resume-app': {
     summary: 'Finish the install of an app stuck provisioning, in place (409 unless it is)',
     // `peopleMaster`: as the install takes it (K-63), for an app that takes its people from another.
-    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional() }),
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/resume' },
   },
@@ -1931,7 +1962,8 @@ export const dashboardRoutes = defineRoutes({
   // #3530: a named environment's own value for one declared setting, saved by the vertical's owner
   // and delivered to the environment at once. Gated like the app's other owner settings (email
   // sender, trace rates): whoever may manage apps, on a vertical this team owns. The plane judges
-  // the key against the version the environment serves and refuses a secret or a model setting.
+  // the key against the version the environment serves, seals one it declares secret, and refuses a
+  // model setting.
   'dashboard/set-app-environment-setting': {
     summary: "Give a named environment its own value for one declared setting, delivered over production's at once",
     input: z.object({
@@ -1940,13 +1972,13 @@ export const dashboardRoutes = defineRoutes({
       key: z.string().min(1),
       value: z.string(),
     }),
-    output: z.object({ key: z.string(), changed: z.boolean(), delivered: z.boolean(), note: z.string().optional() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), secret: z.boolean().optional(), delivered: z.boolean(), note: z.string().optional() }),
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
     summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ key: z.string(), changed: z.boolean() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/list-app-hostnames': {
@@ -2181,6 +2213,13 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ verticalSlug: z.string().min(1) }),
     output: peopleMasterChoices,
     http: { method: 'GET', path: '/install/people-master' },
+  },
+  // App-contracts §5 guard 2: the install form's choice of a plugin's host, or of an install per use.
+  'dashboard/contract-choices': {
+    summary: 'What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: contractChoices,
+    http: { method: 'GET', path: '/install/contracts' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.

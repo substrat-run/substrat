@@ -85,7 +85,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf, type InstallPreflight } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type ContractBindingAnswer, type ContractBindingChoice, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -911,6 +911,35 @@ export class TenantNarrowedControlPlane {
    */
   archiveScope(scopeId: ScopeId): Promise<void> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`);
+  }
+
+  /**
+   * Refuse a removal `archiveScope` would refuse, before its first write (app-contracts §6): a live
+   * install bound to this one by a contract would be left bound to nothing. Throws the archive's own
+   * 409. A plane without the read (404) has no such guard either, so there is nothing to refuse.
+   */
+  async assertNothingBoundTo(scopeId: ScopeId): Promise<void> {
+    const answer = await this.call<{ refusal: string | null }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return undefined;
+      throw e;
+    });
+    if (answer?.refusal) throw new ControlPlaneError(409, answer.refusal);
+  }
+
+  /**
+   * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
+   * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
+   * (the plane writes a binding for an active caller only) does not stop the rest.
+   */
+  async releaseBoundTo(scopeId: ScopeId): Promise<void> {
+    const { vertical } = (await this.scopeStatus(scopeId)) ?? {};
+    if (!vertical) return;
+    const { installs } = await this.call<{ installs: ScopeId[] }>(`/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`);
+    const cleared = await Promise.allSettled(installs.map((caller) => this.setPeerBinding(caller, vertical, null)));
+    const failed = cleared.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /**
@@ -1944,7 +1973,7 @@ export class TenantNarrowedControlPlane {
    * only for a PRIVATE vertical — the worker endpoint enforces that split (a listed
    * vertical's prod is staff again). Over the service token the shared plane treats this
    * as a staff promotion, so the caller's ownership of the slug must be checked FIRST
-   * (`assertOwned`). `acknowledge` carries the digest-change confirmations the registry
+   * (`assertOwnedFromCp`). `acknowledge` carries the digest-change confirmations the registry
    * demands when the permission/migration surface differs from what the channel serves.
    */
   promote(
@@ -1962,7 +1991,7 @@ export class TenantNarrowedControlPlane {
   /**
    * Delete a vertical + its versions and channels from the shared registry. Over the
    * service token this is a staff-level act, so the caller's ownership of the slug must
-   * be checked FIRST (`assertOwned`), same as `promote`. The plane refuses while any
+   * be checked FIRST (`assertOwnedFromCp`), same as `promote`. The plane refuses while any
    * scope still runs it — that refusal (naming the count) surfaces verbatim.
    */
   deleteVertical(verticalSlug: string): Promise<void> {
@@ -2260,14 +2289,15 @@ export class TenantNarrowedControlPlane {
   /**
    * Give a named environment its own value for a declared setting, or stop delivering it with `null`
    * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
-   * judges the key against the version the environment serves and answers the vertical's owner alone.
+   * judges the key against the version the environment serves and answers the vertical's owner alone. A key
+   * that version declares secret is sealed there, and the answer says `secret`, never the value.
    */
   setEnvironmentSetting(
     verticalSlug: string,
     name: string,
     key: string,
     value: string | null,
-  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; delivered?: boolean; note?: string }> {
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; note?: string }> {
     const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
     return value === null
       ? this.call(path, { method: 'DELETE' })
@@ -2526,6 +2556,16 @@ export class TenantNarrowedControlPlane {
     return this.listAll<Scope>(`/scopes?${q}`);
   }
 
+  /** One scope of this tenant, whatever its status: an archived or reaped one keeps its row. Null where there is none. */
+  async scopeRecord(scopeId: ScopeId): Promise<Scope | null> {
+    try {
+      return await this.call<Scope>(`/tenants/${this.tenantId}/scopes/${scopeId}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
   /**
    * Which of the tenant's OTHER apps may call into this scope, and where each stands
    * (#1706). Tenant-pinned like every call here, so a scope of another tenant fails closed
@@ -2563,6 +2603,19 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
       method: 'POST',
       ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * Bind an install's contract uses (app-contracts §6): the control plane plans them from the scope's
+   * running version and the tenant's live installs, and writes one peer binding per offering app (a
+   * plugin's one, to its host), audited. `choice` names a plugin's host or an install per use, where
+   * several fit. A plan refusal, a missing or invalid choice and a held binding to another install
+   * are refused (409), writing nothing. Tenant-pinned like the bindings it writes.
+   */
+  bindContracts(scopeId: ScopeId, choice: ContractBindingChoice = {}): Promise<ContractBindingAnswer> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings`, {
+      method: 'POST', body: JSON.stringify(choice),
     });
   }
 

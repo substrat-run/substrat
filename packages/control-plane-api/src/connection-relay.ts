@@ -444,6 +444,7 @@ export async function relayConnectionUpsert(
     id = live[0]!.id;
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
+      tenantId: input.tenantId,
     });
     created = false;
   } else {
@@ -470,7 +471,7 @@ export async function relayConnectionUpsert(
   // reading "connected, not used yet", which is the same "a row exists" claim the probe was
   // added to replace. A refusal never reaches here (it threw above), and an unreachable
   // provider records nothing: unverified must not look like failed.
-  if (probe?.ok) await host.admin.recordConnectionUse(id, { ok: true });
+  if (probe?.ok) await host.admin.recordConnectionUse(id, { ok: true }, { tenantId: input.tenantId });
 
   try {
     options.onUpserted?.({ tenantId: input.tenantId, vertical, provider: input.provider, ownerScopeId: owner });
