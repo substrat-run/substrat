@@ -1,5 +1,22 @@
 # @substrat-run/dev-issuer
 
+## 0.15.0
+
+### Minor Changes
+
+- aeb700e: A call made for a person no longer seats roles in the app it reaches: the roles the calling install's answer maps to hold for that one call, under its delegated ceiling, and each install's answer is kept for that install's calls alone. Only the person's own sign-in seats roles (D-96).
+- 5b48b20: A dev server's local broker takes a call made for a person into an app that owns its people (D-96): `devOwnerDelegated` admits the person that app's own directory binds to the login, under the declared delegation, and the broker holds the call to reads (`LocalDelegatedAnswer.readOnly`).
+
+### Patch Changes
+
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/vertical-auth@0.49.0
+  - @substrat-run/contracts@0.256.0
+
 ## 0.14.11
 
 ### Patch Changes
