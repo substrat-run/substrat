@@ -85,6 +85,9 @@
 		"test": {
 			"routes": [],
 			"workers_dev": true,
+			// D-66: the studio asks for an accepted build and follows it. On here first; production
+			// gets it once this has run, and then the switch goes.
+			"vars": { "STUDIO_ASYNC_BUILD": "on" },
 			"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" }],
 			"durable_objects": { "bindings": [
 				{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },
