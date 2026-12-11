@@ -600,6 +600,8 @@ import {
   withheldKeysFor,
   capCoverage,
   delegationCeilingOf,
+  callRolesOf,
+  withCallRoles,
   delegationStampOf,
   outsideCeiling,
   assertDelegatedRead,
@@ -13220,7 +13222,6 @@ function scopeClass(
       /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
       answers?: ProcessAnswerTally,
     ): OperationContext {
-      const checker = this.checker;
       const relations = this.relations;
       const searchPlans = this.searchPlans;
       const listPlans = this.listPlans;
@@ -13247,6 +13248,12 @@ function scopeClass(
           : connectionId
             ? { kind: 'connection', id: connectionId }
             : { kind: 'principal', id: principal };
+      // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
+      const carried = delegation?.roles;
+      const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
+        ? withCallRoles(this.checker, { principal, scopeId }, () =>
+            callRolesOf(carried, (key) => this.controlPlaneReader().getRole(tenantId, key)))
+        : this.checker;
       const derivedActor = actorOf(subject);
       // #304: entitlement reads pick the same local-vs-RPC reader the permission checker
       // uses (projected scope → local table; console-managed → CP over RPC), resolved per

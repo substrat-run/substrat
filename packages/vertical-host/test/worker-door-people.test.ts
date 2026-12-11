@@ -152,6 +152,8 @@ afterEach(() => {
 /** The tenant's identity directory, in memory: the people copies and a session's refresh token. */
 function directoryOf(refresh: { sub: string; refreshToken: string } | null = { sub: 'ada-sub', refreshToken: 'rt-1' }) {
   const logins = new Map<string, unknown>();
+  // D-96: what each install of the master answered for its calls, by `${install}/${sub}`.
+  const callLogins = new Map<string, unknown>();
   const seated = new Map<string, string[]>();
   const erased = new Set<string>();
   return {
@@ -161,13 +163,17 @@ function directoryOf(refresh: { sub: string; refreshToken: string } | null = { s
     bindPersona: vi.fn(async () => {}),
     personLogin: async (_s: string, sub: string) => logins.get(sub) ?? null,
     savePersonLogin: async (_s: string, sub: string, copy: unknown) => void logins.set(sub, copy),
+    personCallLogin: async (_s: string, install: string, sub: string) => callLogins.get(`${install}/${sub}`) ?? null,
+    savePersonCallLogin: async (_s: string, install: string, sub: string, copy: unknown) => void callLogins.set(`${install}/${sub}`, copy),
     personSeated: async (_s: string, p: string) => seated.get(p) ?? [],
     savePersonSeated: async (_s: string, p: string, roles: string[]) => void seated.set(p, roles),
     forgetPerson: vi.fn(async (_s: string, p: string) => {
       const subs = [...logins].filter(([, copy]) => (copy as { principal: string }).principal === p).map(([sub]) => sub);
       for (const sub of subs) logins.delete(sub);
+      const calls = [...callLogins].filter(([, copy]) => (copy as { principal: string }).principal === p).map(([key]) => key);
+      for (const key of calls) callLogins.delete(key);
       const seats = seated.delete(p) ? 1 : 0;
-      return { logins: subs.length, seats };
+      return { logins: subs.length + calls.length, seats };
     }),
     unbindPrincipal: vi.fn(async () => ['ada-sub']),
     markPersonErased: vi.fn(async (_s: string, p: string) => void erased.add(p)),
@@ -308,14 +314,16 @@ describe('a dependent takes a call made for a person (#3161)', () => {
 
   it('from its master, with a token the provider verifies against the master’s own client: admitted, capped to the token’s scope', async () => {
     identity = { mode: 'oidc', issuer: ISSUER, clientId: 'notes-client' };
-    const { door, host } = dependent();
-    const answer = await door.platform.delegatedPeer!({}, node, caller('todo'), GOOD);
-    expect(answer).toEqual({ admitted: true, principal: ada, scope: ['notes:read'], actor: 'todo-client' });
-    // The actor was asked of the master itself, and only the peer channel was opened.
-    expect(net.peer[0]).toEqual({ vertical: 'todo', operation: PEER_CLIENT_OPERATION });
+    const { door, host, directory } = dependent();
+    const from = caller('todo');
+    const answer = await door.platform.delegatedPeer!({}, node, from, GOOD);
+    expect(answer).toEqual({ admitted: true, principal: ada, scope: ['notes:read'], actor: 'todo-client', roles: ['editor'] });
+    // The actor and the person were asked of the install that made the call (D-96), and only the peer channel was opened.
+    expect(net.peer.map((b) => [b['operation'], b['scopeId']])).toEqual([[PEER_CLIENT_OPERATION, from.scope], ['todo/resolve-person', from.scope]]);
     expect(wired.at(-1)!.delegation).toEqual({ actors: ['todo-client'], channels: ['peer'] });
-    // Admitted as their own sign-in would be: the same seat, as a person's.
-    expect(host.assignScopeRole).toHaveBeenCalledWith(node.scopeId, ada, 'editor', 'person');
+    // Its roles come with the call: no login is bound and nothing is seated (D-96).
+    expect(host.assignScopeRole).not.toHaveBeenCalled();
+    expect(directory.bindPersona).not.toHaveBeenCalled();
   });
 
   it('a master pushed pinned to the tenant is the same master', async () => {
