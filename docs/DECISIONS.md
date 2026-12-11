@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-173 decisions · 95 plan · 78 kernel
+174 decisions · 96 plan · 78 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -174,7 +174,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-87](decisions/D-087-each-environment-carries-its-own-sign-in-the-dashboard-s-is-an-auth-server-app-in-a-platform-owned-tenant-and-the-console-s-sits-outside-the-fleet.md) | 2026-12-08 | plan | Each environment carries its own sign-in: the dashboard's is an auth-server app in a platform-owned tenant of that environment, and the console's sits outside the fleet it administers |  |
 | [D-88](decisions/D-088-a-team-uses-five-dollars-a-month-free-past-it-changes-need-a-card-and-usage-over-it-is-charged-monthly-at-the-markup-schedule-s-price.md) | 2026-12-09 | plan | A team uses 5 USD a month free; past it, changes need a card on file, and usage over it is charged monthly at the markup schedule's price <br>*amends D-30* | #3186 |
 | [D-89](decisions/D-089-between-two-apps-there-is-one-dependency-which-names-the-contracts-used-and-how-and-an-install-binds-it.md) | 2026-12-09 | plan | Between two apps there is one dependency, which names the contracts used and how, and an install binds it | #3535, #3611, #3977, #4170 |
-| [D-90](decisions/D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md) | 2026-12-09 | plan | A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused | #4025, #3475 |
+| [D-90](decisions/D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md) | 2026-12-09 | plan | A write in another app is queued in the caller's transaction, and a command answers done, accepted or refused <br>*amended by D-96* | #4025, #3475 |
 | [D-91](decisions/D-091-a-credential-is-injected-only-at-the-platform-s-exit-app-code-names-it-and-never-reads-it-and-a-connector-is-structure-not-a-security-boundary.md) | 2026-12-09 | plan | A credential is injected only at the platform's exit; app code names it and never reads it, and a connector is structure, not a security boundary <br>*amends D-46, D-64* | #3476, #3786 |
 | [D-92](decisions/D-092-one-w3c-trace-id-follows-a-call-through-every-hop-it-correlates-and-never-authorises-and-a-trace-is-read-within-one-tenant-without-content.md) | 2026-12-09 | plan | One W3C trace id follows a call through every hop; it correlates and never authorises, and a trace is read within one tenant, without content | #3368, #3628, #3472 |
 | [D-93](decisions/D-093-a-local-run-speaks-the-hosted-contract-network-parts-go-through-the-hosted-call-contract-held-to-the-declared-hosts-and-answer-from-recordings.md) | 2026-12-09 | plan | A local run speaks the hosted contract: network parts go through the hosted call contract, held to the declared hosts, and answer from recordings | #3379, #3420 |
@@ -184,3 +184,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-94](decisions/D-094-a-person-builds-in-the-studio-with-their-sign-in-at-an-app-for-each-scope-the-app-says-they-may-build.md) | 2026-12-10 | plan | A person builds in the studio with their sign-in at an app, for each scope the app says they may build <br>*amends D-80, D-84* | #3439, #3535 |
 | [D-95](decisions/D-095-the-browser-client-is-generated-for-every-app-and-is-part-of-the-surface-a-release-is-held-to.md) | 2026-12-10 | plan | The browser client is generated for every app, and is part of the surface a release is held to <br>*amends D-76* | #4361 |
 | [K-78](decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md) | 2026-12-10 | kernel | A live page asks again when told, and it is told only when its own answer changed | #4361 |
+| [D-96](decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md) | 2026-12-11 | plan | A call between two apps runs as the signed-in person in either direction, and may name the scope it means <br>*awaiting ratification* <br>*amends D-90* | #3161, #3436 |
