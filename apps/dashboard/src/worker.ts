@@ -26,7 +26,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -183,6 +183,11 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * back to the platform default plus the app's own zone, which is what it always did.
    */
   PLATFORM_BASE_DOMAINS?: string;
+  /**
+   * The domain an install's hostname is minted under, when it is not the first of
+   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   */
+  PLATFORM_HOSTNAME_DOMAIN?: string;
   /**
    * Scope-local permissions (#1343, scope-local-permissions.md Phase 2). `'1'` makes
    * this host PROJECT the tenant's roles/tuples/entitlements/identity links into its
@@ -4516,6 +4521,12 @@ async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string |
 }
 
 /** Create an app — provisioned into the team's tenant, authorized in-scope. */
+/** The domain an install's hostname is minted under; absent, `createApp` keeps its own default. */
+function installBaseDomain(env: Env): { baseDomain?: string } {
+  const domain = platformHostnameDomain(env);
+  return domain ? { baseDomain: domain } : {};
+}
+
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
   // Provision on the shared control plane through the tenant-narrowed seam, so the app
   // is reachable via the router.
@@ -4562,6 +4573,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     appEntitlements: entitlements,
     appOwnerGrants: ownerGrants,
     teamHandle,
+    ...installBaseDomain(c.env),
     controlPlane: cp,
     // The TEAM's name, never the login's — this seeds the shared directory's tenant
     // row, which the CLI's workspace picker displays.
@@ -4766,6 +4778,7 @@ async function resumeAppIn(
     appOwnerGrants: ownerGrants,
     // Same hostname scheme as create, so the resume mints the URL the install would have.
     teamHandle: team?.name ? slugify(team.name) : undefined,
+    ...installBaseDomain(c.env),
     controlPlane: cp,
     tenantName: team?.name ?? 'Workspace',
     ownerEmail: await installerAddress(c),

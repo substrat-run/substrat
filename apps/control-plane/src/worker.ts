@@ -44,6 +44,7 @@ import {
   LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
   parsePlatformBaseDomains,
+  platformHostnameDomain,
   personaIssuerUrl,
   platformActorId,
   tenantId,
@@ -2048,6 +2049,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * to `txt` for the two-record flow that can validate before the CNAME resolves.
    */
   CF_SAAS_SSL_METHOD?: string;
+  /**
+   * The domain platform hostnames are minted under, when it is not the first of
+   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   */
+  PLATFORM_HOSTNAME_DOMAIN?: string;
   PLATFORM_BASE_DOMAINS?: string;
   /**
    * Cloudflare Email Service `send_email` binding + sender address (#303). The control
@@ -5730,7 +5736,7 @@ async function drainOneScope(
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
-    hostnameDomain: platformBaseDomains(env)[0],
+    hostnameDomain: platformHostnameDomain(env),
     recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
