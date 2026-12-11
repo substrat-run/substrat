@@ -631,7 +631,7 @@ async function sweepWholeConnection(
       }
       try {
         if (answer.land.length > 0) {
-          const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId);
+          const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
           for (const input of answer.land) {
             await scope.invoke(binding.operation, input);
             landed += 1;

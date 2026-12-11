@@ -322,6 +322,27 @@ describe('rendering a client', () => {
   });
 });
 
+describe('reads, as data (#4361)', () => {
+  const guarded = {
+    ...operations,
+    'demo/get-note': { ...operations['demo/create-note'], http: { method: 'GET', path: '/notes/{id}' }, input: z.object({ id: z.string() }), concurrency: { over: 'note', idFrom: 'id' } },
+  };
+
+  it('names every GET and no write, and marks the ones a batch cannot carry', () => {
+    const out = render(guarded);
+    const block = out.slice(out.indexOf('export const reads = {'), out.indexOf('\n};', out.indexOf('export const reads = {')));
+    expect(block).toContain('listNotes: read("demo/list-notes", "listNotes", { paged: true }),');
+    // Its entity tag arms the next write, and a batched answer has no headers (#129).
+    expect(block).toContain('getNote: read("demo/get-note", "getNote", { alone: true }),');
+    expect(block).not.toContain('createNote');
+  });
+
+  it('emits none of it for a client that only writes', () => {
+    const out = render({ 'demo/create-note': operations['demo/create-note'] });
+    expect(out).not.toMatch(/ReadOf|askReads|const reads/);
+  });
+});
+
 describe('what rendering refuses', () => {
   it('does NOT collide across modules — that is what the engine prefix is for', () => {
     const out = render({

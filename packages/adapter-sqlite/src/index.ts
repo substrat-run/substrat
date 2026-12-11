@@ -2248,6 +2248,8 @@ interface VerticalRow {
   tenant_provisioner: number;
   /** Email-sender capability (0/1, #303) — staff grant; never touched by a re-push. */
   email_sender: number;
+  /** D-94: the scope a scope builder's push registered this app for; never changed. */
+  built_for_scope: string | null;
   /** The owner's Workers trace rates (0–1, #3358) — serving and preview scripts; NULL reads as 0. Never touched by a re-push. */
   trace_sampling: number | null;
   preview_trace_sampling: number | null;
@@ -3302,6 +3304,9 @@ export class SqliteScopeHost implements ScopeHost {
         -- plane's /internal/email/send relay and have transactional mail sent for them. A staff
         -- grant (set_vertical_email_sender), never set on insert or re-push.
         email_sender INTEGER NOT NULL DEFAULT 0,
+        -- D-94: the scope a person the app holding it let build pushed this app for (a plugin),
+        -- written at its registration by that push and never changed. NULL for every other app.
+        built_for_scope TEXT,
         -- The owner's Workers trace rates (#3358), 0–1, for the serving script and for each
         -- version's archive (preview) script, NULL read as 0. Read at upload; set_vertical_trace_sampling only.
         trace_sampling REAL,
@@ -10775,6 +10780,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
         ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
+        ...(r.built_for_scope ? { builtForScope: r.built_for_scope } : {}),
         createdAt: r.created_at,
       });
     const readVertical = (slugValue: string): Vertical | undefined => {
@@ -12513,6 +12519,12 @@ export class SqliteScopeHost implements ScopeHost {
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = readVertical(parsed.slug);
         if (existing) {
+          // D-94: a scope builder's push writes only to an app recorded as built for its scope. Judged
+          // here, on the row this write is for: the app may have been registered by its tenant while
+          // the push's bundle was uploading.
+          if (parsed.builtForScope && existing.builtForScope !== parsed.builtForScope) {
+            throw substratError('conflict', `app '${parsed.slug}' was not built for scope ${parsed.builtForScope}`);
+          }
           // Idempotent on an identical registration. A conflicting one throws:
           // changing a vertical's source silently rebinds what every scope on it
           // is understood to be running. A changed owner is the sharper form of that —
@@ -12554,9 +12566,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const changed = this.directory
             .prepare(
-              'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
-            .run(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, createdAt)
+            .run(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, parsed.builtForScope ?? null, createdAt)
             .changes > 0;
           if (changed) openVerticalOwnerRow(redactionSqlOf(this.directory), parsed.slug, parsed.ownerTenant, createdAt);
           return changed;
@@ -14216,6 +14228,29 @@ export class SqliteScopeHost implements ScopeHost {
       },
       servingHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      claimServingCheck: async (_actor: PlatformActorId, tenantId: TenantId, at: string, notBefore: string) => {
+        // D-88's serving ceiling: one statement claims the payer's check, so two writers of the same
+        // team's usage in one window run one check between them.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const claimed = this.directory
+          .prepare('UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)')
+          .run(at, payer, notBefore).changes > 0;
+        if (!claimed) return null;
+        const row = this.directory.prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?')
+          .get(payer) as { notice: string | null; heldUntil: string | null };
+        return { payer, notice: row.notice, heldUntil: row.heldUntil };
+      },
+      servingPayersDue: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        // D-88's serving ceiling: SQLite sorts a NULL, a payer never checked, before any date.
+        (this.directory.prepare(
+          `SELECT tenant_id FROM tenants
+            WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
+              AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
+            ORDER BY serving_checked_at, tenant_id`,
+        ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
+      recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
+        this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -17137,6 +17172,8 @@ export class SqliteScopeHost implements ScopeHost {
     );
     // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving).
     this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_checked_at', 'serving_checked_at TEXT');
+    this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');
@@ -17160,6 +17197,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #412: the tenant-provisioner capability — a staff grant on the registry row.
     this.ensureColumn(this.directory, 'verticals', 'tenant_provisioner', 'tenant_provisioner INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn(this.directory, 'verticals', 'email_sender', 'email_sender INTEGER NOT NULL DEFAULT 0');
+    // D-94: the scope a scope builder's push registered the app for.
+    this.ensureColumn(this.directory, 'verticals', 'built_for_scope', 'built_for_scope TEXT');
     // #3358: the owner's Workers trace rates.
     this.ensureColumn(this.directory, 'verticals', 'trace_sampling', 'trace_sampling REAL');
     this.ensureColumn(this.directory, 'verticals', 'preview_trace_sampling', 'preview_trace_sampling REAL');

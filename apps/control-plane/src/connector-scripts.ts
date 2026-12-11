@@ -33,6 +33,7 @@ import {
   type OutboundMail,
   type ScopeHost,
   type SealedSecret,
+  type ConnectionOfTenant,
 } from '@substrat-run/kernel';
 import {
   ConnectorCallFailed,
@@ -800,7 +801,8 @@ export function placedDispatch(
   spec: ConnectorScriptSpec,
   deps: {
     bindings?: PlatformBindings;
-    scope?: ConnectorScopeDoor;
+    /** The scope door, handed the tenant the connection was opened at (K-68). */
+    scope?: (...args: [...Parameters<ConnectorScopeDoor>, of: ConnectionOfTenant]) => ReturnType<ConnectorScopeDoor>;
     delivery?: true;
     opened?: true;
     quietWithout?: readonly string[];
@@ -863,7 +865,7 @@ export function placedDispatch(
       fetch: spec.guard
         ? spec.guard(conn.fetch, { provider: spec.provider, connectionId: conn.id, secret, recordRefusal: (use) => ctx.admin.recordConnectionUse(conn.id, use, of) })
         : conn.fetch,
-      ...(deps.scope ? { scope: deps.scope } : {}),
+      ...(deps.scope ? { scope: (id, scope) => deps.scope!(id, scope, of) } : {}),
       ...(doors ? { delivery: { unseal: (sealed) => conn.unseal(sealed), openAttachmentStream: (id) => conn.openAttachmentStream(id) } } : {}),
       rethrow: true,
     };

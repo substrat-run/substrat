@@ -166,8 +166,8 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     unrecordedFetch: bounded,
     recordUse: (use) => host.admin.recordConnectionUse(id, use, of),
     state: connectionStateOf(host.admin, id, of),
-    scope: (scopeId) => host.getConnectorScope(id, scopeIdSchema.parse(scopeId)),
-    attachments: (scopeId) => host.getConnectorAttachments(id, scopeIdSchema.parse(scopeId)),
+    scope: (scopeId) => host.getConnectorScope(id, scopeIdSchema.parse(scopeId), of),
+    attachments: (scopeId) => host.getConnectorAttachments(id, scopeIdSchema.parse(scopeId), undefined, of),
   };
 }
 

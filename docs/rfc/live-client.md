@@ -1,18 +1,20 @@
 ---
-status: proposed
+status: building
 layer: kernel
-description: "How every Substrat app gets pages that stay current without hand-written API calls or polling code. A page names the declared reads it shows. All data travels over HTTP, many reads in one request from one moment; a socket only says which reads to ask for again, and only when that person's own answer changed. Covers the typed client for every app, the batched read, the signal, a core library without dependencies with TanStack Query as its first adapter and TanStack DB as a later one, what a read depends on, permissions, load with measured numbers, deploys, both hosts and the PR plan. Proposes K-78 and D-95. Design only. #4361."
+description: "How every Substrat app gets pages that stay current without hand-written API calls or polling code. A page names the declared reads it shows. All data travels over HTTP, many reads in one request from one moment; a socket only says which reads to ask for again, and only when that person's own answer changed. Covers the typed client for every app, the batched read, the signal, a core library without dependencies with TanStack Query as its first adapter and TanStack DB as a later one, what a read depends on, permissions, load with measured numbers, deploys, both hosts and the PR plan. K-78 and D-95 record it, ratified 2026-12-11. #4361."
 ---
 
 # RFC: live pages and the typed client
 
-**Status:** proposed. Nothing here is built. · **Tracking:** [#4361](https://github.com/substrat-run/substrat/issues/4361)
-· **Records proposed:** [K-78](../decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md),
+**Status:** building. [target-architecture.md](../target-architecture.md) says which parts exist. · **Tracking:** [#4361](https://github.com/substrat-run/substrat/issues/4361)
+· **Records, ratified 2026-12-11:** [K-78](../decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md),
 [D-95](../decisions/D-095-the-browser-client-is-generated-for-every-app-and-is-part-of-the-surface-a-release-is-held-to.md)
 · **Evidence:** [spikes/live-rerun](../../spikes/live-rerun/README.md),
 [spikes/live-client-adapters](../../spikes/live-client-adapters/README.md)
 
 ## Questions for the owner
+
+> **Answered by the owner on 2026-12-11: yes to all five, as recommended.** K-78 and D-95 are ratified.
 
 1. **Do we go on to the socket, or stop at polling?** PRs 1 to 5 poll and are complete without it.
    *Recommended: go on.* A page that polls every 10 seconds keeps its scope awake, about $1 a month for
@@ -31,8 +33,6 @@ description: "How every Substrat app gets pages that stay current without hand-w
    *Recommended: yes.* Query is stable and 9.6 kB. DB is a release candidate, 75 kB, and treats what it
    holds as the whole set, which our paged lists are not (§6). No app imports either by name, so the
    default can change later.
-
-K-78 also needs you to ratify it. None of these stops PR 1.
 
 ## The short version
 
@@ -167,7 +167,7 @@ The page could have made the hash itself, so it says nothing new and needs no se
 **The same data has to give the same token.** Today it would not. A list that hides rows hands out a
 sealed cursor with a random part, so two runs over unchanged data differ. A batched read has no cursors.
 A page that wants more asks for one page more (`pages: 3`), the scope walks from the start, and the answer
-says only whether there is another. No row is then shown twice or skipped when rows move, and no cursor
+says only whether there may be another. No row is then shown twice or skipped when rows move, and no cursor
 expires under a page that has been open for an hour.
 
 Such a list also stops after a random number of rows today, so that a person cannot measure what is

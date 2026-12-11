@@ -16,13 +16,11 @@ import {
   connectionProbe,
   credentialBindingsOf,
   matchesOutboundHost,
-  substratError,
-  toProblem,
+  undeclaredOutboundRefusal,
   CONNECTION_LEVEL_CONNECTOR_ROLES,
   isConnectionLevelConnectorRole,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
-  PROBLEM_CONTENT_TYPE,
   connectorBindResult,
   connectorCallFailureOf,
   connectorCallRequest,
@@ -491,8 +489,7 @@ export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: En
   }
 }
 
-/** The header the egress worker marks its own refusal with, so it reads apart from a destination's 403 (#2192). */
-export const EGRESS_HEADER = 'x-substrat-egress';
+export { EGRESS_HEADER } from '@substrat-run/contracts';
 
 /** The outbound policy a call is dispatched under: the hosts the version declares, and whose they are. */
 export interface OutboundHold {
@@ -517,15 +514,7 @@ export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike 
     // A URL that does not parse cannot be sent: the runtime's fetch throws before any egress.
     const hostname = new URL(input).hostname.toLowerCase();
     if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
-    const detail =
-      `'${hostname}' is not in this app's declared outbound surface. ` +
-      `Add it to package.json substrat.outbound (e.g. ["${hostname}"]); hosted, the egress worker ` +
-      'refuses this request the same way (self-serve-deploy.md §4.2, #303).';
-    const body = { ...toProblem(substratError('forbidden', detail)), error: 'outbound refused', host: hostname, vertical: hold.slug };
-    return new Response(JSON.stringify(body), {
-      status: 403,
-      headers: { 'content-type': PROBLEM_CONTENT_TYPE, [EGRESS_HEADER]: 'refused' },
-    }) as unknown as ConnectorResponse;
+    return undeclaredOutboundRefusal(hostname, hold.slug) as unknown as ConnectorResponse;
   };
 }
 
@@ -541,12 +530,12 @@ export type ConnectorDoorHost = Pick<ScopeHost, 'getConnectorScope' | 'getConnec
  */
 export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['host'] {
   return {
-    connectorInvokeLocal: async (connectionId, _tenantId, scopeId, operation, input) =>
-      (await host.getConnectorScope(connectionId, scopeId)).invoke(operation, input),
-    connectorAttachmentUploadLocal: async (connectionId, _tenantId, scopeId, upload) =>
-      (await host.getConnectorAttachments(connectionId, scopeId)).upload(upload),
-    connectorAttachmentOpenLocal: async (connectionId, _tenantId, scopeId, attachmentId, eventId) =>
-      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId })).open(attachmentId),
+    connectorInvokeLocal: async (connectionId, tenantId, scopeId, operation, input) =>
+      (await host.getConnectorScope(connectionId, scopeId, { tenantId })).invoke(operation, input),
+    connectorAttachmentUploadLocal: async (connectionId, tenantId, scopeId, upload) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, undefined, { tenantId })).upload(upload),
+    connectorAttachmentOpenLocal: async (connectionId, tenantId, scopeId, attachmentId, eventId) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId }, { tenantId })).open(attachmentId),
   };
 }
 

@@ -103,3 +103,55 @@ function escapeHtml(s: string): string {
 function escapeAttr(s: string): string {
   return escapeHtml(s).replace(/"/g, '&quot;');
 }
+
+/** D-88's serving notice (#3186), as the control plane sends it: a warning at 80% of the ceiling, or the stop. */
+export interface ServingNoticeMail {
+  to: string;
+  from: EmailAddress;
+  teamName: string;
+  kind: 'warn' | 'stop';
+  /** `YYYY-MM`, UTC. */
+  month: string;
+  usedUsd: string;
+  ceilingUsd: string;
+  /** The stop's end, the first instant of next month; null for a warning. */
+  heldUntil: string | null;
+}
+
+const dollars = (amount: string) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount));
+const longDate = (instant: string) =>
+  new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(instant));
+
+/**
+ * Build the serving notice a team's owner is sent. Pure, as `teamInviteEmail` is. It names no link:
+ * Billing is where a card is added, and the owner reaches it signed in, so the mail carries nothing
+ * to follow.
+ */
+export function servingNoticeEmail(input: ServingNoticeMail): EmailMessage {
+  const used = dollars(input.usedUsd);
+  const ceiling = dollars(input.ceilingUsd);
+  const subject =
+    input.kind === 'stop'
+      ? `${input.teamName}'s apps are paused: the month reached ${ceiling}`
+      : `${input.teamName} has used ${used} of its ${ceiling} limit this month`;
+  const lines =
+    input.kind === 'stop'
+      ? [
+          `${input.teamName} has used at least ${used} on Substrat this month, which reaches the ${ceiling} limit for teams with no card on file.`,
+          '',
+          `Its apps are paused and answer visitors with "service unavailable". They resume on ${longDate(input.heldUntil!)}, or as soon as a card is added in Billing.`,
+        ]
+      : [
+          `${input.teamName} has used at least ${used} on Substrat this month, past 80% of the ${ceiling} limit for teams with no card on file.`,
+          '',
+          `At the limit its apps stop serving until a card is added in Billing or the month turns. Adding a card now keeps them running.`,
+        ];
+  const text = [...lines, '', 'You get this because you own the team on Substrat.'].join('\n');
+  const html = `<!-- serving notice -->
+<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;color:#1a1a1a">
+${lines.filter((l) => l !== '').map((l) => `  <p style="font-size:15px;line-height:1.5;margin:0 0 16px">${escapeHtml(l)}</p>`).join('\n')}
+  <p style="font-size:12px;line-height:1.5;color:#888;margin:24px 0 0">You get this because you own the team on Substrat.</p>
+</div>`;
+  return { to: input.to, from: input.from, subject, html, text };
+}

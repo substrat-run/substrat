@@ -3,7 +3,7 @@ id: D-95
 date: 2026-12-10
 layer: plan
 title: "The browser client is generated for every app, and is part of the surface a release is held to"
-status: proposed
+status: accepted
 aliases: []
 amends: [D-76]
 tracking: ["#4361"]
@@ -11,7 +11,9 @@ tracking: ["#4361"]
 
 # D-95 — The browser client is generated for every app, and is part of the surface a release is held to
 
-> **Proposed 2026-12-10** by [rfc/live-client.md](../rfc/live-client.md). Nothing of it is built.
+> **Proposed 2026-12-10, ratified 2026-12-11.** Argued in [rfc/live-client.md](../rfc/live-client.md).
+>
+> **Ratified 2026-12-11 by the owner.**
 
 **Any app can have its typed browser client generated from its model**, with the CLI and the
 `@substrat-run/model-emit` it pins: an app in this repository, one scaffolded outside it, and one the
