@@ -307,6 +307,15 @@ describe("R3 in an app's connector file", () => {
       }
       const list = (fetch: typeof globalThis.fetch, since?: string) => fetch(\`https://api.docbox.example/docs?since=\${since}\`);
       const ping = (ctx: { fetch(url: string): Promise<Response> }) => ctx.fetch('https://api.docbox.example/ping');
+      interface Ctx {
+        secret: Record<string, string>
+        fetch(url: string): Promise<Response>
+      }
+      class Held {
+        #fetch: FetchLike;
+        constructor(fetch: FetchLike) { this.#fetch = fetch; }
+        me(ctx: Ctx) { return this.#fetch('https://api.docbox.example/me?of=' + ctx.secret.user); }
+      }
       class Client {
         constructor(private readonly fetch: FetchLike) {}
         me() { return this.fetch('https://api.docbox.example/me'); }
@@ -334,6 +343,8 @@ describe("R3 in an app's connector file", () => {
     ['called off the global object', `export const probe = async (ctx) => globalThis.fetch('https://x.example');`],
     ['called through a cast', `export const probe = async (ctx) => (globalThis as any).fetch('https://x.example');`],
     ['handed to a helper', `export const probe = async (ctx) => signIn(fetch, ctx.secret);`],
+    ['kept in a private field', `class C { #fetch = fetch; me() { return this.#fetch('x'); } }`],
+    ['called on its own line of a ternary', `export const probe = async (ctx) => ctx.secret ?\n  fetch('x') : null;`],
     ['a default for a handed one', `export async function signIn(secret, f = fetch) { return f(secret); }`],
     ['destructured off the global object', `export const probe = async () => { const { fetch: f } = globalThis; return f('x'); };`],
     ['called where the parameter was renamed', `export const probe = async (s, { fetch: f }: { fetch: FetchLike }) => fetch('x');`],

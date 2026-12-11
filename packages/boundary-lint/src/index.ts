@@ -1756,8 +1756,13 @@ function globalFetchUses(masked: string): number[] {
 
   const signature = (open: number) => /^\s*:/.test(masked.slice(matchDelim(masked, open, '(', ')') + 1));
   const within = (ranges: Array<[number, number]>, at: number) => ranges.some(([from, to]) => from <= at && at < to);
-  // The kernel's `globalFetch` is the global one, bound to its receiver.
-  for (const m of masked.matchAll(/(?<![\w$])(?:fetch|globalFetch)(?![\w$])/g)) {
+  // A type's member follows a separator, or starts its line after a type (`string⏎fetch(url: string): …`);
+  // a call in a ternary (`x ?⏎fetch(url) : y`) follows an operator.
+  const startsMember = (before: string, at: number) =>
+    /[{;,]$/.test(before) || (masked.slice(before.length, at).includes('\n') && /[\w$>\])}'"`]$/.test(before) && !/\bawait$/.test(before));
+  // The kernel's `globalFetch` is the global one, bound to its receiver. `#fetch` is a class's own field:
+  // what is assigned to it is judged where it is assigned.
+  for (const m of masked.matchAll(/(?<![\w$#])(?:fetch|globalFetch)(?![\w$])/g)) {
     const before = masked.slice(0, m.index).trimEnd();
     const after = masked.slice(m.index + m[0].length);
     if (m[0] === 'globalFetch') {
@@ -1769,7 +1774,7 @@ function globalFetchUses(masked: string): number[] {
       if (!receiver || GLOBAL_OBJECT.test(receiver)) uses.push(m.index);
     } else if (/^\s*\??\s*:/.test(after) && !before.endsWith('?')) {
       continue; // a property's key, or a name with its type
-    } else if (/[{;,]$/.test(before) && /^\s*\(/.test(after) && signature(masked.indexOf('(', m.index))) {
+    } else if (startsMember(before, m.index) && /^\s*\(/.test(after) && signature(masked.indexOf('(', m.index))) {
       continue; // `fetch(url: string): Promise<Response>;` in a type
     } else if (within(patterns, m.index) && !before.endsWith('=')) {
       continue;
