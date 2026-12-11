@@ -273,7 +273,7 @@ One request/response, `connectorCallRequest` → `connectorCallResponse` in `@su
 
 | role | path | sent to | carries | answers |
 |---|---|---|---|---|
-| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | what the tenant typed; its fields that are not secret when the version declares `injectsCandidate` | `connectionProbe` |
+| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | what the tenant typed, without the fields the version declares `injectAs` for | `connectionProbe` |
 | `probe` | `/internal/connector-probe` | the app's serving deployment | connection, connection state | `connectionProbe` |
 | `bind` | `/internal/connector-call` | the scope's deployment | connection, scope, raw options | normalised options |
 | `sweep` | `/internal/connector-call` | the scope's deployment | connection, binding, scope state | `{ landed, more }` |
