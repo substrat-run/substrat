@@ -19,7 +19,7 @@ import {
 } from '@substrat-run/contracts';
 import { brokerLakeContractSuite, type LakeShipHandler } from '@substrat-run/contract-tests';
 import { brokerName, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
-import { askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
+import { askControlPlaneToDrain, askControlPlaneToShip, lakeShipAnswerOf } from '../src/delivery-broker-platform.js';
 import { lakeWriterBound, sealCallsOf, shipLakeFromScript } from '../src/lake-writer.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
@@ -94,6 +94,17 @@ describe('the lake receiver’s ask of the control plane (A6)', () => {
     await expect(askControlPlaneToShip(env0, ask)).rejects.toMatchObject({ status: 502 });
     await expect(askControlPlaneToShip({}, ask)).rejects.toMatchObject({ status: 503 });
   });
+});
+
+it('reads what the control plane answered a broker’s ask for the drain: not live, run, or run and come back for', async () => {
+  const answers: unknown[] = [{ broker: 'declined', brokerKept: true }, { brokerKept: true }, { brokerKept: 'yes' }, {}];
+  const answered = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
+  const env0 = { CONTROL_PLANE_URL: 'https://control-plane.drain.test', PLATFORM_SECRET: 'secret' };
+  const got = [];
+  for (let i = 0; i < 4; i++) got.push(await askControlPlaneToDrain(env0, { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) }));
+  answered.mockRestore();
+  // One from before it kept anything says neither, and its broker goes on retrying.
+  expect(got).toEqual(['not-live', 'kept', 'driven', 'driven']);
 });
 
 describe('the lake writer on the app’s own script (K-74)', () => {

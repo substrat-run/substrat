@@ -240,6 +240,8 @@ import {
   DO_SQL_LIMITS,
   ulid,
   isPrimaryScopeRow,
+  peerBindingFor,
+  peerBindingWrite,
   samePeerVertical,
   peerVerticalSpellings,
   type PeerTenant,
@@ -4876,6 +4878,14 @@ export class ControlPlaneDO extends DurableObject {
    * until then a call that names none is logged once per method in this instance.
    */
   private scopeCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
+    this.holdScopeToTenant(scopeId, method, named);
+    if (!this.directoryCutover) return null;
+    const tenantId = scopeTenantIn(this.sql, scopeId);
+    return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** The check half of {@link scopeCutOverTenant}, for a scope's rows no tenant is cut over for yet. */
+  private holdScopeToTenant(scopeId: string, method: string, named: string | null | undefined): void {
     if (named) {
       const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id
         ?? (this.directoryCutover ? scopeTenantIn(this.sql, scopeId) : null);
@@ -4884,12 +4894,9 @@ export class ControlPlaneDO extends DurableObject {
       this.unnamedScopeCalls.add(method);
       console.warn(JSON.stringify({ msg: 'directory: a scope call named no tenant', method }));
     }
-    if (!this.directoryCutover) return null;
-    const tenantId = scopeTenantIn(this.sql, scopeId);
-    return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
   }
 
-  /** The scope methods that were called naming no tenant in this instance (`scopeCutOverTenant`). */
+  /** The scope methods that were called naming no tenant in this instance (`holdScopeToTenant`). */
   private readonly unnamedScopeCalls = new Set<string>();
 
   /** This directory as a `ScopeStore`: its rows, its admin log, and what it writes beside a scope's row, at once. */
@@ -5271,15 +5278,21 @@ export class ControlPlaneDO extends DurableObject {
     // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
     const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
     if (perEnvironment) return perEnvironment;
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
-    return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+    const candidates = this.peerCandidates(tenant, vertical);
+    const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
+    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
   }
 
+  /** The caller's rows, as the kernel's name rule reads them. */
+  private heldPeerBindings(tenantId: string, callerScopeId: string) {
+    return this.peerBindings(tenantId, callerScopeId).map((b) => ({ ...b, targetScopeId: b.target_scope_id, invalidated: b.invalidated === 1 }));
+  }
+
+  /** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
-    return this.sql.exec(
-      'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-      tenantId, callerScopeId, vertical,
-    ).toArray()[0] as { target_scope_id: string; invalidated: number } | undefined;
+    const tenant = this.peerTenant(tenantId);
+    const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
+    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0 };
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
@@ -5490,21 +5503,22 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (targetScopeId !== null) {
       const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
+        'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?', targetScopeId,
+      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; parent_scope_id: string | null } | undefined;
+      // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
+      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
-    const before = this.peerBinding(tenantId, callerScopeId, vertical);
-    const previous = before?.target_scope_id ?? null;
-    if (previous === targetScopeId && before?.invalidated !== 1) return { ok: true as const, changed: false, previous };
-    if (targetScopeId === null) {
-      this.sql.exec(
-        'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        tenantId, callerScopeId, vertical,
-      );
-    } else {
+    const tenant = this.peerTenant(tenantId);
+    const write = peerBindingWrite(
+      this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
+    );
+    const previous = write.held?.target_scope_id ?? null;
+    for (const name of write.drop) {
+      this.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, callerScopeId, name);
+    }
+    if (write.changed && targetScopeId !== null) {
       this.sql.exec(
         `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
          VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
@@ -5512,7 +5526,7 @@ export class ControlPlaneDO extends DurableObject {
         tenantId, callerScopeId, vertical, targetScopeId,
       );
     }
-    return { ok: true as const, changed: true, previous };
+    return { ok: true as const, changed: write.changed, previous };
   }
 
   /**
@@ -8788,7 +8802,9 @@ export class ControlPlaneDO extends DurableObject {
   readSubjectKey(
     scopeId: string,
     subjectId: string,
+    tenantId?: string,
   ): { keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined {
+    this.holdScopeToTenant(scopeId, 'readSubjectKey', tenantId);
     const row = (
       this.sql
         .exec(
@@ -8815,7 +8831,9 @@ export class ControlPlaneDO extends DurableObject {
   readSubjectKeys(
     scopeId: string,
     subjectIds: readonly string[],
+    tenantId?: string,
   ): { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] {
+    this.holdScopeToTenant(scopeId, 'readSubjectKeys', tenantId);
     const out: { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] = [];
     for (let i = 0; i < subjectIds.length; i += SUBJECT_KEY_READ_CHUNK) {
       const chunk = subjectIds.slice(i, i + SUBJECT_KEY_READ_CHUNK);
@@ -8924,9 +8942,11 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** One session by id, or undefined. The door's lookup and every invoke's re-read. */
-  readImpersonation(id: string): ImpersonationRow | undefined {
+  /** K-68: with `tenantId`, another tenant's session answers as one that does not exist, as it will from that tenant's own object. */
+  readImpersonation(id: string, tenantId?: string): ImpersonationRow | undefined {
     const q = impersonationByIdQuery(id);
-    return this.sql.exec(q.sql, ...q.params).toArray()[0] as ImpersonationRow | undefined;
+    const row = this.sql.exec(q.sql, ...q.params).toArray()[0] as ImpersonationRow | undefined;
+    return tenantId !== undefined && row?.tenant_id !== tenantId ? undefined : row;
   }
 
   /** Close a session. Idempotent — a row already ended keeps its first `ended_at`. */
@@ -9159,7 +9179,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #2016: note that the heal asked these scopes for their tenant record at `at`, before it asks. */
-  recordTenantAsks(scopeIds: string[], at: string): void {
+  recordTenantAsks(scopeIds: string[], at: string, tenantOf?: Readonly<Record<string, string>>): void {
+    for (const scopeId of scopeIds) this.holdScopeToTenant(scopeId, 'recordTenantAsks', tenantOf?.[scopeId]);
     for (const scopeId of scopeIds) {
       this.sql.exec(
         `INSERT OR REPLACE INTO scope_tenant_asks (scope_id, asked_at) SELECT ?, ? WHERE ${STILL_DELIVERED}`,
@@ -9173,7 +9194,8 @@ export class ControlPlaneDO extends DurableObject {
   /** #1713: record what a scope's deployment acknowledged holding (`lifecycleReceipt`), #2016:
    *  whether it answered that the scope holds a record of its tenant, and K-69 (#3540): which
    *  deployment that was (`LifecycleTargetRow.deployment` as the delivery read it), null when unknown. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null): void {
+  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null, tenantId?: string): void {
+    this.holdScopeToTenant(scopeId, 'recordLifecycleReceipt', tenantId);
     this.sql.exec(
       `INSERT OR REPLACE INTO scope_lifecycle_receipts (scope_id, delivered, at, tenant_recorded, deployment)
        SELECT ?, ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
@@ -9206,7 +9228,9 @@ export class ControlPlaneDO extends DurableObject {
     deployment: string,
     error: string,
     at: string,
+    tenantId?: string,
   ): { failures: number; news: boolean; retryAt: string } {
+    this.holdScopeToTenant(scopeId, 'recordLifecycleFailure', tenantId);
     const text = error.slice(0, 1000);
     const prev = this.sql
       .exec('SELECT wanted, deployment, error, failures, first_at FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId)

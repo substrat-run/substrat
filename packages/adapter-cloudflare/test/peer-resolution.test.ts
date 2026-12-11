@@ -76,10 +76,10 @@ it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<s
   const pin = `peer-${tenant.toLowerCase()}`;
   const other = `othr-${tenant.toLowerCase()}`;
   const id = () => scopeId.parse(ulid());
-  const caller = id(), target = id(), foreign = id(), desk = id(), board = id(), boardPinned = id();
+  const caller = id(), target = id(), target2 = id(), foreign = id(), desk = id(), board = id(), boardPinned = id();
   await host.admin.createTenant(actor, { id: tenant, slug: pin, name: 'Peer' });
   for (const [scope, vertical] of [
-    [caller, `${pin}/board-room`], [target, `${pin}/crm`],
+    [caller, `${pin}/board-room`], [target, `${pin}/crm`], [target2, `${pin}/crm`],
     // Another tenant's listed vertical, installed here: another vertical.
     [foreign, `${other}/ledger`],
     [desk, 'desk'],
@@ -114,6 +114,10 @@ it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<s
   await host.admin.setPeerBinding(actor, tenant, caller, 'board', boardPinned);
   expect((await dir.peerCallTarget(tenant, caller, `${pin}/board-room`, 'board')).target?.scope_id).toBe(boardPinned);
   expect(await host.admin.resolvePeerInstance(tenant, caller, 'board')).toMatchObject({ outcome: 'resolved', instance: { scopeId: boardPinned } });
+  // A binding written under the registered name is found by a call under the bare one: the bound install
+  // of two, not the home scope.
+  await host.admin.setPeerBinding(actor, tenant, caller, `${pin}/crm`, target2);
+  expect((await dir.peerCallTarget(tenant, caller, `${pin}/board-room`, 'crm')).target?.scope_id).toBe(target2);
 });
 
 // Nine scopes, two versions and an environment serve, each a directory round trip: about 20 s on a
