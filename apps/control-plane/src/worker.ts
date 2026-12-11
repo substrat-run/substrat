@@ -242,7 +242,7 @@ import {
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
-  type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
@@ -1184,14 +1184,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   DIRECTORY_LAKE_CAPTURE?: string;
   /**
    * K-70: where history before the directory's window is read: `off` (the default) the directory
-   * only, `compare` the directory with the lake checked beside it, `on` the lake. Needs the lake's
-   * query engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
+   * only, `compare` the directory with the lake checked beside it, `on` the lake. One word speaks
+   * for every data set, so `on` alone is for a lake all of them are backfilled into; until then name each
+   * one with its mode (`ops_failures:on,model_usage:compare`), the rest `off`. Needs the lake's query
+   * engine (`lakeQueryFor`). A value it does not know is logged and read as `off`.
    */
   DIRECTORY_LAKE_READS?: string;
   /**
    * K-70: which data sets the pass prunes to the window once the lake holds them, spelled as
    * `DIRECTORY_LAKE_CAPTURE` is. Off by default. A data set is pruned only if its history readers
-   * read the lake and `DIRECTORY_LAKE_READS` is `on`, or it is the access log, windowed on its lake
+   * read the lake and `DIRECTORY_LAKE_READS` is `on` for it, or it is the access log, windowed on its lake
    * copy by the owner's decision of 2026-12-08 (`prunableDirectoryDatasets`); the others are logged
    * and left alone. Read the census (`GET /directory-lake/census`) before naming one. `all` leaves
    * the access log out: it is pruned only when named.
@@ -1307,12 +1309,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DELIVERY_DRAIN_RETIRED?: string;
   /**
-   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes owe
+   * K-74: the tenants or exact `<tenant id>:<registry app slug>` pairs whose scopes owe
    * their events to their app's relay as well (`wake.brokerRelay`), where the app is also live.
    * Told to no scope while `SUPERVISOR_RELAY_SERVICE` is unset, since no broker has a relay then.
    * Unset or `off` (the default): none, and events cross between apps only by #1705's sweep.
+   * Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is `on`.
    */
   DELIVERY_BROKER_RELAY?: string;
+  /**
+   * D-83, #3530 step 5: `on` lets a named environment's scope owe its events to the relay as well,
+   * where `DELIVERY_BROKER_RELAY` names its app. The router's switch of the same name carries them to
+   * the environment's pair, so it is turned on first. Unset or anything else (the default): an
+   * environment's event reaches no other app.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
   /**
    * D-83, #3530 step 6: `on` reconciles the scope of a named environment given connections of its own
    * as soon as its own connection is stored (`reconcileEnvironmentOwnScope`), so a hosted scope seals
@@ -1625,7 +1635,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
-   * retried) from the scheduled pass to its tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
+   * retried), and the unbind of a hostname whose scope was archived, from the scheduled pass to the
+   * tenant's alarm. Needs a CF-for-SaaS zone, as the pass does.
    */
   HOSTNAME_OWNER?: string;
   /**
@@ -2747,20 +2758,20 @@ export function cloudflareCostsFor(
 }
 
 /**
- * #3316: the scope-object phase's reader: the object id the script the DIRECTORY names as holding
+ * #3316: the scope-object phase's reader: the object ids the script the DIRECTORY names as holding
  * the scope's data derives for it (`/internal/scope-object-id`), never a script the deployment
  * ladder falls back to, whose namespace would derive another object's id. Undefined without script
  * dispatch: nothing else can reach a vertical's namespace.
  */
 export function scopeObjectsFor(
-  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectId'> | undefined>) | undefined,
+  resolveRef: ((deploymentRef: string) => Promise<Pick<VerticalClient, 'scopeObjectIds'> | undefined>) | undefined,
 ): ScopeObjectsSweepOptions | undefined {
   if (!resolveRef) return undefined;
   return {
     read: async (target) => {
       const client = await resolveRef(target.script);
       if (!client) throw new Error(`no deployment resolves for script ${target.script}`);
-      return client.scopeObjectId(target.scopeId);
+      return client.scopeObjectIds(target.scopeId);
     },
   };
 }
@@ -3524,7 +3535,7 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
 }
 
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
-function directoryLakeReadsOf(env: Env): DirectoryLakeReads {
+function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
     return parseDirectoryLakeReads(env.DIRECTORY_LAKE_READS);
   } catch (err) {
@@ -4982,6 +4993,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
     | 'DELIVERY_BROKER_RELAY'
+    | 'ENVIRONMENT_BROKER_RELAY'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -5012,7 +5024,8 @@ export function deliveryOfScope(
   // own opt-in as well (`DELIVERY_BROKER_LAKE_ENVIRONMENTS`); without it, its events stay the drain's.
   const lake = switches.lakeFor(rec.tenantId, rec.vertical, environment) && lakeShipsFromDrainObject(env) ? { lake: true as const } : {};
   // K-74: the relay is owed this scope's events where its tenant and app are switched on and the
-  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). Production's scopes only.
+  // uploader gives scripts a relay at all (`supervisorRelayUploadOptions`). A named environment's
+  // scope needs its own opt-in as well (`ENVIRONMENT_BROKER_RELAY`, D-83).
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
   return { mode, ...named, ...lake, ...relay, ...retired };
@@ -7749,6 +7762,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),

@@ -58,6 +58,18 @@ describe('the build queue', () => {
 		expect(studio).toBe(false);
 	});
 
+	it('a build with no wait left takes a free vertical, and gives up on a held one at once', async () => {
+		const q = new BuildQueue({ waitMs: 60_000, pollMs: 5 });
+		await expect(q.run('acme/crm', () => false, async () => 'built', 0)).resolves.toBe('built');
+		const first = held();
+		const a = q.run('acme/crm', () => false, first.fn);
+		await first.started;
+		await expect(q.run('acme/crm', () => false, async () => 'never', 0)).rejects.toThrow('project operation already in progress');
+		first.finish('a');
+		await a;
+		await expect(q.run('acme/crm', () => true, async () => 'never', 0)).rejects.toThrow('project operation already in progress');
+	});
+
 	it('the wait is bounded, and giving up never releases the build it waited on', async () => {
 		expect(BUILD_WAIT_MS).toBe(2 * 60_000);
 		const q = fast();

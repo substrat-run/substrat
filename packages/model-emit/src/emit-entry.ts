@@ -160,6 +160,13 @@ export interface EntrySupervisor {
    * (`brokerFacetCodeFrom`). Absent: the entry exports no broker, byte for byte as before.
    */
   readonly broker?: boolean;
+  /**
+   * Run both scope classes (`substrat.entry.scopes: "new-supervised"`): `ScopeDO` stays the scope class
+   * as one object, so every scope it holds is served as before, and `SupervisedScopeDO` is the
+   * supervisor beside it, where a scope the deployment does not hold yet starts. Absent: `ScopeDO` is
+   * the supervisor, for an app with no scopes yet.
+   */
+  readonly newScopesOnly?: boolean;
 }
 
 /** An open sign-up, as `renderEntry` writes it into the door (#3378). */
@@ -203,7 +210,7 @@ const RESERVED = new Set([
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
-  'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
+  'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -313,7 +320,8 @@ export function renderEntry(config: EntryConfig): string {
   };
   line('import {');
   line('  CloudflareScopeHost,');
-  line(supervisor !== undefined ? '  defineScopeSupervisorDO,' : '  defineScopeDO,');
+  if (supervisor === undefined || supervisor.newScopesOnly) line('  defineScopeDO,');
+  if (supervisor !== undefined) line('  defineScopeSupervisorDO,');
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
   if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
@@ -349,24 +357,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
-  if (supervisor !== undefined) {
-    line('/**');
-    line(' * The scope class: the platform\'s supervisor (#3466, Track B). It takes every call, holds the alarm');
-    line(' * and the live-read sockets, and runs the kernel, the published modules and this app as its facet, loaded');
-    line(' * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an');
-    line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
-    line(' */');
-    line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
-    if (supervisor.broker) {
-      line();
-      line('/**');
-      line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
-      line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
-      line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
-      line(' */');
-      line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
-    }
-  } else {
+  const objectScopeClass = () => {
     line('/** The scope class: the kernel, the published modules and this app, on one database per scope. */');
     if (people?.profile !== undefined) {
       line('export const ScopeDO = defineScopeDO(MODULES, {}, {');
@@ -377,6 +368,36 @@ export function renderEntry(config: EntryConfig): string {
     } else {
       line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
     }
+  };
+  if (supervisor !== undefined && supervisor.newScopesOnly) {
+    objectScopeClass();
+    line();
+    line('/**');
+    line(' * The same scope class behind the platform\'s supervisor (#3466, Track B), where a scope this deployment');
+    line(' * does not hold yet starts: the supervisor takes every call, holds the alarm and the live-read sockets,');
+    line(' * and runs the class above as its facet, loaded from the bundle `SCOPE_FACET` carries with no network');
+    line(' * and an empty env. A scope `ScopeDO` holds stays there (docs/architecture/scope-facets.md).');
+    line(' */');
+    line(`export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+  } else if (supervisor !== undefined) {
+    line('/**');
+    line(' * The scope class: the platform\'s supervisor (#3466, Track B). It takes every call, holds the alarm');
+    line(' * and the live-read sockets, and runs the kernel, the published modules and this app as its facet, loaded');
+    line(' * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an');
+    line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
+    line(' */');
+    line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+  } else {
+    objectScopeClass();
+  }
+  if (supervisor?.broker) {
+    line();
+    line('/**');
+    line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
+    line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
+    line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
+    line(' */');
+    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -397,6 +418,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  /** Injected at deploy (#1242); absent locally. */');
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
+  if (supervisor?.newScopesOnly) {
+    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push. */');
+    line('  SCOPE_SUPERVISED: DurableObjectNamespace;');
+  }
   if (supervisor !== undefined) {
     line('  /** The Worker Loader the supervisor loads the scope\'s facet through (#3466). */');
     line('  SCOPE_LOADER: WorkerLoader;');
@@ -482,8 +507,20 @@ export function renderEntry(config: EntryConfig): string {
     line('    scope: env.SCOPE,');
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
+    if (supervisor?.newScopesOnly) {
+      line('    supervisedScope: env.SCOPE_SUPERVISED,');
+      line("    newScopes: 'supervised',");
+    }
     line('    // The service accounts the door minted, so a reconcile does not count them as people (#1896).');
     line('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
+    line('  });');
+  } else if (supervisor?.newScopesOnly) {
+    line('  const host = new CloudflareScopeHost({');
+    line('    scope: env.SCOPE,');
+    line('    attachmentExtractors: defaultAttachmentExtractors(),');
+    line('    permissions,');
+    line('    supervisedScope: env.SCOPE_SUPERVISED,');
+    line("    newScopes: 'supervised',");
     line('  });');
   } else {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');

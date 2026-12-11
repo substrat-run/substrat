@@ -91,15 +91,15 @@ describe('the app environments route (#3648)', () => {
           const setting = /^\/verticals\/[^/]+\/environments\/staging\/settings\/([^/]+)$/.exec(path);
           if (setting) {
             if (setting[1] === 'UNREACHABLE') throw new TypeError('network connection lost');
-            if (setting[1] === 'API_TOKEN') {
+            if (setting[1] === 'MODEL') {
               return Response.json(
-                { type: 'about:blank', title: 'Validation failed', status: 422, detail: 'API_TOKEN is a secret setting, which an environment cannot hold yet' },
+                { type: 'about:blank', title: 'Validation failed', status: 422, detail: 'MODEL is a model choice, which an environment does not hold of its own' },
                 { status: 422, headers: { 'content-type': 'application/problem+json' } },
               );
             }
             return init?.method === 'DELETE'
               ? Response.json({ name: 'staging', key: setting[1], set: false, changed: true })
-              : Response.json({ name: 'staging', key: setting[1], set: true, changed: true, delivered: true });
+              : Response.json({ name: 'staging', key: setting[1], set: true, changed: true, delivered: true, ...(setting[1] === 'SMTP_PASSWORD' ? { secret: true } : {}) });
           }
           if (path === '/verticals') {
             return Response.json({ entries: [{ slug: owned, name: 'Shop', source: 'pushed', ownerTenant: tenant }], nextCursor: null });
@@ -109,7 +109,7 @@ describe('the app environments route (#3648)', () => {
               { tenantId: tenant, vertical: owned, name: 'prod', production: true, scopeIds: [ownScope], createdAt: null, createdBy: null, versionId: null, hostname: null, url: null },
               {
                 tenantId: tenant, vertical: owned, name: 'staging', production: false, scopeIds: [stagingScope],
-                createdAt: '2026-11-30T09:00:00.000Z', createdBy: 'someone', effects: 'own-connections', settings: { FEATURE_FLAGS: 'beta' },
+                createdAt: '2026-11-30T09:00:00.000Z', createdBy: 'someone', effects: 'own-connections', settings: { FEATURE_FLAGS: 'beta' }, secrets: ['SMTP_PASSWORD'],
                 serving: { ref: 'env-script', versionId: 'v2', doClasses: [], migrationTag: 'm1' },
                 versionId: 'v2', hostname: 'shop--staging.example.test', url: 'https://shop--staging.example.test',
               },
@@ -152,11 +152,11 @@ describe('the app environments route (#3648)', () => {
     const res = await get(`/apps/${ownScope}/environments`);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([
-      { name: 'prod', production: true, scopeId: ownScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, settings: {}, createdAt: null },
+      { name: 'prod', production: true, scopeId: ownScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, settings: {}, secrets: [], createdAt: null },
       {
         name: 'staging', production: false, scopeId: stagingScope, versionId: 'v2', hostname: 'shop--staging.example.test',
         url: 'https://shop--staging.example.test', effects: 'own-connections', ownScript: true,
-        settings: { FEATURE_FLAGS: 'beta' }, createdAt: '2026-11-30T09:00:00.000Z',
+        settings: { FEATURE_FLAGS: 'beta' }, secrets: ['SMTP_PASSWORD'], createdAt: '2026-11-30T09:00:00.000Z',
       },
     ]);
   });
@@ -165,7 +165,7 @@ describe('the app environments route (#3648)', () => {
     const res = await get(`/apps/${listedScope}/environments`);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([
-      { name: 'prod', production: true, scopeId: listedScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, settings: {}, createdAt: null },
+      { name: 'prod', production: true, scopeId: listedScope, versionId: null, hostname: null, url: null, effects: null, ownScript: false, settings: {}, secrets: [], createdAt: null },
     ]);
     expect(asks.some((a) => a.includes('/environments'))).toBe(false);
   });
@@ -191,9 +191,12 @@ describe('the app environments route (#3648)', () => {
     const removed = await send('DELETE', `${base}/FEATURE_FLAGS`);
     expect(await removed.json()).toEqual({ key: 'FEATURE_FLAGS', changed: true });
 
-    const refused = await send('PUT', `${base}/API_TOKEN`, { value: 'x' });
+    // A secret is saved through the same door, and the answer says it is one.
+    expect(await (await send('PUT', `${base}/SMTP_PASSWORD`, { value: 'x' })).json()).toEqual({ key: 'SMTP_PASSWORD', changed: true, secret: true, delivered: true });
+
+    const refused = await send('PUT', `${base}/MODEL`, { value: 'x' });
     expect(refused.status).toBe(422);
-    expect(JSON.stringify(await refused.json())).toContain('API_TOKEN is a secret setting');
+    expect(JSON.stringify(await refused.json())).toContain('MODEL is a model choice');
 
     // An unreachable plane (status 0) is the 502 problem, not a handler that cannot build a response.
     const unreachable = await send('PUT', `${base}/UNREACHABLE`, { value: 'x' });

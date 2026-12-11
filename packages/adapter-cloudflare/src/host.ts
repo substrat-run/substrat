@@ -491,6 +491,11 @@ import {
   unconfiguredSecretBox,
   createSubjectKeys,
   guardSecretBox,
+  assertEnvironmentSetting,
+  openEnvironmentSecretRows,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
@@ -658,6 +663,11 @@ import {
   type InstallsReconciled,
   type ServingPointer,
   collectPeers,
+  contractsColumnOf,
+  peerBindingOf,
+  type ContractBindingTo,
+  type ContractBindingsApplied,
+  type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
   connectorCallRecord,
@@ -812,6 +822,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   copyAndSeal,
   FacetMoveError,
+  servingScopeStub,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
   type FacetMoveRegistration,
@@ -1160,11 +1171,15 @@ export interface ControlPlaneStub {
   /** #1706: "vertical Y in tenant T", by the kernel's one rule — see `HostAdmin.resolveVerticalInstance`. */
   resolveVerticalInstance(tenantId: string, vertical: string): Promise<VerticalResolution>;
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): Promise<unknown>;
-  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number } | undefined>;
-  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number }[]>;
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null): Promise<
+  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number; contracts?: string | null } | undefined>;
+  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number; contracts?: string | null }[]>;
+  /** App contracts step 5: the live contract bindings pointing at a scope (kernel `contractBindingsToIn`). */
+  contractBindingsTo(tenantId: string, targetScopeId: string): Promise<ContractBindingTo[]>;
+  contractBindingTargets(): Promise<ContractBindingsOfTarget[]>;
+  /** `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's. */
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null, keepHeld?: boolean): Promise<
     { ok: true; changed: boolean; previous: string | null } |
-    { ok: false; code: 'not_found'; message: string }
+    { ok: false; code: 'not_found' | 'conflict'; message: string }
   >;
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
   homeScopeOf(tenantId: string, vertical: string, environment?: string): Promise<string | null>;
@@ -1203,7 +1218,13 @@ export interface ControlPlaneStub {
   /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
   setEnvironmentSettingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's own secret for a declared setting, already sealed; called through `reply`. */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, sealed: SealedSecret, at: string, audit: AdminEntry,
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's secrets, sealed as they are held. */
+  environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -1281,7 +1302,7 @@ export interface ControlPlaneStub {
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
     after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[]): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -2318,6 +2339,13 @@ interface ScopeStubRpc {
     /** #3721: refreshed in the same unit, only where the scope already enforces entitlements. */
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
+  /** App contracts step 5b: the scope's bound markers converged on the directory's contract
+   *  bindings to it, and each bound contract's offered keys seated, in one unit. */
+  applyContractBindingsFor(
+    tenantId: TenantId,
+    scopeId: string,
+    bindings: readonly ContractBindingTo[],
+  ): Promise<ContractBindingsApplied | { refused: 'tenant' }>;
   /** Tombstone a scope tuple by exact (subject, relation, object). Idempotent. */
   revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean>;
   revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean>;
@@ -2361,6 +2389,8 @@ interface ScopeStubRpc {
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
+  /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
+  beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
@@ -3311,6 +3341,12 @@ export interface CloudflareScopeHostOptions {
    */
   supervisedScope?: DurableObjectNamespace;
   /**
+   * Track B: which class a scope this deployment does not hold yet starts in, with `supervisedScope`
+   * given. `'supervised'`: its first provision or load goes to a facet. A scope that already has rows
+   * here stays where it is until it is moved. Absent: the object form, as before.
+   */
+  newScopes?: 'supervised';
+  /**
    * The shared directory DO. Optional: a **CP-less** vertical (docs/architecture/scope-
    * local-permissions.md, Phase 3) runs with no control plane — it evaluates
    * permissions from its scopes' own storage, trusts the router-asserted node for
@@ -3993,6 +4029,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly scopeNs: DurableObjectNamespace;
   /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
   private readonly supervisedNs: DurableObjectNamespace | undefined;
+  /** Track B: whether a scope nobody holds yet starts in a facet (`newScopes`). */
+  private readonly newScopesSupervised: boolean;
   private readonly scopeStoreRunners: Map<string, ScopeStoreRunner>;
   private readonly scopeStoreVertical?: string;
   private readonly scopeStoreLifecycle: ScopeStoreLifecycle;
@@ -4170,6 +4208,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
+    this.newScopesSupervised = options.newScopes === 'supervised';
+    if (this.newScopesSupervised && !this.supervisedNs) {
+      throw new Error("newScopes: 'supervised' needs the scope supervisor class beside the object form (option supervisedScope)");
+    }
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
     this.scopeStoreTransport = scopeStoreTransportOf(options);
@@ -5137,6 +5179,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
+    await this.placeNewScope(destScopeId);
     const source = this.scopeStub(sourceScopeId);
     const dest = this.scopeStub(destScopeId);
     const size = opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
@@ -5340,6 +5383,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
   async stageScopePageLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<{ staged: boolean }> {
+    if (seq === 0) await this.placeNewScope(scopeId);
     return unwrapReply(await this.scopeStub(scopeId).stageDumpPage(stageId, seq, tables));
   }
 
@@ -5379,6 +5423,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (opts?.roles && !opts.tenantId) {
       throw substratError('validation_failed', 'restore refused: a role repair needs the tenant it is projected for; nothing was loaded');
     }
+    await this.placeNewScope(scopeId);
     // #2531: the repair the load judges and projects in its own transaction.
     const repair = opts?.roles && opts.tenantId ? { tenantId: opts.tenantId, roles: projectedRoleRows(opts.roles), judge: this.roleJudge() } : undefined;
     // #2314: a load replaces the scope's rows, so the orphan sweep is fenced first, as for a rewind.
@@ -5752,6 +5797,14 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   scopeObjectIdLocal(scopeId: ScopeId): string {
     return this.scopeNs.idFromName(scopeId).toString();
+  }
+
+  /**
+   * The same id in the supervisor's class (#3466), where this deployment runs both scope classes; null
+   * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
+   */
+  supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
+    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
   }
 
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */
@@ -6262,6 +6315,7 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       new Date().toISOString(),
     );
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
     // first pass lays down only its type's tables. A host with no declared types asks nothing. A
     // coordinator judging by a vertical's types (part 4) does not either: the vertical's own
@@ -10515,15 +10569,26 @@ export class CloudflareScopeHost implements ScopeHost {
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = await this.cp.peerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical));
         await this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? peerBindingSchema.parse({ tenantId, callerScopeId, vertical: row.vertical ?? vertical, targetScopeId: row.target_scope_id, invalidated: row.invalidated === 1 }) : undefined;
+        return row ? peerBindingSchema.parse(peerBindingOf(tenantId, callerScopeId, row.vertical ?? vertical, row)) : undefined;
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
         const rows = await this.cp.peerBindings(tenantId, callerScopeId);
         await this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => peerBindingSchema.parse({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => peerBindingSchema.parse(peerBindingOf(tenantId, callerScopeId, r.vertical, r)));
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
-        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId);
+      // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
+      contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
+        const rows = await this.cp.contractBindingsTo(tenantId, targetScopeId);
+        await this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
+        return rows;
+      },
+      contractBindingTargets: async (actor: PlatformActorId) => {
+        const rows = await this.cp.contractBindingTargets();
+        await this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
+        return rows;
+      },
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean }) => {
+        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts), how?.keepHeld === true);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
       },
@@ -10597,9 +10662,25 @@ export class CloudflareScopeHost implements ScopeHost {
         key: string, value: string | null) => {
         const vertical = verticalSlug.parse(input.vertical);
         // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
-        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+        return this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
           this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
-        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
+      },
+      // D-83 (#3530): an environment's own secret: sealed here, so the directory only ever holds ciphertext.
+      setEnvironmentSecret: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        assertEnvironmentSetting(key, value);
+        const sealed = await this.secretBox.seal(value);
+        return this.directory('setEnvironmentSecretAndAudit', { ...input, vertical }, key, sealed, new Date().toISOString(),
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      openEnvironmentSecrets: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        keys: readonly string[]) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const out = await openEnvironmentSecretRows(this.secretBox, input.name, await this.cp.environmentSecrets({ ...input, vertical }), keys);
+        // The K-24 receipt: the app and the keys opened, never a value.
+        await this.recordAccess(actor, 'openEnvironmentSecrets', { tenantId: input.tenantId }, { vertical, keys: Object.keys(out) }, Object.keys(out).length);
+        return out;
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
@@ -11166,7 +11247,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }));
+          }), outcome?.contracts);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);
@@ -14261,12 +14342,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    const objectForm = this.objectFormStub(scopeId);
-    const supervised = this.supervisedNs;
-    if (!supervised) return objectForm;
-    // Track B: in an app that runs both classes, the record in the object form's object says which
-    // serves the scope, read again on every call, so a route never outlives a move or a rollback.
-    return routedScopeStub(objectForm, () => supervised.get(supervised.idFromName(scopeId)) as unknown as ScopeStubRpc);
+    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs);
+  }
+
+  /**
+   * Track B: before the first provision or load of a scope writes anything, start it in the facet when
+   * this host starts new scopes there. One call to the object form's object, which keeps a scope it
+   * already holds; every later call follows the record it wrote.
+   */
+  private async placeNewScope(scopeId: ScopeId): Promise<void> {
+    if (this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
   }
 
   /** The scope's object under the object form's class, whatever serves the scope. */
@@ -15089,6 +15174,13 @@ export class CloudflareScopeHost implements ScopeHost {
      *  seat, in bounded passes. Never a revoked key; a key is taken back only when the shape
      *  declares it `retired` (#2082). Absent ⇒ no reconcile. */
     entityGrants?: readonly EntityGrantShape[];
+    /** App contracts step 5b: the directory's live contract bindings to THIS scope, as the platform
+     *  read them (`HostAdmin.contractBindingsTo`). Applied after the seat in their own unit: each
+     *  listed install's bound marker is written (a tombstoned one revived, since the directory is
+     *  the record), every live marker not listed is tombstoned, and each bound contract's offered
+     *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
+     *  platform predating step 5b never unbinds anything. */
+    contractBindings?: readonly ContractBindingTo[];
   }): Promise<{
     /** #2993 part 3: the type the scope holds, when the call named one. */
     scopeType?: string;
@@ -15103,8 +15195,11 @@ export class CloudflareScopeHost implements ScopeHost {
     boundShapeTypes?: string[];
     /** #2430: delivered connection grants not seated because they name a reserved key; absent when none. */
     skippedConnectionGrants?: SkippedConnectionGrant[];
+    /** App contracts step 5b: with `contractBindings`, the markers written new and tombstoned. */
+    contractBindings?: ContractBindingsApplied;
   }> {
     const carry = recordedOffFromWire(input);
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
@@ -15203,6 +15298,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const shapes = input.entityGrants
       ? await this.topUpEntityGrantShapesLocal(input.tenantId, input.scopeId, input.entityGrants)
       : null;
+    const contractBindings = input.contractBindings
+      ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
+      : undefined;
     if (!ownerRoleApplies) {
       console.warn(JSON.stringify({
         event: 'scope-provision-owner-role-skipped',
@@ -15219,6 +15317,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),
       ...(shapes?.boundEver ? { boundShapeTypes: shapes.boundEver } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
+      ...(contractBindings ? { contractBindings } : {}),
     };
   }
 
@@ -15578,7 +15677,18 @@ export class CloudflareScopeHost implements ScopeHost {
     switchFences?: Readonly<Record<string, string>>;
     /** #3721: the tenant's entitlements as the platform gathered them. Absent ⇒ untouched. */
     entitlements?: EntitlementGrant[];
-  }): Promise<{ switchedOff?: SwitchedOff[]; skippedConnectionGrants?: SkippedConnectionGrant[] }> {
+    /** App contracts step 5b: the directory's live contract bindings to THIS scope, as the platform
+     *  read them (`HostAdmin.contractBindingsTo`). Applied after the seat in their own unit: each
+     *  listed install's bound marker is written (a tombstoned one revived, since the directory is
+     *  the record), every live marker not listed is tombstoned, and each bound contract's offered
+     *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
+     *  platform predating step 5b never unbinds anything. */
+    contractBindings?: readonly ContractBindingTo[];
+  }): Promise<{
+    switchedOff?: SwitchedOff[];
+    skippedConnectionGrants?: SkippedConnectionGrant[];
+    contractBindings?: ContractBindingsApplied;
+  }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const carry = recordedOffFromWire(input);
@@ -15599,10 +15709,30 @@ export class CloudflareScopeHost implements ScopeHost {
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const { switchedOff } = seated;
+    const contractBindings = input.contractBindings
+      ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
+      : undefined;
     return {
       ...(carry ? { switchedOff } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
+      ...(contractBindings ? { contractBindings } : {}),
     };
+  }
+
+  /**
+   * App contracts step 5b: converge `scopeId`'s bound markers on the directory's contract bindings
+   * to it, with the offered keys of each bound contract seated for the caller's app. Convergent:
+   * a failure leaves the scope as the last apply left it, and the next reconcile carries the whole
+   * list again. A scope that no longer serves `tenantId` is K-3's refusal.
+   */
+  async applyContractBindingsLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    bindings: readonly ContractBindingTo[],
+  ): Promise<ContractBindingsApplied> {
+    const applied = await this.scopeStub(scopeId).applyContractBindingsFor(tenantId, scopeId, bindings);
+    if ('refused' in applied) throw unknownScopeForTenant(tenantId, scopeId);
+    return applied;
   }
 
   /**
@@ -16589,22 +16719,3 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
-/**
- * Track B (`scope-facet-move.ts`): a scope stub that asks the object form's object which class
- * serves the scope before every call, and makes the call there. Never thenable, so it can be
- * returned from an async function as itself.
- */
-function routedScopeStub(objectForm: ScopeStubRpc, supervised: () => ScopeStubRpc): ScopeStubRpc {
-  return new Proxy(
-    {},
-    {
-      get(_target, method) {
-        if (typeof method !== 'string' || method === 'then') return undefined;
-        return async (...args: unknown[]) => {
-          const target = (await objectForm.scopeClassHere()) === 'supervised' ? supervised() : objectForm;
-          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
-        };
-      },
-    },
-  ) as ScopeStubRpc;
-}

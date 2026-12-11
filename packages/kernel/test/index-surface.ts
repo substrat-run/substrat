@@ -187,9 +187,11 @@ export const INDEX_VALUE_EXPORTS = [
   'EMITTED_REPORT_CAP',
   // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
   'ENTITY_HELD',
+  'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
+  'ENVIRONMENT_SECRETS_DDL',
   'EXPORT_HOPS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
@@ -515,6 +517,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ancestorsWithin',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
+  'applyContractBindings',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -524,6 +528,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertIdempotencyKey',
   'assertIfMatch',
@@ -685,6 +690,15 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
+  'contractBindingTargetsIn',
+  'contractBindingsToIn',
+  'contractListOf',
+  // App contracts step 5: a binding's contracts as the directory stores them, and a row as `peerBinding` answers it; both directories.
+  'contractsColumnAfter',
+  'contractsColumnOf',
+  // App contracts step 5b: the fleet's bindings, as the provision reconcile's readers compare them.
+  'contractsToInstalls',
   'copyBackfillParams',
   'copyBackfillRefusal',
   'copyMoveConfirmParams',
@@ -692,6 +706,9 @@ export const INDEX_VALUE_EXPORTS = [
   'copyMoveRenewParams',
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
+  // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
+  'costDayOfRow',
+  'costDayTotaller',
   'countChecks',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'countDumpRows',
@@ -747,6 +764,8 @@ export const INDEX_VALUE_EXPORTS = [
   'derivedMigrationDigest',
   'derivesAnything',
   'directAccessRefusal',
+  // K-70: where the directory's window starts; the history readers split there.
+  'directoryLakeWindowStart',
   'domainEventOf',
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
@@ -772,6 +791,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -790,8 +810,10 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
+  'environmentSettingAudit',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
@@ -1012,6 +1034,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a handoff read's rows as the messages they become; both adapters.
   'messagesOf',
   'metaValueIn',
+  'meterDayOfRow',
   'migratesFrom',
   'migrationChangeRefusal',
   'migrationDigest',
@@ -1062,6 +1085,7 @@ export const INDEX_VALUE_EXPORTS = [
   'openAttachmentByteStream',
   // K-68 (directory split), step 3a: what the safety net resumes, read by both directory objects.
   'openCrossingsIn',
+  'openEnvironmentSecretRows',
   'openSealed',
   'openVerticalOwnerRow',
   'operationKeyOf',
@@ -1088,7 +1112,9 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  'peerBindingHeldMessage',
   'peerBindingName',
+  'peerBindingOf',
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
@@ -1300,6 +1326,7 @@ export const INDEX_VALUE_EXPORTS = [
   'requestConnectLinkRevoke',
   'requestConnectionBind',
   'requestConnectionUnbind',
+  'requestDayOfRow',
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
@@ -1398,6 +1425,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
   'seatWorldWith',
+  'seatedContractsOf',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
   'secondHomeRefusal',
   // #3464: the canary's read-only preflight, behind a staff route on the control plane.
@@ -1418,6 +1446,7 @@ export const INDEX_VALUE_EXPORTS = [
   'setEnvironmentEffectsIn',
   'setEnvironmentPeerPairIn',
   'setEnvironmentPeerRecordingIn',
+  'setEnvironmentSecretIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
@@ -1501,6 +1530,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',
+  // K-70: the lowest id of an instant, so a history page knows when it is past the seam.
+  'ulidFloor',
   'ulidTime',
   'unbindEntityHolderBounded',
   'uncheckedView',

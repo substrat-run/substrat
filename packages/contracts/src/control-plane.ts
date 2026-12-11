@@ -340,7 +340,7 @@ export const adminAction = z.enum([
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
-  // Names the app, the preview's scope and the key; never the value, which a person typed.
+  // Names the app, the preview's scope and the key, and whether it is held as a secret; never the value.
   'setEnvironmentSetting',
   // D-94 — the platform let a login build in the studio for a scope, because the app holding it
   // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
@@ -864,6 +864,8 @@ export const peerBindingAudit = z.object({
   previousScopeId: scopeId.nullable().optional(),
   changed: z.boolean().optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
+  /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
+  contracts: z.array(z.string().min(1)).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
@@ -1052,7 +1054,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
@@ -1069,7 +1071,7 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',

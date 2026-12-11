@@ -254,7 +254,9 @@ app.all('/internal/*', async (c) => {
 	// The team's Sandbox objects, for the cost rollup's container backfill (#3316).
 	const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';
 	// A build accepted without a waiting client (#2951): the agent answers once it is stored.
-	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
+	// One for a scope (D-94) has a path of its own, so a builder that would lose the scope answers 404.
+	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
+	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
@@ -262,9 +264,11 @@ app.all('/internal/*', async (c) => {
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
 	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	if (acceptScopeBuild && !builtFor) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} is required`);
 	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
+	if (acceptScopeBuild) url.pathname = '/internal/builds';
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {

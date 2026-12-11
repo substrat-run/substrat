@@ -36,10 +36,19 @@ async function verified(more?: (sql: SqlStorage, w: World) => void): Promise<{ d
     sql.exec(`DELETE FROM directory_mirror_outbox`);
     return w;
   });
-  await directory.settleDirectoryBackfill();
+  await refilled(directory);
   await compareAgain(directory);
   await directory.settleDirectoryMirror();
   return { directory, world };
+}
+
+/** The backfill settled until it has nothing left to do: one settle stops early where a pass defers. */
+async function refilled(directory: Directory): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if ((await directory.settleDirectoryBackfill())?.length === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the backfill did not finish');
 }
 
 /**
@@ -232,7 +241,10 @@ describe('directory cut-over (K-68 step 3e)', () => {
       refused: expect.stringMatching(/finished in an earlier run.*compare again$/),
     });
 
-    // Compared again, every family read: admitted, and every one frozen in.
+    // Compared again, every family read: admitted, and every one frozen in. The moved `since` starts a new
+    // backfill run from the directory's alarm, and a comparison that began before it refilled the tenant is refused.
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
   });
@@ -1308,7 +1320,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const deadline = entry(t, 'setScopeExpiry');
     expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);
     expect(await adminIds(directory, [deadline.id])).toEqual([deadline.id]);
-    await directory.markScopeProvisioned(a, 'ver-1');
+    // With the contract bindings its reconcile delivered (app contracts step 5b), in the object's row.
+    await directory.markScopeProvisioned(a, 'ver-1', true, [], undefined, ['notes S a']);
+    const receipt = await runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT bound_shapes FROM scopes WHERE scope_id = ?`, a).toArray());
+    expect(receipt).toEqual([{ bound_shapes: '{"version":"ver-1","types":[],"contracts":["notes S a"]}' }]);
 
     // Archived, then fenced and claimed: the directory's lifecycle revision rides the object's write.
     expect(await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive')).toMatchObject({ ok: true, children: [] });
