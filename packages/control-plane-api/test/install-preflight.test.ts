@@ -292,6 +292,29 @@ describe('the install preflight (#3611)', () => {
     expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
   });
 
+  it("a pick under one app's name leaves the row of another app with the same bare name alone", async () => {
+    const [listed, own] = [await served('tray', '1.0.0', { calls: [] }), await served('installer/tray', '1.0.0', { calls: [] })];
+    const x = await install(installer, 'tray', listed);
+    const [y, y2] = [await install(installer, 'installer/tray', own), await install(installer, 'installer/tray', own)];
+    const caller = async (slug: string, calls: string[]) => {
+      const id = await install(installer, slug, await served(slug, '1.0.0', { calls }));
+      await host.admin.setPeerBinding(staff, installer, id, 'tray', x);
+      await host.admin.setPeerBinding(staff, installer, id, 'installer/tray', y);
+      return id;
+    };
+    const pick = async (from: ScopeId, vertical: string, targetScopeId: ScopeId) => {
+      const res = await app.request(`/tenants/${installer}/scopes/${from}/peer-bindings`, {
+        method: 'PUT', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify({ vertical, targetScopeId }),
+      });
+      expect(res.status).toBe(200);
+      return Object.fromEntries((await host.admin.peerBindings(staff, installer, from)).map((b) => [b.vertical, b.targetScopeId]));
+    };
+
+    expect(await pick(await caller('picker', ['tray']), 'installer/tray', y2)).toEqual({ tray: x, 'installer/tray': y2 });
+    // Picked under the bare name itself, that name is what the person decides, also where the caller calls both.
+    expect(await pick(await caller('picker-of-both', ['tray', 'installer/tray']), 'tray', y2)).toEqual({ tray: y2 });
+  });
+
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {
     expect(await (await preflight('legacy')).json()).toMatchObject({ version: { version: '0.1.0', major: 0 }, declared: false, named: [], missing: [] });
     expect(await (await preflight('todo')).json()).toMatchObject({ declared: true, named: [], missing: [] });

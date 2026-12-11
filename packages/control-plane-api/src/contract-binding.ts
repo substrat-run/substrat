@@ -250,3 +250,77 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
   }
   return { bind: [...byApp].sort(([a], [b]) => a.localeCompare(b)).map(([app, t]) => ({ app, ...t })) };
 }
+
+/** The app a new install takes its people from (K-63), as much of it as its contract choice has to agree with. */
+export interface PeopleChoice {
+  /** The name the version declares as its `people.master`. */
+  readonly master: string;
+  /** The tenant's live installs that name reaches, each with the app it is registered as. */
+  readonly installs: readonly { readonly scopeId: string; readonly app: string }[];
+  /** The install the person chose to take the people from. */
+  readonly chosen?: string;
+}
+
+/** An install's two choices as one: where its contracts bind, and where its people come from. */
+export type InstallChoice = { readonly contracts: ContractBindingChoice; readonly peopleMaster?: string } & (
+  | { readonly refused?: undefined }
+  /** `people_elsewhere`: the two choices name two installs of one app. Any other code is the plan's own. */
+  | { readonly refused: { readonly code: string; readonly message: string } }
+);
+
+/**
+ * An install holds one binding per app, and its people and its contracts may both come from the same app:
+ * there the two choices are one, whichever of them the person made.
+ *
+ * - The install the people come from answers the contract choice left open: it is the plugin's host where it
+ *   can be, and of an app's uses the one install of its app that counts.
+ * - The install the contracts bind to is where the people come from, where no other was chosen.
+ * - Two different installs of that one app are refused, since the second write would meet the first's row.
+ */
+export function oneInstallChoice(
+  plan: ContractBindingPlan,
+  choice: ContractBindingChoice = {},
+  people: PeopleChoice | null = null,
+): InstallChoice {
+  const { chosen } = people ?? {};
+  const peopleApp = people?.installs.find((i) => i.scopeId === chosen)?.app;
+  const contracts = peopleApp === undefined ? choice : withPeopleInstall(plan, choice, chosen!, peopleApp);
+  const decision = contractBindingTargets(plan, contracts);
+  const answer = { contracts, ...(chosen !== undefined ? { peopleMaster: chosen } : {}) };
+  if ('refused' in decision) return { ...answer, refused: decision.refused };
+  if (!people) return answer;
+  if (peopleApp !== undefined) {
+    // The people's binding stands under the master's name, which is also the name an app registered as
+    // exactly that is bound under: those two meet in one row, as two installs of one app do.
+    const other = decision.bind.find((t) => t.targetScopeId !== chosen && (t.app === peopleApp || t.app === people.master));
+    if (!other) return answer;
+    return {
+      ...answer,
+      refused: {
+        code: 'people_elsewhere',
+        message:
+          `this app would take its people from ${chosen} and bind ${other.contracts.join(', ')} to ${other.targetScopeId}, both installs ` +
+          `of ${people.master}; an app binds to one install of each app, so choose the same install for both`,
+      },
+    };
+  }
+  if (chosen !== undefined) return answer;
+  // As the people step resolves the master's name: the app registered as exactly that, where one is live.
+  const app = people.installs.some((i) => i.app === people.master) ? people.master : people.installs[0]?.app;
+  const shared = decision.bind.find((t) => t.app === app && people.installs.some((i) => i.scopeId === t.targetScopeId));
+  return shared ? { ...answer, peopleMaster: shared.targetScopeId } : answer;
+}
+
+/** `choice`, with what it leaves open answered by `install`, the install of `app` the people come from. */
+function withPeopleInstall(plan: ContractBindingPlan, choice: ContractBindingChoice, install: string, app: string): ContractBindingChoice {
+  if (plan.plugin) return choice.host === undefined && plan.hosts.includes(install) ? { ...choice, host: install } : choice;
+  const uses: Record<string, string> = { ...choice.uses };
+  for (const use of plan.uses) {
+    const fits = use.candidates.filter((c) => c.misfits.length === 0);
+    // Between two apps that both offer it, the people's install says nothing: the person still chooses.
+    if (uses[use.contract] === undefined && fits.some((c) => c.scopeId === install) && fits.every((c) => c.app === app)) {
+      uses[use.contract] = install;
+    }
+  }
+  return Object.keys(uses).length > 0 ? { ...choice, uses } : choice;
+}
