@@ -813,6 +813,23 @@ export async function unbindFortnoxScope(state: Pick<FortnoxConnectionState, 'pu
   await state.put(bindingKey(scopeId), null);
 }
 
+/**
+ * Write what a pass did onto its binding, as the binding now stands. A pass reads for minutes, and the
+ * scope may be unbound or bound again meanwhile: that is left as the person left it, and false says the
+ * binding this pass was made for is gone.
+ */
+async function saveToBinding(
+  state: Pick<FortnoxConnectionState, 'get' | 'put'>,
+  binding: FortnoxBinding,
+  change: (now: FortnoxBinding) => Partial<FortnoxBinding>,
+): Promise<boolean> {
+  const key = bindingKey(binding.scopeId);
+  const now = (await state.get(key)) as FortnoxBinding | null | undefined;
+  if (!now || typeof now !== 'object' || now.boundAt !== binding.boundAt) return false;
+  await state.put(key, { ...now, ...change(now) } satisfies FortnoxBinding);
+  return true;
+}
+
 /** What one scope's sync did. */
 export interface FortnoxSyncResult {
   scopeId: string;
@@ -941,19 +958,16 @@ export async function syncFortnoxScope(
     await scope.invoke(binding.operation, payload);
   }
 
-  const synced: FortnoxBinding = {
-    ...binding,
-    lastSync: {
-      financialYearId: financialYear.Id,
-      syncedAt: new Date(nowMs).toISOString(),
-      contentHash,
-      balances: summary.balances.length,
-    },
+  const lastSync = {
+    financialYearId: financialYear.Id,
+    syncedAt: new Date(nowMs).toISOString(),
+    contentHash,
+    balances: summary.balances.length,
   };
   // Written only AFTER every page landed, so a failure mid-way leaves the cursor at the
   // previous hash and the next sweep retries the whole year rather than resuming into a
   // half-written ledger.
-  await conn.state.put(bindingKey(binding.scopeId), synced);
+  await saveToBinding(conn.state, binding, () => ({ lastSync }));
 
   return {
     scopeId: binding.scopeId,
@@ -1015,7 +1029,6 @@ export async function syncFortnoxSieFiles(
     })
     .sort((a, b) => (tried(a) ?? '').localeCompare(tried(b) ?? ''));
 
-  const key = bindingKey(binding.scopeId);
   const synced: FortnoxSyncResult[] = [];
   const failed: { financialYearId: number; error: unknown }[] = [];
   for (const financialYear of [current, ...due.slice(0, 1)]) {
@@ -1039,19 +1052,16 @@ export async function syncFortnoxSieFiles(
           }),
         );
       }
-      // A year is a long download, so the binding read at the start of the pass may be stale by now:
-      // the cursor goes onto the binding as it stands, and one unbound or re-bound meanwhile is left
-      // as the person left it rather than brought back from this pass's copy.
-      const now = (await conn.state.get(key)) as FortnoxBinding | null | undefined;
-      if (!now || typeof now !== 'object' || now.boundAt !== binding.boundAt) break;
       const syncedAt = new Date(nowMs).toISOString();
-      const { [String(financialYear.Id)]: _landed, ...stillFailed } = now.yearFailedAt ?? {};
-      await conn.state.put(key, {
-        ...now,
-        yearSync: { ...now.yearSync, [String(financialYear.Id)]: { syncedAt, contentHash } },
-        yearFailedAt: Object.keys(stillFailed).length > 0 ? stillFailed : undefined,
-        ...(financialYear === current ? { lastSync: { financialYearId: current.Id, syncedAt, contentHash, balances: 0 } } : {}),
-      } satisfies FortnoxBinding);
+      const saved = await saveToBinding(conn.state, binding, (now) => {
+        const { [String(financialYear.Id)]: _landed, ...stillFailed } = now.yearFailedAt ?? {};
+        return {
+          yearSync: { ...now.yearSync, [String(financialYear.Id)]: { syncedAt, contentHash } },
+          yearFailedAt: Object.keys(stillFailed).length > 0 ? stillFailed : undefined,
+          ...(financialYear === current ? { lastSync: { financialYearId: current.Id, syncedAt, contentHash, balances: 0 } } : {}),
+        };
+      });
+      if (!saved) break;
       synced.push({
         scopeId: binding.scopeId,
         changed,
@@ -1064,25 +1074,22 @@ export async function syncFortnoxSieFiles(
     } catch (error) {
       failed.push({ financialYearId: financialYear.Id, error });
       // The current year is tried every pass anyway; an older one is put back in the queue.
-      if (financialYear !== current) await markYearFailed(conn.state, key, binding, financialYear.Id, nowMs);
+      if (financialYear !== current) await markYearFailed(conn.state, binding, financialYear.Id, nowMs);
     }
   }
   return { synced, failed };
 }
 
 /**
- * Record that an older year failed, onto the binding as it stands (see the cursor write above). The
+ * Record that an older year failed, onto the binding as it stands ({@link saveToBinding}). The
  * year's error is already answered, so a failure to record it only means the year is tried again
  * next pass, as it was before this was recorded.
  */
-async function markYearFailed(state: FortnoxConnectionState, key: string, binding: FortnoxBinding, financialYearId: number, nowMs: number) {
+async function markYearFailed(state: FortnoxConnectionState, binding: FortnoxBinding, financialYearId: number, nowMs: number) {
   try {
-    const now = (await state.get(key)) as FortnoxBinding | null | undefined;
-    if (!now || typeof now !== 'object' || now.boundAt !== binding.boundAt) return;
-    await state.put(key, {
-      ...now,
+    await saveToBinding(state, binding, (now) => ({
       yearFailedAt: { ...now.yearFailedAt, [String(financialYearId)]: new Date(nowMs).toISOString() },
-    } satisfies FortnoxBinding);
+    }));
   } catch {
     // Answered above: the year's own error is in `failed`.
   }
@@ -1143,39 +1150,40 @@ export async function syncFortnoxSupplierInvoices(
   let companyRead: ReturnType<FortnoxApi['companyInformation']> | undefined;
   const company = () => (companyRead ??= api.companyInformation());
   const files = new InvoiceFiles(conn, binding.scopeId, scopeRef, api, budget, expired, binding.files);
-  const withFiles = (base: FortnoxBinding): FortnoxBinding => {
-    const { files: _held, ...rest } = base;
-    return { ...rest, ...files.held() };
-  };
-  const saveFiles = async (base: FortnoxBinding): Promise<void> => {
-    if (!files.moved) return;
-    await conn.state.put(bindingKey(binding.scopeId), withFiles(base));
+  // False once the scope was unbound or bound again under this pass: the rest of it is not this pass's.
+  let bound = true;
+  const save = async (cursor: Pick<FortnoxBinding, 'invoiceSync'> = {}): Promise<boolean> => {
+    bound = await saveToBinding(conn.state, binding, () => ({ ...cursor, files: files.held().files }));
     files.moved = false;
+    return bound;
   };
   // The queue goes first, so it never outgrows one pass's budget, and it is saved at once, so a
   // landing that throws below does not cost what was read. Its failures wait for the end.
   await files.drain();
-  await saveFiles(binding);
+  if (files.moved) await save();
+  const done = (pass: Pick<FortnoxInvoiceSyncResult, 'landed' | 'held' | 'written' | 'pending'>): FortnoxInvoiceSyncResult => ({
+    scopeId: binding.scopeId,
+    landed: pass.landed,
+    files: files.landed,
+    ...(files.skipped.length > 0 ? { skipped: files.skipped } : {}),
+    held: pass.held,
+    written: pass.written,
+    pending: pass.pending,
+  });
+  if (!bound) return done({ landed: 0, held: 0, written: 0, pending: false });
 
   // A pass's parts are independent: a landing that throws says nothing about a decision waiting to be
   // written, and an idle pass is when most decisions are. The first failure is thrown at the end.
-  const landing = await landChangedInvoices(conn, binding, { api, company, files, budget, expired, nowMs, withFiles, saveFiles })
+  const landing = await landChangedInvoices(conn, binding, { api, company, files, budget, expired, nowMs, save })
     .catch((err: unknown): InvoiceLanding => ({ landed: 0, more: true, failure: asError(err) }));
+  if (!bound) return done({ landed: landing.landed, held: 0, written: 0, pending: false });
   const writes = binding.writeback
     ? await writeBackInvoices(conn, binding, binding.writeback, { api, company, budget, expired, nowMs })
         .catch((err: unknown): InvoiceWrites => ({ held: 0, written: 0, more: true, failure: asError(err) }))
     : { held: 0, written: 0, more: false, failure: null };
   const failure = landing.failure ?? files.failed ?? writes.failure;
   if (failure) throw failure;
-  return {
-    scopeId: binding.scopeId,
-    landed: landing.landed,
-    files: files.landed,
-    ...(files.skipped.length > 0 ? { skipped: files.skipped } : {}),
-    held: writes.held,
-    written: writes.written,
-    pending: landing.more || writes.more || files.queued > 0,
-  };
+  return done({ landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 });
 }
 
 const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
@@ -1241,11 +1249,11 @@ async function landChangedInvoices(
     budget: { details: number };
     expired: () => boolean;
     nowMs: number;
-    withFiles: (base: FortnoxBinding) => FortnoxBinding;
-    saveFiles: (base: FortnoxBinding) => Promise<void>;
+    /** Write the cursor, when there is one, and the file queue. False when the binding is gone. */
+    save: (cursor?: Pick<FortnoxBinding, 'invoiceSync'>) => Promise<boolean>;
   },
 ): Promise<InvoiceLanding> {
-  const { api, company: companyOf, files, budget, expired, nowMs, withFiles, saveFiles } = pass;
+  const { api, company: companyOf, files, budget, expired, nowMs, save } = pass;
   const connectionId = conn.connection.id;
   if (budget.details <= 0 || expired()) return { landed: 0, more: true, failure: null };
 
@@ -1302,8 +1310,7 @@ async function landChangedInvoices(
 
   const more = changed.length > handled;
   const startedAt = cursor?.pending?.startedAt ?? new Date(nowMs).toISOString();
-  const synced: FortnoxBinding = withFiles({
-    ...binding,
+  const saved = await save({
     invoiceSync: {
       since: more ? (since === null ? null : new Date(since).toISOString()) : startedAt,
       syncedAt: new Date(nowMs).toISOString(),
@@ -1311,10 +1318,9 @@ async function landChangedInvoices(
       ...(more ? { pending: { startedAt, through: batch[handled - 1]! } } : {}),
     },
   });
-  await conn.state.put(bindingKey(binding.scopeId), synced);
-  files.moved = false;
+  if (!saved) return { landed: invoices.length, more: false, failure: null };
   await files.drain();
-  await saveFiles(synced);
+  if (files.moved) await save();
   return { landed: invoices.length, more, failure };
 }
 

@@ -38,7 +38,7 @@ the only thing that can tell them apart, which is why this is a linter and not a
 |---|---|
 | **R1** star topology | an engine never imports another `@substrat-run/engine-*` |
 | **R2** no raw access | module code imports no `better-sqlite3`, no adapters, no `node:*` — data access is `ctx.sql` only |
-| **R3** no network | module code never calls `fetch()` or imports an HTTP client |
+| **R3** no network | module code never calls `fetch()` or imports an HTTP client. The app's connector file, the module `substrat.connectors` names, calls the `fetch` its context hands it, and never the global one |
 | **R4** spine is sacred | module operations never *write* `_substrat_*` tables (reads are fine — timelines are projections); a generated migration may explicitly mark a permission-tuple revocation |
 | **R5** tables private | module code never references another module's tables in SQL |
 | **R6** no clock | module code never reads the wall clock (`new Date()`, `Date.now()`) — the operation's instant is `ctx.now()` |

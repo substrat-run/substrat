@@ -864,12 +864,16 @@ export const peerBindingAudit = z.object({
   previousScopeId: scopeId.nullable().optional(),
   changed: z.boolean().optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
+  /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
+  contracts: z.array(z.string().min(1)).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
-/** Intent and outcome of an explicit poll-connector landing binding. */
+/** Intent and outcome of an explicit poll-connector landing binding, or of taking one off. */
 export const connectionBindingAudit = z.object({
   phase: z.enum(['intent', 'applied', 'refused', 'failed', 'unknown']),
+  /** Set when the binding was taken off: `operation` and `permission` are what it held. */
+  removed: z.literal(true).optional(),
   tenantId,
   scopeId,
   operationId: auditOperationId,
@@ -1052,7 +1056,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',

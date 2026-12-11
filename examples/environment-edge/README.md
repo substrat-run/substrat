@@ -14,7 +14,7 @@ workspace gate reads them.
 - [`recordings/edge-answer.json`](recordings/edge-answer.json) is a recording for an environment with
   no pair. It answers the text `recorded` and nothing else.
 
-In each directory: `npm install`, `npm run typecheck`, `npm run push`. Push and install `answer` first.
+In each directory: `pnpm install`, `pnpm typecheck`, `pnpm run push`. Each has a `pnpm-workspace.yaml`, so a push packs that app and not this repo. Push and install `answer` first.
 Then, in both apps, `substrat preview create --tag edge --ttl none` and `substrat environment add edge`.
 
 ## What each step proves

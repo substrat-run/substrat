@@ -1009,6 +1009,9 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     // A second live one for the same account is refused in the object, as the directory refuses it, and routes nowhere.
     await expect(() => directory.insertConnection(connRow(world, C.twin), entry(t, 'connect') as never)).rejects.toThrow(/already has a live 'fortnox' connection/);
     expect(await directory.readConnection(C.twin)).toBeUndefined();
+    // Its id is claimed in the registry, by which a provider's callback finds the tenant.
+    await directory.settleDirectoryMirror();
+    expect(await registryStub(env.DIRECTORY_REGISTRY).readClaim('connection', C.fresh)).toMatchObject({ holder: t, state: 'confirmed' });
 
     // Its sealing key is minted once, and a racing second mint adopts it (#687).
     const key = { connectionId: C.fresh, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };
@@ -1320,7 +1323,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const deadline = entry(t, 'setScopeExpiry');
     expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);
     expect(await adminIds(directory, [deadline.id])).toEqual([deadline.id]);
-    await directory.markScopeProvisioned(a, 'ver-1');
+    // With the contract bindings its reconcile delivered (app contracts step 5b), in the object's row.
+    await directory.markScopeProvisioned(a, 'ver-1', true, [], undefined, ['notes S a']);
+    const receipt = await runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT bound_shapes FROM scopes WHERE scope_id = ?`, a).toArray());
+    expect(receipt).toEqual([{ bound_shapes: '{"version":"ver-1","types":[],"contracts":["notes S a"]}' }]);
 
     // Archived, then fenced and claimed: the directory's lifecycle revision rides the object's write.
     expect(await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive')).toMatchObject({ ok: true, children: [] });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EmittedAppContracts, EmittedContractOffer } from '@substrat-run/contracts';
-import { contractBindingPlan, contractBindingTargets, oneInstallChoice, useMisfits, type OfferingInstall } from '../src/contract-binding.js';
+import { choiceHeld, contractBindingPlan, contractBindingTargets, oneInstallChoice, useMisfits, type HeldBinding, type OfferingInstall } from '../src/contract-binding.js';
 import { offeringInstallsIn, type ContractInstall } from '../src/install-preflight.js';
 
 /**
@@ -42,6 +42,27 @@ describe('useMisfits — an offer against a use, member by member', () => {
     expect(useMisfits({ events: { made: { payload: obj({ id: 'string' }) } } }, offer({}))).toEqual([
       { path: 'made', reason: "the offer emits no event 'made'" },
     ]);
+  });
+
+  it('refuses to bind a copy of an entity that does not say it follows a merge and an erasure (K-75)', () => {
+    const sent = (type: string) => [{ type, payload: obj({ id: 'string' }) }];
+    const offered: EmittedContractOffer = {
+      entities: {
+        account: {
+          entity: 'account',
+          identity: 'id',
+          list: { operation: 'crm/list', row: obj({ id: 'string' }) },
+          events: { created: sent('crm.created'), changed: sent('crm.renamed'), deleted: sent('crm.deleted') },
+        },
+      },
+    };
+    const copy = (handles?: ('erasure' | 'merge')[]) => ({ uses: { [LISTS]: { entities: { account: { identity: 'id', row: obj({ id: 'string' }), handles } } } } });
+    const planned = (declared: EmittedAppContracts) => contractBindingPlan(declared, [install('s-crm', 'crm', { [LISTS]: offered })]);
+    expect(planned(copy(['erasure', 'merge'])).refusals).toEqual([]);
+    const refused = planned(copy(['merge']));
+    expect(refused.refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
+    expect(refused.uses[0]!.candidates[0]!.misfits).toEqual([{ path: 'account.handles', reason: expect.stringContaining('erasure') }]);
+    expect(useMisfits(copy([]).uses[LISTS]!, {})).toEqual([{ path: 'account', reason: "the offer has no entity 'account'" }]);
   });
 
   it('reports a stored schema outside the subset as a misfit rather than throwing', () => {
@@ -173,5 +194,19 @@ describe("oneInstallChoice — the people master and the contract choice, where 
 
   it('asks for a use two apps offer, whichever install the people come from', () => {
     expect(choose({ uses: { [LISTS]: use({ id: 'string' }) } }, [todoA, crm], undefined, 's-todo-a')).toMatchObject({ refused: { code: 'choice_required' } });
+  });
+});
+
+describe("choiceHeld — the choice a caller's rows already make", () => {
+  const row = (targetScopeId: string, over: object = {}) => ({ targetScopeId, active: true, invalidated: false, ...over }) as unknown as HeldBinding;
+  const app = contractBindingPlan({ uses: { [PERSON]: use({ id: 'string' }), [LISTS]: use({ id: 'string' }) } }, [todoA, todoB]);
+  const plugin = contractBindingPlan({ plugin: true, uses: { [PERSON]: use({ id: 'string' }) } }, [todoA, todoB]);
+
+  it('reads the install of each use, and a plugin’s host, off one live row, and nothing off a stopped, suspended or double one', () => {
+    expect(choiceHeld(app, [row('s-todo-b')])).toEqual({ uses: { [PERSON]: 's-todo-b' } });
+    expect(choiceHeld(plugin, [row('s-todo-b')])).toEqual({ host: 's-todo-b' });
+    expect(choiceHeld(plugin, [row('s-todo-b', { invalidated: true }), row('s-elsewhere')])).toEqual({});
+    expect(choiceHeld(plugin, [row('s-todo-b', { active: false })])).toEqual({});
+    expect(choiceHeld(plugin, [row('s-todo-a'), row('s-todo-b')])).toEqual({});
   });
 });

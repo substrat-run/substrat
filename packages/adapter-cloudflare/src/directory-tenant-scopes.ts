@@ -547,7 +547,7 @@ export function claimSubjectErasureIn(store: ScopeStore, tenantId: string, scope
 
 /**
  * The version a scope's provision last ran against (#1172), with the version whose retirements finished
- * (#2185) and the shapes it bound (#2184). The caller has already withheld the receipt of a scope that
+ * (#2185), the shapes it bound (#2184) and the contract bindings it delivered (app contracts step 5b). The caller has already withheld the receipt of a scope that
  * owes a switch re-assert (#2045).
  */
 export function markScopeProvisionedIn(
@@ -557,10 +557,11 @@ export function markScopeProvisionedIn(
   retirementsFinished: boolean | undefined,
   boundShapes: string[] | undefined,
   audit: ScopeAdminEntry | null,
+  contracts?: readonly string[] | null,
 ): boolean {
   const written = store.sql.exec(
     'UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?',
-    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes), scopeId,
+    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes, contracts), scopeId,
   ).rowsWritten > 0;
   if (written) {
     touchedScope(store, scopeId);
@@ -623,7 +624,7 @@ export type ScopeOp =
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
-  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; audit: ScopeAdminEntry | null }
+  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
   | { kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean };
@@ -672,7 +673,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'claimErasure':
       return claimSubjectErasureIn(store, tenantId, op.scopeId, op.fence, op.vertical);
     case 'provisioned':
-      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit);
+      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts);
     case 'clearReceipt':
       clearScopeReceiptIn(store, op.scopeId);
       return null;

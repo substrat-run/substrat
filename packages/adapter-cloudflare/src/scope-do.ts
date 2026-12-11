@@ -459,6 +459,7 @@ import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, 
 import {
   actorOf,
   admitPeer,
+  applyContractBindings,
   boundOfferedKeys,
   boundToPeerDeclarations,
   collectOffers,
@@ -467,6 +468,8 @@ import {
   peerSubjectRef,
   subjectGrantState,
   type RecordedOffCarry,
+  type ContractBindingTo,
+  type ContractBindingsApplied,
   type OfferDeclarations,
   type PeerDeclarations,
   assertNoSecret,
@@ -3823,6 +3826,32 @@ function scopeClass(
           if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
           this.sql.exec(`INSERT OR IGNORE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
           return { switchedOff };
+        });
+      });
+    }
+
+    /**
+     * App contracts step 5b: converge this scope's bound markers on the directory's contract
+     * bindings to it, and seat each bound contract's offered keys for the caller's app
+     * (`applyContractBindings`). Its own unit, after the provision or seat that carried the list.
+     * A scope that does not serve `tenantId` is refused, as `seatTuplesFor` refuses it.
+     */
+    async applyContractBindingsFor(
+      tenantId: TenantId,
+      scopeId: string,
+      bindings: readonly ContractBindingTo[],
+    ): Promise<ContractBindingsApplied | { refused: 'tenant' }> {
+      return this.queue.enqueue(async () => {
+        const reaped = await this.isReaped();
+        return this.revision.transactionSync(() => {
+          if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
+          return applyContractBindings(this.switchSql(), {
+            scopeId,
+            bindings,
+            peers: this.peers,
+            offers: this.offers,
+            at: new Date().toISOString(),
+          });
         });
       });
     }
@@ -8259,7 +8288,7 @@ function scopeClass(
      * unqueued read as the line above: nothing here decides a write.
      */
     async peerGrantsStatus(): Promise<PeerGrantsRow[]> {
-      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers);
+      return peerGrantsStatus(this.switchSql(), new Date().toISOString(), this.peers, this.offers);
     }
 
     /**

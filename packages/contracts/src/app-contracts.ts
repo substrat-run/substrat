@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { CONTRACT_ENTITY_HANDLES, contractSchemaOutsideSubset } from './contract-shape.js';
+import {
+  CONTRACT_ENTITY_HANDLES,
+  contractEntityFits,
+  contractEventFits,
+  contractOperationFits,
+  contractSchemaOutsideSubset,
+  type ContractMisfit,
+} from './contract-shape.js';
 
 /**
  * An app's CONTRACTS as its `model.json` carries them (app-contracts.md §3–§4, D-84, D-89): the
@@ -182,5 +189,40 @@ export function appContractsOfManifestJson(manifestJson: string | null | undefin
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Where `offer` does not fit `use`, member by member: a member the use names and the offer lacks,
+ * then each misfit of the shapes, with the member's name in front of its path.
+ */
+export function contractUseMisfits(use: EmittedContractMembers, offer: EmittedContractOffer): ContractMisfit[] {
+  const out: ContractMisfit[] = [];
+  const under = (member: string, misfits: readonly ContractMisfit[]) =>
+    misfits.map((m) => ({ path: `${member}.${m.path}`, reason: m.reason }));
+  for (const [member, shape] of Object.entries(use.operations ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.operations?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer serves no operation '${member}'` });
+    else out.push(...under(member, judged(() => contractOperationFits(shape, offered))));
+  }
+  for (const [member, shape] of Object.entries(use.events ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.events?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer emits no event '${member}'` });
+    else out.push(...under(member, judged(() => contractEventFits(shape, offered))));
+  }
+  for (const [member, shape] of Object.entries(use.entities ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.entities?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer has no entity '${member}'` });
+    else out.push(...under(member, judged(() => contractEntityFits(shape, offered))));
+  }
+  return out;
+}
+
+/** A schema outside the subset is a misfit, not a crash: a push refuses one, so only an old row has it. */
+function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
+  try {
+    return compare();
+  } catch (e) {
+    return [{ path: '', reason: e instanceof Error ? e.message : String(e) }];
   }
 }
