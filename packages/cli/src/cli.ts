@@ -106,6 +106,7 @@ import {
   generatedEntryRequired,
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
+import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
@@ -511,12 +512,19 @@ Usage:
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
+  substrat client [dir] [--check]             emit the typed browser client substrat.client
+                                              declares, rendered by the @substrat-run/model-emit
+                                              the project pins. Offline; --check writes nothing
+                                              and exits 1 when the checked-in file has drifted
+                                              or is missing
   substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
                                               from the source, PERMISSIONS.md with the
                                               @substrat-run/model-emit the project pins. --check
                                               writes nothing and exits 1 when one differs, is
                                               missing, or has no renderer pinned: the check
                                               the platform build refuses a release on (D-76)
+                                              A declared substrat.client is emitted and
+                                              held here too
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -2124,8 +2132,44 @@ async function cmdEntry(): Promise<void> {
 }
 
 /**
+ * `substrat client [dir] [--check]` — the app's typed browser client (#4361), emitted by the
+ * project's own model-emit. Offline. Exit 1 is a file to re-emit, exit 2 a setup to fix.
+ */
+async function cmdClient(): Promise<void> {
+  try {
+    const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    if (result.code !== 0) process.exit(result.code);
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
+ * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ */
+async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
+  if (!declaresClient(dir)) return 0;
+  try {
+    const result = await emitClients(dir, { check });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    return result.code;
+  } catch (err) {
+    if (!(err instanceof ClientRendererMissing)) throw err;
+    console.log(`– substrat.client was not looked at: ${err.message}`);
+    return 0;
+  }
+}
+
+/**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
+ * An app that declares a browser client has it held here too; the platform build does not ask.
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2133,10 +2177,12 @@ async function cmdSurface(): Promise<void> {
     if (argv.includes('--check')) {
       const report = await checkSurface(dir);
       (report.refused ? console.error : console.log)(formatSurfaceReport(report));
-      if (report.refused) process.exit(1);
+      const client = await surfaceClient(dir, true);
+      if (report.refused || client !== 0) process.exit(1);
       return;
     }
     console.log(formatSurfaceWrite(await writeSurface(dir)));
+    await surfaceClient(dir, false);
   } catch (err) {
     if (err instanceof CannotRun) {
       console.error(`error: ${err.message}`);
@@ -2359,6 +2405,8 @@ async function main(): Promise<void> {
       return cmdPlan();
     case 'entry':
       return cmdEntry();
+    case 'client':
+      return cmdClient();
     case 'surface':
       return cmdSurface();
     case 'version':

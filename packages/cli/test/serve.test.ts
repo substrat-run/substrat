@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId } from '@substrat-run/contracts';
-import { LOCAL_CLIENT_ID, LocalPlatformError, localClientIds, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
+import { LOCAL_CLIENT_ID, LocalPlatformError, chooseInnerPorts, localClientIds, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -233,5 +233,13 @@ describe('localPlatform.drainMail', () => {
       result: { sent: true, sender: 'platform', outbox: written[0] },
       event: { type: EMAIL_SENT, entity: { entityType: 'platform-request', entityId: mail.id } },
     });
+  });
+});
+
+describe("the workers' inner ports", () => {
+  it('are drawn again while they are a public port, a peer’s, the issuer’s or each other', async () => {
+    const draws = [8891, 5001, 8892, 8879, 5001, 5002, 5003];
+    const ports = await chooseInnerPorts([8891, 8892, undefined], 'http://localhost:8879', async () => draws.shift()!);
+    expect(ports).toEqual([5001, 5002, 5003]);
   });
 });

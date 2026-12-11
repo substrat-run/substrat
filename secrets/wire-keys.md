@@ -177,7 +177,7 @@ script and the reason, and the pass goes on to the next one. What each script's 
 | `would-change` | A dry run: these settings would change. |
 | `updated` | Changed, read back, and recorded. |
 | `held` | An earlier pass held it, below. Not read. |
-| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. |
+| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. Or `no-manifest`, a script with no record whose version was uploaded before manifests were stored, so the walk can't tell. It stays as it is until it is pushed again. |
 | `failed` | Not done, with `reason`. |
 
 In an environment where `WIRE_KEYS_ROLLOUT` was never set, a pass makes no call to the runtime at all

@@ -653,6 +653,8 @@ import {
   resolveVerticalInstanceFrom,
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
+  peerBindingFor,
+  peerBindingWrite,
   samePeerVertical,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -1119,6 +1121,7 @@ import {
   observeStoreCall,
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
+  payerSql,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -6777,6 +6780,14 @@ export class SqliteScopeHost implements ScopeHost {
     return rt;
   }
 
+  /** A caller's `peer_bindings` rows, as the kernel's name rule reads them (`peerBindingFor`). */
+  private heldPeerBindings(tenantId: TenantId, callerScopeId: ScopeId): { vertical: string; targetScopeId: ScopeId; invalidated: boolean }[] {
+    const rows = this.directory.prepare(
+      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+    return rows.map((r) => ({ vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+  }
+
   /**
    * The tenant a peer name is read in (#2252): the directory's own slug for that tenant, the one
    * prefix a push pinned to it registers under. Never parsed out of the name being matched.
@@ -12072,24 +12083,20 @@ export class SqliteScopeHost implements ScopeHost {
         const tenant = this.peerTenant(tenantId);
         const perEnvironment = environmentPeerResolutionIn(switchSqlOf(this.directory), tenant, callerScopeId, vertical);
         if (perEnvironment) return perEnvironment;
-        const binding = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
-        return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+        const candidates = this.peerCandidates(tenant, vertical);
+        const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
+        return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
-        const row = this.directory.prepare(
-          'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        ).get(tenantId, callerScopeId, vertical) as { target_scope_id: string; invalidated: number } | undefined;
+        const tenant = this.peerTenant(tenantId);
+        const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
         this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? { tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id as ScopeId, invalidated: row.invalidated === 1 } : undefined;
+        return row && { tenantId, callerScopeId, ...row };
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
-        const rows = this.directory.prepare(
-          'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-        ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number }[];
+        const rows = this.heldPeerBindings(tenantId, callerScopeId);
         this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => ({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id as ScopeId, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => ({ tenantId, callerScopeId, ...r }));
       },
       // #3625 (K-64): the home scope of (tenant, app, environment). The rule is the kernel's (`home-scope.ts`).
       homeScopeOf: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, environment?: string) => {
@@ -12207,24 +12214,20 @@ export class SqliteScopeHost implements ScopeHost {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
-          const key = [tenantId, callerScopeId, vertical] as const;
-          const before = this.directory.prepare(
-            'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-          ).get(...key) as { target_scope_id: string; invalidated: number } | undefined;
-          const previous = before?.target_scope_id as ScopeId | undefined;
-          if ((previous ?? null) === targetScopeId && before?.invalidated !== 1) return { changed: false, previous: previous ?? null };
-          if (targetScopeId === null) {
-            this.directory.prepare(
-              'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-            ).run(...key);
-          } else {
+          const tenant = this.peerTenant(tenantId);
+          const write = peerBindingWrite(
+            this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId,
+          );
+          const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
+          for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
+          if (write.changed && targetScopeId !== null) {
             this.directory.prepare(
               `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
                VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
                DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-            ).run(...key, targetScopeId);
+            ).run(tenantId, callerScopeId, vertical, targetScopeId);
           }
-          return { changed: true, previous: previous ?? null };
+          return { changed: write.changed, previous: write.held?.targetScopeId ?? null };
         })(),
       resolveHostname: async (raw: string) => {
         // The router's per-request read. No actor, not logged — same carve-out as
@@ -12252,6 +12255,8 @@ export class SqliteScopeHost implements ScopeHost {
                          THEN json_extract(sv.manifest_json, '$.publicRead')
                          ELSE json_extract(vv.manifest_json, '$.publicRead') END AS public_read_json,
                     s.kind, s.forked_from,
+                    -- D-88: the tenant's own copy of its payer's serving hold, as the Cloudflare read lifts it.
+                    t.serving_held_until,
                     -- #2005: the scope's own addresses, bounded as the Cloudflare read bounds them.
                     (SELECT json_group_array(sh.hostname) FROM (
                        -- Pinned like the Cloudflare read: a range on the scope, never every
@@ -12283,6 +12288,7 @@ export class SqliteScopeHost implements ScopeHost {
               public_read_json: string | null;
               kind: string | null;
               forked_from: string | null;
+              serving_held_until: string | null;
               scope_hostnames_json: string;
             }
           | undefined;
@@ -12310,6 +12316,8 @@ export class SqliteScopeHost implements ScopeHost {
           // #2005: the egress worker holds a fork or a preview to no third-party egress.
           primary: isPrimaryScopeRow(r),
           hostnames: JSON.parse(r.scope_hostnames_json) as string[],
+          // D-88: a malformed hold reads as none and never breaks routing, as the Cloudflare read's does.
+          servingHeldUntil: instant.safeParse(r.serving_held_until).data ?? null,
         });
       },
       registerVertical: async (actor: PlatformActorId, input: RegisterVerticalInput) => {
@@ -13931,16 +13939,18 @@ export class SqliteScopeHost implements ScopeHost {
         if (slugOwner) {
           throw substratError('conflict', `tenant slug '${parsed.slug}' is already taken (slugs are unique)`);
         }
+        // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
         this.directoryWriteAndAudit(() => this.directory
           .prepare(
-            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant)
-             VALUES (?, ?, ?, 'active', ?, ?)`,
+            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
+             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
           )
           .run(
             parsed.id,
             parsed.slug,
             parsed.name,
             new Date().toISOString(),
+            parsed.provisionedByTenant ?? null,
             parsed.provisionedByTenant ?? null,
           ).changes > 0,
           () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
@@ -13996,6 +14006,25 @@ export class SqliteScopeHost implements ScopeHost {
             && this.directory.prepare('UPDATE tenants SET name = ? WHERE tenant_id = ?').run(name, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setTenantName', { tenantId }, { name: before!.name }, { name }));
       },
+      setServingHold: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
+        // D-88's serving ceiling: one statement writes the hold onto every tenant the payer of
+        // `tenantId` pays for (`payerSql`), the payer included. A write that changes nothing is not
+        // audited. The admin row names the payer, whichever of its tenants the caller named.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const covered = `${payerSql('tenants.tenant_id')} = ?`;
+        const tenants = (this.directory.prepare(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`).all(payer) as { tenant_id: TenantId }[])
+          .map((r) => r.tenant_id);
+        const before = (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(payer) as { until: string | null }).until;
+        this.directoryWriteAndAudit(
+          () => this.directory.prepare(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`)
+            .run(until, payer, until).changes > 0,
+          () => this.recordAdmin(actor, 'setServingHold', { tenantId: payer }, { until: before }, { until, tenants: tenants.length }),
+        );
+        return { payer, tenants };
+      },
+      servingHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -16909,6 +16938,8 @@ export class SqliteScopeHost implements ScopeHost {
       'provisioned_by_tenant',
       'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)',
     );
+    // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving).
+    this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

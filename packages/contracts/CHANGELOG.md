@@ -1,5 +1,14 @@
 # @substrat-run/contracts
 
+## 0.252.0
+
+### Minor Changes
+
+- 586b68e: The install preflight reports, for an app that uses contracts, which live install of the tenant each use would bind to and what an install would be refused for (`contracts`), read from the offers the tenant's installs run. It refuses nothing yet. `appContractsOfManifestJson` reads a stored manifest's contracts.
+- 9b4fb38: An app can declare the contracts it defines, offers and uses, and that it is a plugin, in its model: `appContractsOf` renders them for `emitModel`, and `emittedModel` refuses a malformed contract name, a schema outside the comparable subset, and a plugin that uses no contract. Nothing binds an install on them yet.
+- 95ead02: A module manifest can declare the contracts it `offers`, each with the operations serving it and the keys they check (`offersDeclaredBy` reads them off the model). `PERMISSIONS.md` renders them in an "Offered to bound installs" section. Both scope hosts' peer doors admit an install a tenant bound for an offered contract (a `bound:<contract>` marker naming that install, `boundMarker`) to that contract's operations alone, and the checker lets it hold only the keys of the contracts a live marker binds it for on that scope (`boundOfferedKeys`). Nothing seats a marker yet. The bump classifier reads that section, so a changed offer is a flagged minor rather than an unread section judged major.
+- 5b27b96: Add the studio client protocol (`STUDIO_CLIENT_PATH`, `studioClientEnsure`, `studioClientRemove`): the platform registers the studio's sign-in client at a tenant's issuer, one per tenant (D-94).
+
 ## 0.251.0
 
 ### Minor Changes
