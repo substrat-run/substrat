@@ -394,7 +394,7 @@ describe('the door fence, call by call (D-71)', () => {
     const object = new FakeObject();
     object.rows.push('kept');
     const body = JSON.stringify({ operation: 'substrat.fence', objectName: NAME });
-    await expect(issueScopeStoreEnvelope({ privateKey: caller.privateKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'substrat.fence', body })).rejects.toThrow();
+    await expect(issueScopeStoreEnvelope({ privateKey: caller.privateKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'substrat.fence', body })).rejects.toThrow();
     expect(await handleStoreCall({ STORE_CALLER_KEY: caller.privateKey, DISPATCH: { get: () => ({ fetch: async () => { throw new Error('not dispatched'); } }) } }, callerIdentity, callOf('substrat.fence')))
       .toMatchObject({ ok: false, status: 403 });
     expect(object.rows).toEqual(['kept']);

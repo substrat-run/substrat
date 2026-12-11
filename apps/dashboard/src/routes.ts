@@ -389,6 +389,20 @@ export const peopleMasterChoices = z.object({
   candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
 });
 
+/**
+ * App-contracts §5 guard 2: what a new install of an app would bind its contract uses to, for the
+ * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
+ * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
+ * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
+ * `plugin: false` and nothing to choose.
+ */
+export const contractChoices = z.object({
+  plugin: z.boolean(),
+  hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  refusal: z.string().nullable(),
+});
+
 /** One custom domain, as the team's Domains view lists it. */
 export const domainRow = z.object({
   hostname: z.string(),
@@ -1119,6 +1133,8 @@ export const billingAllowanceOut = z.object({
   models: z.object({
     usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
   }),
+  // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
+  servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
 });
 export const billingCardOut = z.object({ hasCard: z.boolean() });
 /** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
@@ -1514,7 +1530,9 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/retry-app': {
     summary: 'Re-provision a failed app under a fresh scope (409 unless it failed)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // Both choices as the install takes them: the failed attempt's are not kept, and a retry whose
+    // contract uses cannot be bound is refused (409) with the failed app left as it is.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/retry' },
     status: 201,
@@ -2198,6 +2216,13 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ verticalSlug: z.string().min(1) }),
     output: peopleMasterChoices,
     http: { method: 'GET', path: '/install/people-master' },
+  },
+  // App-contracts §5 guard 2: the install form's choice of a plugin's host, or of an install per use.
+  'dashboard/contract-choices': {
+    summary: 'What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: contractChoices,
+    http: { method: 'GET', path: '/install/contracts' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.
