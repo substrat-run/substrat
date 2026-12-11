@@ -1,4 +1,4 @@
-import { PAYMENT_METHOD_ENTITLEMENT, type IdentityMembership, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { PAYMENT_METHOD_ENTITLEMENT, type EntitlementGrant, type IdentityMembership, type PlatformActorId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { VERTICAL } from './provision.js';
 
@@ -11,7 +11,8 @@ import { VERTICAL } from './provision.js';
  * "Owns" is the team's roster: the login's member row says `owner`, which `dashboard/my-role`
  * answers. A team a manager provisioned (`provisionedByTenant`, D-80) is billed through its
  * manager and is not counted. A card is an unexpired `payment-method` grant on the team, the fact
- * the billing app records through `set-payment-standing`.
+ * the billing app records through `set-payment-standing`. That grant is on the CONTROL PLANE's
+ * directory and is never copied to the dashboard's own, so it is read from the plane.
  *
  * A soft check, read when a team is created and held by no lock: two creations at the same moment
  * can both pass. Each such team is still held by its own allowance, so what slips through is a team,
@@ -36,14 +37,15 @@ export class TeamLimitRefused extends Error {
 
 /**
  * Whether this login may create another team: null to go ahead, or the refusal. `memberships` is
- * the login's directory answer (`loginMemberships`). Every read here is a direct directory or scope
- * read, and a failed one lets the team through: a person is never refused on a fact the platform
- * could not read.
+ * the login's directory answer (`loginMemberships`), and `grantsOf` one owned team's entitlements as
+ * the control plane holds them. A failed read lets the team through: a person is never refused on a
+ * fact the platform could not read.
  */
 export async function teamLimitRefusal(
   host: ScopeHost,
   staff: PlatformActorId,
   memberships: readonly IdentityMembership[],
+  grantsOf: (team: IdentityMembership) => Promise<readonly EntitlementGrant[]>,
   now: string,
 ): Promise<TeamLimitRefused | null> {
   try {
@@ -51,14 +53,12 @@ export async function teamLimitRefusal(
       await Promise.all(
         memberships
           .filter((m) => m.tenant.status === 'active' && !m.tenant.provisionedByTenant)
-          .map(async (m) => ((await ownsTeam(host, staff, m)) ? m.tenant.id : null)),
+          .map(async (m) => ((await ownsTeam(host, staff, m)) ? m : null)),
       )
-    ).filter((t): t is TenantId => t !== null);
+    ).filter((m) => m !== null);
     if (owned.length === 0) return null;
-    for (const tenant of owned) {
-      const grants = await host.admin.listEntitlements(staff, tenant);
-      if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > now))) return null;
-    }
+    const grants = await Promise.all(owned.map(grantsOf));
+    if (grants.flat().some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > now))) return null;
     return new TeamLimitRefused();
   } catch (e) {
     console.warn(JSON.stringify({ event: 'team-limit.read-failed', error: e instanceof Error ? e.message : String(e) }));

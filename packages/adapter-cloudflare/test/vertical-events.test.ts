@@ -870,9 +870,14 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(second.returns).toBe(1);
     expect(second.at).toBeGreaterThanOrEqual(before + 900_000);
 
+    // A kick for other work does not hold up a return that is due: one pass does both.
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events']);
+    await returnNow();
+    expect((await later())!.returns).toBe(2);
+
     await note(`settled:${s}`);
     await returnNow();
-    expect(await askedFor(s)).toEqual(Array.from({ length: 4 }, () => `asked:${s}=waiting`));
+    expect(await askedFor(s)).toEqual(['waiting', 'waiting', 'waiting', 'events,waiting', 'waiting'].map((w) => `asked:${s}=${w}`));
     await windowOver(stub);
     await runDurableObjectAlarm(stub);
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });

@@ -595,6 +595,11 @@ loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED`
 running an intent older than the hold, the pass hands it to the same object. That covers one no broker
 was told of: raised before the app was live, or by a new install before it first heard that it is.
 
+A scope learns that its app is live from the answer to its own wake, and hands its broker only what it
+commits after that. So the wake that hears it asks once more, as a broker would, for the intents still
+pending. Without that ask a new install's first intent waits out the hold (`BROKER_LIVE_HOLD_MS`, ten
+minutes) and then the next kick or pass.
+
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
 scope whose caps are lifted (B18, above) has no room to fill: a routed delivery is always routed, and
