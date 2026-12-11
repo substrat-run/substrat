@@ -544,6 +544,27 @@ describe('the fleet walk', () => {
     expect(latest?.after).toMatchObject({ walked: 1, updated: [], skipped: [{ deploymentRef: script, reason: 'no-entry' }] });
   });
 
+  it('a script with no record whose version has no stored manifest is skipped by name, and files no failure', async () => {
+    const tenant = await tenantOf('walk-nomanifest');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable'));
+    const { id, verticalSlug } = await push(appWith(off()), tenant);
+    spy.mockRestore();
+    const script = deploymentRefFor(verticalSlug, id);
+    // Uploaded before manifests were stored.
+    const manifests = vi.spyOn(host.admin, 'versionManifest').mockResolvedValue(null);
+    calls.length = 0;
+    const walked = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect(walked).toEqual([expect.objectContaining({ deploymentRef: script, action: 'skipped', reason: 'no-manifest' })]);
+    expect(calls).toEqual([]);
+    expect(await recordsOf(verticalSlug)).toEqual({});
+    expect(await failuresOf(verticalSlug)).toEqual([]);
+    // A manifest that cannot be READ is still a failure, filed as one.
+    manifests.mockRejectedValue(new Error('directory unavailable'));
+    expect(await walkAll(appWith(fleet()), { apply: true, limit: 10 })).toEqual([expect.objectContaining({ deploymentRef: script, action: 'failed', reason: 'entry-unknown' })]);
+    expect((await failuresOf(verticalSlug)).map((f) => f.stage)).toEqual(['entry-unknown']);
+  });
+
   it('passes over a vertical that is gone, a saved cursor naming one included, and audits a pass that stops with what it did', async () => {
     const app = appWith(off());
     const a = await vertical(app, await tenantOf('walk-gone-a'));

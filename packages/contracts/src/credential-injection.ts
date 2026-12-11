@@ -105,14 +105,15 @@ export function injectedHeader(scheme: CredentialInjectionScheme, value: string)
   return scheme.as === 'bearer' ? { name: 'authorization', value: `Bearer ${value}` } : { name: scheme.name, value };
 }
 
-/** Who is asking, as the router set it on the dispatch. */
-export const credentialResolutionCaller = z
-  .object({
-    vertical: z.string().min(1).max(200),
-    tenantId: z.string().min(1).max(200),
-    scopeId: z.string().min(1).max(200),
-  })
-  .strict();
+/**
+ * Who is asking, as the router set it on the dispatch: a scope of the app, or, for a connection-level
+ * connector call (`probe`, `sweep-connection`), which serves no scope, the one connection the call was
+ * made for. Exactly one of the two: a caller naming both is refused.
+ */
+export const credentialResolutionCaller = z.union([
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), scopeId: z.string().min(1).max(200) }).strict(),
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), connectionId: z.string().min(1).max(200) }).strict(),
+]);
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 
 /**

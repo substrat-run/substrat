@@ -46,7 +46,7 @@ export type TogetherAnswer =
       readonly id: string;
       /** The operation's result, or a paged read's rows. */
       readonly result: unknown;
-      /** Paged reads only: whether there are rows past the ones answered. */
+      /** Paged reads only: false when the data ended. A full answer may have more, as a full page may. */
       readonly more?: boolean;
       /** Paged reads that count: the walk's total. */
       readonly total?: number;
@@ -198,7 +198,9 @@ export async function runReadsTogether(
     }
     return {
       result: rows.slice(0, want),
-      more: next !== null || rows.length > want,
+      // A full answer may have more, as a full page may (`pageOf`). Whether the last run happened to come to the
+      // end of the data depends on where a hiding list stopped, and the same data must give the same answer.
+      more: rows.length >= want,
       ...(typeof first.total === 'number' ? { total: first.total } : {}),
     };
   };

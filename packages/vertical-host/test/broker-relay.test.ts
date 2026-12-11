@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import { PLATFORM_SECRET_HEADER, scopeId, tenantId, type RelayEnvelope, type SignedRelayProof } from '@substrat-run/contracts';
 import { recordWireVerifiedCaller, WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { brokerName, ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 
 type Env = { PLATFORM_SECRET: string };
@@ -22,7 +22,7 @@ const envelope = (): RelayEnvelope => ({
   message: { id: ulid(), kind: 'event', scopeId: scopeId.parse(ulid()), type: 'order.placed', body: { event: {} }, committedAt: '2026-11-28T10:00:00.000Z' },
 });
 
-const mounted = (broker: { acceptRelayed(e: RelayEnvelope): Promise<unknown> } | null) => {
+const mounted = (broker: { acceptRelayed(e: RelayEnvelope): Promise<unknown> } | null, bound: Record<string, unknown> = {}) => {
   const taken: { tenant: string; envelope: RelayEnvelope; environment?: string }[] = [];
   const app = new Hono<{ Bindings: Env }>();
   mountPlatformSurface<Env>(app, {
@@ -50,7 +50,7 @@ const mounted = (broker: { acceptRelayed(e: RelayEnvelope): Promise<unknown> } |
     if (opts.verified) {
       recordWireVerifiedCaller(request, { v: 2, kind: 'call', iss: 'router', actor: 'app', ...opts.verified } as never);
     }
-    return app.request(request, undefined, ENV);
+    return app.request(request, undefined, { ...ENV, ...bound });
   };
   return { send, taken };
 };
@@ -74,6 +74,25 @@ describe('/internal/broker-relay (K-74, #3469)', () => {
     // Production is never named: it is the envelope that names no environment.
     expect((await send({ ...e, target: { ...e.target, environment: 'prod' } })).status).toBe(400);
     expect(taken).toHaveLength(1);
+  });
+
+  it('hands the envelope to the broker the platform supplies when the deployment names none (#3471)', async () => {
+    const taken: { broker: string; envelope: RelayEnvelope }[] = [];
+    const ns = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        acceptRelayed: async (e: RelayEnvelope) => (taken.push({ broker: name, envelope: e }), { outcome: 'accepted', duplicate: false }),
+      }),
+    };
+    const { send } = mounted(null, { SUBSTRAT_DELIVERY_BROKER: ns, SUBSTRAT_VERTICAL: 'acme/billing' });
+    const e = envelope();
+    const staging = { ...e, target: { ...e.target, environment: 'staging' } };
+    expect(await (await send(e)).json()).toEqual({ outcome: 'accepted', duplicate: false });
+    expect((await send(staging)).status).toBe(200);
+    expect(taken).toEqual([
+      { broker: brokerName(e.tenantId, 'acme/billing'), envelope: e },
+      { broker: brokerName(e.tenantId, 'acme/billing', 'staging'), envelope: staging },
+    ]);
   });
 
   it('answers 404 with no broker, so the router reads the mixed fleet as no-broker', async () => {

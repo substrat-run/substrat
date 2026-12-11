@@ -8,6 +8,7 @@ import { OUTSIDE_CONNECTOR_MANIFEST_MODULE, platformActorId, type PlatformActorI
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import {
   DEV_ACTOR_HEADER,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   PLATFORM_ENTRY_MODULE,
   UNSAFE_devPlatformActorAuth,
@@ -102,9 +103,12 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
     const approved = await call('POST', `${base}/approvals`, review(false));
     expect(approved.status, await approved.clone().text()).toBe(201);
     const { approval } = (await approved.json()) as { approval: { approvalId: string; approvedBy: string; unmet: string[] } };
-    // The unmet condition is recorded and shown; whether it blocks is the RFC's open Q3.
+    // The unmet condition is recorded and shown, and blocks every use of the release (RFC Q3).
     expect(approval).toMatchObject({ approvedBy: person, unmet: ['credentialBehindRelay'] });
-    expect((await call('POST', `${base}/admission`)).status).toBe(200);
+    expect(await (await call('GET', base)).json()).toMatchObject({ approval: { unmet: ['credentialBehindRelay'] } });
+    const unmet = await call('POST', `${base}/admission`);
+    expect(unmet.status).toBe(403);
+    expect(await unmet.json()).toMatchObject({ reason: OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON, detail: expect.stringContaining('credentialBehindRelay') });
     expect((await call('POST', `${base}/approvals`, review(true))).status).toBe(409);
 
     const rows = await host.admin.auditLog(person, { action: 'approveOutsideConnectorRelease' });
@@ -117,9 +121,9 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
     expect(await revoked.json()).toMatchObject({ revoked: approval.approvalId });
     expect((await call('POST', `${base}/admission`)).status).toBe(403);
     expect((await call('POST', `${base}/revoke`, { reason: 'again' })).status).toBe(409);
-    // Approved again after a revoke, the same digest is admitted again.
+    // Approved again with every condition met, the same digest is admitted.
     expect((await call('POST', `${base}/approvals`, review(true))).status).toBe(201);
-    expect((await call('GET', base)).status).toBe(200);
+    expect((await call('POST', `${base}/admission`)).status).toBe(200);
   });
 
   it.each([

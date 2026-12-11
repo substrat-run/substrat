@@ -99,12 +99,16 @@ export function readTogetherContractSuite(adapterName: string, makeFixture: () =
       // Past the walk's private budget (#2074): one run ends with one row, and the next brings two more.
       await stub.invoke('together/add', { first: 0, count: 1 });
       await stub.invoke('together/add', { first: 1, count: 2_005, hidden: true });
-      await stub.invoke('together/add', { first: 3_000, count: 2 });
+      await stub.invoke('together/add', { first: 3_000, count: 1 });
       const visible = { id: 'v', operation: 'together/list-visible', input: { limit: 2 }, pages: 1 };
       const runs = await Promise.all([ask(stub, [visible]), ask(stub, [visible])]);
       expect(idsOf(runs[0]![0]!)).toEqual(['000000', '003000']);
       expect(runs[0]![0]).toMatchObject({ more: true });
       expect(runs[0]).toEqual(runs[1]);
+      // Exactly as many rows as were asked for, whether or not a run came to the end of the data: with a
+      // row more after them the answer is still the same one.
+      await stub.invoke('together/add', { first: 3_001, count: 1 });
+      expect(await ask(stub, [visible])).toEqual(runs[0]);
       // A cursor outside a page has nobody to spend it once the batch is over.
       expect(await ask(stub, [{ id: 'f', operation: 'together/first-visible', input: { limit: 1 } }])).toEqual([{ id: 'f', alone: true }]);
     });

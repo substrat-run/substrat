@@ -189,6 +189,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          # K-68: the dashboard's own directory's namespaces, resolved by tools/wrangler-config.mjs.
+          CF_KV_DASHBOARD_ROUTES_ID: ${{ vars.CF_KV_DASHBOARD_ROUTES_ID }}
+          CF_KV_DASHBOARD_ROUTES_ID_TEST: ${{ vars.CF_KV_DASHBOARD_ROUTES_ID_TEST }}
       - name: Deploy docs
         id: docs
         if: steps.gate.outputs.release == 'true'
