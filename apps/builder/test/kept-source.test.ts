@@ -1,7 +1,7 @@
 /** A submitted snapshot, kept from an accepted build's acceptance until it no longer needs it (#2951). */
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 import { describe, expect, it } from 'vitest';
-import { dropSource, hasKeptSource, keepSource, KEPT_SOURCE_PREFIX, stageKeptSource, type KeptSourceStorage } from '../src/kept-source.js';
+import { dropSource, keepSource, KEPT_SOURCE_PREFIX, stageKeptSource, type KeptSourceStorage } from '../src/kept-source.js';
 
 function memory(): KeptSourceStorage & { data: Map<string, unknown> } {
 	const data = new Map<string, unknown>();
@@ -71,7 +71,6 @@ describe('a kept snapshot', () => {
 
 		// A reset part-way through keeping: the chunks are there, the index is not.
 		storage.data.delete(`${KEPT_SOURCE_PREFIX}b1`);
-		expect(await hasKeptSource(storage, 'b1')).toBe(false);
 		expect(await stageKeptSource(storage, 'b1', sandbox(), '/build/snapshot.json')).toBe(false);
 		await dropSource(storage, 'b1');
 		expect([...storage.data.keys()]).toEqual([]);

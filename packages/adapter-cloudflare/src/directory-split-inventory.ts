@@ -171,6 +171,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('createTenant', 'writeAndAudit → crossing', 'both', 'intent-first',
     'Claim id and slug in G, create the tenant object with its record, owner seat and admin row, confirm in G. ' +
     'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
+  row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
+    'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
   row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
   row('reapTenant', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),

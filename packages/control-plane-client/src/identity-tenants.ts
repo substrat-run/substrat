@@ -30,3 +30,17 @@ export const identityTenant = z.object({
 export const identityTenantsResponse = z.object({ tenants: z.array(identityTenant) });
 
 export type IdentityTenant = z.infer<typeof identityTenant>;
+
+/**
+ * The studio's sign-in for one scope at the issuer that scope signs in at (D-94), as the control
+ * plane answers it (`POST /internal/builder/studio-sign-in`). The secret is a new one on every
+ * answer, which ends the one before it, so a studio keeps it and asks again only when the issuer
+ * refuses the one it holds.
+ */
+export const studioSignInResponse = z.object({
+  issuer: z.string().url(),
+  clientId: z.string().min(1),
+  clientSecret: z.string().min(1),
+});
+
+export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
