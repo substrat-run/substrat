@@ -9578,7 +9578,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Directory row FIRST, as `provisioning` (K-31's two-phase shape, used as
     // intended): a crash between the row and the data copy leaves an inert
     // provisioning row — which, carrying provenance and an expiry, the GC sweep
-    // eventually reaps — never copied data with no record.
+    // eventually reaps — never copied data with no record. A snapshot asked to be kept
+    // (no `expiresAt`) is born with one too, cleared once the copy is whole.
+    const kept = opts.expiresAt === undefined;
     await c.var.host.provisionScope(actor, {
       tenantId,
       scopeId: snapId,
@@ -9588,7 +9590,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       jurisdiction: scope.jurisdiction,
       forkedFrom: scope.id,
       forkedAt: new Date().toISOString(),
-      expiresAt: opts.expiresAt,
+      expiresAt: opts.expiresAt ?? prePromoteSnapshotExpiresAt(Date.now()),
     });
     const moveId = ref ? ulid() : null;
     let replay: StoreErasureReplay | undefined;
@@ -9620,6 +9622,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               move: moveId && ref
                 ? { moveId, ref, servingRef: deployment.via === 'bound-version' ? null : ref, leaseMs: copyLeaseMs }
                 : null,
+              ...(kept ? { kept: true as const } : {}),
             };
             const record = newStoreMoveJob(
               { id: storeMoveJobId('store-snapshot', tenantId, snapId), kind: 'store-snapshot', place: to, actor, snapshot: pin },
@@ -9643,7 +9646,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           replay = await replayPlatformStoreErasures(c, { ...scope, id: snapId }, scope.id);
         }
       }
-      await c.var.admin.activateScope(actor, tenantId, snapId);
       // Bound to the SOURCE's current version: source and fork share a deployment, so
       // the fork resolves to the DO namespace its bytes actually live in.
       if (scope.verticalVersionId) {
@@ -9658,10 +9660,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await c.var.admin.setScopeServingRef(actor, tenantId, snapId, deployment.via === 'bound-version' ? null : ref,
           { confirmMove: { moveId, source: 'retained' } });
       }
+      if (kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, snapId, null);
+      // Last, so an active fork is a finished one and a failure above leaves it `provisioning`.
+      await c.var.admin.activateScope(actor, tenantId, snapId);
     } catch (e) {
       if (moveId && ref) {
         await c.var.admin.settleScopeScriptCopy(actor, tenantId, snapId, ref, moveId, 'retained').catch(() => undefined);
       }
+      await expireHalfMade(c, tenantId, snapId);
       throw e;
     }
     return { snapId, replay };
@@ -9676,6 +9682,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     stores: job.plan?.stores.length ?? job.moved?.length ?? 0,
     startedAt: new Date(job.spec.startedAt).toISOString(),
   });
+
+  /**
+   * Put back the expiry of a fork whose snapshot, asked to be kept, stopped between clearing it and the
+   * activation, so a half-made copy still goes. An active fork is finished and left alone. Best effort.
+   */
+  const expireHalfMade = async (c: ReqCtx, tenantId: TenantId, fork: ScopeId): Promise<void> => {
+    try {
+      const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, fork);
+      if (record?.status !== 'provisioning' || record.expiresAt) return;
+      await c.var.admin.setScopeExpiresAt(c.get('actor'), tenantId, fork, prePromoteSnapshotExpiresAt(Date.now()));
+    } catch {
+      // The failure being answered is the caller's; this one leaves a copy nothing serves.
+    }
+  };
 
   /**
    * Give up a snapshot a job was staging (#2854): every stage it made at the fork's stores goes, best
@@ -9694,18 +9714,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId),
         move.ref, move.moveId, 'retained').catch(() => undefined);
     }
+    await expireHalfMade(c, tenantIdSchema.parse(spec.place.tenantId), scopeIdSchema.parse(spec.place.scopeId));
     await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
   };
 
   /**
    * Finish a snapshot whose stores a job staged (#2854), in the order a snapshot taken in one request
-   * runs: the stages committed, the source's erasures replayed, then the fork activated, bound to the
-   * version pinned at its start and routed onto the script its bytes were copied into, which confirms
-   * the copy. Before anything is committed it is refused, and given up, when the stages may have lapsed
-   * at the driver, when the fork is no longer the `provisioning` copy of `source` the job was started
-   * for (a sweep reaped it), or when its copy's lease can no longer be renewed. A failure past that
-   * settles the copy `retained` and forgets the job; the fork is left `provisioning`, as a snapshot that
-   * fails in its request leaves it.
+   * runs: the stages committed, the source's erasures replayed, then the fork bound to the version
+   * pinned at its start, routed onto the script its bytes were copied into, which confirms the copy,
+   * its expiry cleared when it was asked to be kept, and activated last: an active fork is a finished
+   * one, whether or not a job still names it. Before anything is committed it is refused, and given up,
+   * when the stages may have lapsed at the driver, when the fork is no longer the `provisioning` copy of
+   * `source` the job was started for (a sweep reaped it), or when its copy's lease can no longer be
+   * renewed. A failure past that settles the copy `retained` and forgets the job; the fork is left
+   * `provisioning`, with an expiry, as a snapshot that fails in its request leaves it.
    */
   const finishSnapshotJob = async (c: ReqCtx, source: Scope, job: StoreMoveJobRecord): Promise<StoreErasureReplay | undefined> => {
     const actor = c.get('actor');
@@ -9741,16 +9763,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           );
         }
       }
-      await c.var.admin.activateScope(actor, tenantId, fork);
       if (pin.versionId) await c.var.admin.bindScopeVersion(actor, tenantId, fork, pin.versionId);
       if (pin.move) {
         await c.var.admin.setScopeServingRef(actor, tenantId, fork, pin.move.servingRef,
           { confirmMove: { moveId: pin.move.moveId, source: 'retained' } });
       }
+      if (pin.kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, fork, null);
+      await c.var.admin.activateScope(actor, tenantId, fork);
     } catch (e) {
       if (pin.move) {
         await c.var.admin.settleScopeScriptCopy(actor, tenantId, fork, pin.move.ref, pin.move.moveId, 'retained').catch(() => undefined);
       }
+      await expireHalfMade(c, tenantId, fork);
       await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
       throw e;
     }
@@ -9785,6 +9809,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (job.status !== 'done') {
       await giveUpSnapshotJob(c, job);
       return refuseStatus(c, job.error?.status ?? 500, job.error?.message ?? `snapshot ${snapshotId} of scope ${source.id} did not finish`);
+    }
+    // Finished by a call that could not forget its job, whose claim may still hold.
+    const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapshotId);
+    if (fork?.status === 'active' && fork.forkedFrom === source.id) {
+      await jobs.forget(jobId).catch(() => undefined);
+      return c.json(fork, 201);
     }
     const claimed = await jobs.claim(jobId, STORE_RESTORE_FINISH_HOLD_MS);
     if (!claimed) return refuseStatus(c, 409, `snapshot ${snapshotId} of scope ${source.id} is being finished by another call`);
@@ -12479,7 +12509,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             // Asked again after the carry: a promote landing since the first question would
             // otherwise leave an archive behind for a bind the host then refuses.
             await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
-            await orchestratedSnapshot(c, tenantId, scope, {});
+            await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) });
           } catch (e) {
             // #1722: no bind follows, so the copy the carry restored is reached by nothing.
             if (carried) await dropUnboundCopy(c, scope, versionId, carried);
