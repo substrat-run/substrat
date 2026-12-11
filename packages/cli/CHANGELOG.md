@@ -1,5 +1,44 @@
 # @substrat-run/cli
 
+## 0.89.0
+
+### Minor Changes
+
+- cd15762: `substrat push` and `substrat preview create` no longer hold their request open while the platform builds: the platform accepts the build, and the push follows it to its version. A push that stops early loses nothing, since `substrat push --follow` picks the build up again. `SUBSTRAT_ASYNC_BUILD=0` waits as before.
+- 8c78b04: - `substrat dev` and `substrat serve` refuse a call to a host `substrat.outbound` does not declare, as the platform does; `--any-outbound` sends it for that run.
+  - `contracts` exports `undeclaredOutboundRefusal` and `EGRESS_HEADER`, the refusal a local run answers with.
+  - The local connector hold answers with the shared refusal; nothing changes in what it says.
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+- b5437b5: `substrat.entry.scopes: "new-supervised"` runs both scope classes in one app: the scopes it has stay one object each, and a new one starts behind the platform's supervisor. The generated entry exports the second class, and `substrat push` and `substrat serve` bind it. A push still asks the control plane first, and none ships supervised scopes yet.
+- 7aad3ed: `DELETE /tenants/:t/connections/:id/bindings/:scope` and `substrat connection unbind` take one app off a shared connection, leaving the connection and its other apps.
+- e793a5b: `substrat serve --peer` binds the apps it serves by contract: an app that uses a contract is admitted by the served app that offers it, as a tenant's install is. `contractUseMisfits` says where an offer does not fit a use. `serve` also runs a served app's declared build in that app's own directory, so a peer with a build starts.
+
+### Patch Changes
+
+- 0e2dbbe: `boundary-lint` and `substrat push` let an app's own connector file (`substrat.connectors`) call the `fetch` its context hands it; the global `fetch` there, and any `fetch` in module code, are still refused
+- c334e0d: `model.json`, `openapi.json` and `asyncapi.json` write a nullable field one way whatever zod your lockfile resolves, and a release whose files carry the other spelling is no longer refused or counted as a breaking change. The first push of a new `npm create substrat` project works again.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [a325431]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [c334e0d]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-client@0.17.0
+
 ## 0.88.0
 
 ### Minor Changes
