@@ -126,6 +126,14 @@ describe('contractBindingTargets — the rows an install writes, from its plan a
     expect(targets(pluginUses, [todoA, todoC], { host: 's-todo-c' })).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-c', contracts: [PERSON, LISTS] }] });
   });
 
+  it("binds a plugin to the app's home scope unless a child scope is named, so adding one changes no install (D-94)", () => {
+    const store = install('s-store', 'todo', todoA.offers, false, true);
+    const bound = (installs: OfferingInstall[], host?: string) => targets(pluginUses, installs, host ? { host } : undefined);
+    expect(bound([todoA, store])).toMatchObject({ bind: [{ targetScopeId: 's-todo-a' }] });
+    expect(bound([todoA, store], 's-store')).toMatchObject({ bind: [{ targetScopeId: 's-store' }] });
+    expect(bound([todoA, todoC, store])).toMatchObject({ refused: { code: 'choice_required' } });
+  });
+
   it.each([
     ['what the plan refuses', { uses: { [PERSON]: use({ id: 'string' }) } }, [crm], undefined, 'contract_not_offered'],
     ['a plugin with two hosts and no choice', pluginUses, [todoA, todoC], undefined, 'choice_required'],

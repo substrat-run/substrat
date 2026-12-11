@@ -59,6 +59,8 @@ export interface UseCandidate {
   readonly scopeId: string;
   readonly app: string;
   readonly plugin: boolean;
+  /** The install is a child scope of another. Absent when it is not. */
+  readonly child?: true;
   readonly misfits: readonly ContractMisfit[];
 }
 
@@ -125,7 +127,7 @@ export function contractBindingPlan(declared: EmittedAppContracts, installs: rea
       const use = declared.uses![contract]!;
       const candidates = sorted
         .filter((i) => i.offers[contract])
-        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, misfits: useMisfits(use, i.offers[contract]!) }));
+        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: useMisfits(use, i.offers[contract]!) }));
       return { contract, candidates };
     });
   const fitting = (u: PlannedUse) => u.candidates.filter((c) => c.misfits.length === 0);
@@ -151,6 +153,17 @@ export function contractBindingPlan(declared: EmittedAppContracts, installs: rea
     refusals.push({ code: 'plugin_host_split', apps: [...apps].sort() });
   }
   return { plugin, uses, hosts, refusals };
+}
+
+/**
+ * The hosts a plugin's installer is asked to choose among: the parentless ones where there are any. An
+ * app with child scopes, a store each say, has one home scope, so its plugins bind there unless somebody
+ * names a child, and adding a child changes no install.
+ */
+export function offeredHostsOf(plan: ContractBindingPlan): readonly string[] {
+  const children = new Set(plan.uses.flatMap((u) => u.candidates).filter((c) => c.child).map((c) => c.scopeId));
+  const parentless = plan.hosts.filter((h) => !children.has(h));
+  return parentless.length > 0 ? parentless : plan.hosts;
 }
 
 /** The admin's choice (guard 2): a plugin's host, or the install each use of an app binds to. */
@@ -280,9 +293,10 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
 
   if (plan.plugin) {
     if (choice.uses) return { refused: { code: 'choice_invalid', message: 'a plugin binds to one host: choose it as `host`, not per use' } };
-    const host = choice.host ?? (plan.hosts.length === 1 ? plan.hosts[0] : undefined);
+    const offered = offeredHostsOf(plan);
+    const host = choice.host ?? (offered.length === 1 ? offered[0] : undefined);
     if (host === undefined) {
-      return { refused: { code: 'choice_required', message: `several installs could host this plugin (${plan.hosts.join(', ')}): choose one` } };
+      return { refused: { code: 'choice_required', message: `several installs could host this plugin (${offered.join(', ')}): choose one` } };
     }
     if (!plan.hosts.includes(host)) {
       return { refused: { code: 'choice_invalid', message: `${host} is not an install that offers every contract this plugin uses` } };
