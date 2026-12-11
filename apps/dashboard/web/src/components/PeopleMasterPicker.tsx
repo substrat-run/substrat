@@ -1,5 +1,4 @@
-import { Dialog, Select } from '@substrat-run/ui/wa';
-import { useState } from 'react';
+import { Select } from '@substrat-run/ui/wa';
 import type { PeopleMasterChoices } from '../lib/api';
 
 /**
@@ -52,32 +51,5 @@ export function PeopleMasterPicker({
         one you choose is the one it asks about who may sign in; it is not changed by a later install.
       </div>
     </div>
-  );
-}
-
-/** The same choice, asked when an install stuck provisioning is resumed: its first choice is not kept. */
-export function ResumePeopleDialog({
-  appName,
-  choices,
-  onAnswer,
-}: {
-  appName: string;
-  choices: PeopleMasterChoices & { master: string };
-  /** The chosen install ('' for later), or null if the person backed out. */
-  onAnswer: (peopleMaster: string | null) => void;
-}) {
-  const [value, setValue] = useState('');
-  return (
-    <Dialog
-      open
-      width={520}
-      title={`Resume ${appName}`}
-      description="Finishing this install also binds where its people come from."
-      confirmLabel="Resume"
-      onConfirm={() => onAnswer(value)}
-      onCancel={() => onAnswer(null)}
-    >
-      <PeopleMasterPicker choices={choices} value={value} onChange={setValue} />
-    </Dialog>
   );
 }

@@ -398,14 +398,37 @@ export interface KeyedSweepResult {
 }
 
 /**
- * Poll every scope a connection is bound to: one contract `sweep` call per binding, each handed the
- * connection the binding records, its scope and its state. A binding that cannot be swept fails alone.
+ * `bound`, starting after the binding the last pass started with. The bindings of one connection are
+ * polled one after another inside the one time limit a pass gives it (`budgetedFetch`), so in a fixed
+ * order a first binding with a long catch-up spends it all and those after it are never read. Taking
+ * turns rather than parts of the limit gives each one a whole pass, which a large shop's reconcile
+ * needs. Recorded before anything is read, so a pass that dies still moves the turn on.
+ */
+async function inTurn(
+  host: ScopeHost,
+  provider: string,
+  connectionId: ConnectionId,
+  bound: KeyedBinding[],
+  of?: ConnectionOfTenant,
+): Promise<KeyedBinding[]> {
+  if (bound.length < 2) return bound;
+  const key = `${provider}:turn`;
+  const last = await host.admin.getConnectorState(connectionId, key, of);
+  const at = (bound.findIndex((b) => b.scopeId === last) + 1) % bound.length;
+  await host.admin.putConnectorState(connectionId, key, bound[at]!.scopeId, of);
+  return [...bound.slice(at), ...bound.slice(0, at)];
+}
+
+/**
+ * Poll every scope a connection is bound to, in turn ({@link inTurn}): one contract `sweep` call per
+ * binding, each handed the connection the binding records, its scope and its state. A binding that
+ * cannot be swept fails alone.
  */
 export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
   const bindings = keyedBindings(spec.provider);
   return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
     const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-    for (const binding of await bindings.list(host, connectionId, opts.of)) {
+    for (const binding of await inTurn(host, spec.provider, connectionId, await bindings.list(host, connectionId, opts.of), opts.of)) {
       result.found += 1;
       try {
         // A scope's own connection lands in that scope alone, whatever wrote the binding (#3201).
@@ -427,7 +450,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           },
           {
             fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, opts.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
-            scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
+            scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope), { tenantId: tenantIdSchema.parse(open.tenantId) }),
             // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
             rethrow: true,
@@ -522,7 +545,7 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
       },
       {
         fetch: recordingFetch(host.admin, spec.provider, connectionId, guardedFor(spec, deps.fetch, connectionId, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
-        scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope)),
+        scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope), { tenantId: tenantIdSchema.parse(open.tenantId) }),
         rethrow: true,
       },
     );

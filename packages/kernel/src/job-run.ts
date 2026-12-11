@@ -1742,9 +1742,25 @@ export async function runJobPass(options: {
   const inert = <T extends object>(): T =>
     new Proxy({} as T, { get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(halt.by)) });
   const opened = <T extends object>(open: () => Promise<T>): Promise<T> => (halt.by ? Promise.resolve(inert<T>()) : open());
+  /**
+   * D-92: every call a pass makes into the scope carries the trace of the call that started the run,
+   * so what a step writes is found by it. The pass runs later, under another request's trace or none.
+   * A trace the handler names itself stands. A run nothing traced calls as before.
+   */
+  const traced = (stub: ScopeStub): ScopeStub => {
+    const traceId = run.trace_id;
+    if (!traceId) return stub;
+    return {
+      tenantId: stub.tenantId,
+      scopeId: stub.scopeId,
+      subjectKind: stub.subjectKind,
+      heldPermissions: stub.heldPermissions?.bind(stub),
+      invoke: (operation, input, options) => stub.invoke(operation, input, { ...options, traceId: options?.traceId ?? traceId }),
+    };
+  };
   // A handler may already hold a door when the pass stops. Re-check at each call through it.
   const guardedScope = async (opening: Promise<ScopeStub>, approval?: string): Promise<ScopeStub> => {
-    const stub = await opening;
+    const stub = traced(await opening);
     if (!proc) return stub;
     return {
       tenantId: stub.tenantId,
@@ -1834,7 +1850,7 @@ export async function runJobPass(options: {
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.
       held(await store.recordStep(run.id, PROCESS_COMPENSATING_STEP, JSON.stringify({ reason }), 1, null, now(), owner, leaseMs));
-      const door = await proc.openCompensation(passToken);
+      const door = traced(await proc.openCompensation(passToken));
       /** Process v1 (rule 10): undos not applied, for a person — `step: operation on entity, changed by`. */
       const notApplied: string[] = [];
       const entity = run.hold_entity_type && run.hold_entity_id ? `${run.hold_entity_type}:${run.hold_entity_id}` : null;

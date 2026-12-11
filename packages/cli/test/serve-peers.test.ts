@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
@@ -108,10 +108,33 @@ describe('localPeerRouter', () => {
     expect(refusal?.error).toContain(`already ${PEER_CALL_DEPTH_MAX} deep`);
   });
 
-  it('lets any other outbound fetch leave unchanged', async () => {
-    const { router, sent } = world(() => new Response('issuer'));
-    const res = await router.outboundFor('notes')(new Request('http://localhost:8879/.well-known/openid-configuration'));
-    expect(await res.text()).toBe('issuer');
-    expect(sent[0]!.url).toBe('http://localhost:8879/.well-known/openid-configuration');
+  it('holds any other outbound fetch to the declared hosts, one redirect hop at a time (D-93)', async () => {
+    const sent: Array<{ url: string; redirect: string | undefined }> = [];
+    const outbound = { slug: 'notes', hosts: ['api.example.com'], publicRead: false };
+    const log = vi.fn();
+    const router = localPeerRouter([{ ...NOTES, outbound }, TODO], {
+      node,
+      log,
+      issuer: 'https://id.example.net',
+      fetch: (async (url: string, init?: RequestInit) => {
+        sent.push({ url, redirect: init?.redirect });
+        return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.org/' } });
+      }) as typeof fetch,
+    });
+    const from = (slug: string, url: string) => router.outboundFor(slug)(new Request(url));
+    // The redirect is the worker's to follow, so its next hop comes back through the hook and is judged.
+    expect((await from('notes', 'https://api.example.com/v1')).status).toBe(302);
+    const refused = await from('notes', 'https://elsewhere.example.org/');
+    expect([refused.status, refused.headers.get('x-substrat-egress')]).toEqual([403, 'refused']);
+    expect(await refused.json()).toMatchObject({ error: 'outbound refused', host: 'elsewhere.example.org', vertical: 'notes' });
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("notes: outbound refused: 'elsewhere.example.org'"));
+    await from('notes', 'https://id.example.net/jwks');
+    // An app given no surface to hold (`--any-outbound`) is sent wherever it asks.
+    await from('todo', 'https://elsewhere.example.org/');
+    expect(sent).toEqual([
+      { url: 'https://api.example.com/v1', redirect: 'manual' },
+      { url: 'https://id.example.net/jwks', redirect: 'manual' },
+      { url: 'https://elsewhere.example.org/', redirect: 'manual' },
+    ]);
   });
 });
