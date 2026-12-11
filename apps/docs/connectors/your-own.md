@@ -28,6 +28,12 @@ ratified on 2026-11-23. Listing your connector for other apps is not built yet. 
 Put the connector in its own entry module. It is host code, not module code, so it may call
 `fetch` — through the context it is handed — and it must not be imported by your modules.
 
+The [boundary linter](/reference/boundary-lint), which `substrat push` runs, holds the file to that.
+In the module `substrat.connectors` names, `ctx.fetch(…)` is admitted, and so is a `fetch` received
+as a parameter. The global `fetch` is refused, also when it is only passed to a helper. The
+exemption is for that one file: a helper that calls `fetch` belongs in it, since every other file in
+`src/` is read as module code.
+
 ```ts
 // src/connectors.ts
 import { defineConnectors } from '@substrat-run/vertical-host/connectors';
