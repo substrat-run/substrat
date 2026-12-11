@@ -24,9 +24,7 @@
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
  * `WireVerificationLine`), beside the invocation line and sharing its request id.
  *
- * **Version 2 only (K-66, W9).** The verifier accepts `substrat-wire/2` and refuses a validly signed
- * `substrat-wire/1` as `version`, whatever `SUBSTRAT_WIRE_ENVELOPE_MIN` says (an older entry read it).
- * When a call verifies in full, the caller app, caller scope and actor it signs are
+ * **Who the call is from (K-66).** When a call verifies in full, the caller app, caller scope and actor it signs are
  * recorded on the very request handed to the vertical (contracts' `recordWireVerifiedCaller`), in
  * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
  * (`wireVerifiedCallerOf`). The legacy credential alone, a refused envelope and `legacy-only` record
@@ -355,9 +353,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
             : { body: readBody }),
           replay: store ?? 'none',
           scopeId: store ? pinned : undefined,
-          minVersion: 2,
         }
-      : { iss: 'router', kind: 'route', aud, method, target, minVersion: 2 };
+      : { iss: 'router', kind: 'route', aud, method, target };
 
     let reason: WireRefusalReason | null = null;
     /** The seam answered, at the claim, that this version has no store. */

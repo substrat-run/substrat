@@ -2915,7 +2915,7 @@ export const wireAuthRecord = z
     /**
      * The newest envelope version the uploaded entry verifies (`WIRE_ENVELOPE_VERSION`), or null when
      * the bundle was uploaded without the platform's entry, which carries the verifier. `2` verifies
-     * both versions (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
+     * version 2 (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
      * envelope as malformed, so the signers switch only once no live script records `1` (#3373). A
      * wrapped bundle whose default export has no `fetch` verifies nothing either; no upload can see
      * that, so the report reads it from the counts.
@@ -2996,13 +2996,6 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
-     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
-     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which an entry predating W9 reads to refuse version 1.
-     * Every upload and walk since W9 gives it beside the lists; absent is a record written before, which
-     * the walk reads as stale until the script is given it. Only beside lists given.
-     */
-    envelopeMin: z.literal(2).optional(),
-    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -3041,9 +3034,6 @@ export const wireAuthRecord = z
     }
     if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
       ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
-    }
-    if (r.envelopeMin !== undefined && r.withheld !== null) {
-      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

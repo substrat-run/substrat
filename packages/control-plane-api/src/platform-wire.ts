@@ -245,10 +245,10 @@ async function entryFault(answer: Response): Promise<boolean> {
  * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
  * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
- * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a streamed route it is signed with a
- * stream marker, its envelope added beside the headers it was given and its body object sent as it came;
- * to any other route it goes exactly as given, counted `skipped` when its route is listed as unsigned
- * by design, which is a decision, not a failure, and `failed` (`stream-unlisted`) when it is not.
+ * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a
+ * streamed route it is signed with a stream marker, its envelope added beside the headers it was given
+ * and its body object sent as it came. To a route listed as unsigned by design it goes exactly as given,
+ * counted `skipped`; to any other route it is refused (`stream-unlisted`).
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
  * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
@@ -265,7 +265,7 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
     throw new PlatformWireVersionRefused(reason);
   };
   // K-66's `(platform, call)` row: no caller, the actor `platform`.
-  const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, v: 2, actor: 'platform' };
+  const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
   const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
     if (!streamSigner) return refuse('unsigned');

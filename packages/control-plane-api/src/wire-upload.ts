@@ -13,9 +13,7 @@
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
  * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
  * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
- * `signed-only` (`wireSignedOnlyHolds`) is given it, and any other is given `dual`, with why. Beside the
- * lists a deployment is also told to refuse version 1 (K-66), for an entry that predates W9; a newer
- * entry refuses it anyway.
+ * `signed-only` (`wireSignedOnlyHolds`) is given it, and any other is given `dual`, with why.
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
@@ -23,9 +21,9 @@
  */
 import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
-  wireEnvelopeTag,
   wireUploadSettings,
   wireVerificationKeys,
+  WIRE_ENVELOPE_TAG,
   WIRE_ENVELOPE_VERSION,
   WIRE_STREAM_MARKER_TAG,
   WIRE_UPLOAD_STATE,
@@ -65,7 +63,7 @@ export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readon
 
 /** Why a script is given `dual` though the flip's gate holds: what its own bundle cannot serve. Fixed sentences. */
 export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
-  envelope: 'it was uploaded without the platform entry, so it verifies nothing: push it again',
+  envelope: 'it was uploaded without the platform entry, or with one from before envelope version 2, so it verifies nothing that is signed: push it again',
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
     'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
@@ -73,15 +71,14 @@ export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
 
 /**
  * What keeps one script's bundle from serving `signed-only`, from what its record states (or its
- * upload read): the platform's entry, one that verifies the stream marker, and the scope's nonce store.
- * Empty when it can. The lists, the same for every script, are the gate's. An entry that verifies
- * version 1 only serves `signed-only` while the signers send version 1, and the version 2 preflight
- * holds them there while any live script records it (K-66), so it is not held here.
+ * upload read): a platform entry that verifies version 2, the only one signed (K-66), and the
+ * stream marker, and the scope's nonce store. Empty when it can. The lists, the same for every
+ * script, are the gate's.
  */
 export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'streamMarker' | 'nonceStore'>): string[] {
   const H = WIRE_SIGNED_ONLY_SCRIPT_HOLDS;
   const held: string[] = [];
-  if (entry.envelope === null) held.push(H.envelope);
+  if (entry.envelope !== WIRE_ENVELOPE_VERSION) held.push(H.envelope);
   if (entry.streamMarker !== 1) held.push(H.streamMarker);
   if (entry.nonceStore !== 1) held.push(H.nonceStore);
   return held;
@@ -226,13 +223,13 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
 
 /**
  * The newest envelope version an already-uploaded entry module verifies, read from its own text: an
- * entry built to parse version 2 carries that version's tag (`wireEnvelopeTag(2)`), and one uploaded
- * before version 2 existed never does. For a script the walk reads back with no record, so it never
+ * entry built to parse version 2 carries its tag ({@link WIRE_ENVELOPE_TAG}), and one uploaded before
+ * version 2 existed never does. For a script the walk reads back with no record, so it never
  * records an older entry as verifying version 2 (K-66, #3372). An upload knows its bundle carries the
  * current entry and records {@link WIRE_ENVELOPE_VERSION} without reading it.
  */
 export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
-  return new TextDecoder().decode(content).includes(wireEnvelopeTag(2)) ? 2 : 1;
+  return new TextDecoder().decode(content).includes(WIRE_ENVELOPE_TAG) ? 2 : 1;
 }
 
 /**
@@ -324,8 +321,6 @@ export async function wireUploadGiven(
         routerKids: given.routerKids,
         platformKids: given.platformKids,
         withheld: null,
-        // Recorded, so the walk's shortcut reads a record from before W9 as stale and gives it (K-66).
-        envelopeMin: 2,
       },
       refusal: null,
       ...(signedOnlyHeld.length > 0 ? { signedOnlyHeld } : {}),

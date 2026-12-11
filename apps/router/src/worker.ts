@@ -828,7 +828,7 @@ async function dispatch(
   /**
    * #3360: the request goes on the envelope alone — version 2, and WITHOUT the shared router
    * credential, which K-58 retires and to which the MCP line must add no caller. One that cannot be
-   * signed so is never sent: no fallback to the legacy headers, and no version 1.
+   * signed so is never sent: no fallback to the legacy headers.
    */
   signedOnly = false,
   /**
@@ -866,16 +866,14 @@ async function dispatch(
   // is signed, since only those deployments carry the platform's entry; and a request to a path the
   // entry reads as the internal surface is never signed, as a route or as a call.
   const signer = aud === null ? null : routerSignerOf(env);
-  // K-66: on version 2 a route changes only its tag, since it names no caller and no actor in either
-  // version; one the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`).
-  // A signed-only request is version 2 whatever the setting, and is refused rather than sent unsigned.
+  // A route the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`); a
+  // signed-only request is refused rather than sent unsigned.
   const forward = async (): Promise<Request> => {
     if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
       if (signedOnly) throw new WireVersionRefused(aud === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
       return make();
     }
     const result = await signer(make(), {
-      v: 2,
       iss: 'router',
       kind: 'route',
       aud,
