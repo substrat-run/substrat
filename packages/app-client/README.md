@@ -4,18 +4,26 @@ Pages that stay current. A page names the declared reads it shows; this library 
 together, keeps them fresh, and shows a write before the server has answered.
 
 ```ts
+// api.ts, once: everything a page imports
+import { createClient } from './api.generated.js'; // written by `substrat client` from the model
+
+export { reads } from './api.generated.js';
+export { act, live } from '@substrat-run/app-client/lit'; // or `act, useLive` from `/react`
+export const api = createClient();
+```
+
+```ts
 // main.ts, once
 import { connect, start } from '@substrat-run/app-client';
 import { queryStore } from '@substrat-run/app-client/query';
-import { api } from './api.js'; // the generated client, with the app's own fetch
+import { api } from './api.js';
 
 start(queryStore(connect(api)));
 ```
 
 ```ts
 // a Lit element
-import { act, live } from '@substrat-run/app-client/lit';
-import { api, reads } from './api.js';
+import { act, api, live, reads } from './api.js';
 
 items = live(this, () => reads.listItems({ listId: this.listId }));
 // this.items.status, this.items.data, this.items.hasMore, this.items.more()
@@ -23,7 +31,7 @@ items = live(this, () => reads.listItems({ listId: this.listId }));
 
 ```tsx
 // a React component
-import { act, useLive } from '@substrat-run/app-client/react';
+import { act, api, reads, useLive } from './api.js';
 
 const items = useLive(reads.listItems({ listId }));
 ```
@@ -35,7 +43,7 @@ await act(() => api.addItem({ listId, text }), {
 });
 ```
 
-`api` and `reads` come from the client that `substrat client` writes from the model.
+Types come from the model all the way: `items.data` is the read's own row type.
 
 ## What a page shows
 

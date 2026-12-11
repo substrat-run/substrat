@@ -14,9 +14,8 @@
  * has no list of who exists, exactly as a deployed one would not.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { act, useLive } from '@substrat-run/app-client/react';
 import { useAutoRefresh } from '@substrat-run/ui';
-import { api, ApiError, reads, walk, type Item, type List, type Paged } from './api.js';
+import { act, api, ApiError, reads, useLive, walk, type Item, type List, type Paged } from './api.js';
 import { AccountMenu, ItemsTable, ListsTable, useSession } from './elements.js';
 import { ItemNotesPanel, NotesPage, useItemNotes, useNotesPlugin } from './notes-plugin.js';
 import { Plugins } from './plugins.js';
