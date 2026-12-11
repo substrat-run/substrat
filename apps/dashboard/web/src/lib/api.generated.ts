@@ -19,6 +19,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A read that is named and not made: which one, with what input. `reads` builds them and
+ * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.
+ */
+export interface ReadOf<T> {
+  readonly operation: string;
+  /** The method of this client that makes the same read by itself. */
+  readonly method: string;
+  readonly input?: Record<string, unknown>;
+  /** Answers a page of rows, and can be asked for more of them. */
+  readonly paged?: true;
+  /** Always made by its own method, because the answer carries headers this client has to see. */
+  readonly alone?: true;
+  /** Only a type: what the read answers. Never set. */
+  readonly answers?: T;
+}
+
 export interface ClientOptions {
   /** Prefixed to every declared path. Matches `mountOperations`' own default. */
   baseUrl?: string;
@@ -1768,7 +1785,228 @@ export interface DashboardClient {
    * `POST /apps/{scopeId}/processes/note` — `dashboard/write-process-note`
    */
   writeProcessNote(input: { scopeId: string; entity: string; period: "24h" | "7d" | "30d" }): Promise<ExplanationView>;
+
+  /**
+   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
+   * reads the answer; an app calls `live` instead of this.
+   */
+  askReads(body: unknown): Promise<Response>;
 }
+
+/** What a read answers: the rows of a page, and anything else as its method answers it. */
+type AnswerOf<M extends keyof DashboardClient> = DashboardClient[M] extends (...args: never[]) => Promise<infer A>
+  ? A extends { entries: infer Rows; next: string | null } ? Rows : A
+  : never;
+
+const read = <M extends keyof DashboardClient>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>
+  (...[input]: DashboardClient[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>
+    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });
+
+/** Every read, named with its input for `live`. Making one sends nothing. */
+export const reads = {
+  /** The event edges into and out of this app */
+  appEdges: read("dashboard/app-edges", "appEdges"),
+  /** Read email sending permission for a vertical owned by this team */
+  appEmailSender: read("dashboard/app-email-sender", "appEmailSender"),
+  /** Log-line facet counts for one of this team's installed apps: request lines and ctx.log lines */
+  appLogFacets: read("dashboard/app-log-facets", "appLogFacets"),
+  /** Log templates for one of this team's installed apps */
+  appLogPatterns: read("dashboard/app-log-patterns", "appLogPatterns"),
+  /** Log-line histogram for one of this team's installed apps: request lines and ctx.log lines */
+  appLogVolume: read("dashboard/app-log-volume", "appLogVolume"),
+  /** The members, roles and open invites in one app scope */
+  appMembers: read("dashboard/app-members", "appMembers"),
+  /** One traffic summary row per installed app for this team's Apps table */
+  appMetrics: read("dashboard/app-metrics", "appMetrics"),
+  /** Log lines for one of this team's installed apps */
+  appObservabilityLogs: read("dashboard/app-observability-logs", "appObservabilityLogs", { alone: true }),
+  /** One installed app's traffic at this team's tenant grain */
+  appObservabilityMetrics: read("dashboard/app-observability-metrics", "appObservabilityMetrics"),
+  /** The owner seat of one of this team's app scopes */
+  appOwnerSeat: read("dashboard/app-owner-seat", "appOwnerSeat"),
+  /** What this app calls and which of this team's apps may call it */
+  appPeers: read("dashboard/app-peers", "appPeers"),
+  /** Request facet counts for one of this team's installed apps */
+  appRequestFacets: read("dashboard/app-request-facets", "appRequestFacets"),
+  /** Request histogram for one of this team's installed apps */
+  appRequestVolume: read("dashboard/app-request-volume", "appRequestVolume"),
+  /** Request records for one of this team's installed apps */
+  appRequests: read("dashboard/app-requests", "appRequests"),
+  /** The browsable scopes of this app's vertical */
+  appScopes: read("dashboard/app-scopes", "appScopes"),
+  /** Read the Workers trace rates of a vertical owned by this team: asked, the platform default, and what its next upload declares */
+  appTraceSampling: read("dashboard/app-trace-sampling", "appTraceSampling"),
+  /** Lifecycle move volumes for this team's installed apps */
+  businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
+  /** Connector calls for this team on Pulse's time axis */
+  connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
+  /** Whether this deployment writes AI text, and the caller’s budget for today */
+  explanationsStatus: read("dashboard/explanations-status", "explanationsStatus"),
+  /** Export this app’s data as a dump */
+  exportInstalledApp: read("dashboard/export-installed-app", "exportInstalledApp"),
+  /** Counts of one app scope's events by a selected dimension */
+  facetAppEvents: read("dashboard/facet-app-events", "facetAppEvents"),
+  /** Every app of this team with its health verdict, worst first */
+  fleetHealth: read("dashboard/fleet-health", "fleetHealth"),
+  /** One app's stored identity choice with its write-only secret redacted and its callback URL */
+  getAppAuth: read("dashboard/get-app-auth", "getAppAuth"),
+  /** Read the running application description: omit section to list sections, then pass a section id and versionId to read it. Follow nextOffset for more text. Describes intended behavior, not live permissions or data. */
+  getAppConcept: read("dashboard/get-app-concept", "getAppConcept"),
+  /** Read one addressed connection activity and masked credential fields */
+  getAppConnectionActivity: read("dashboard/get-app-connection-activity", "getAppConnectionActivity"),
+  /** One page of this app's vertical versions, its channels, and the version the app runs */
+  getAppDeployments: read("dashboard/get-app-deployments", "getAppDeployments"),
+  /** One app's declared environment and its stored values; secrets are write-only */
+  getAppEnv: read("dashboard/get-app-env", "getAppEnv"),
+  /** Recent failures of one installed app */
+  getAppFailures: read("dashboard/get-app-failures", "getAppFailures"),
+  /** Fields declared by the app's running version and returnable by its operations */
+  getAppFieldCoverage: read("dashboard/get-app-field-coverage", "getAppFieldCoverage"),
+  /** Observed field presence in one app's responses */
+  getAppFieldReads: read("dashboard/get-app-field-reads", "getAppFieldReads"),
+  /** The app's declared and observed flow */
+  getAppFlow: read("dashboard/get-app-flow", "getAppFlow"),
+  /** An app's durable install record: directory, provision, activate, hostname, identity */
+  getAppInstallSteps: read("dashboard/get-app-install-steps", "getAppInstallSteps"),
+  /** Read the current connection activity and masked credential fields */
+  getAppIntegrationActivity: read("dashboard/get-app-integration-activity", "getAppIntegrationActivity"),
+  /** One app's declared providers and live connection metadata */
+  getAppIntegrations: read("dashboard/get-app-integrations", "getAppIntegrations"),
+  /** One app's mail-in address, the landing its vertical declares, and whether the platform receives mail */
+  getAppMailIn: read("dashboard/get-app-mail-in", "getAppMailIn"),
+  /** The entity model of the version this app scope runs, and of an available update */
+  getAppModel: read("dashboard/get-app-model", "getAppModel"),
+  /** Migration, failure and stale markers over one app's traffic */
+  getAppOverlays: read("dashboard/get-app-overlays", "getAppOverlays"),
+  /** The permission surface of the version this app runs, and of an available update */
+  getAppPermissions: read("dashboard/get-app-permissions", "getAppPermissions"),
+  /** One app's process map: a declared lifecycle replayed over a period and the one before */
+  getAppProcessMap: read("dashboard/get-app-process-map", "getAppProcessMap"),
+  /** Compare this app’s running version with the current prod version */
+  getAppReleaseComparison: read("dashboard/get-app-release-comparison", "getAppReleaseComparison"),
+  /** What this app runs, the update it was given within its major with its badge and date, and a newer major it may move to */
+  getAppReleaseNotice: read("dashboard/get-app-release-notice", "getAppReleaseNotice"),
+  /** Schedule and freshness health for the version this app runs */
+  getAppSchedules: read("dashboard/get-app-schedules", "getAppSchedules"),
+  /** One installed app's traffic series and release markers */
+  getAppTraffic: read("dashboard/get-app-traffic", "getAppTraffic"),
+  /** The static files one version of this app ships */
+  getAppVersionAssets: read("dashboard/get-app-version-assets", "getAppVersionAssets"),
+  /** A vertical's release ledger: each version against its go-live, adoption and health */
+  getDeploymentReleases: read("dashboard/get-deployment-releases", "getDeploymentReleases"),
+  /** A vertical's traffic over the last `hours` (1–72, default 24) with every push and go-live marked */
+  getDeploymentTraffic: read("dashboard/get-deployment-traffic", "getDeploymentTraffic"),
+  /** The newest AI explanation of one of this team's findings, and today's budget */
+  getFindingExplanation: read("dashboard/get-finding-explanation", "getFindingExplanation"),
+  /** The newest AI note under one app's process map, and today's budget */
+  getProcessNote: read("dashboard/get-process-note", "getProcessNote"),
+  /** What promoting a version to prod would change in the permission surface and the SQL, read before the acknowledgement is given */
+  getPromotionReview: read("dashboard/get-promotion-review", "getPromotionReview"),
+  /** One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited */
+  getTrace: read("dashboard/get-trace", "getTrace"),
+  /** One PR of a linked repo and its preview: what the Build preview page shows */
+  githubPreviewRequest: read("dashboard/github-preview-request", "githubPreviewRequest"),
+  /** Whether one-click setup linked a repo to this team, and the preview mode setup would commit */
+  githubRepoLink: read("dashboard/github-repo-link", "githubRepoLink"),
+  /** The deploy workflow to commit by hand, from the same generator one-click setup uses */
+  githubWorkflowPreview: read("dashboard/github-workflow-preview", "githubWorkflowPreview"),
+  /** Whether this team's identity links in the dashboard and the shared directory agree */
+  identityMirror: read("dashboard/identity-mirror", "identityMirror"),
+  /** One page of the control-plane admin log for one of this team's apps, newest first */
+  listAppAudit: read("dashboard/list-app-audit", "listAppAudit"),
+  /** The pre-migration rewind points for this app */
+  listAppBookmarks: read("dashboard/list-app-bookmarks", "listAppBookmarks"),
+  /** The messages this app's delivery broker gave up on, oldest first, with their content: owners and admins only */
+  listAppBrokerDeadLetters: read("dashboard/list-app-broker-dead-letters", "listAppBrokerDeadLetters"),
+  /** The outstanding connect links for one app and provider: the dashboard's own and those the app mailed */
+  listAppConnectLinks: read("dashboard/list-app-connect-links", "listAppConnectLinks"),
+  /** One page of dead-lettered deliveries in this app scope */
+  listAppDeadLetters: read("dashboard/list-app-dead-letters", "listAppDeadLetters"),
+  /** One page of permission refusals in this app scope */
+  listAppDenials: read("dashboard/list-app-denials", "listAppDenials"),
+  /** An app's environments, production first: the publisher's named ones only to the team that owns the vertical */
+  listAppEnvironments: read("dashboard/list-app-environments", "listAppEnvironments"),
+  /** One page of an app's lifecycle trail (Activity panel), newest first */
+  listAppEvents: read("dashboard/list-app-events", "listAppEvents"),
+  /** An app's hostname bindings, the surfaces its vertical declares, and its untouchable default */
+  listAppHostnames: read("dashboard/list-app-hostnames", "listAppHostnames"),
+  /** The schema migrations this app has applied */
+  listAppMigrations: read("dashboard/list-app-migrations", "listAppMigrations"),
+  /** The archive forks of one of this team's apps, newest first */
+  listAppSnapshots: read("dashboard/list-app-snapshots", "listAppSnapshots"),
+  /** The tables in one of this team's app scopes */
+  listAppTables: read("dashboard/list-app-tables", "listAppTables"),
+  /** One page of this team's apps, newest first */
+  listApps: read("dashboard/list-apps", "listApps"),
+  /** The installs a vertical still backs: the list a refused delete is counting */
+  listBoundScopes: read("dashboard/list-bound-scopes", "listBoundScopes"),
+  /** The verticals this team can install: published ones and its own, each saying whether it is installable yet */
+  listCatalog: read("dashboard/list-catalog", "listCatalog"),
+  /** One channel's promotion timeline, newest first: the rollback picker */
+  listChannelHistory: read("dashboard/list-channel-history", "listChannelHistory"),
+  /** A vertical's recorded deploy, preview and provision failures, newest first (one page of 50) */
+  listDeploymentFailures: read("dashboard/list-deployment-failures", "listDeploymentFailures"),
+  /** A vertical's failures grouped by shape, over the evidence window */
+  listDeploymentIssues: read("dashboard/list-deployment-issues", "listDeploymentIssues"),
+  /** The verticals this team pushed, with their versions and where the prod channel points */
+  listDeployments: read("dashboard/list-deployments", "listDeployments"),
+  /** One page of this team's custom domains (the platform default each app rides is not listed) */
+  listDomains: read("dashboard/list-domains", "listDomains"),
+  /** Read this team's entitlement grants (owner or admin) */
+  listEntitlements: read("dashboard/list-entitlements", "listEntitlements"),
+  /** This team's suppress rules; `active` keeps the unexpired ones */
+  listFindingRules: read("dashboard/list-finding-rules", "listFindingRules"),
+  /** One page of this team's findings, most recently seen first */
+  listFindings: read("dashboard/list-findings", "listFindings"),
+  /** A repo's branches, read through one of this team's GitHub accounts */
+  listGithubBranches: read("dashboard/list-github-branches", "listGithubBranches"),
+  /** The repos one of this team's GitHub accounts granted (`account` omitted: the oldest), and every connected account */
+  listGithubRepos: read("dashboard/list-github-repos", "listGithubRepos"),
+  /** One page of this team's roster (active members and outstanding invites), newest first */
+  listMembers: read("dashboard/list-members", "listMembers"),
+  /** A vertical's live previews: each a scope with data bound to a version, at its own `--<tag>` URL */
+  listPreviews: read("dashboard/list-previews", "listPreviews"),
+  /** One page of this team's whole admin log, or one app's with `scopeId`, newest first */
+  listTeamAudit: read("dashboard/list-team-audit", "listTeamAudit"),
+  /** Every first-party provider with this team's connections and the team's apps that can connect it */
+  listTeamIntegrations: read("dashboard/list-team-integrations", "listTeamIntegrations"),
+  /** One page of this team's events across all its apps from the event lake, newest first. `since` is required, and the window from it may span at most 31 days, ending at `until` or the platform's clock, whichever is earlier: a read without `until` should ask for a little under 31 days, or pin `until` while paging */
+  listTeamLakeEvents: read("dashboard/list-team-lake-events", "listTeamLakeEvents"),
+  /** The models a model setting may be set to, with their list prices */
+  modelCatalog: read("dashboard/model-catalog", "modelCatalog"),
+  /** Logs for this team's published service versions */
+  observabilityLogs: read("dashboard/observability-logs", "observabilityLogs", { alone: true }),
+  /** Metrics for this team's published verticals */
+  observabilityMetrics: read("dashboard/observability-metrics", "observabilityMetrics"),
+  /** Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it */
+  peopleMasterChoices: read("dashboard/people-master-choices", "peopleMasterChoices"),
+  /** This team's public reads per app and host (D-86) */
+  publicReads: read("dashboard/public-reads", "publicReads"),
+  /** What this app's delivery broker still owes each receiver, its pauses, and the oldest waiting messages with their content: owners and admins only */
+  readAppBrokerQueue: read("dashboard/read-app-broker-queue", "readAppBrokerQueue"),
+  /** The causal chain leading to an event in this app scope */
+  readAppCause: read("dashboard/read-app-cause", "readAppCause"),
+  /** The event tree caused by one event in this app scope */
+  readAppEffects: read("dashboard/read-app-effects", "readAppEffects"),
+  /** One record's event history in this app scope */
+  readAppHistory: read("dashboard/read-app-history", "readAppHistory"),
+  /** The events emitted by one invocation in this app scope */
+  readAppInvocation: read("dashboard/read-app-invocation", "readAppInvocation"),
+  /** A bounded page of one of this app scope's tables */
+  readAppTable: read("dashboard/read-app-table", "readAppTable"),
+  /** This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet */
+  readBillingAllowance: read("dashboard/read-billing-allowance", "readBillingAllowance"),
+  /** Whether this team has a card on file (owner or admin) */
+  readBillingCard: read("dashboard/read-billing-card", "readBillingCard"),
+  /** Read this team's persisted metered usage (owner or admin). Only code reviews are priced: what they would cost, and what is charged */
+  readMeteredUsage: read("dashboard/read-metered-usage", "readMeteredUsage"),
+  /** What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet */
+  readPlatformUsage: read("dashboard/read-platform-usage", "readPlatformUsage"),
+  /** Zero-filled traffic series for this team's installed apps */
+  teamTraffic: read("dashboard/team-traffic", "teamTraffic"),
+  /** Bucketed traffic for this team's installed apps */
+  tenantMetricsSeries: read("dashboard/tenant-metrics-series", "tenantMetricsSeries"),
+};
 
 /**
  * The plumbing below is deliberately untyped against the interface above, and cast
@@ -2201,5 +2439,6 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/findings/${encodeURIComponent(String(input.id))}/explanation`, "POST", omit(input, ["id"]), undefined),
     writeProcessNote: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "POST", omit(input, ["scopeId"]), undefined),
+    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
   } as unknown as DashboardClient;
 }
