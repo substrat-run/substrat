@@ -105,6 +105,11 @@ export interface WakeKick {
    * hand off to production's broker.
    */
   brokerEnvironments: true;
+  /**
+   * K-74: run what is pending now, held for no broker. A live tenant's young intents are its broker's
+   * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
+   */
+  broker?: true;
 }
 
 /** What a scope keeps between its wakes, in its own storage (`SCOPE_WAKE_KEY`). */
