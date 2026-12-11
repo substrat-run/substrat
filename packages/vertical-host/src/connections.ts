@@ -55,11 +55,14 @@ export class ConnectionRequestError extends Error {
 }
 
 async function relay<S extends z.ZodTypeAny>(
-  { controlPlaneUrl, fetchImpl, ...body }: ConnectionReadAccess & object,
+  { controlPlaneUrl, fetchImpl, ...request }: ConnectionReadAccess & object,
   path: string,
   result: S,
   what: string,
 ): Promise<z.infer<S>> {
+  // An access object built for an older release still carries the credential these calls used to take,
+  // and a spread passes it without a compile error: it never goes in the body.
+  const { platformSecret: _retired, ...body } = request as { platformSecret?: unknown };
   const res = await (fetchImpl ?? globalThis.fetch.bind(globalThis))(`${controlPlaneUrl.replace(/\/+$/, '')}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -21,7 +21,8 @@ const ids = {
   tenantId: tenantId.parse('01J0000000000000000000TENA'),
   scopeId: scopeId.parse('01J0000000000000000000SCPA'),
 };
-const access = { controlPlaneUrl: 'https://cp.example/', ...ids };
+// An access object from before the calls stopped taking a credential: spread, it still compiles, and it must go nowhere.
+const access = { controlPlaneUrl: 'https://cp.example/', platformSecret: 'from-an-older-release', ...ids };
 const conn = connectionId.parse('01J0000000000000000000CNNA');
 const linkId = '01J0000000000000000000LNKA';
 const order = {
