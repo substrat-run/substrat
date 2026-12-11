@@ -231,16 +231,14 @@ describe('the relay holds a proven caller to its own scope', () => {
   });
 
   describe("a named environment's own mail through the relay (#3530 step 6)", () => {
-    const ON = { ENVIRONMENT_OWN_MAIL: 'on' };
     const from = 'office@acme.example';
     const refusedWith = async (res: Response) => (expect(res.status).toBe(403), ((await res.json()) as { error: string }).error);
 
     it.each([
-      ['with the switch off', () => viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, staging)), PREVIEW_EMAIL_REFUSAL],
-      ['for a preview no environment names', () => viaGateway('/internal/email/send', { ...mail(tA, unnamed), from }, callerHeader(tA, unnamed), ON), PREVIEW_EMAIL_REFUSAL],
-      ['with no `from`, which would go as the platform', () => viaGateway('/internal/email/send', mail(tA, staging), callerHeader(tA, staging), ON), ENVIRONMENT_PLATFORM_MAIL_REFUSAL],
-      ['on the platform credential alone', () => direct('/internal/email/send', { ...mail(tA, staging), from }, {}, ON), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
-      ["on a call proven from production's install, naming the environment as its sibling", () => viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, sA), ON), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
+      ['for a preview no environment names', () => viaGateway('/internal/email/send', { ...mail(tA, unnamed), from }, callerHeader(tA, unnamed)), PREVIEW_EMAIL_REFUSAL],
+      ['with no `from`, which would go as the platform', () => viaGateway('/internal/email/send', mail(tA, staging), callerHeader(tA, staging)), ENVIRONMENT_PLATFORM_MAIL_REFUSAL],
+      ['on the platform credential alone', () => direct('/internal/email/send', { ...mail(tA, staging), from }, {}), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
+      ["on a call proven from production's install, naming the environment as its sibling", () => viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, sA)), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
     ] as const)('is refused %s, and nothing is sent', async (_, call, error) => {
       const before = sent.length;
       expect(await refusedWith(await call())).toBe(error);
@@ -249,7 +247,7 @@ describe('the relay holds a proven caller to its own scope', () => {
 
     it('on a call proven from its own scope, is sent only through a connection that scope owns', async () => {
       const before = sent.length;
-      const error = await refusedWith(await viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, staging), ON));
+      const error = await refusedWith(await viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, staging)));
       // Admitted past every refusal above, it asked the environment's own connections, never the tenant's.
       expect(error).toContain(`no mail connection of environment scope ${staging} may send as '${from}'`);
       expect(sent).toHaveLength(before);

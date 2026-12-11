@@ -186,16 +186,16 @@ other app's `test`. The call is served there as an environment, so it causes no 
 of its own. When the other app has no environment of that name, the call is refused rather than
 sent to production. Any other preview still makes no peer calls.
 
-Some of an environment's own connections are being switched on in stages, and each one starts
-off for every app:
+An environment that you gave connections of its own sends mail through a mail connection it owns,
+and only from an address that connection covers. With no such connection, its mail is not sent.
+A connection the environment stores itself, such as a Scrive account, takes effect at once.
 
-- **Mail** from a named environment through a mail connection that the environment owns. Until
-  this is on, the environment's mail is not sent.
+Some of what an environment can do is being switched on in stages, and each part starts off for
+every app:
+
 - **Queued peer calls**, the kind an operation or a schedule asks the platform to deliver. Until
   this is on, such a call is settled without being delivered. A synchronous call already
   reaches its pair, as described above.
-- **A connection the environment stores itself**, such as a Scrive account, takes effect at
-  once. Until this is on, run `substrat scope provision` on the environment's scope after storing it.
 - **Calls answered from a recording.** When the other app has no environment of the same name, you
   can give your environment a recording of that app's answers instead:
 
