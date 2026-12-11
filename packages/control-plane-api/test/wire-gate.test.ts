@@ -934,7 +934,7 @@ describe('time, and the counter, as the gate holds them', () => {
     expect(noSeam.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', reason: null });
   });
 
-  it('gives a nonce claim one second by default, and no longer', async () => {
+  it('gives a nonce claim five seconds by default, and no longer', async () => {
     let reached!: () => void;
     const claimed = new Promise<void>((resolve) => (reached = resolve));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -950,7 +950,7 @@ describe('time, and the counter, as the gate holds them', () => {
       expect(settled).toBe(true);
       expect((await pending).status).toBe(503);
       expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(1000);
+      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(5000);
     } finally {
       vi.useRealTimers();
     }

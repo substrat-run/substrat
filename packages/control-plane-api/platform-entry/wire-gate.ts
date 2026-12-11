@@ -110,8 +110,14 @@ export interface WireGateOptions<Env> {
   readonly log?: (line: string) => void;
 }
 
-/** RFC §4: a claim that has not settled in this long is the store's failure, answered as one. */
-export const WIRE_CLAIM_TIMEOUT_MS = 1000;
+/**
+ * RFC §4: a claim that has not settled in this long is the store's failure, answered as one. Only a
+ * platform call that changes state claims, never a person's request, so the wait is paid by the
+ * platform alone. Five seconds, not one: a scope object busy with its own work (the drain after a
+ * paused store resumes, a connector pass writing into it) missed a second twice in a row, the
+ * control plane's resend included.
+ */
+export const WIRE_CLAIM_TIMEOUT_MS = 5000;
 
 /**
  * The module-worker shape the gate wraps: the stamp's output, a plain object whose other handlers

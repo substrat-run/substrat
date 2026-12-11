@@ -260,15 +260,18 @@ request is handed on as it came, so `dual` still refuses nothing new: a valid le
 served as today, and anything else meets the vertical's own checks. The count blocks the flip. In
 `signed-only` either is the fixed 5xx.
 
-**A store that exists and throws, or does not answer within a second**, is the 5xx in `signed-only`,
+**A store that exists and throws, or does not answer within five seconds**, is the 5xx in `signed-only`,
 and in `dual` for a call with no valid legacy credential beside it. In `dual` with one, the fault is
 counted as `nonce-store` and the request is served on the legacy credential, as it came. This amends
 the rule as first written, which answered the 5xx in every state. A scope object that is only now
-starting can take longer than the second, so that rule made `dual` refuse calls it served before
+starting can take longer than that, so that rule made `dual` refuse calls it served before
 signing existed. Serving admits nothing new: the same credential with no envelope at all is served in
 `dual`, so an attacker who could make the store fail gains nothing by it. The claims of an envelope
 whose nonce was not spent are never handed to the vertical, and the count still blocks the flip. The
-control plane also resends such a call once where it is answered (#4356). The store (§10, follow-on 5) reaches a version only when it is
+control plane also resends such a call once where it is answered (#4356). The wait was one second until
+production showed a scope object busy with its own work (the drain after a paused store resumed, a
+connector pass writing into it) miss it twice in a row, resend included; it is five seconds, which only
+the platform's own state-changing calls ever wait. The store (§10, follow-on 5) reaches a version only when it is
 rebuilt on a vertical-host and adapter that carry it, so a version built before counts that fault on
 every call that keeps nonces (§4), and §7's gate on `signed-only` names the store as a standing
 blocker until a record can say which versions carry it.
