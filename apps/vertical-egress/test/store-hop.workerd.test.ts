@@ -134,7 +134,6 @@ beforeAll(async () => {
         compatibilityDate,
         bindings: {
           STORE_CALLER_KEY: callerKey,
-          STORE_CALLER_ENVELOPE_V2_SCRIPT: SCRIPT,
           STORE_ACTOR_KEY: ACTOR_KEY,
         },
         serviceBindings: { STORE: SCRIPT, ISSUER: 'issuer' },
@@ -171,6 +170,7 @@ async function direct(name: string, operation: string, options: { script?: strin
   const issued = await issueScopeStoreEnvelope({
     privateKey: callerKey,
     aud: 'caller',
+    actor: 'app',
     script: options.script ?? SCRIPT,
     name,
     op: operation,
@@ -218,11 +218,10 @@ describe('a person reaches a store as themselves, verified at the router (K-67)'
 });
 
 describe('a vertical reaches only its own scope store (#2207)', () => {
-  it('the rebuilt store entry gives the driver the signed app actor and still accepts v1', async () => {
+  it('the store entry gives the driver the signed app actor', async () => {
     expect(await call({ scopeId: SCOPE, binding: 'GRAPH', operation: 'actor', proof: PROOF })).toEqual({
       status: 200, text: JSON.stringify({ result: 'app' }),
     });
-    expect(await direct(scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH'), 'actor')).toBe('200 {"result":null}');
   }, 20_000);
 
   it('the router signs a call the store entry admits, and another scope is refused before the store', async () => {

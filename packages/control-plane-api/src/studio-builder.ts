@@ -33,7 +33,7 @@ import { recordedIssuerOf } from './studio-sign-in.js';
  */
 
 export interface StudioBuilderDeps {
-  admin: Pick<ScopeHost['admin'], 'getTenant' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest'>;
+  admin: Pick<ScopeHost['admin'], 'getTenant' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest' | 'admitStudioBuilder'>;
   actor: PlatformActorId;
   /** Run `operation` in the scope as the platform's studio, with `input`, and return what it answered. */
   ask: (scope: Scope, operation: string, input: StudioBuilderInput) => Promise<unknown>;
@@ -70,5 +70,17 @@ export async function studioBuilderAnswerFor(
   if (!answered.success) {
     throw new ControlPlaneError(502, `the app serving scope ${input.scopeId} answered ${STUDIO_BUILDER_CONTRACT} with something else`);
   }
-  return answered.data.allowed ? { allowed: true } : { allowed: false };
+  if (!answered.data.allowed) return { allowed: false };
+  // D-94: every admission is written to the admin log of the tenant holding the scope, before it is
+  // answered. A host that cannot write it admits nobody.
+  if (!admin.admitStudioBuilder) throw new ControlPlaneError(501, 'this host cannot record a studio admission (D-94)');
+  await admin.admitStudioBuilder(actor, {
+    tenantId,
+    scopeId: scope.id,
+    vertical: scope.vertical,
+    versionId,
+    issuer: input.issuer,
+    sub: input.sub,
+  });
+  return { allowed: true };
 }

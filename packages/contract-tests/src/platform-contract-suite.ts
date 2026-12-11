@@ -72,5 +72,21 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
       const system = await fixture.host.getSystemScope(MODULE_ID as ModuleId, t, s);
       expect(await refusal(system.invoke('pc/notes'))).toBe('permission_denied');
     });
+
+    it("writes a studio admission to the holding tenant's admin log, and refuses a scope that is not its", async () => {
+      const admission = { tenantId: t, scopeId: s, vertical: 'platform-contract-vertical', versionId: 'v-1', issuer: 'https://login.acme.test', sub: 'person-1' };
+      await fixture.host.admin.admitStudioBuilder!(staff, admission);
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['admitStudioBuilder'], tenantId: t });
+      expect(rows).toEqual([
+        expect.objectContaining({
+          tenantId: t,
+          scopeId: s,
+          vertical: admission.vertical,
+          after: { vertical: admission.vertical, versionId: 'v-1', issuer: admission.issuer, sub: 'person-1' },
+        }),
+      ]);
+      const elsewhere = { ...admission, scopeId: scopeId.parse(ulid()) };
+      expect(await refusal(fixture.host.admin.admitStudioBuilder!(staff, elsewhere))).toBe('not_found');
+    });
   });
 }

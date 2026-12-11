@@ -266,8 +266,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
   ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
   and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
-  builder's credential is refused, and a tenant that provisioned none lists none. A control plane
-  run without it, which is the default everywhere, answers `501`.
+  builder's credential is refused, and a tenant that provisioned none lists none. The hosted platform
+  has it on. A control plane run without it, which is the default, answers `501`.
 - **A managed tenant's usage, read by its manager** —
   `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
   path with the usage of one tenant it provisioned: the same window, sections and states as the

@@ -1169,6 +1169,10 @@ export class BrokerStore {
    * dead delivery inside its retention moves, so a resend repeated, sent after the message landed, or
    * after the dead letter expired, changes nothing and the receiver gets it at most once. `receiver` omitted: at every receiver where it is dead. Returns how
    * many deliveries it moved.
+   *
+   * K-74: a receiver that gets one back has its pause ended too, as `resumeReceiver` does: whoever
+   * resends has fixed the receiver, and the message would otherwise wait the pause out. The next send is
+   * still the one probe. A slow-down stays, since the receiver asked for that wait itself.
    */
   resend(id: string, receiver: string | undefined, now: number): number {
     // #3488: a message past its sender's time to live is not worth delivering, by the sender's own
@@ -1181,6 +1185,7 @@ export class BrokerStore {
       id,
       receiver,
       now,
+      (at) => this.sql.run('UPDATE broker_receivers SET blocked_until = ? WHERE receiver = ? AND open = 1 AND blocked_until > ?', now, at, now),
     );
   }
 
@@ -1235,7 +1240,7 @@ export class BrokerStore {
     return this.settleDead('discarded', `UPDATE broker_deliveries SET state = 'discarded', settled_at = ?`, id, receiver, now);
   }
 
-  private settleDead(outcome: 'resent' | 'discarded', update: string, id: string, receiver: string | undefined, now: number): number {
+  private settleDead(outcome: 'resent' | 'discarded', update: string, id: string, receiver: string | undefined, now: number, also?: (receiver: string) => void): number {
     return this.sql.transaction(() => {
       const where = "WHERE message_id = ? AND state = 'dead' AND dead_at > ? AND (? IS NULL OR receiver = ?)";
       const args = [id, now - this.timing.deadLetterRetentionMs, receiver ?? null, receiver ?? null];
@@ -1251,6 +1256,7 @@ export class BrokerStore {
         );
       }
       this.sql.run(`${update} ${where}`, now, ...args);
+      if (also) for (const m of moved) also(m.receiver);
       return moved.length;
     });
   }

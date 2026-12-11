@@ -32,7 +32,6 @@ export * from './script-names.js';
 export {
   SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
-  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -46,10 +45,8 @@ export {
   scopeStoreBodyDigest,
   scopeStoreEnvelopeAdmits,
   scopeStoreEnvelopeFresh,
-  STORE_SETTING_ALL,
   STORE_STAGE_MAX_AGE_MS,
   STORE_CALL_MAX_BYTES,
-  storeSettingSelects,
   STORE_DUMP_PAGE_MAX_BYTES,
   STORE_FENCE_DRAINING_CODE,
   STORE_FENCED_CODE,
@@ -62,7 +59,6 @@ export {
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
-  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
