@@ -17,7 +17,7 @@
  * switch until the progress count has been watched through several promotes, so a scope whose
  * intent gave up is still reached.
  */
-import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
+import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
 import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
@@ -38,7 +38,7 @@ export const RECONCILE_ON_WAKE_ACTOR: PlatformActorId = platformActorId.parse('0
 export const PLATFORM_SWEEP_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000SW');
 
 export interface ProvisionReconcileIntentDeps {
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned'>;
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned' | 'contractBindingsTo'>;
   /** `RECONCILE_ON_WAKE_ACTOR` in the control plane, so the receipt's admin-log row names this path. */
   actor: PlatformActorId;
   /**
@@ -91,7 +91,8 @@ export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): P
     const serving: ServingPointer | null = state
       ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
       : null;
-    const due = provisionReconcileTarget(rec, serving);
+    const contracts = seatedContractsOf(await deps.admin.contractBindingsTo(deps.actor, ctx.tenantId, ctx.scopeId));
+    const due = provisionReconcileTarget(rec, serving, contracts);
     if (!due) return done({ outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) });
     const outcome = await deps.reconcile(ctx.tenantId, ctx.scopeId, due.target);
     // A 501: nothing ran, so nothing is recorded, as the batched pass counts it. Settled, since asking

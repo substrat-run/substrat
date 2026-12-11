@@ -663,6 +663,11 @@ import {
   type InstallsReconciled,
   type ServingPointer,
   collectPeers,
+  contractsColumnOf,
+  peerBindingOf,
+  type ContractBindingTo,
+  type ContractBindingsApplied,
+  type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
   connectorCallRecord,
@@ -1166,11 +1171,15 @@ export interface ControlPlaneStub {
   /** #1706: "vertical Y in tenant T", by the kernel's one rule — see `HostAdmin.resolveVerticalInstance`. */
   resolveVerticalInstance(tenantId: string, vertical: string): Promise<VerticalResolution>;
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): Promise<unknown>;
-  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number } | undefined>;
-  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number }[]>;
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null): Promise<
+  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number; contracts?: string | null } | undefined>;
+  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number; contracts?: string | null }[]>;
+  /** App contracts step 5: the live contract bindings pointing at a scope (kernel `contractBindingsToIn`). */
+  contractBindingsTo(tenantId: string, targetScopeId: string): Promise<ContractBindingTo[]>;
+  contractBindingTargets(): Promise<ContractBindingsOfTarget[]>;
+  /** `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's. */
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null, keepHeld?: boolean): Promise<
     { ok: true; changed: boolean; previous: string | null } |
-    { ok: false; code: 'not_found'; message: string }
+    { ok: false; code: 'not_found' | 'conflict'; message: string }
   >;
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
   homeScopeOf(tenantId: string, vertical: string, environment?: string): Promise<string | null>;
@@ -1293,7 +1302,7 @@ export interface ControlPlaneStub {
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
     after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[]): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -2330,6 +2339,13 @@ interface ScopeStubRpc {
     /** #3721: refreshed in the same unit, only where the scope already enforces entitlements. */
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
+  /** App contracts step 5b: the scope's bound markers converged on the directory's contract
+   *  bindings to it, and each bound contract's offered keys seated, in one unit. */
+  applyContractBindingsFor(
+    tenantId: TenantId,
+    scopeId: string,
+    bindings: readonly ContractBindingTo[],
+  ): Promise<ContractBindingsApplied | { refused: 'tenant' }>;
   /** Tombstone a scope tuple by exact (subject, relation, object). Idempotent. */
   revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean>;
   revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean>;
@@ -10553,15 +10569,26 @@ export class CloudflareScopeHost implements ScopeHost {
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = await this.cp.peerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical));
         await this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? peerBindingSchema.parse({ tenantId, callerScopeId, vertical: row.vertical ?? vertical, targetScopeId: row.target_scope_id, invalidated: row.invalidated === 1 }) : undefined;
+        return row ? peerBindingSchema.parse(peerBindingOf(tenantId, callerScopeId, row.vertical ?? vertical, row)) : undefined;
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
         const rows = await this.cp.peerBindings(tenantId, callerScopeId);
         await this.recordAccess(actor, 'peerBindings', { tenantId, scopeId: callerScopeId }, null, rows.length);
-        return rows.map((r) => peerBindingSchema.parse({ tenantId, callerScopeId, vertical: r.vertical, targetScopeId: r.target_scope_id, invalidated: r.invalidated === 1 }));
+        return rows.map((r) => peerBindingSchema.parse(peerBindingOf(tenantId, callerScopeId, r.vertical, r)));
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null) => {
-        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId);
+      // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
+      contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
+        const rows = await this.cp.contractBindingsTo(tenantId, targetScopeId);
+        await this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
+        return rows;
+      },
+      contractBindingTargets: async (actor: PlatformActorId) => {
+        const rows = await this.cp.contractBindingTargets();
+        await this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
+        return rows;
+      },
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean }) => {
+        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts), how?.keepHeld === true);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
       },
@@ -11220,7 +11247,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }));
+          }), outcome?.contracts);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);
@@ -15147,6 +15174,13 @@ export class CloudflareScopeHost implements ScopeHost {
      *  seat, in bounded passes. Never a revoked key; a key is taken back only when the shape
      *  declares it `retired` (#2082). Absent ⇒ no reconcile. */
     entityGrants?: readonly EntityGrantShape[];
+    /** App contracts step 5b: the directory's live contract bindings to THIS scope, as the platform
+     *  read them (`HostAdmin.contractBindingsTo`). Applied after the seat in their own unit: each
+     *  listed install's bound marker is written (a tombstoned one revived, since the directory is
+     *  the record), every live marker not listed is tombstoned, and each bound contract's offered
+     *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
+     *  platform predating step 5b never unbinds anything. */
+    contractBindings?: readonly ContractBindingTo[];
   }): Promise<{
     /** #2993 part 3: the type the scope holds, when the call named one. */
     scopeType?: string;
@@ -15161,6 +15195,8 @@ export class CloudflareScopeHost implements ScopeHost {
     boundShapeTypes?: string[];
     /** #2430: delivered connection grants not seated because they name a reserved key; absent when none. */
     skippedConnectionGrants?: SkippedConnectionGrant[];
+    /** App contracts step 5b: with `contractBindings`, the markers written new and tombstoned. */
+    contractBindings?: ContractBindingsApplied;
   }> {
     const carry = recordedOffFromWire(input);
     await this.placeNewScope(input.scopeId);
@@ -15262,6 +15298,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const shapes = input.entityGrants
       ? await this.topUpEntityGrantShapesLocal(input.tenantId, input.scopeId, input.entityGrants)
       : null;
+    const contractBindings = input.contractBindings
+      ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
+      : undefined;
     if (!ownerRoleApplies) {
       console.warn(JSON.stringify({
         event: 'scope-provision-owner-role-skipped',
@@ -15278,6 +15317,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),
       ...(shapes?.boundEver ? { boundShapeTypes: shapes.boundEver } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
+      ...(contractBindings ? { contractBindings } : {}),
     };
   }
 
@@ -15637,7 +15677,18 @@ export class CloudflareScopeHost implements ScopeHost {
     switchFences?: Readonly<Record<string, string>>;
     /** #3721: the tenant's entitlements as the platform gathered them. Absent ⇒ untouched. */
     entitlements?: EntitlementGrant[];
-  }): Promise<{ switchedOff?: SwitchedOff[]; skippedConnectionGrants?: SkippedConnectionGrant[] }> {
+    /** App contracts step 5b: the directory's live contract bindings to THIS scope, as the platform
+     *  read them (`HostAdmin.contractBindingsTo`). Applied after the seat in their own unit: each
+     *  listed install's bound marker is written (a tombstoned one revived, since the directory is
+     *  the record), every live marker not listed is tombstoned, and each bound contract's offered
+     *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
+     *  platform predating step 5b never unbinds anything. */
+    contractBindings?: readonly ContractBindingTo[];
+  }): Promise<{
+    switchedOff?: SwitchedOff[];
+    skippedConnectionGrants?: SkippedConnectionGrant[];
+    contractBindings?: ContractBindingsApplied;
+  }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const carry = recordedOffFromWire(input);
@@ -15658,10 +15709,30 @@ export class CloudflareScopeHost implements ScopeHost {
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const { switchedOff } = seated;
+    const contractBindings = input.contractBindings
+      ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
+      : undefined;
     return {
       ...(carry ? { switchedOff } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
+      ...(contractBindings ? { contractBindings } : {}),
     };
+  }
+
+  /**
+   * App contracts step 5b: converge `scopeId`'s bound markers on the directory's contract bindings
+   * to it, with the offered keys of each bound contract seated for the caller's app. Convergent:
+   * a failure leaves the scope as the last apply left it, and the next reconcile carries the whole
+   * list again. A scope that no longer serves `tenantId` is K-3's refusal.
+   */
+  async applyContractBindingsLocal(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    bindings: readonly ContractBindingTo[],
+  ): Promise<ContractBindingsApplied> {
+    const applied = await this.scopeStub(scopeId).applyContractBindingsFor(tenantId, scopeId, bindings);
+    if ('refused' in applied) throw unknownScopeForTenant(tenantId, scopeId);
+    return applied;
   }
 
   /**

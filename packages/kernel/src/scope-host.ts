@@ -3,6 +3,7 @@ import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './sco
 import type { ModuleLog } from './module-log.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
+import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
@@ -1363,6 +1364,11 @@ export interface ReconcileOutcome {
    * unknown: every such shape of the version counts as bound.
    */
   boundShapes?: string[];
+  /**
+   * App contracts step 5b: the contract bindings the reconcile delivered (`seatedContractsOf`). Absent
+   * reads as none, so an install the directory holds bindings to is reconciled again.
+   */
+  contracts?: string[];
 }
 
 export type MigrateScopeOutcome =
@@ -3478,6 +3484,13 @@ export interface HostAdmin {
   /**
    * Bind or clear this caller's target. Both endpoints are checked in the directory at write. A caller holds
    * one row per app: a row it has for the app under its other name goes with the write (`peerBindingWrite`).
+   * `contracts` (app-contracts step 5) records the contracts a contract binding was made for, which
+   * the target's provision turns into bound markers; absent keeps what the row already records, so a
+   * binding moved to another install of the app keeps them, and an empty list records none. A cleared
+   * binding takes them with it.
+   * `keepHeld` is a writer that may make a binding and never move one: a row already naming another
+   * install is refused (`conflict`), judged in the write's own transaction, so of two such writes at
+   * once the later cannot take the row off the earlier.
    */
   setPeerBinding(
     actor: PlatformActorId,
@@ -3485,7 +3498,20 @@ export interface HostAdmin {
     callerScopeId: ScopeId,
     vertical: string,
     targetScopeId: ScopeId | null,
+    contracts?: readonly string[],
+    how?: { readonly keepHeld?: boolean },
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
+  /**
+   * App contracts step 5: the live contract bindings pointing at `targetScopeId`
+   * (`contractBindingsToIn`), which a provision or reconcile of that scope delivers so its bound
+   * markers converge on them. Recorded as an admin read.
+   */
+  contractBindingsTo(actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId): Promise<ContractBindingTo[]>;
+  /**
+   * The same for every install of the fleet that holds one, in one read (`contractBindingTargetsIn`):
+   * what the provision reconcile compares each install's recorded list with. Recorded as an admin read.
+   */
+  contractBindingTargets(actor: PlatformActorId): Promise<ContractBindingsOfTarget[]>;
 
   // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
 

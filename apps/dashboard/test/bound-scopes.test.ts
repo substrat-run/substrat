@@ -438,8 +438,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
         ids.push(id);
       }
       const [shelf, label] = ids as [ScopeId, ScopeId];
-      await host.admin.setPeerBinding(staff, T, label, 'bound/shelf', shelf);
-      if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label);
+      await host.admin.setPeerBinding(staff, T, label, 'bound/shelf', shelf, [person]);
+      if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label, [tag]);
       const listed = async () =>
         (await dash.invoke<{ entries: { app_scope_id: string }[] }>('dashboard/list-apps', {})).entries.map((a) => a.app_scope_id).sort();
       const names = async () => (await host.admin.listHostnames(staff, { tenantId: T })).map((h) => h.hostname).sort();
