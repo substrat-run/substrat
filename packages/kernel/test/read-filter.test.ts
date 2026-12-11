@@ -28,9 +28,13 @@ const world = schema(`
 `);
 
 describe('the tables a statement names', () => {
-  it('reads quoted, dotted and commented names, and never a string literal', () => {
-    expect(sorted(tablesNamed(`SELECT i.* FROM main."items" i /* lists */ JOIN [Item Tags] t ON t.item_id = i.id WHERE i.title = 'counts'`, world)))
+  it('reads quoted, dotted and commented names, and a string literal only where it names a table', () => {
+    expect(sorted(tablesNamed(`SELECT i.* FROM main."items" i /* lists */ JOIN [Item Tags] t ON t.item_id = i.id WHERE i.title = 'milk'`, world)))
       .toEqual(['item tags', 'items']);
+    // SQLite reads `FROM 'counts'` as the table, so a literal matching a table counts as it.
+    expect(sorted(tablesNamed(`SELECT count(*) FROM 'counts'`, world))).toEqual(['counts']);
+    expect(sorted(tablesWritten(`INSERT INTO 'lists' (id) VALUES (?)`, schema(`CREATE TABLE lists (id TEXT); CREATE TABLE log (id TEXT);
+      CREATE TRIGGER lists_log AFTER INSERT ON lists BEGIN INSERT INTO 'log' (id) VALUES (new.id); END;`)))).toEqual(['lists', 'log']);
   });
 
   it('counts a view as every table', () => {
@@ -53,12 +57,31 @@ describe('what a statement says about time and chance', () => {
     ['SELECT CURRENT_TIMESTAMP', { clock: true, chance: false }],
     ['SELECT date()', { clock: true, chance: false }],
     [`SELECT strftime('%s')`, { clock: true, chance: false }],
-    [`SELECT strftime('%s', due) FROM items`, { clock: false, chance: false }],
+    [`SELECT strftime('%s', due) FROM items`, { clock: false, chance: false, dates: true }],
     ['SELECT * FROM items ORDER BY random()', { clock: false, chance: true }],
+    // A quoted name is still a call.
+    ['SELECT "random"()', { clock: false, chance: true }],
+    ['SELECT "datetime"()', { clock: true, chance: false }],
     [`SELECT * FROM items WHERE title = 'random()'`, { clock: false, chance: false }],
   ])('%s', (sql, marks) => {
     expect(textMarks(sql)).toEqual(marks);
   });
+});
+
+it('gives a statement naming a view what the views say about time and chance', () => {
+  const views = schema(`CREATE TABLE items (id TEXT); CREATE VIEW lucky AS SELECT random() AS r; CREATE VIEW stamped AS SELECT CURRENT_TIMESTAMP AS at`);
+  expect(textMarks('SELECT * FROM lucky', views)).toEqual({ clock: true, chance: true });
+  expect(textMarks('SELECT * FROM items', views)).toEqual({ clock: false, chance: false });
+});
+
+it("judges a date function's bindings: a bound 'now' reads the clock", () => {
+  const marks = textMarks(`SELECT strftime('%s', ?) AS at`);
+  const run = (bindings: unknown[]) => {
+    const record = emptyRecord();
+    recordStatement(record, new Set(), marks, bindings);
+    return record.clock;
+  };
+  expect([run(['now']), run([' NOW ']), run(['2026-01-01'])]).toEqual([true, true, false]);
 });
 
 it('marks the kernel tables whose rows expire, so a check that reads one is partly', () => {

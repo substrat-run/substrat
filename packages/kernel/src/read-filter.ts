@@ -7,7 +7,9 @@
  * - **A read is recorded while it runs.** The tables named in the text of every statement it sends
  *   through the scope's one SQL handle are collected, the kernel's own tables included, so the
  *   grants and roles a check looked at are part of the record. A view, or a text the scanner cannot
- *   read, counts as everything.
+ *   read, counts as everything, and a view carries the clock and chance marks of every view's body.
+ *   A single-quoted name that is also a table's counts as that table: SQLite reads `FROM 'items'` as
+ *   the table.
  * - **A write is matched by the tables its text names, closed over the schema**: a trigger on a
  *   written table writes what its body names, and a foreign key's cascade writes the tables that
  *   reference it. A schema change counts as everything.
@@ -47,12 +49,14 @@ export interface ScopeSchema {
   readonly referencedBy: ReadonlyMap<string, ReadonlySet<string>>;
   /** The kernel's own tables that carry an `expires_at` column: a check that reads one may change with time. */
   readonly expiring: ReadonlySet<string>;
+  /** Every view body's text marks together: what a statement naming any view takes on. */
+  readonly viewMarks: TextMarks;
 }
 
 const lower = (s: string) => s.toLowerCase();
 /** The name a token means, schema prefix dropped (`main.items` is `items`). */
 const nameOf = (t: SqlToken): string => lower(t.parts ? t.parts[t.parts.length - 1]! : t.text);
-/** A string literal is data, never a name. */
+/** A string literal. Counted as a name only where it matches one, which over-approximates. */
 const isLiteral = (t: SqlToken): boolean => t.quote === "'";
 
 function addTo(map: Map<string, Set<string>>, key: string, value: string): void {
@@ -76,10 +80,11 @@ export function schemaOf(rows: readonly SchemaRow[]): ScopeSchema {
     const tokens = scan(row.sql);
     if (row.type === 'trigger') {
       const on = lower(row.tbl_name);
-      // Over-approximate: every table the trigger's text names, its WHEN and its body alike.
-      for (const t of tokens ?? []) if (!isLiteral(t) && tables.has(nameOf(t))) addTo(triggered, on, nameOf(t));
+      // Over-approximate: every table the trigger's text names, its WHEN and its body alike, a
+      // single-quoted one included (`INSERT INTO 'log'` writes the table).
+      for (const t of tokens ?? []) if (!t.punct && tables.has(nameOf(t))) addTo(triggered, on, nameOf(t));
       // A trigger whose text cannot be read writes everything a write to its table could.
-      if (tokens === null || (tokens.some((t) => !isLiteral(t) && views.has(nameOf(t))))) addTo(triggered, on, '*');
+      if (tokens === null || tokens.some((t) => !t.punct && views.has(nameOf(t)))) addTo(triggered, on, '*');
     } else if (row.type === 'table') {
       const self = lower(row.name);
       if (tokens === null) continue;
@@ -90,7 +95,16 @@ export function schemaOf(rows: readonly SchemaRow[]): ScopeSchema {
       if (self.startsWith(SPINE_PREFIX) && tokens.some((t) => !isLiteral(t) && lower(t.text) === 'expires_at')) expiring.add(self);
     }
   }
-  return { tables, views, triggered, referencedBy, expiring };
+  // A view's body is not in the statement that names it, so its clock and chance would be lost.
+  let clock = false;
+  let chance = false;
+  for (const row of rows) {
+    if (row.type !== 'view') continue;
+    const marks = textMarks(row.sql ?? '');
+    clock ||= marks.clock;
+    chance ||= marks.chance;
+  }
+  return { tables, views, triggered, referencedBy, expiring, viewMarks: { clock, chance } };
 }
 
 function scan(sql: string): SqlToken[] | null {
@@ -107,7 +121,7 @@ export function tablesNamed(sql: string, schema: ScopeSchema): TableSet {
   if (tokens === null) return EVERY_TABLE;
   const found = new Set<string>();
   for (const t of tokens) {
-    if (t.punct || isLiteral(t)) continue;
+    if (t.punct) continue;
     const name = nameOf(t);
     if (schema.views.has(name)) return EVERY_TABLE;
     if (schema.tables.has(name)) found.add(name);
@@ -140,43 +154,64 @@ export interface TextMarks {
   readonly clock: boolean;
   /** Calls `random()` or `randomblob()`: two runs over the same data may differ. */
   readonly chance: boolean;
+  /**
+   * Calls a date function with arguments, so a bound `'now'` reads the clock. The scanner cannot see
+   * a binding (`?` leaves no token, `:t` reads as a name), so the host judges the bindings per run.
+   */
+  readonly dates?: boolean;
 }
 
 const CLOCK_WORDS = new Set(['current_timestamp', 'current_date', 'current_time']);
 const DATE_FUNCTIONS = new Set(['date', 'time', 'datetime', 'julianday', 'unixepoch', 'strftime', 'timediff']);
 const CHANCE_FUNCTIONS = new Set(['random', 'randomblob']);
 
-export function textMarks(sql: string): TextMarks {
+/**
+ * What a statement's text says about time and chance. Given the schema, a statement that names a
+ * view takes on what the views' bodies say.
+ */
+export function textMarks(sql: string, schema?: ScopeSchema): TextMarks {
   const tokens = scan(sql);
   // Unreadable: assume the worst of both.
   if (tokens === null) return { clock: true, chance: true };
   let clock = false;
   let chance = false;
+  let dates = false;
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i]!;
     if (t.punct) continue;
     const word = lower(t.text);
+    if (schema?.views.has(nameOf(t))) {
+      clock ||= schema.viewMarks.clock;
+      chance ||= schema.viewMarks.chance;
+    }
+    const open = tokens[i + 1];
+    // A call, however its name is quoted: SQLite runs `"random"()` as `random()`.
+    if (open?.punct && open.text === '(') {
+      if (CHANCE_FUNCTIONS.has(word)) chance = true;
+      // `date()` and `strftime('%s')` read the clock: no time value is given. Over-approximate the
+      // one-argument `strftime`, whose only argument is its format. Any other call may be given
+      // `'now'` in a binding.
+      if (DATE_FUNCTIONS.has(word)) {
+        const close = tokens[i + 2];
+        const one = tokens[i + 3];
+        if (close?.punct && close.text === ')') clock = true;
+        else if (word === 'strftime' && one?.punct && one.text === ')') clock = true;
+        else dates = true;
+      }
+      continue;
+    }
     if (isLiteral(t)) {
       if (word === 'now') clock = true;
       continue;
     }
     if (t.quoted) continue;
     if (CLOCK_WORDS.has(word)) clock = true;
-    const open = tokens[i + 1];
-    if (open?.punct && open.text === '(') {
-      if (CHANCE_FUNCTIONS.has(word)) chance = true;
-      // `date()` and `strftime('%s')` read the clock: no time value is given. Over-approximate the
-      // one-argument `strftime`, whose only argument is its format.
-      if (DATE_FUNCTIONS.has(word)) {
-        const close = tokens[i + 2];
-        const one = tokens[i + 3];
-        if (close?.punct && close.text === ')') clock = true;
-        else if (word === 'strftime' && one?.punct && one.text === ')') clock = true;
-      }
-    }
   }
-  return { clock, chance };
+  return dates && !clock ? { clock, chance, dates } : { clock, chance };
 }
+
+/** Whether a binding is SQLite's `'now'`, which a date function reads as the clock. */
+const isNow = (value: unknown): boolean => typeof value === 'string' && value.trim().toLowerCase() === 'now';
 
 /**
  * Which tables were written, and when, since the object woke (RFC live-client §4, step 1). In memory
@@ -249,9 +284,12 @@ export function emptyRecord(): ReadRecord {
   return { tables: new Set<string>(), clock: false, outside: false, chance: false };
 }
 
-/** Add a statement's tables and text marks to a record. */
-export function recordStatement(record: ReadRecord, tables: TableSet, marks: TextMarks): void {
-  if (marks.clock) record.clock = true;
+/**
+ * Add a statement's tables and text marks to a record. `bindings` are the values the statement runs
+ * with: a date function given `'now'` through one reads the clock.
+ */
+export function recordStatement(record: ReadRecord, tables: TableSet, marks: TextMarks, bindings: readonly unknown[] = []): void {
+  if (marks.clock || (marks.dates === true && bindings.some(isNow))) record.clock = true;
   if (marks.chance) record.chance = true;
   if (record.tables === EVERY_TABLE) return;
   if (tables === EVERY_TABLE) {

@@ -19,7 +19,7 @@ const READ_TOGETHER_USE = permissionKey.parse('together:use');
 
 type Inside = {
   checkWatched(...args: unknown[]): Promise<{ checked: WatchedCheck[] } | { failure: unknown }>;
-  revision: { startNotes(): WriteNotes; revisionNow(): number };
+  revision: { startNotes(): WriteNotes; revisionNow(): number; transaction<T>(run: () => Promise<T>): Promise<T> };
   sql: SqlStorage;
 };
 
@@ -129,5 +129,23 @@ describe('the write notes', () => {
     const woke = new WriteNotes('after-a-sleep');
     expect(stillClean(checkedAt, tables, woke, elsewhere.revision)).toBe(false);
     expect(stillClean(checkedAt, tables, woke, checkedAt.revision)).toBe(true);
+  });
+
+  it('note the revision row the bump moves, and forget a schema change a rollback took back', async () => {
+    const s = await freshScope();
+    const before = await inside(s, (scope) => scope.revision.startNotes().at);
+    await (await host.getScope(alice, t, s)).invoke('together/add', { first: 0, count: 1 });
+    expect(await inside(s, (scope) => scope.revision.startNotes().writtenSince(new Set(['_substrat_meta']), before))).toBe(true);
+
+    const known = await inside(s, async (scope) => {
+      await scope.revision.transaction(async () => {
+        scope.sql.exec('CREATE TABLE gone_soon (id TEXT)');
+        // A write after it judges names by a schema holding the new table.
+        scope.sql.exec(`INSERT INTO gone_soon (id) VALUES ('x')`);
+        throw new Error('rolled back');
+      }).catch(() => undefined);
+      return (scope.revision as unknown as { schema(): { tables: ReadonlySet<string> } }).schema().tables.has('gone_soon');
+    });
+    expect(known).toBe(false);
   });
 });

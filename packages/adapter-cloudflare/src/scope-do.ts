@@ -1731,6 +1731,9 @@ function decodeDumpCursor(cursor: string): DumpCursor {
  * the bump with it) or a commit the next write bumps again. Clearing more often only over-counts,
  * and over-counting only refuses a restore that could have landed.
  */
+/** The table the revision bump writes, as the write notes name it (#4361 row 6). */
+const REVISION_TABLE: ReadonlySet<string> = new Set(['_substrat_meta']);
+
 class WriteRevision {
   /** Whether the current run, in the current transaction scope, already holds a bump. */
   private covered = false;
@@ -1764,6 +1767,8 @@ class WriteRevision {
   private schemaNow: ScopeSchema | null = null;
   /** A statement's tables and marks, by its text (bounded, cleared with the schema). */
   private readonly named = new Map<string, { read: TableSet; written: TableSet; marks: TextMarks }>();
+  /** Schema-changing statements run so far: a transaction that ran one and rolled back forgets the schema. */
+  private schemaChanges = 0;
   readonly sql: SqlStorage;
   /** The handle every statement runs on: the runtime's, under the scope-work meter when there is one (#3316). */
   private readonly raw: SqlStorage;
@@ -1786,8 +1791,10 @@ class WriteRevision {
     this.raw = raw;
     const run = (query: string, ...bindings: unknown[]) => {
       if (this.isWrite(query)) {
-        if (this.notes !== null) this.note(query);
-        else if (this.schemaNow !== null && changesSchema(query)) this.forgetSchema();
+        const ddl = changesSchema(query);
+        if (ddl) this.schemaChanges += 1;
+        if (this.notes !== null) this.note(query, ddl);
+        else if (ddl) this.forgetSchema();
       }
       if (this.bypass) {
         // Enforced, not trusted, as `bookkeeping` is: a write here that is not the capture's own
@@ -1821,7 +1828,7 @@ class WriteRevision {
     const exec = (query: string, ...bindings: unknown[]) => {
       if (this.recorder !== null) {
         const seen = this.statement(query);
-        recordStatement(this.recorder, seen.read, seen.marks);
+        recordStatement(this.recorder, seen.read, seen.marks, bindings);
       }
       const cursor = run(query, ...bindings);
       this.cursors?.push(cursor);
@@ -1876,8 +1883,12 @@ class WriteRevision {
   /** `storage.transactionSync`, at a transaction boundary. */
   transactionSync<T>(run: () => T): T {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return this.storage.transactionSync(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
@@ -1886,11 +1897,23 @@ class WriteRevision {
   /** `storage.transaction`, at a transaction boundary. */
   async transaction<T>(run: () => Promise<T>): Promise<T> {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return await this.storage.transaction(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
+  }
+
+  /**
+   * A rolled-back transaction (`ctx.atomic`'s included) that changed the schema leaves the cached one
+   * describing a schema SQLite no longer has. Only then: a batched read always rolls back.
+   */
+  private forgetRolledBackSchema(changes: number): void {
+    if (this.schemaChanges !== changes) this.forgetSchema();
   }
 
   private bump(): void {
@@ -1900,6 +1923,8 @@ class WriteRevision {
        ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
       WRITE_REVISION_KEY,
     );
+    // The bump runs on `raw`, past the notes: a read of the revision row must still see it move.
+    this.notes?.wrote(REVISION_TABLE);
     this.covered = true;
     queueMicrotask(() => {
       this.covered = false;
@@ -1960,9 +1985,9 @@ class WriteRevision {
     return false;
   }
 
-  private note(query: string): void {
+  private note(query: string, ddl: boolean): void {
     // A schema change can change every table, and what the names in later statements mean.
-    if (changesSchema(query)) {
+    if (ddl) {
       this.notes!.wrote(EVERY_TABLE);
       this.forgetSchema();
       return;
@@ -1978,7 +2003,7 @@ class WriteRevision {
       seen = {
         read: tablesNamed(query, schema),
         written: write ? tablesWritten(query, schema) : new Set<string>(),
-        marks: textMarks(query),
+        marks: textMarks(query, schema),
       };
       if (this.named.size >= 512) this.named.clear();
       this.named.set(query, seen);
@@ -4405,9 +4430,17 @@ function scopeClass(
           delegationCeilingOf(delegated), delegated, undefined, undefined, current,
         );
         ctx.pageContinuation = () => cursors;
-        // `at`, not `ctx.now()`: the trash check reads no time a read's answer depends on, so it marks no clock.
+        // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
+        // horizon does, and its refusal turns into an answer when the horizon passes, so it marks the clock.
+        const recorder = current;
         await refuseTrashedTarget(
-          { sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check, now: at },
+          {
+            sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check,
+            get now() {
+              if (recorder) recorder.record.clock = true;
+              return at;
+            },
+          },
           operation, this.operationTarget.get(operation), parsed,
         );
         await this.runGuards(operation, ctx, parsed);
