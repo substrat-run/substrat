@@ -31,9 +31,16 @@ tracking: ["#3325", "#3326", "#1343"]
 >   `listTenantSummaries`, `GET /api/directory-registry/tenants` and
 >   `GET /api/directory-registry/hostnames/:hostname` (staff only, each read on the access log), and the
 >   tenant objects' projection (`packages/adapter-cloudflare/src/directory-object-summary.ts`) behind
->   `DIRECTORY_TENANT_SUMMARY`, off.
-> - **Which teams a person is in** is published from the directory to KV, the way the route read model is.
->   Not built.
+>   `DIRECTORY_TENANT_SUMMARY`, off, and its backfill for a tenant at rest since the switch: a staff
+>   pass, page by page and never on a schedule, that asks each tenant object the directory backfill
+>   filled to project once (`POST /api/directory-split/summary/backfill`).
+> - **Which teams a person is in** is published from the directory to KV by the route read model's own
+>   publisher, as one more kind of entry (`packages/adapter-cloudflare/src/login-teams-read-model.ts`):
+>   only for a login somebody asked for (a host built with `publishLoginTeams`, off), never for a login in
+>   a team that keeps a scope in a pinned jurisdiction, and under a digest of the login. Built: the
+>   publication, its reader (`readLoginTeams`), and the dashboard reading the switcher's list from it
+>   behind `LOGIN_TEAMS_FROM_KV`, off, with the team it lands in confirmed by that tenant's own reads
+>   (`apps/dashboard/src/account.ts`). Not built: a namespace bound to the dashboard's directory.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

@@ -34,6 +34,7 @@ import { walkAll } from '../lib/api';
 import type { InstallReview } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
+import { retireScope } from '../lib/retire';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
   boundAcknowledgement,
@@ -302,23 +303,13 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     }
   }
 
-  // Retire one scope: release its names, then reap it (a fork is hard-deleted). Unbinding
-  // FIRST is what satisfies reap's bound-hostname guard — the same order the platform
-  // enforces — so a still-serving scope can never be wiped by accident.
+  // Retire one scope, in `retireScope`'s order (a fork is hard-deleted).
   async function confirmRetire() {
     if (!retire) return;
     const s = retire.scope;
     await run(
       'retire',
-      async () => {
-        for (const h of retire.hostnames) await api.unbindHostname(h);
-        if (s.forkedFrom) {
-          await api.deleteScope(s.tenantId, s.id);
-        } else {
-          if (s.status !== 'archived') await api.archiveScope(s.tenantId, s.id);
-          await api.reapScope(s.tenantId, s.id);
-        }
-      },
+      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
     ).then(() => setRetire(null));
@@ -430,8 +421,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     }
   }
 
-  // Retire the whole selection, each scope in the platform's own order (release names →
-  // fork-delete, or archive → reap). A mid-run failure is counted, not fatal — the
+  // Retire the whole selection, each scope in `retireScope`'s order. A mid-run failure is counted, not fatal — the
   // reload shows exactly which rows remain.
   async function confirmBulkRetire() {
     if (!bulkRetire) return;
@@ -440,13 +430,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     let failed = 0;
     for (const s of bulkRetire.scopes) {
       try {
-        for (const h of bulkRetire.hostnames.get(s.id) ?? []) await api.unbindHostname(h);
-        if (s.forkedFrom) {
-          await api.deleteScope(s.tenantId, s.id);
-        } else {
-          if (s.status !== 'archived') await api.archiveScope(s.tenantId, s.id);
-          await api.reapScope(s.tenantId, s.id);
-        }
+        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
         ok++;
       } catch {
         failed++;
@@ -1208,7 +1192,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Unbinds every hostname below, then archives and reaps the scope — its storage is wiped. Irreversible; there is no restore.'
+            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1221,7 +1205,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             {retire.hostnames.length > 0 ? (
               <div style={{ fontSize: 12.5 }}>
                 <div style={{ color: 'var(--text-tertiary)', marginBottom: 6 }}>
-                  These names go offline first:
+                  These names go offline:
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {retire.hostnames.map((h) => (

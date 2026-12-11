@@ -501,6 +501,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type ConnectionOfTenant,
   type ReconcileOutcome,
   type ModuleRegistration,
   type OperationHandler,
@@ -1520,17 +1521,18 @@ export interface ControlPlaneStub {
     error: string | null,
     at: string,
   ): Promise<{ tenantId: string; vertical: string; provider: string } | null | void>;
-  putConnectorState(id: string, key: string, value: string, at: string): Promise<void>;
-  getConnectorState(id: string, key: string): Promise<string | undefined>;
-  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string): Promise<boolean>;
+  putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): Promise<void>;
+  getConnectorState(id: string, key: string, tenantId?: string): Promise<string | undefined>;
+  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string, tenantId?: string): Promise<boolean>;
   putConnectorStateFenced(
     id: string,
     fenceKey: string,
     expected: string | null,
     writes: readonly { key: string; value: string }[],
     at: string,
+    tenantId?: string,
   ): Promise<boolean>;
-  listConnectorState(id: string, prefix?: string): Promise<{ key: string; value: string }[]>;
+  listConnectorState(id: string, prefix?: string, tenantId?: string): Promise<{ key: string; value: string }[]>;
   linkIdentity(
     provider: string,
     externalId: string,
@@ -1556,7 +1558,7 @@ export interface ControlPlaneStub {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
   ): Promise<{ topology: string | null; memberships: unknown[] }>;
   resolveIdentity(
     tenantId: string,
@@ -3238,6 +3240,12 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * K-68: this host reads a login's teams from the routing read model's KV entry first
+   * (`readLoginTeams`), so each `listIdentityMemberships` it makes asks the directory to publish
+   * that login (`identityMemberships(…, { publish: true })`). Off by default: nothing is published.
+   */
+  publishLoginTeams?: boolean;
+  /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container. Omitted, the launcher
    * the platform entry published in this script (`registeredContainerPasses`) — the supplied pass box —
    * and with none published, a container-placed job runs by the handler `registerJob` gave it, if any.
@@ -4052,6 +4060,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * `attributed(…)` view answers it, so it cannot leak between requests.
    */
   private readonly onBehalfOf: OnBehalfOf | null = null;
+  /** `CloudflareScopeHostOptions.publishLoginTeams`. */
+  private readonly publishLoginTeams: boolean;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
   private readonly accessSummary: { current: AccessSummary | null } = { current: null };
   private readonly withdrawn = new Map<string, string>(); // operation → module
@@ -4101,6 +4111,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   constructor(options: CloudflareScopeHostOptions) {
     this.servicePrincipals = options.servicePrincipals;
+    this.publishLoginTeams = options.publishLoginTeams === true;
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
@@ -12598,6 +12609,7 @@ export class CloudflareScopeHost implements ScopeHost {
           actor,
           onBehalfOf: this.onBehalfOf,
           at: new Date().toISOString(),
+          ...(this.publishLoginTeams ? { publish: true } : {}),
         });
         if (topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
         if (topology !== 'central') {
@@ -12846,38 +12858,39 @@ export class CloudflareScopeHost implements ScopeHost {
         if (row) recordConnectorCall(this.connectorCalls, connectorCallRecord(row, outcome));
       },
 
-      putConnectorState: async (id: ConnectionId, key: string, value: unknown) => {
+      putConnectorState: async (id: ConnectionId, key: string, value: unknown, of?: ConnectionOfTenant) => {
         // JSON on the coordinator; the DO stores an opaque string, the same
         // division that keeps the SecretBox off the DO.
-        await this.cp.putConnectorState(id, key, JSON.stringify(value ?? null), new Date().toISOString());
+        await this.cp.putConnectorState(id, key, JSON.stringify(value ?? null), new Date().toISOString(), of?.tenantId);
       },
 
-      swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown) => {
+      swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown, of?: ConnectionOfTenant) => {
         // The DO compares the stored string; `null` stands for "no row yet".
         const prior = expected === undefined ? null : JSON.stringify(expected);
-        return this.cp.swapConnectorState(id, key, prior, JSON.stringify(value ?? null), new Date().toISOString());
+        return this.cp.swapConnectorState(id, key, prior, JSON.stringify(value ?? null), new Date().toISOString(), of?.tenantId);
       },
 
       putConnectorStateFenced: async (
         id: ConnectionId,
         fence: { key: string; expected: unknown },
         writes: readonly { key: string; value: unknown }[],
+        of?: ConnectionOfTenant,
       ) => {
         // JSON here, the fence compared and the batch written in ONE DO call, as swap compares.
         const expected = fence.expected === undefined ? null : JSON.stringify(fence.expected);
         const encoded = writes.map((w) => ({ key: w.key, value: JSON.stringify(w.value ?? null) }));
-        return this.cp.putConnectorStateFenced(id, fence.key, expected, encoded, new Date().toISOString());
+        return this.cp.putConnectorStateFenced(id, fence.key, expected, encoded, new Date().toISOString(), of?.tenantId);
       },
 
-      getConnectorState: async (id: ConnectionId, key: string) => {
-        const raw = await this.cp.getConnectorState(id, key);
+      getConnectorState: async (id: ConnectionId, key: string, of?: ConnectionOfTenant) => {
+        const raw = await this.cp.getConnectorState(id, key, of?.tenantId);
         return raw === undefined ? undefined : (JSON.parse(raw) as unknown);
       },
 
-      listConnectorState: async (id: ConnectionId, prefix?: string) => {
+      listConnectorState: async (id: ConnectionId, prefix?: string, of?: ConnectionOfTenant) => {
         // The DO stores opaque strings; JSON lives on the coordinator, the same
         // division get/put keep. Prefix filtering happened DO-side.
-        const rows = await this.cp.listConnectorState(id, prefix);
+        const rows = await this.cp.listConnectorState(id, prefix, of?.tenantId);
         return rows.map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown }));
       },
 

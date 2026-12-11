@@ -311,6 +311,7 @@ import {
   type RouteReadModelFlush,
   type RouteReadModelStatus,
 } from './route-read-model-publisher.js';
+import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
@@ -461,7 +462,7 @@ import {
 } from './directory-tenant-connect-links.js';
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
-import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type TenantDirectoryDO } from './directory-objects.js';
+import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
@@ -2349,6 +2350,44 @@ export class ControlPlaneDO extends DurableObject {
   directoryBackfillStatus(query: { after?: string; limit?: number } = {}): (BackfillStatus & { owners: BackfillOwner[] }) | { enabled: false } {
     if (!this.directoryBackfill) return { enabled: false };
     return { ...this.directoryBackfill.status(), owners: this.directoryBackfill.owners(query) };
+  }
+
+  /**
+   * K-68: the backfill of the staff team list. A page of the tenants whose objects the backfill has
+   * filled, each asked to project its summary into the registry if the registry has never had it
+   * (`requestSummary`): a tenant at rest since `DIRECTORY_TENANT_SUMMARY` was switched on enters the
+   * list without waiting for its next write. A staff pass run once and paged by `after` (the last
+   * owner of the previous page), never a schedule (K-69); an object not filled yet is not asked, since
+   * asking would create it, and the backfill's own fill arms it. Each object then sends from its own
+   * alarm, so the answer counts what was asked, not what arrived.
+   */
+  async requestTenantSummaries(query: { after?: string; limit?: number } = {}): Promise<
+    | { enabled: false; reason: string }
+    | { enabled: true; asked: number; outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number>; unfilled: number; next: string | null }
+  > {
+    if (!this.directoryBackfill) return { enabled: false, reason: 'the directory backfill is off, so no tenant object is known to be filled' };
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
+    if (!tenants || typeof Reflect.get(tenants, 'idFromName') !== 'function') return { enabled: false, reason: 'the split’s tenant objects are not bound' };
+    const page = this.directoryBackfill.owners({ ...(query.after ? { after: query.after } : {}), limit: Math.min(query.limit ?? 50, 100) });
+    const prefix = tenantOwnerOf('');
+    const outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number> = { off: 0, 'not-projecting': 0, projected: 0, due: 0, failed: 0 };
+    let asked = 0;
+    let unfilled = 0;
+    const owed = page.filter((o) => o.owner.startsWith(prefix) && (o.filledAt !== null || (unfilled++, false)));
+    // A few at a time: each is one RPC to another object, and the page is bounded above.
+    for (let i = 0; i < owed.length; i += 10) {
+      await Promise.all(owed.slice(i, i + 10).map(async ({ owner }) => {
+        asked++;
+        try {
+          const { outcome } = await tenantDirectoryStub(tenants, owner.slice(prefix.length), 'global').requestSummary();
+          outcomes[outcome]++;
+        } catch (err) {
+          console.error('directory summary backfill: a tenant object could not be asked', owner, err);
+          outcomes.failed++;
+        }
+      }));
+    }
+    return { enabled: true, asked, outcomes, unfilled, next: page.length > 0 ? page[page.length - 1]!.owner : null };
   }
 
   // -- K-68 step 3d: the comparison of the directory with the split's objects (directory-mirror-verify.ts) --
@@ -7708,7 +7747,7 @@ export class ControlPlaneDO extends DurableObject {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
   ): {
     topology: string | null;
     memberships: {
@@ -7717,40 +7756,9 @@ export class ControlPlaneDO extends DurableObject {
       scope: { id: string; vertical: string | null; status: string } | null;
     }[];
   } {
-    const topology = this.readPool(provider)?.topology ?? null;
+    // One read, shared with the read model's login entry (K-68), so KV and this answer cannot differ.
+    const { topology, memberships } = readIdentityMemberships(this.sql, provider, externalId);
     if (topology !== 'central') return { topology, memberships: [] };
-    const rows = this.sql
-      .exec(
-        `SELECT i.tenant_id, i.principal_id, s.scope_id, s.vertical, s.status AS scope_status
-           FROM _substrat_identities i
-           LEFT JOIN scopes s ON s.scope_id = i.scope_id AND s.tenant_id = i.tenant_id
-          WHERE i.provider = ? AND i.external_id = ?
-          ORDER BY i.tenant_id`,
-        provider,
-        externalId,
-      )
-      .toArray() as unknown as {
-      tenant_id: string;
-      principal_id: string;
-      scope_id: string | null;
-      vertical: string | null;
-      scope_status: string | null;
-    }[];
-    const memberships = rows.flatMap((r) => {
-      // A link whose tenant row is gone names nothing a caller could land in.
-      const tenant = this.readTenant(r.tenant_id);
-      if (!tenant) return [];
-      return [
-        {
-          tenant,
-          principal: r.principal_id,
-          scope:
-            r.scope_id === null
-              ? null
-              : { id: r.scope_id, vertical: r.vertical, status: r.scope_status ?? 'active' },
-        },
-      ];
-    });
     this.recordAccess({
       id: access.id,
       actor: access.actor,
@@ -7762,6 +7770,16 @@ export class ControlPlaneDO extends DurableObject {
       onBehalfOf: access.onBehalfOf,
       at: access.at,
     });
+    // K-68: a caller that reads this login's teams from KV next time asks for them to be published.
+    // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded,
+    // and the next read asks again.
+    if (access.publish === true) {
+      try {
+        this.routePublisher?.requestLoginPublish(provider, externalId);
+      } catch (err) {
+        console.error('route read model: could not queue a login for publishing', err);
+      }
+    }
     return { topology, memberships };
   }
 
@@ -7801,12 +7819,31 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, CONNECTION_GRANTS) ?? false;
   }
 
-  /** The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here. */
-  private connectionCutOverTenant(id: string): string | null {
+  /**
+   * The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here.
+   *
+   * K-68: a caller that names the connection's tenant (`named`) is held to it. A connection's tenant never
+   * changes, so a name that disagrees with the directory's copy is a caller's bug and is refused before
+   * anything is read or written, whichever store holds the connection. That is what lets 3f route by the
+   * name and drop the lookup: until then the name is checked, and a call that names none is logged once
+   * per method in this instance, so the callers left to convert can be found.
+   */
+  private connectionCutOverTenant(id: string, named?: string, method?: string): string | null {
+    if (named !== undefined) {
+      const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM _substrat_connections WHERE id = ?', id).toArray()[0]?.tenant_id
+        ?? (this.directoryCutover ? connectionTenantIn(this.sql, id) : null);
+      if (held !== null && held !== named) throw new Error(`connection ${id} does not belong to tenant ${named}`);
+    } else if (method !== undefined && !this.unnamedConnectionCalls.has(method)) {
+      this.unnamedConnectionCalls.add(method);
+      console.warn(JSON.stringify({ msg: 'directory: a connection call named no tenant', method }));
+    }
     if (!this.directoryCutover) return null;
     const tenantId = connectionTenantIn(this.sql, id);
     return tenantId !== null && this.connectionsCutOver(tenantId) ? tenantId : null;
   }
+
+  /** The connection methods that were called naming no tenant in this instance (`connectionCutOverTenant`). */
+  private readonly unnamedConnectionCalls = new Set<string>();
 
   /** A cut-over unit's answer, or a throw when the object predates this family (it wrote nothing). */
   private connectionFirst(tenantId: string, op: ConnectionOp, carried?: CarriedWrite[]): Promise<ConnectionOpResult['connection']> {
@@ -8376,15 +8413,15 @@ export class ControlPlaneDO extends DurableObject {
     });
   }
 
-  putConnectorState(id: string, key: string, value: string, at: string): void | Promise<void> {
-    const cut = this.connectionCutOverTenant(id);
+  putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): void | Promise<void> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorState');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorState', id, key, value, at }).then(() => undefined);
     putConnectorStateIn({ sql: this.sql }, id, key, value, at);
   }
 
   /** Compare-and-set, atomic because the DO runs one call at a time. `expected` null: only if absent. */
-  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string, tenantId?: string): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'swapConnectorState');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'swapConnectorState', id, key, expected, value, at });
     return swapConnectorStateIn({ sql: this.sql }, id, key, expected, value, at);
   }
@@ -8401,20 +8438,21 @@ export class ControlPlaneDO extends DurableObject {
     expected: string | null,
     writes: readonly { key: string; value: string }[],
     at: string,
+    tenantId?: string,
   ): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorStateFenced');
     if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorStateFenced', id, fenceKey, expected, writes: [...writes], at });
     return this.ctx.storage.transactionSync(() => putConnectorStateFencedIn({ sql: this.sql }, id, fenceKey, expected, writes, at));
   }
 
-  getConnectorState(id: string, key: string): string | undefined | Promise<string | undefined> {
-    const cut = this.connectionCutOverTenant(id);
+  getConnectorState(id: string, key: string, tenantId?: string): string | undefined | Promise<string | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'getConnectorState');
     if (cut !== null) return this.connectionRead<string | null>(cut, { kind: 'connectorState', id, key }).then((r) => r ?? undefined);
     return getConnectorStateIn(this.sql, id, key);
   }
 
-  listConnectorState(id: string, prefix?: string): { key: string; value: string }[] | Promise<{ key: string; value: string }[]> {
-    const cut = this.connectionCutOverTenant(id);
+  listConnectorState(id: string, prefix?: string, tenantId?: string): { key: string; value: string }[] | Promise<{ key: string; value: string }[]> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'listConnectorState');
     if (cut !== null) {
       return this.connectionRead<{ key: string; value: string }[]>(cut, { kind: 'connectorStates', id, ...(prefix === undefined ? {} : { prefix }) });
     }
@@ -9810,6 +9848,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   'kickDirectoryMirror', 'settleDirectoryMirror',
   // K-68 step 3c: the backfill runs inside the mirror's flush, and must see the directory quiet.
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
+  // K-68: the summary backfill writes nothing here and awaits other objects; it must not hold the directory busy.
+  'requestTenantSummaries',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',

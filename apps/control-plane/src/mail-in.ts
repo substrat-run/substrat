@@ -6,7 +6,6 @@ import {
   type Connection,
   type ConnectionProbe,
   type ConnectorScriptCallRequest,
-  type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
 import {
@@ -139,12 +138,6 @@ export function mailInTenantDoor(env: MailInEnv, hostOf: () => CloudflareScopeHo
       return act(book, deps, { scopeId, createdBy, ...(allowlist ? { allowlist } : {}) });
     },
   };
-}
-
-/** The relay's and the API's scope key. */
-export interface MailInScopeKey {
-  tenantId: TenantId;
-  scopeId: ScopeId;
 }
 
 /** What the handler reads off Email Routing's message — `ForwardableEmailMessage`, structurally. */
