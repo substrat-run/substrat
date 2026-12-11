@@ -304,7 +304,7 @@ import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
-import { exportBudget, readScopeForExport } from './held-export.js';
+import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import {
@@ -11220,7 +11220,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const live = scopes.filter((s) => s.status !== 'reaped');
       const data: ScopeDump[] = [];
       // One file, so one budget across every scope in it.
-      const budget = exportBudget();
+      const budget = exportBudget(TENANT_EXPORT_MAX_BYTES);
       for (const scope of live) {
         const dump = await c.var.admin.exportScope(actor, tenantId, scope.id);
         const vertical = await verticalForScope(c, scope);

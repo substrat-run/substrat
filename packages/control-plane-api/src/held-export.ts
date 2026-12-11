@@ -3,11 +3,17 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { transferScope, type TransferEnds, type TransferOptions } from './vertical-client.js';
 
 /**
- * How much scope data one export file holds. An export answers one JSON value, so it is held whole
- * here, in an isolate every caller shares. The most a deployment could ever hand over in one call
- * was a Durable Object RPC message, 32 MiB, so nothing that exported before is refused by this.
+ * How much scope data one scope's export file holds. An export answers one JSON value, so it is held
+ * whole here, in an isolate every caller shares. The most a deployment could ever hand over in one
+ * call was a Durable Object RPC message, 32 MiB, so nothing that exported before is refused by this.
  */
 export const EXPORT_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The same for a tenant's file, every scope in it together: the rows and the JSON text written from
+ * them are both held, so twice this is the isolate's whole 128 MB and no larger file was ever answered.
+ */
+export const TENANT_EXPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** What one export file holds so far: shared by every scope read into it (a tenant's export). */
 export interface ExportBudget {
