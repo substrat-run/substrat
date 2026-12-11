@@ -19,6 +19,7 @@ export type {
   GuardPredicate,
   HostAdmin,
   ConnectionOfTenant,
+  ServingCheckClaim,
   MigrateScopeOutcome,
   ReconcileOutcome,
   MigrationFrontier,

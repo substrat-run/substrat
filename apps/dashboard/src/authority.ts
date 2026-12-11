@@ -2556,6 +2556,16 @@ export class TenantNarrowedControlPlane {
     return this.listAll<Scope>(`/scopes?${q}`);
   }
 
+  /** One scope of this tenant, whatever its status: an archived or reaped one keeps its row. Null where there is none. */
+  async scopeRecord(scopeId: ScopeId): Promise<Scope | null> {
+    try {
+      return await this.call<Scope>(`/tenants/${this.tenantId}/scopes/${scopeId}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
   /**
    * Which of the tenant's OTHER apps may call into this scope, and where each stands
    * (#1706). Tenant-pinned like every call here, so a scope of another tenant fails closed

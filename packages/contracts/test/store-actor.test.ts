@@ -72,12 +72,12 @@ describe('storeSessionActorVerdict (K-67)', () => {
   it.each([
     ['an unbound session, a call naming an actor', null, ACTOR, 'bind'],
     ['an unbound session, the app', undefined, 'app', 'bind'],
-    ['an unbound session, a version 1 call', null, null, 'admit'],
+    ['an unbound session, a call naming no actor', null, null, 'admit'],
     ['a bound session, the same actor', ACTOR, ACTOR, 'admit'],
     ['a bound session, another person', ACTOR, OTHER, 'refuse'],
     ['a person\'s session, the app', ACTOR, 'app', 'refuse'],
     ['the app\'s session, a person', 'app', ACTOR, 'refuse'],
-    ['a bound session, a version 1 call', ACTOR, null, 'refuse'],
+    ['a bound session, a call naming no actor', ACTOR, null, 'refuse'],
     ['a bound session, an empty header', ACTOR, '', 'refuse'],
     ['an empty stored owner counts as none', '', ACTOR, 'bind'],
   ] as const)('%s', (_name, bound, actor, verdict) => {

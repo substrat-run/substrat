@@ -54,6 +54,24 @@ describe('substrat dev', () => {
     expect(devOutbound(dir)).toEqual({ problem: expect.stringContaining('substrat.outbound is not a list of hosts a push accepts') });
   });
 
+  it("refuses the app's own call to an undeclared host through pnpm and tsx, and sends it with --any-outbound (D-93)", () => {
+    const dir = temp();
+    const tsx = join(repo, 'node_modules/tsx/dist/cli.mjs');
+    // `.invalid` never resolves (RFC 6761), so a call that is sent fails instead of answering.
+    writeFileSync(join(dir, 'server.ts'), `
+      const said = await fetch('https://api.undeclared.invalid/v1').then(async (r) => [r.status, (await r.json() as any).host], () => ['sent']);
+      console.log('ANSWER ' + JSON.stringify(said));
+    `);
+    writeFileSync(join(dir, 'dev.cjs'), `require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(tsx)}, 'server.ts'], { stdio: 'inherit' })`);
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { dev: 'node dev.cjs' }, substrat: { slug: 'acme', outbound: ['api.example.com'] } }));
+    const run = (...flags: string[]) => {
+      const child = spawnSync(process.execPath, [cli, 'dev', dir, '--no-trace', ...flags], { encoding: 'utf8', timeout: 30_000 });
+      return { answer: /ANSWER (.*)/.exec(child.stdout)?.[1], notice: child.stderr.includes("outbound refused: 'api.undeclared.invalid'") };
+    };
+    expect(run()).toEqual({ answer: '[403,"api.undeclared.invalid"]', notice: true });
+    expect(run('--any-outbound')).toEqual({ answer: '["sent"]', notice: false });
+  }, 60_000);
+
   it('runs the project script if the tracing preload cannot load, with one warning', async () => {
     const project = temp();
     writeFileSync(join(project, 'package.json'), JSON.stringify({ scripts: { dev: 'node -e "process.exit(7)"' } }));
