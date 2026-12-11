@@ -2002,7 +2002,8 @@ class WriteRevision {
     const schema = this.schema();
     for (const table of schema.expiring) {
       if (tables !== EVERY_TABLE && !tables.has(table)) continue;
-      const hit = this.raw.exec(`SELECT 1 FROM "${table.replace(/"/g, '""')}" WHERE expires_at > ? LIMIT 1`, at).toArray();
+      const quoted = '"' + table.replaceAll('"', '""') + '"';
+      const hit = this.raw.exec(`SELECT 1 FROM ${quoted} WHERE expires_at > ? LIMIT 1`, at).toArray();
       if (hit.length > 0) return true;
     }
     return false;
