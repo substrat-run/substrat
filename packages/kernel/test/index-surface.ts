@@ -475,6 +475,8 @@ export const INDEX_VALUE_EXPORTS = [
   'TTL_PASSED',
   'UNCHECKED_OPERATION_FINDING',
   'UNCHECKED_OPERATION_TEMPLATE',
+  // #4479: how far in a drain may ask a read to start, so it can step past a batch the lake refused.
+  'UNDRAINED_MAX_OFFSET',
   // The sweep's cap on unreadable directory rows named per pass, which the control plane's
   // hostname reconcile applies too.
   'UNREADABLE_SCOPE_ROWS_NAMED',
@@ -1574,6 +1576,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unconfiguredSecretBox',
   'undeclaredOperations',
   'undrainedEventsOf',
+  'undrainedOffsetOf',
+  'undrainedReadOf',
   'unknownOutcomeOf',
   'unknownRoleError',
   'unsettledCopyRefusal',

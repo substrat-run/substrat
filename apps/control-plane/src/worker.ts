@@ -3754,7 +3754,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       // #2544: a deployment that does not hold an active scope is a standing condition, judged here.
       return undrainedOrNotHeld({
         scopeId: a.scopeId,
-        read: () => client.undrainedEvents(a.scopeId, a.limit),
+        read: () => client.undrainedEvents(a.scopeId, a.limit, a.offset),
         record: () => directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId),
         routeAtRead: drainRouteKey(rec),
         routeOf: drainRouteKey,

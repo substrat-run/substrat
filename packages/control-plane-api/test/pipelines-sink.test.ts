@@ -228,14 +228,18 @@ describe('createPipelinesEventSink', () => {
     }
   });
 
-  it('refuses a single event too large to ship, instead of skipping it', async () => {
-    // Skipping would drain the scope PAST a row the lake never received, and the
-    // `drainedAt` stamp would then claim exact history with a hole in it. Failing
-    // keeps the row undrained and the scope visible in the sweep's errors.
-    const { stream } = fakeStream();
-    await expect(
-      createPipelinesEventSink(stream).ship(scope, [event({ payload: { blob: 'x'.repeat(5_000_000) } })]),
-    ).rejects.toThrow(/cannot be shipped/);
+  it('refuses an event too large for a whole request and ships the ones around it (#4479)', async () => {
+    // A refusal, not a throw: the drain stamps only what landed, so the row stays undrained and
+    // counted, and the events beside it still reach the lake instead of the scope standing still.
+    const { requests, stream } = fakeStream();
+    const ids = ['01J000000000000000000000C1', '01J000000000000000000000C2', '01J000000000000000000000C3'];
+    const answer = await createPipelinesEventSink(stream).ship(scope, [
+      event({ id: ids[0] }),
+      event({ id: ids[1], payload: { blob: 'x'.repeat(5_000_000) } }),
+      event({ id: ids[2] }),
+    ]);
+    expect(answer.refused).toEqual([ids[1]]);
+    expect(requests.flat().map((r) => r.id)).toEqual([ids[0], ids[2]]);
   });
 
   it('throws when a later chunk fails, so nothing is stamped and the batch replays', async () => {

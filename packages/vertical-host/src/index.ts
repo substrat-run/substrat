@@ -39,6 +39,8 @@ import {
   type AppliedMigration,
   type SwitchedOff,
   type UndrainedEvents,
+  undrainedReadOf,
+  UNDRAINED_MAX_OFFSET,
   pruneInputOf,
   type ScopeRoleHolder,
   type SubjectRedactionCounts,
@@ -543,7 +545,7 @@ export interface VerticalScopeHost {
    * The read's optional `skipped` says what it stepped over because it would not decode
    * (#1636).
    */
-  undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<UndrainedEvents>;
+  undrainedEventsLocal(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents>;
   markEventsDrainedLocal(scopeId: ScopeId, eventIds: readonly string[], drainedAt: string): Promise<number>;
   /** Reopen rows stamped before an instant so they ship again (#1334) — the stamp's inverse. */
   redrainEventsLocal(scopeId: ScopeId, drainedBefore: string): Promise<number>;
@@ -2293,15 +2295,19 @@ export function mountPlatformSurface<Env extends object>(
   // survive `c.json`. Opt-in by the CALLER, so a platform that predates it still gets the
   // array it parses, and a platform that asks a vertical predating it gets the array too
   // and reads it as "nothing said".
+  //
+  // `offset` (#4479) starts the read further in, for a drain stepping past a batch the lake refused;
+  // the answer echoes it, which is how the platform tells this deployment from one that predates it.
   app.get('/internal/undrained-events', async (c) => {
     const events = await deps
       .hostFor(c.env)
       .undrainedEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         z.coerce.number().int().min(1).max(1000).default(200).parse(c.req.query('limit') ?? undefined),
+        z.coerce.number().int().min(0).max(UNDRAINED_MAX_OFFSET).default(0).parse(c.req.query('offset') ?? undefined),
       );
     if (c.req.query('withSkipped') !== '1') return c.json(events);
-    return c.json({ events: [...events], ...(events.skipped ? { skipped: events.skipped } : {}) });
+    return c.json(undrainedReadOf(events));
   });
   app.post('/internal/mark-drained', async (c) => {
     const body = markDrainedBody.parse(await c.req.json());

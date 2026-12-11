@@ -4080,12 +4080,16 @@ export interface HostAdmin {
    * past it so the rows behind it still ship, and says what it stepped over in the answer's
    * optional `skipped` — absent on a clean read, so every caller that reads an array reads
    * the one it always did. See `readUndrainedOutbox` for the bound, and for the cost.
+   *
+   * `offset` (#4479) starts the read that many undrained rows in, so a drain whose whole batch the
+   * lake refused can read the batch behind it. The answer's `offset` echoes it when the host took it.
    */
   readUndrainedEvents(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     limit?: number,
+    options?: { offset?: number },
   ): Promise<UndrainedEvents>;
 
   /**

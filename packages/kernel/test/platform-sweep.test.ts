@@ -12,6 +12,7 @@ import {
   installsReconciledOf,
   type InstallsReconciled,
 } from '../src/install-receipts.js';
+import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
 import { outboxPruneDue } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
@@ -2489,6 +2490,67 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     // A scope with no events is never asked about.
     expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
     expect(calls).toEqual([]);
+  });
+
+  describe('#4479: a full batch the lake refused is stepped past, not stood on', () => {
+    /** An outbox the read pages by offset, echoing it unless `echo` is off (a host that predates it). */
+    function outboxHost(scope: ReturnType<typeof sid>, outbox: Record<string, unknown>[], unfit: Set<unknown>, echo = true) {
+      const h = eventHost(scope, () => []);
+      const offsets: number[] = [];
+      const admin = (h.host as unknown as { admin: Record<string, unknown> }).admin;
+      admin.readUndrainedEvents = async (_a: unknown, _t: unknown, _s: unknown, limit: number, options?: { offset?: number }) => {
+        const from = echo ? (options?.offset ?? 0) : 0;
+        offsets.push(options?.offset ?? 0);
+        return Object.assign(outbox.slice(from, from + limit), echo && from > 0 ? { offset: from } : {});
+      };
+      h.eventSink.ship = (async (_scope: unknown, events: { id: string }[]) => {
+        h.shipped.push(events);
+        const refused = events.filter((e) => unfit.has(e.id)).map((e) => e.id);
+        return { ref: 'lake', ...(refused.length > 0 ? { refused } : {}) };
+      }) as never;
+      return { ...h, offsets };
+    }
+    const run = (h: ReturnType<typeof outboxHost>) =>
+      runPlatformSweep(h.host, { actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainBatch: 2 }).then(
+        (r) => ({ drain: r.eventDrain, errors: r.errors }),
+      );
+
+    it('ships and stamps the event behind a batch the schema and the sink refused, and counts both', async () => {
+      const scope = sid();
+      const [schemaRefused, sinkRefused, behind] = [drained(scope, { version: '' }), drained(scope), drained(scope)];
+      const h = outboxHost(scope, [schemaRefused, sinkRefused, behind], new Set([sinkRefused.id]));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toEqual({
+        scopes: 1, shipped: 1, incomplete: 0,
+        skipped: [{ tenantId: T, scopeId: scope, count: 2, eventIds: [schemaRefused.id, sinkRefused.id] }],
+      });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([[behind.id]]);
+      expect(errors).toEqual([]);
+    });
+
+    it('stops at the read depth when every batch is refused, and reports the count', async () => {
+      const scope = sid();
+      const outbox = Array.from({ length: 2 * UNDRAINED_SCAN_FACTOR + 2 }, () => drained(scope));
+      const h = outboxHost(scope, outbox, new Set(outbox.map((e) => e.id)));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toMatchObject({ scopes: 0, shipped: 0, skipped: [{ count: 2 * UNDRAINED_SCAN_FACTOR }] });
+      expect(h.offsets).toHaveLength(UNDRAINED_SCAN_FACTOR);
+      expect(h.marked).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('a host that does not take the offset is read once more and never counted twice', async () => {
+      const scope = sid();
+      const outbox = [drained(scope), drained(scope), drained(scope)];
+      const h = outboxHost(scope, outbox, new Set(outbox.slice(0, 2).map((e) => e.id)), false);
+
+      expect((await run(h)).drain).toMatchObject({ shipped: 0, skipped: [{ count: 2 }] });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([]);
+    });
   });
 
   it('A6: ships nothing for a scope its broker owns the lake of, and ships the rest as before', async () => {

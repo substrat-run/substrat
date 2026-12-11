@@ -1333,6 +1333,9 @@ export {
   domainEventOf,
   readUndrainedOutbox,
   undrainedEventsOf,
+  undrainedReadOf,
+  undrainedOffsetOf,
+  UNDRAINED_MAX_OFFSET,
 } from './outbox-event.js';
 export type {
   OutboxEnvelopeRow,
