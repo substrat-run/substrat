@@ -2161,7 +2161,10 @@ async function appPeersIn(ctx: TeamContext, appScopeId: string) {
   // (#3625), while only an active scope is ever a target or a choice (`isPeerInstanceOf`).
   const [tenantRow, scopes] = declared?.length || bindings.length ? await Promise.all([cp.getTenant(), cp.listLiveScopes()]) : [null, []];
   const tenant = { id: node.tenantId, slug: tenantRow?.slug ?? null };
-  const held = heldTargetsOf(declared ?? [], bindings, scopes, tenant);
+  // A binding whose install is gone is read too: which app that install ran is what finds its row under the
+  // app's other name, and the call it belongs to is refused, not sent to another install.
+  const gone = await Promise.all(bindings.filter((b) => !scopes.some((s) => s.id === b.targetScopeId)).map((b) => cp.scopeRecord(b.targetScopeId)));
+  const held = heldTargetsOf(declared ?? [], bindings, [...scopes, ...gone.filter((s) => s !== null)], tenant);
   const outgoing = await Promise.all(
     held.map(async ({ vertical, binding }) => {
       const choices = peerChoicesOf(scopes, tenant, vertical);
