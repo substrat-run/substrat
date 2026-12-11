@@ -502,8 +502,9 @@ Each side wires one thing more:
 
 What a call made this way can do:
 
-- **It runs as the person.** `ctx.principal` is them, their roles in the plugin decide every check,
-  and rows and events are theirs.
+- **It runs as the person.** `ctx.principal` is them, the roles the calling install's answer maps
+  to decide every check together with any their own sign-in at the plugin seated, and rows and
+  events are theirs. Those mapped roles hold for this one call and are seated nowhere.
 - **The plugin's keys are a ceiling, never a grant.** A key the delegation does not list is refused
   even when the person holds it; a key the person lacks stays refused whatever the delegation lists.
   Keep out any operation that relies on the door having checked something first, unless the
@@ -512,8 +513,8 @@ What a call made this way can do:
   they have keys of their own. Notes delegates the read, because Todo is who the door would ask and
   its routes ask it, as the person, before they answer; it keeps the write, which would record the
   person as author on whatever list the caller named.
-- **The person is let in as their own sign-in would be.** Their kept answer must be fresh, or the
-  other app asked again, and `active`. So the bound is unchanged: a member whose plugin access is
+- **The person is let in on the calling install's answer.** The plugin keeps each install's answer
+  for that install's calls alone. It must be fresh, or that install asked again, and `active`. So the bound is unchanged: a member whose plugin access is
   taken away is refused within five minutes. The token the call carries lives five minutes too.
 - **It is not a peer call with a person attached.** It does not pass the plugin's peer door, and
   holds none of the keys the calling app holds there as a peer.
@@ -545,7 +546,10 @@ declares three things, and an app that declares none of them refuses every such 
   minted for another app is not taken from it.
 
 The generated entry then hands the door the declared delegations. A hand-written worker passes them
-itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`.
+itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`. On a node
+dev server, `devOwnerDelegated({ login, delegations, directory, provider, node })` from
+`@substrat-run/dev-issuer` answers the local broker's `delegated` hook the same way, held to reads.
+`demos/notes` asks Todo this way before it shows or keeps a note on a Todo item.
 
 Two things differ from a call to a plugin:
 

@@ -603,6 +603,8 @@ import {
   withheldKeysFor,
   capCoverage,
   delegationCeilingOf,
+  callRolesOf,
+  withCallRoles,
   delegationStampOf,
   outsideCeiling,
   assertDelegatedRead,
@@ -13500,7 +13502,6 @@ function scopeClass(
             if (recorder.stop) throw new OutsideStopped(what);
           }
         : undefined;
-      const checker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
       const relations = this.relations;
       const searchPlans = this.searchPlans;
       const listPlans = this.listPlans;
@@ -13527,6 +13528,14 @@ function scopeClass(
           : connectionId
             ? { kind: 'connection', id: connectionId }
             : { kind: 'principal', id: principal };
+      // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
+      const carried = delegation?.roles;
+      // #4361 row 6: a recorded read's checker reads the directory through a reader that marks it.
+      const ownChecker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
+      const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
+        ? withCallRoles(ownChecker, { principal, scopeId }, () =>
+            callRolesOf(carried, (key) => this.controlPlaneReader(outside).getRole(tenantId, key)))
+        : ownChecker;
       const derivedActor = actorOf(subject);
       // #304: entitlement reads pick the same local-vs-RPC reader the permission checker
       // uses (projected scope → local table; console-managed → CP over RPC), resolved per
@@ -13945,6 +13954,10 @@ function scopeClass(
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
           now: at,
           check: runCheck,
+          // D-96: a capability outlives the call, so it rests on what the minter holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           emit: (event) => writeEvent(event, 'kernel'),
           isOperation: (name) => this.operations.has(name),
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),

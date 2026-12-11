@@ -787,14 +787,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   };
 
   /** The person contract's door over the tenant's directory and this scope's role verbs. */
-  const peopleDeps = (env: E, node: DoorNode, directory: IdentityStub, master: DoorPeople): PeopleDeps => {
+  const peopleDeps = (env: E, node: DoorNode, directory: IdentityStub, master: DoorPeople, install?: ScopeId): PeopleDeps => {
     const host = deps.hostFor(env);
+    // D-96: a call one install of the master made is answered by that install, and no other.
+    const named = install === undefined ? undefined : { scopeId: install };
     return {
-      resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login),
+      resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login, named),
       ...(master.profileOperation === undefined
         ? {}
         : {
-            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person),
+            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person, named),
             onProfileUnavailable: (error: unknown) =>
               console.warn(
                 JSON.stringify({
@@ -1093,9 +1095,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     vertical: string,
     host: string,
     named: Record<string, string>,
+    /** D-96: the install to ask, when the call was made by one; absent, the one a call by name reaches. */
+    install?: ScopeId,
   ): Promise<{ actors: string[] } | { refused: 'conflict' | 'unavailable' }> => {
     try {
-      const clientId = await peerClientIdOf(node.tenantId, vertical);
+      const clientId = await peerClientIdOf(node.tenantId, vertical, install);
       return { actors: clientId === null ? [] : [clientId] };
     } catch (err) {
       const code = errorCodeOf(err);
@@ -1121,14 +1125,15 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (callerVertical === master.master && ceiling === null) return { admitted: false, reason: 'token-refused' };
       let actors: string[] = [];
       if (callerVertical === master.master) {
-        const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master });
+        const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master }, caller.scope);
         // A conflict is the platform unable to pick the master's instance (#3436), not an outage.
         if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'master-conflict' : 'unavailable' };
         actors = asked.actors;
       }
       const instance = await wiring(env, node, { actors, channels: ['peer'] });
       const provider = providerOf(instance);
-      const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master), node.scopeId, { token, callerVertical }, {
+      // D-96: the install that made the call answers who the person is, and its answer is kept for its calls alone.
+      const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master, caller.scope), node.scopeId, { token, callerVertical, install: caller.scope }, {
         master: master.master,
         issuer: issuerOf(instance),
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),

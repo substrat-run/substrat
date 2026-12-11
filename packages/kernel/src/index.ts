@@ -487,6 +487,7 @@ export {
 } from './entity-trash.js';
 export type { PurgeDue, PurgeDueSchedule, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
 export { assertDelegatedRead, capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
+export { callRolesOf, withCallRoles } from './call-roles.js';
 export type { ScopeDelegation } from './delegation-ceiling.js';
 export type { EntityStateDeps, EntityStatePlan, EntityStateVerbs, StateColumns } from './entity-state.js';
 export { addUpdatedStampPlans, watchUpdatedStamps } from './entity-stamps.js';

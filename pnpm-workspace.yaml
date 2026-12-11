@@ -16,8 +16,9 @@ packages:
   # scratch projects too, and a half-built generated project is indistinguishable
   # from a real regression until you read the path.
   #
-  #   1. The root sweeps EXCLUDE them — `build`, `typecheck` and `test` in
-  #      package.json all carry `--filter='!./.builder/projects/**'`, and
+  #   1. The root sweeps EXCLUDE them — `test` in package.json carries
+  #      `--filter='!./.builder/projects/**'`, `build` and `typecheck` run through
+  #      tools/turbo-run.mjs, which adds the same exclusion for Turborepo, and
   #      .githooks/pre-push calls those scripts rather than `pnpm -r` directly.
   #      A killed eval run used to redden repo-wide gates and, through the hook,
   #      refuse every push from the checkout.

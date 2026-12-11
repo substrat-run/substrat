@@ -394,6 +394,8 @@ import {
   capCoverage,
   assertDelegatedRead,
   delegationCeilingOf,
+  callRolesOf,
+  withCallRoles,
   delegationStampOf,
   outsideCeiling,
   heldKeysOf,
@@ -17498,7 +17500,12 @@ export class SqliteScopeHost implements ScopeHost {
     // For a connection, system, capability or peer-vertical subject this carries THAT id so
     // the type holds — it is not a person, and the event actor below says what it is instead.
     const principal = subject.id as PrincipalId;
-    const checker = this.checker;
+    // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
+    const carried = delegation?.roles;
+    const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal'
+      ? withCallRoles(this.checker, { principal: subject.id, scopeId: rt.scopeId }, () =>
+          callRolesOf(carried, (key) => this.roles.get(`${rt.tenantId}/${key}`)))
+      : this.checker;
     const relations = this.relations;
     const searchPlans = this.searchPlans;
     const listPlans = this.listPlans;
@@ -18015,6 +18022,13 @@ export class SqliteScopeHost implements ScopeHost {
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
         now: at,
         check: runCheck,
+        // D-96: a capability outlives the call, so it rests on what the minter holds without it.
+        ...(checker !== this.checker
+          ? {
+              standing: (permission: PermissionKey, entity?: EntityRef) =>
+                this.checker.check(subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId }, entity),
+            }
+          : {}),
         emit: (event) => writeEvent(event, 'kernel'),
         isOperation: (name) => this.operations.has(name),
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),

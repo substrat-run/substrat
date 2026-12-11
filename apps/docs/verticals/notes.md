@@ -37,9 +37,9 @@ notepad is the whole product, so the only thing on the page is who is let in. It
   notes show it done, a deleted item's notes stay the plugin's and say their item is gone, and a
   binned list's notes leave the tab, because Todo stops vouching for it.
 - **A note on a Todo item follows the item's sharing.** Notes keeps the note; Todo knows who may
-  see the item. So before showing or adding one, Notes asks Todo (`todo/vouch-access`) whether the
-  person may see that list or item, and answers `403` otherwise, the same for an item that does not
-  exist.
+  see the item. So before showing or adding one, Notes asks Todo, as that person, to read the list or
+  the item (`todo/get-list`, `todo/get-item`), and answers `403` when Todo refuses, the same for an
+  item that does not exist. Todo holds such a call to reads (D-96).
 - **Nothing personal is copied.** The answer carries no name and no address. Notes keeps which
   login is which id, and the roles it seated.
 - **Todo can call Notes as the person signed in to it.** The call carries a token the issuer

@@ -200,4 +200,10 @@ describe('the local broker: a call made for a person (#3161)', () => {
     expect(errorCodeOf(await refusal(forPerson('ceiling/a')))).toBe('permission_denied');
     await expect(forPerson('ceiling/b')).resolves.toEqual({ ok: true });
   });
+
+  it('an answer that may only read (an app that owns its people, D-96) reads, and a write is refused', async () => {
+    answer = { admitted: true, principal: alice, scope: [A], actor: 'master-client', readOnly: true };
+    await expect(forPerson('ceiling/rows')).resolves.toEqual({ rows: expect.any(Number) });
+    expect(errorCodeOf(await refusal(forPerson('ceiling/mark')))).toBe('forbidden');
+  });
 });

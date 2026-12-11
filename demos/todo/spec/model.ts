@@ -279,6 +279,22 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     http: { method: 'GET', path: '/lists/{listId}' },
   },
 
+  /**
+   * One item, if the caller reaches the list it is on: the list's key, checked on that list, as
+   * ticking it off is. What Notes asks, as the person, before it keeps a note on an item (D-96): the
+   * list the item is on. Reads only. `GET /items/search` is a static segment, so the two do not
+   * collide (#785).
+   */
+  'todo/get-item': {
+    summary: 'One item on a list you own or have been shared',
+    // The id is not in the input: the check is on the LIST this item sits on.
+    permission: { key: 'list:contribute', entity: 'list', resolved: 'the list the item is on' },
+    query: true,
+    input: z.object({ itemId: z.string() }),
+    output: todoEntities.item.fields,
+    http: { method: 'GET', path: '/items/{itemId}' },
+  },
+
   'todo/rename-list': {
     summary: 'Rename a list',
     permission: { key: 'list:manage', entity: 'list', idFrom: 'listId' },

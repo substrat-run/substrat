@@ -188,6 +188,15 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect((await post(door, call('peer/list'))).status).toBe(200);
   });
 
+  it('the roles the calling install answered hold for the call alone: a person with none seated passes on them (D-96)', async () => {
+    const bob = principalId.parse(ulid());
+    answer = { admitted: true, principal: bob, scope: [READ], actor: 'todo-client', roles: ['owner'] };
+    const carried = await post(door, call('peer/list'));
+    answer = { admitted: true, principal: bob, scope: [READ], actor: 'todo-client' };
+    const none = await post(door, call('peer/list'));
+    expect([carried.status, none.status]).toEqual([200, 403]);
+  });
+
   it('a person this app admits read-only reads, and a write in their name is refused and leaves nothing (D-96)', async () => {
     answer = { admitted: true, principal: ada, scope: [READ, WRITE], actor: 'notes-client', readOnly: true };
     expect((await post(door, call('peer/list'))).status).toBe(200);

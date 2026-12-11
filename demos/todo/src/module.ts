@@ -417,6 +417,13 @@ const bound = operationsFor(todoOperations)({
     return row;
   },
 
+  /** One item, read on the list it is on: what Notes asks, as the person, before it keeps a note on it (D-96). */
+  'todo/get-item': async (ctx, input) => {
+    const { item, list } = itemAndList(ctx, input.itemId);
+    assertAllowed(await ctx.check(TODO_PERM.listContribute, listRef(list.id)));
+    return item;
+  },
+
   /** Deleting is the owner's, which is what `list:manage` means here. */
   'todo/delete-item': async (ctx, input) => {
     const { list } = itemAndList(ctx, input.itemId);

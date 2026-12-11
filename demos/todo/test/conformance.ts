@@ -42,7 +42,7 @@ export const conformance = declareEntityChecks({
         'address yet to join re-checks nobody, so the handler checks the inviter holds that key',
     },
   },
-  // The four the kit cannot generate, and why. Asserted exactly: turning one
+  // The five the kit cannot generate, and why. Asserted exactly: turning one
   // of the seven above into a `resolved` check fails here until this list says
   // so, which is the coverage loss made visible in the diff.
   //
@@ -50,6 +50,9 @@ export const conformance = declareEntityChecks({
   // uncovered: it declares `narrows`, so it claims no entity check for this
   // suite to honour. Its walk is proved by the scenario instead.
   uncovered: {
+    'todo/get-item':
+      "declares 'resolved' (the list the item is on) — the entity id is not in the input, " +
+      'so the harness cannot reach the entity',
     'todo/set-item-done':
       "declares 'resolved' (the list the item is on) — the entity id is not in the input, " +
       'so the harness cannot reach the entity',
