@@ -132,6 +132,8 @@ export function recordedResponse({ status, headers, body }: RecordedCall['respon
 export const REDACTED = '<redacted>';
 /** {@link REDACTED} as markup writes it, so a scrubbed XML body still parses. */
 const REDACTED_MARKUP = '&lt;redacted&gt;';
+/** {@link REDACTED} as a URL writes it, so a `Link` header's address still ends at its own `>`. */
+const REDACTED_URL = '%3Credacted%3E';
 /** A value the scrub already replaced, in any spelling it is written in. */
 const IS_REDACTED = /^(?:<|&lt;|%3C)redacted(?:>|&gt;|%3E)$/i;
 /** What stands in for an e-mail address the scrub removed. */
@@ -180,6 +182,11 @@ interface ScrubRules {
   pairs?: boolean;
   /** Told each value removed for its name. */
   removed?(name: string, value: unknown): void;
+}
+
+/** The rules of an HTTP exchange, whose headers are text but never markup, though `Link: <https://…>` opens like it. */
+interface WireRules extends ScrubRules {
+  header(name: string, text: string): string;
 }
 
 /** What a provider's HTTP calls also name a credential, beside {@link SENSITIVE_NAME}. */
@@ -252,7 +259,7 @@ function scrubCdata(text: string, named: (name: string) => boolean, removed: Scr
 }
 
 /** The rules of a connector's recording. `secrets` are the values to remove wherever they stand, longest first. */
-function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']): ScrubRules {
+function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']): WireRules {
   const inQuery = (whole: string, separator: string, name: string, value: string): string => {
     const plain = formDecoded(name);
     if (!sensitiveOnWire(plain) || PAGE_TOKEN.test(plain)) return whole;
@@ -266,18 +273,22 @@ function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']):
     removed?.(name, markupDecoded(value));
     return kept;
   };
+  const scrubbed = (text: string): string => {
+    let out = text.replace(URL_USER, '$1');
+    for (const shape of CREDENTIAL_SHAPES) out = out.replace(shape, REDACTED);
+    out = /^\/[^\s]*$/.test(out) ? scrubLinkPath(out, removed) : out.replace(LINK, (link) => scrubLinkPath(link, removed));
+    out = scrubCdata(out.replace(QUERY_PAIR, inQuery), inMarkup, removed)
+      .replace(XML_ELEMENT, (whole, name: string, attributes: string, value: string) => element(whole, name, value, `<${name}${attributes}>${REDACTED}`))
+      .replace(ATTRIBUTE, (whole, name: string, quote: string, value: string) => element(whole, name, value, `${name}=${quote}${REDACTED}${quote}`));
+    return scrubText(out, secrets);
+  };
   return {
     sensitive: sensitiveOnWire,
     pairs: true,
     ...(removed && { removed }),
+    header: (name, text) => (/^link$/i.test(name) ? scrubbed(text).replaceAll(REDACTED, REDACTED_URL) : scrubbed(text)),
     text: (text) => {
-      let out = text.replace(URL_USER, '$1');
-      for (const shape of CREDENTIAL_SHAPES) out = out.replace(shape, REDACTED);
-      out = /^\/[^\s]*$/.test(out) ? scrubLinkPath(out, removed) : out.replace(LINK, (link) => scrubLinkPath(link, removed));
-      out = scrubCdata(out.replace(QUERY_PAIR, inQuery), inMarkup, removed)
-        .replace(XML_ELEMENT, (whole, name: string, attributes: string, value: string) => element(whole, name, value, `<${name}${attributes}>${REDACTED}`))
-        .replace(ATTRIBUTE, (whole, name: string, quote: string, value: string) => element(whole, name, value, `${name}=${quote}${REDACTED}${quote}`));
-      out = scrubText(out, secrets);
+      const out = scrubbed(text);
       return /^\s*<[?!A-Za-z]/.test(text) && !text.trimStart().startsWith(REDACTED) ? out.replaceAll(REDACTED, REDACTED_MARKUP) : out;
     },
   };
@@ -314,10 +325,10 @@ export function scrubUrl(url: string, secrets: readonly string[] = []): string {
   return scrubUrlWith(url, wireRules(secrets));
 }
 
-function scrubHeaders(h: Record<string, string>, rules: ScrubRules): Record<string, string> {
+function scrubHeaders(h: Record<string, string>, rules: WireRules): Record<string, string> {
   return Object.fromEntries(
     Object.entries(h).map(([k, v]) => {
-      if (!rules.sensitive(k)) return [k, rules.text(v)];
+      if (!rules.sensitive(k)) return [k, rules.header(k, v)];
       rules.removed?.(k, v);
       return [k, REDACTED];
     }),
@@ -454,7 +465,7 @@ function credentialsIn(name: string, value: unknown): string[] {
   );
 }
 
-function scrubCall(call: RecordedCall, rules: ScrubRules): RecordedCall {
+function scrubCall(call: RecordedCall, rules: WireRules): RecordedCall {
   return {
     request: {
       method: call.request.method,

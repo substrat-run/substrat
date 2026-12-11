@@ -175,4 +175,18 @@ describe('scrubRecording (#3379)', () => {
     // Quadratic work on one of these takes many seconds.
     expect(performance.now() - started).toBeLessThan(4_000);
   });
+
+  it("leaves a next page in a Link header one a replay can follow", async () => {
+    const page = (n: number) => `https://shop.example/orders?consumer_key=ck_1&consumer_secret=cs_1&page=${n}`;
+    const call = (n: number, link?: string) => ({
+      request: { method: 'GET', url: page(n), headers: {}, body: null },
+      response: { status: 200, headers: link ? { Link: link } : ({} as Record<string, string>), body: { encoding: 'utf8' as const, data: `[${n}]` } },
+    });
+    const clean = scrubRecording({ version: 1, scrubbed: false, calls: [call(1, `<${page(2)}>; rel="next"`), call(2)] });
+    expect(JSON.stringify(clean)).not.toMatch(/ck_1|cs_1/);
+    expect(scrubRecording(clean)).toEqual(clean);
+    const answer = replayRecording(clean, 'the recording', '');
+    const next = /<([^>]+)>; rel="next"/.exec(answer('GET', page(1)).headers.get('link')!)![1]!;
+    expect(await answer('GET', next).text()).toBe('[2]');
+  });
 });
