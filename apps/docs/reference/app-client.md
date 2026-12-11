@@ -14,14 +14,25 @@ timers.
 
 The package is still `0.x`: a minor release may change its names.
 
-## Start it once
+## Set it up once
+
+Make the client in one file of your own, and let the pages import everything from there:
 
 ```ts
-import { connect, start } from '@substrat-run/app-client';
-import { queryStore } from '@substrat-run/app-client/query';
+// api.ts
 import { createClient } from './api.generated.js';
 
-const api = createClient();
+export { reads } from './api.generated.js';
+export { act, live } from '@substrat-run/app-client/lit'; // or `act, useLive` from `/react`
+export const api = createClient();
+```
+
+```ts
+// main.ts
+import { connect, start } from '@substrat-run/app-client';
+import { queryStore } from '@substrat-run/app-client/query';
+import { api } from './api.js';
+
 start(queryStore(connect(api)));
 ```
 
@@ -32,20 +43,19 @@ nothing by itself.
 
 ```ts
 // a Lit element
-import { live } from '@substrat-run/app-client/lit';
-import { reads } from './api.generated.js';
+import { live, reads } from './api.js';
 
 items = live(this, () => reads.listItems({ listId: this.listId }));
 ```
 
 ```tsx
 // a React component
-import { useLive } from '@substrat-run/app-client/react';
+import { reads, useLive } from './api.js';
 
 const items = useLive(reads.listItems({ listId }));
 ```
 
-Return or pass `undefined` while there is nothing to show, because no list is picked yet, say.
+`items.data` has the read's own row type, from the model. Return or pass `undefined` while there is nothing to show, because no list is picked yet, say.
 
 | `status` | `data` | Means |
 |---|---|---|
@@ -61,7 +71,7 @@ read declares one.
 ## Write
 
 ```ts
-import { act } from '@substrat-run/app-client/react'; // or /lit
+import { act, api, reads } from './api.js';
 
 await act(() => api.addItem({ listId, text }), {
   show: [[reads.listItems({ listId }), (rows) => [...rows, draft]]],
