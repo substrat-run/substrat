@@ -1,5 +1,16 @@
 # @substrat-run/console-data
 
+## 0.1.101
+
+### Patch Changes
+
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/model-view@0.12.0
+
 ## 0.1.100
 
 ### Patch Changes
