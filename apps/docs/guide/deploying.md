@@ -84,9 +84,14 @@ worth knowing:
 - An **exported `SUBSTRAT_SERVICE_TOKEN` wins over a fresh `substrat login`** — the session is
   ignored. The CLI warns when this happens; unset the variable to use the session, or pass
   `--token` to make the override explicit.
-- The control-plane URL resolves `--cp` → `SUBSTRAT_CP_URL` → the stored config, and it must be
-  the **API base** — `https://console.substrat.net/api`, not the console page. Getting HTML
-  where JSON was expected is the symptom, and the CLI's error message names it.
+- The control-plane URL resolves `--cp` → `SUBSTRAT_CP_URL` → the current stored environment, and
+  it must be the **API base** — `https://console.substrat.net/api`, not the console page. Getting
+  HTML where JSON was expected is the symptom, and the CLI's error message names it.
+- The CLI keeps **one login per control plane**. `substrat login --cp <url>` signs in to another
+  environment without signing you out of the first, and each command uses the login stored for
+  the control plane it talks to. `substrat login --list` shows them, `substrat login --use <url>`
+  picks the one used without `--cp`, and `substrat logout --cp <url>` removes one
+  ([reference](/reference/cli#login)).
 
 You are always authenticated **as yourself** — a push is attributable to the human or service
 that ran it, never a hand-picked actor.
@@ -750,7 +755,8 @@ imports are refused. The allowance stops applying if that dependency's source gu
 
 An app may only call the third-party hosts it lists in `substrat.outbound`; any other call is
 refused at run time with `403 outbound refused`, which from the outside reads like an upstream
-error. `substrat push`, `substrat preview` and `substrat push --check` read the worker entry and
+error. A local run refuses it the same way, under [`substrat dev`](/reference/cli#dev) and
+[`substrat serve`](/reference/cli#serve). `substrat push`, `substrat preview` and `substrat push --check` read the worker entry and
 the modules it imports for `https://host` literals (and `new URL('https://…')`) and name each one
 `outbound` does not cover, with the file, the line and the exact line to add:
 

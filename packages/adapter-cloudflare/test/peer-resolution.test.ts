@@ -2,9 +2,10 @@ import { env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { peerCallEntryOf } from '../src/route-read-model-publisher.js';
+import { createScopeLinkReader } from '../src/route-resolver.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -31,7 +32,7 @@ it('peer resolution refuses an active scope in a suspended tenant, then admits i
   expect((await read()).caller.state).toBe('ok');
 });
 
-it('the hosted peer read routes only to the caller’s explicit live target', async () => {
+it('the hosted peer read reaches the home scope unbound, and only the caller’s explicit live target bound', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   const actor = platformActorId.parse(ulid());
   const tenant = tenantId.parse(ulid());
@@ -50,7 +51,8 @@ it('the hosted peer read routes only to the caller’s explicit live target', as
   }
   const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
   const read = () => dir.peerCallTarget(tenant, caller, 'acme/board-room', 'acme/crm');
-  expect((await read()).outcome).toBe('ambiguous');
+  // #3625: of two installs the earlier is the app's home scope in the tenant, and an unbound call reaches it.
+  expect((await read()).target?.scope_id).toBe(first);
   await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second);
   expect((await read()).target?.scope_id).toBe(second);
   // A stale/forged tenant claim cannot borrow this caller's saved binding.
@@ -75,10 +77,10 @@ it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<s
   const pin = `peer-${tenant.toLowerCase()}`;
   const other = `othr-${tenant.toLowerCase()}`;
   const id = () => scopeId.parse(ulid());
-  const caller = id(), target = id(), foreign = id(), desk = id(), board = id(), boardPinned = id();
+  const caller = id(), target = id(), target2 = id(), foreign = id(), desk = id(), board = id(), boardPinned = id();
   await host.admin.createTenant(actor, { id: tenant, slug: pin, name: 'Peer' });
   for (const [scope, vertical] of [
-    [caller, `${pin}/board-room`], [target, `${pin}/crm`],
+    [caller, `${pin}/board-room`], [target, `${pin}/crm`], [target2, `${pin}/crm`],
     // Another tenant's listed vertical, installed here: another vertical.
     [foreign, `${other}/ledger`],
     [desk, 'desk'],
@@ -113,6 +115,10 @@ it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<s
   await host.admin.setPeerBinding(actor, tenant, caller, 'board', boardPinned);
   expect((await dir.peerCallTarget(tenant, caller, `${pin}/board-room`, 'board')).target?.scope_id).toBe(boardPinned);
   expect(await host.admin.resolvePeerInstance(tenant, caller, 'board')).toMatchObject({ outcome: 'resolved', instance: { scopeId: boardPinned } });
+  // A binding written under the registered name is found by a call under the bare one: the bound install
+  // of two, not the home scope.
+  await host.admin.setPeerBinding(actor, tenant, caller, `${pin}/crm`, target2);
+  expect((await dir.peerCallTarget(tenant, caller, `${pin}/board-room`, 'crm')).target?.scope_id).toBe(target2);
 });
 
 // Nine scopes, two versions and an environment serve, each a directory round trip: about 20 s on a
@@ -225,4 +231,30 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   // A suspended environment's scope is inactive, not a preview.
   await host.admin.suspendScope(actor, tenant, deskStaging);
   expect((await read(deskStaging)).caller).toMatchObject({ state: 'inactive', environment: 'staging' });
+});
+
+it("the router's link read answers a child's parent, app, status and script, and nothing to another tenant (K-64)", async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const otherTenant = tenantId.parse(ulid());
+  const [parent, child] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+  for (const id of [tenant, otherTenant]) await host.admin.createTenant(actor, { id, slug: `link-${id.toLowerCase()}`, name: 'Link' });
+  // The directory's rows alone: no scope object is asked.
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const plant = async (id: typeof parent, link: object = {}) => {
+    await dir.provisionScope(tenant, id, { ...resolveScopeRecord({ tenantId: tenant, scopeId: id, vertical: 'acme/clinic' }), ...link }, new Date().toISOString());
+    await host.admin.activateScope(actor, tenant, id);
+    await dir.setScopeServingRef(id, 'clinic-serving');
+  };
+  await plant(parent);
+  await plant(child, { scopeType: 'record', parentScopeId: parent });
+
+  const link = createScopeLinkReader(env.CONTROL_PLANE);
+  const record = { vertical: 'acme/clinic', status: 'active', servingRef: 'clinic-serving' };
+  expect(await link(tenant, child)).toEqual({ ...record, parentScopeId: parent });
+  expect(await link(tenant, parent)).toEqual({ ...record, parentScopeId: null });
+  expect(await link(otherTenant, child)).toBeUndefined();
+  await host.admin.suspendScope(actor, tenant, child);
+  expect(await link(tenant, child)).toMatchObject({ status: 'suspended' });
 });

@@ -14,7 +14,7 @@
  * installed the app. Until RFC §6.4 holds, the app's own code shares the box's isolate and could
  * name another tenant of the same app; contracts records the limit beside the binding.
  *
- * Not behind `PUBLIC_READ`: that switch is the worker's public reads, off in every environment,
+ * Not behind `PUBLIC_READ`: that switch is the worker's public reads, on in TEST only,
  * while a container's public reads are live wherever a job declares one. This counts them; it does
  * not decide whether they exist. Nothing is metered here: the box writes the `egress` line each
  * verdict is counted from, and a second datapoint would count the read twice.

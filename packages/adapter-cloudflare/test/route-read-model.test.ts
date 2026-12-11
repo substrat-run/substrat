@@ -27,6 +27,7 @@ interface Directory {
 }
 
 const AT = '2026-11-25T00:00:00.000Z';
+const HELD = '2099-01-01T00:00:00.000Z';
 const ns = () => env.ROUTES_CONTROL_PLANE;
 /** The resolver names the directory by its singleton name, so the suite shares that one object. */
 const stub = () => ns().get(ns().idFromName('control-plane'));
@@ -120,6 +121,21 @@ describe('#3395: the routing read model', () => {
           name: 'the sign-in cleared',
           change: () => sql.exec(`UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?`, w.scope),
           expect: (t) => expect(t?.signIn).toBeNull(),
+        },
+        {
+          // D-88: the serving hold on the tenant's own row rides each of its routes, the sibling's too,
+          // moved there by its own trigger.
+          name: 'the tenant held',
+          change: () => sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE tenant_id = ?`, HELD, w.tenant),
+          expect: (t) => expect(t?.servingHeldUntil).toBe(HELD),
+          kv: expect.objectContaining({ held_until: HELD }),
+        },
+        {
+          // Released, the entry is the one it was before the field, so no published digest moves.
+          name: 'the hold released',
+          change: () => sql.exec(`UPDATE tenants SET serving_held_until = NULL WHERE tenant_id = ?`, w.tenant),
+          expect: (t) => expect(t?.servingHeldUntil).toBeNull(),
+          kv: expect.not.objectContaining({ held_until: expect.anything() }),
         },
         {
           name: 'promote: the serving version moves, and no route is rewritten for it',
@@ -240,6 +256,48 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it('holds every tenant its payer pays for, whichever is named, audits once under the payer, and a tenant provisioned under it is held too (D-88)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory & {
+        setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
+        createTenant(id: string, slug: string, name: string, createdAt: string, provisionedByTenant?: string | null): unknown;
+      };
+      const sql = state.storage.sql;
+      const root = seed(sql);
+      const managed = seed(sql);
+      sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, root.tenant, managed.tenant);
+      const audit = (until: string | null) => ({
+        id: ulid(), actor: 'staff', action: 'setServingHold', tenantId: managed.tenant, scopeId: null,
+        vertical: null, before: null, after: { until }, at: AT,
+      });
+      const audited = () =>
+        sql.exec(`SELECT tenant_id FROM _substrat_admin_log WHERE action = 'setServingHold' AND tenant_id IN (?, ?)`, root.tenant, managed.tenant).toArray();
+      const held = (...ids: string[]) =>
+        sql.exec(`SELECT COUNT(*) AS n FROM tenants WHERE serving_held_until IS NOT NULL AND tenant_id IN (${ids.map(() => '?').join(', ')})`, ...ids).one()['n'];
+
+      // Named through the managed tenant, the hold is the root's and covers both.
+      expect(dir.setServingHold(managed.tenant, HELD, audit(HELD))).toEqual({ payer: root.tenant, tenants: [root.tenant, managed.tenant].sort() });
+      expect(audited()).toEqual([{ tenant_id: root.tenant }]);
+      await dir.settleRouteReadModel();
+      for (const w of [root, managed]) {
+        expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json'), w.tenant).toMatchObject({ held_until: HELD });
+        expect((await fromModel(w.host))?.servingHeldUntil, w.tenant).toBe(HELD);
+      }
+      dir.setServingHold(root.tenant, HELD, audit(HELD));
+      expect(audited(), 'a repeat audits nothing').toHaveLength(1);
+
+      const later = ulid();
+      dir.createTenant(later, `t-${later.toLowerCase()}`, 'Later', AT, managed.tenant);
+      expect(held(later), 'provisioned under the held team').toBe(1);
+
+      // Released through the root, no tenant it pays for stays held, the one provisioned since included.
+      expect(dir.setServingHold(root.tenant, null, audit(null)).tenants).toHaveLength(3);
+      expect(held(root.tenant, managed.tenant, later)).toBe(0);
+      await dir.settleRouteReadModel();
+      expect(await env.TEST_ROUTES.get(routeKvKey(managed.host), 'json')).not.toHaveProperty('held_until');
+    });
+  });
+
   it("records a scope's sign-in for its own tenant, publishes it only while recorded, and a reap clears it (K-67)", async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory & {
@@ -272,6 +330,39 @@ describe('#3395: the routing read model', () => {
         sign_in_issuer: null, sign_in_client_id: null,
       });
       expect(dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit()), 'a reaped scope').toBe(false);
+    });
+  });
+
+  it('an unrecorded hold (W5b adoption) is refused, clearing nothing, while the scope has a record, and released by none over none leaves no taint (K-67)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string, unrecorded?: boolean):
+          { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const A = { issuer: 'https://a.example.com', clientId: 'a' };
+      const B = { issuer: 'https://b.example.com', clientId: 'b' };
+      const audit = () => ({ id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope, vertical: null, before: null, after: null, at: AT });
+      const hold = (signIn: SignIn, unrecorded?: boolean) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(), undefined, unrecorded);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+
+      // Adoption let go of its hold (its second read differed): none over none, no taint, so the next delivery records.
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, null, audit(), hold(A, true))).toBe(true);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, A, audit(), hold(A))).toBe(true);
+      expect(recorded()).toEqual(A);
+      // A record exists: refused, and A is not cleared, as a plain hold of B would clear it.
+      expect(dir.beginScopeSignIn(w.tenant, w.scope, B, audit(), undefined, true)).toEqual({ refused: 'recorded' });
+      expect(recorded()).toEqual(A);
     });
   });
 
@@ -386,6 +477,200 @@ describe('#3395: the routing read model', () => {
       expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds`).one()['n']).toBe(0);
       await dir.settleRouteReadModel();
       expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json')).toMatchObject({ sign_in: { issuer: A.issuer, client_id: 'a' } });
+    });
+  });
+
+  it("records a delivery's sign-in only while the scope serves the version it went into, so an older push never overwrites a newer one's (#4134)", async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string, version: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold, version);
+      const bind = (version: string) => sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, version, w.scope);
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const audits = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ?`, w.scope).one()['n'];
+      const holds = () => sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_holds WHERE scope_id = ?`, w.scope).one()['n'];
+      const detached = () => sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_detached WHERE scope_id = ?`, w.scope).one()['n'];
+
+      // The issue's race: push A (v1) stalls, push B binds v2 and records B, then A delivers into v1's
+      // deployment. A's hold is detached: it clears nothing, holds nobody back, and its record writes nothing.
+      bind(v2);
+      expect(record(B, begin(B, v2), v2)).toBe(true);
+      expect(recorded()).toEqual(B);
+      const before = audits();
+      const stale = begin(A, v1);
+      expect(recorded()).toEqual(B);
+      expect(holds()).toBe(0);
+      expect(record(B, begin(B, v2), v2), 'a delivery for the served version is not held back').toBe(true);
+      expect(record(A, stale, v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(audits()).toBe(before);
+
+      // A held delivery whose scope is rebound away before its record writes nothing more (its begin
+      // already cleared the sign-in it was replacing), and releases its hold.
+      const moved = begin(A, v2);
+      expect(recorded()).toBeNull();
+      bind(v1);
+      expect(record(A, moved, v2)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(holds()).toBe(0);
+
+      // A detached delivery whose version the scope is rebound to before its record records null: which
+      // delivery that version's instance applied last is not known.
+      expect(record(A, begin(A, v1), v1)).toBe(true);
+      expect(recorded()).toEqual(A);
+      const late = begin(B, v2);
+      bind(v2);
+      expect(record(B, late, v2)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(detached()).toBe(0);
+    });
+  });
+
+  it('records null for a version while a detached delivery into it may still land, and lets other versions record meanwhile (#4134)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit(null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const record = (signIn: SignIn, hold: string, version: string) => dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(signIn), hold, version);
+      const deliver = (signIn: SignIn, version: string) => record(signIn, begin(signIn, version), version);
+      const bind = (version: string) => sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, version, w.scope);
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const windowEnds = () => sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+
+      // The review's interleaving: a delivery into v1 starts detached while v2 serves, the scope is bound
+      // back to v1, and a second delivery into v1 records; the detached one times out and is abandoned,
+      // and may still land after it. The second records null, and so does every v1 delivery in the window.
+      bind(v2);
+      const lost = begin(A, v1);
+      expect(deliver(B, v2), 'another version records meanwhile').toBe(true);
+      expect(recorded()).toEqual(B);
+      bind(v1);
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      dir.abandonScopeSignIn(w.tenant, w.scope, lost);
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowEnds();
+      expect(deliver(B, v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+
+      // Judged at the record too: a held delivery of what v1 records (so its begin cleared nothing),
+      // overtaken by a detached one into v1 begun while v2 served, records null; the detached one's
+      // record ends it, and v1 records again.
+      const held = begin(B, v1);
+      expect(recorded()).toEqual(B);
+      bind(v2);
+      const overtaking = begin(A, v1);
+      bind(v1);
+      expect(record(B, held, v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(record(A, overtaking, v1)).toBe(true);
+      expect(deliver(A, v1)).toBe(true);
+      expect(recorded()).toEqual(A);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM scope_sign_in_detached WHERE scope_id = ?`, w.scope).one()['n']).toBe(0);
+    });
+  });
+
+  it('clears the recorded sign-in when a bind serves a version a detached delivery may still land in, with no later record needed (#4134)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, hold?: string, versionId?: string): boolean;
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
+        abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
+        bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null,
+          expectedErasureEpoch?: number, confirmMove?: unknown, servingRef?: string, expectedServing?: unknown, audit?: unknown): Promise<boolean>;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [v1, v2] = [`${w.vertical}-v1`, `${w.vertical}-v2`];
+      const A = { issuer: 'https://issuer.example.com', clientId: 'a' };
+      const B = { ...A, clientId: 'b' };
+      const audit = (action: string, signIn: SignIn | null) => ({
+        id: ulid(), actor: 'staff', action, tenantId: w.tenant, scopeId: w.scope,
+        vertical: null, before: null, after: { signIn }, at: AT,
+      });
+      const begin = (signIn: SignIn, version: string) => {
+        const begun = dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit('recordScopeSignIn', null), version);
+        if (!('hold' in begun)) throw new Error(`refused: ${begun.refused}`);
+        return begun.hold;
+      };
+      const recorded = () => {
+        const row = sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, w.scope).one();
+        return row['issuer'] === null ? null : row;
+      };
+      const lastSignInAudit = () => {
+        const row = sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE action = 'recordScopeSignIn' AND scope_id = ? ORDER BY rowid DESC LIMIT 1`, w.scope).one();
+        return { before: JSON.parse(String(row['before'])), after: JSON.parse(String(row['after'])) };
+      };
+
+      // B is recorded while v2 serves; a delivery of A into v1 begins detached.
+      sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?`, v2, w.scope);
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v2), v2)).toBe(true);
+      expect(recorded()).toEqual(B);
+      const lost = begin(A, v1);
+      // The scope is bound back to v1 before A times out: B is cleared in the bind, audited, since A may land in v1 late.
+      expect(await dir.bindScopeVersion(w.scope, v1, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(recorded()).toBeNull();
+      expect(lastSignInAudit()).toEqual({ before: { signIn: B }, after: { signIn: null } });
+      // A times out and is abandoned, and a follow-up delivery of B fails before its record: B is not trusted again.
+      dir.abandonScopeSignIn(w.tenant, w.scope, lost);
+      dir.abandonScopeSignIn(w.tenant, w.scope, begin(B, v1));
+      expect(recorded()).toBeNull();
+      // A bind onto a version with no detached delivery in flight leaves the record alone. The windows end;
+      // the abandoned hold still opens one at the next begin, so that delivery records null, and the one after B.
+      const windowsEnd = () => {
+        sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+        sql.exec(`UPDATE scope_sign_in_holds SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      };
+      windowsEnd();
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
+      expect(recorded()).toBeNull();
+      windowsEnd();
+      expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
+      expect(recorded()).toEqual(B);
+      expect(await dir.bindScopeVersion(w.scope, v2, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(recorded()).toEqual(B);
     });
   });
 

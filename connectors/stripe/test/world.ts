@@ -76,6 +76,8 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
   };
   return {
     served,
+    /** The connection's door, as the control plane hands a call it already knows the row of. */
+    door: checkoutDoor,
     /** Over the contract's `bind` role, as the control plane binds: opened by the account the row is keyed on. */
     bind: (row: Row, scope: string, options?: Record<string, unknown>) =>
       inspection.bind(host, { ...row, ownerScopeId: null }, { tenantId: row.tenantId, scopeId: scope, vertical: 'shop', operation: OPERATION, permission: RECORD }, options),
@@ -247,6 +249,8 @@ export async function world(
     bind: (options?: Record<string, unknown>) => via.bind(connection, s, options),
     checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),
     sweep: () => via.sweep(connId),
+    /** The connection's door, as the control plane opens a card setup or a portal through it (D-88). */
+    door: () => via.door(connection),
     probe: () => via.probe(connection),
     /** The stored connection's probe of another row this host holds, through the same door. */
     probeRow: (row: Row) => via.probe(row),

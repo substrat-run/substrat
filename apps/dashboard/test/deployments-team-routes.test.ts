@@ -30,7 +30,7 @@ const shared = vi.hoisted(() => ({
   scopesOpened: [] as string[],
 }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

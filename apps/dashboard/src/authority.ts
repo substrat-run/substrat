@@ -85,7 +85,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf, type InstallPreflight } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type ContractBindingAnswer, type ContractBindingChoice, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -510,6 +510,31 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/platform-usage${days === undefined ? '' : `?days=${days}`}`);
   }
 
+  /** D-88: the tenant's month against its free allowance, at the platform's price: prices only. */
+  readBillingAllowance(month?: string): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/allowance${month === undefined ? '' : `?month=${encodeURIComponent(month)}`}`);
+  }
+
+  /** D-88: whether the team has a card on file (the `payment-method` entitlement the billing app reports). */
+  readBillingCard(): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/card`);
+  }
+
+  /** D-88: open Stripe's page that saves a card for the team; the answer carries where to send the person. */
+  openBillingCardSetup(input: { successUrl: string; cancelUrl: string; email?: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card`, input);
+  }
+
+  /** D-88: open the portal where the team replaces or removes its card. */
+  openBillingCardPortal(input: { returnUrl: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/portal`, input);
+  }
+
+  /** D-88: read the team's card from Stripe now, for a return from the card page that no webhook has reported yet. */
+  refreshBillingCard(): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/refresh`, {});
+  }
+
   /**
    * Write the directory row for a new scope (`provisioning`) in the pinned tenant. `install` (#3625):
    * the scope installs the app, refused while the tenant already has the app's home scope.
@@ -886,6 +911,35 @@ export class TenantNarrowedControlPlane {
    */
   archiveScope(scopeId: ScopeId): Promise<void> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`);
+  }
+
+  /**
+   * Refuse a removal `archiveScope` would refuse, before its first write (app-contracts §6): a live
+   * install bound to this one by a contract would be left bound to nothing. Throws the archive's own
+   * 409. A plane without the read (404) has no such guard either, so there is nothing to refuse.
+   */
+  async assertNothingBoundTo(scopeId: ScopeId): Promise<void> {
+    const answer = await this.call<{ refusal: string | null }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return undefined;
+      throw e;
+    });
+    if (answer?.refusal) throw new ControlPlaneError(409, answer.refusal);
+  }
+
+  /**
+   * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
+   * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
+   * (the plane writes a binding for an active caller only) does not stop the rest.
+   */
+  async releaseBoundTo(scopeId: ScopeId): Promise<void> {
+    const { vertical } = (await this.scopeStatus(scopeId)) ?? {};
+    if (!vertical) return;
+    const { installs } = await this.call<{ installs: ScopeId[] }>(`/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`);
+    const cleared = await Promise.allSettled(installs.map((caller) => this.setPeerBinding(caller, vertical, null)));
+    const failed = cleared.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /**
@@ -1919,7 +1973,7 @@ export class TenantNarrowedControlPlane {
    * only for a PRIVATE vertical — the worker endpoint enforces that split (a listed
    * vertical's prod is staff again). Over the service token the shared plane treats this
    * as a staff promotion, so the caller's ownership of the slug must be checked FIRST
-   * (`assertOwned`). `acknowledge` carries the digest-change confirmations the registry
+   * (`assertOwnedFromCp`). `acknowledge` carries the digest-change confirmations the registry
    * demands when the permission/migration surface differs from what the channel serves.
    */
   promote(
@@ -1937,7 +1991,7 @@ export class TenantNarrowedControlPlane {
   /**
    * Delete a vertical + its versions and channels from the shared registry. Over the
    * service token this is a staff-level act, so the caller's ownership of the slug must
-   * be checked FIRST (`assertOwned`), same as `promote`. The plane refuses while any
+   * be checked FIRST (`assertOwnedFromCp`), same as `promote`. The plane refuses while any
    * scope still runs it — that refusal (naming the count) surfaces verbatim.
    */
   deleteVertical(verticalSlug: string): Promise<void> {
@@ -2490,6 +2544,28 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Every LIVE scope of this tenant (provisioning, active or suspended; not archived or reaped),
+   * whatever its vertical — what the peer panel resolves a target from (#3625): the app's home
+   * scope among several installs is judged with its suspended installs too, as the control plane
+   * judges a call, so a suspended home leaves the others ambiguous on the panel as it does there.
+   */
+  listLiveScopes(): Promise<Scope[]> {
+    const q = new URLSearchParams({ tenantId: this.tenantId });
+    for (const status of ['provisioning', 'active', 'suspended']) q.append('status', status);
+    return this.listAll<Scope>(`/scopes?${q}`);
+  }
+
+  /** One scope of this tenant, whatever its status: an archived or reaped one keeps its row. Null where there is none. */
+  async scopeRecord(scopeId: ScopeId): Promise<Scope | null> {
+    try {
+      return await this.call<Scope>(`/tenants/${this.tenantId}/scopes/${scopeId}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /**
    * Which of the tenant's OTHER apps may call into this scope, and where each stands
    * (#1706). Tenant-pinned like every call here, so a scope of another tenant fails closed
    * below the seam (K-3).
@@ -2526,6 +2602,19 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
       method: 'POST',
       ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * Bind an install's contract uses (app-contracts §6): the control plane plans them from the scope's
+   * running version and the tenant's live installs, and writes one peer binding per offering app (a
+   * plugin's one, to its host), audited. `choice` names a plugin's host or an install per use, where
+   * several fit. A plan refusal, a missing or invalid choice and a held binding to another install
+   * are refused (409), writing nothing. Tenant-pinned like the bindings it writes.
+   */
+  bindContracts(scopeId: ScopeId, choice: ContractBindingChoice = {}): Promise<ContractBindingAnswer> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings`, {
+      method: 'POST', body: JSON.stringify(choice),
     });
   }
 

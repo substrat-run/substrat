@@ -1,5 +1,6 @@
 import {
   CONNECTOR_CALL_MAX_USES,
+  connectorCallFailureOf,
   connectorScriptCallRequest,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
@@ -64,9 +65,13 @@ import { probeMicrosoft365Connection, probeMicrosoft365Secret, sendMicrosoft365M
  *   its file and size; in process the caller hands beside it what no hop carries: the attachments'
  *   bytes, in the order the message names them, the connection's state live (the `from` is recorded as
  *   verified once the message is with Microsoft) and the use recorder (a sign-in is one use, by the
- *   attempt that decided it). A send without them is refused. What Graph refused is thrown with its
- *   `status` and a throttle's `retryAfter` (`rethrow`), which the relay retries or refuses on; the
+ *   attempt that decided it). A send without them is refused. What Graph refused is answered with its
+ *   `status` and a throttle's wait (`retryAfterSeconds`), which the relay retries or refuses on; the
  *   answer is the kernel's `MailSendResult` (`connectorSendResult`).
+ *
+ * A call that ran and failed, in any role, is answered (`ok: false`) with what the platform reads off
+ * a throw (`connectorCallFailureOf`): the status, who refused, and a throttle's wait. It is never
+ * thrown: no hop can carry a throw, and the control plane rebuilds the answer as the error it reads.
  */
 
 /** Each provider call of a probe is bounded, as a person is waiting on the form. */
@@ -104,16 +109,14 @@ export interface Microsoft365CallDeps {
   /** In process only: that scope's attachments, as the connection. */
   attachments?: Microsoft365Opened['attachments'];
   /**
-   * In process only: record a `bind` call's uses as each settles, rather than answer them, so a bind
-   * that throws (`rethrow`) keeps the uses it made. A call handed this answers none.
+   * In process only: record a call's uses as each settles, rather than answer them, so the uses of a
+   * call that fails are recorded too. A call handed this answers none.
    */
   recordUse?: (use: Microsoft365Use) => Promise<void>;
   /** In process only: a send's attachments, as bytes, in the order its message names them. */
   mailAttachments?: readonly Uint8Array[];
   /** In process only: the delivered event's attachments, as streams. */
   delivery?: Pick<Microsoft365Delivery, 'openAttachmentStream'>;
-  /** Throw what the connector threw: the drain reads a dispatch's status and code off the error. */
-  rethrow?: boolean;
 }
 
 /**
@@ -150,8 +153,7 @@ export async function runMicrosoft365Call(body: unknown, deps: Microsoft365CallD
     const result = await runRole(req, options, deps, uses);
     return { ok: true, result, state: [], uses };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) };
   }
 }
 

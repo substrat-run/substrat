@@ -1,0 +1,162 @@
+import { z } from 'zod';
+import { contractSchemaOutsideSubset } from './contract-shape.js';
+
+/**
+ * An app's CONTRACTS as its `model.json` carries them (app-contracts.md §3–§4, D-84, D-89): the
+ * contracts it defines, the ones it offers, the ones it uses, and whether it is a plugin.
+ *
+ * - **A contract** is a named set of members, each with a shape: an operation the offering app
+ *   serves (the JSON Schema of its input and its output) and an event it emits (its payload's).
+ * - **A definition** (`contracts`) is the owner's statement of a contract, written beside its
+ *   model and versioned with that code. A match never reads it (§3): it is what a use is copied
+ *   from.
+ * - **An offer** names, for each member, the declared operation that serves it or the event type
+ *   that carries it, and its shapes are taken from those declarations, so an offer cannot state a
+ *   shape the app does not serve.
+ * - **A use** states the shape of what the app relies on, usually a subset of the definition.
+ * - **`plugin: true`** marks a plugin (C8). Its host is the one app its uses bind to, so a plugin
+ *   uses at least one contract.
+ *
+ * The declaration is rendered by `appContractsOf` (operations.ts); this module is its emitted form
+ * and the refusals a reader applies to it. `emittedModel` carries these fields, so `substrat push`'s
+ * pre-flight and the control plane's deploy parse both refuse a malformed one, and every schema in
+ * it must lie inside the comparable subset of §4, with the keyword that takes it out named.
+ *
+ * Nothing binds, admits or refuses an install on these yet: that is app-contracts §11 steps 3–5.
+ */
+
+const SLUG = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
+const NAME = '[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?';
+const MAJOR = '(?:0|[1-9][0-9]*)';
+const QUALIFIED = new RegExp(`^@((?:${SLUG}/)?${SLUG})/(${NAME})@(${MAJOR})$`);
+const BARE = new RegExp(`^(${NAME})@(${MAJOR})$`);
+
+/** The owner of the platform's own contracts (§3): `identity.person@1` is `@substrat/identity.person@1`. */
+export const PLATFORM_CONTRACT_OWNER = 'substrat';
+
+/** A contract's name, split: who defines it, what they call it, and the major line of its definition. */
+export interface ContractName {
+  /** The registry slug of the app or plugin that defines it, workspace prefix included, or `substrat`. */
+  readonly owner: string;
+  readonly name: string;
+  readonly major: number;
+  /** `@<owner>/<name>@<major>`: the one spelling `model.json` carries, so a match compares strings. */
+  readonly canonical: string;
+}
+
+/**
+ * Parse `@<owner>/<name>@<major>` (§3), or the bare `<name>@<major>` that names a platform contract.
+ * The owner is a registry slug (`todo`, `t-abc/crm`) and the name is the last segment. Null for
+ * anything else, a major with a leading zero included, so one contract has one canonical spelling.
+ */
+export function parseContractName(text: string): ContractName | null {
+  const qualified = QUALIFIED.exec(text);
+  const [owner, name, major] = qualified
+    ? [qualified[1]!, qualified[2]!, qualified[3]!]
+    : ((m) => (m ? [PLATFORM_CONTRACT_OWNER, m[1]!, m[2]!] : []))(BARE.exec(text));
+  if (owner === undefined || name === undefined || major === undefined) return null;
+  return { owner, name, major: Number(major), canonical: `@${owner}/${name}@${major}` };
+}
+
+/** A member's name within its contract: `resolve`, `profile`, `customer-created`. */
+const memberName = z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/, 'a member is named in lower camel or kebab case');
+
+/** One JSON Schema of a contract, held to the comparable subset (§4) with the keyword named. */
+const contractSchema = z.record(z.string(), z.unknown()).superRefine((schema, ctx) => {
+  const problem = contractSchemaOutsideSubset(schema);
+  if (problem) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `outside the comparable subset at ${problem.path || '(the schema)'}: '${problem.keyword}' ${problem.reason}`,
+    });
+  }
+});
+
+const definedOperation = z.object({ input: contractSchema, output: contractSchema });
+const definedEvent = z.object({ payload: contractSchema });
+
+/**
+ * A contract's members with their shapes, as a definition and a use carry them. Not strict, as the
+ * rest of `emittedModel` is not: a later emitter may add a member kind (§3 names entity contracts),
+ * and a reader pinned before it must not refuse the model for it. That a contract names at least one
+ * member is refused where it is declared (`appContractsOf`), for the same reason.
+ */
+export const emittedContractMembers = z
+  .object({
+    operations: z.record(memberName, definedOperation).optional(),
+    events: z.record(memberName, definedEvent).optional(),
+  });
+export type EmittedContractMembers = z.infer<typeof emittedContractMembers>;
+
+/** An offer's members: which declared operation or emitted event serves each, and its shapes. */
+export const emittedContractOffer = z
+  .object({
+    operations: z
+      .record(memberName, z.object({ operation: z.string().min(1), input: contractSchema, output: contractSchema }))
+      .optional(),
+    events: z.record(memberName, z.object({ type: z.string().min(1), payload: contractSchema })).optional(),
+  });
+export type EmittedContractOffer = z.infer<typeof emittedContractOffer>;
+
+/** A contract name as `model.json` carries it: parsed, and in its canonical spelling. */
+const canonicalContractName = z.string().superRefine((text, ctx) => {
+  const parsed = parseContractName(text);
+  if (!parsed) {
+    ctx.addIssue({ code: 'custom', message: `'${text}' is not a contract name: write @<owner>/<name>@<major>` });
+  } else if (parsed.canonical !== text) {
+    ctx.addIssue({ code: 'custom', message: `'${text}' is written '${parsed.canonical}' in model.json` });
+  }
+});
+
+/** The contract fields of an emitted model, every one optional, so a model declaring none is unchanged. */
+export const emittedAppContractFields = {
+  contracts: z.record(canonicalContractName, emittedContractMembers).optional(),
+  offers: z.record(canonicalContractName, emittedContractOffer).optional(),
+  uses: z.record(canonicalContractName, emittedContractMembers).optional(),
+  plugin: z.literal(true).optional(),
+};
+
+/** What `appContractsOf` renders and `emitModel` places at the top of `model.json`. */
+export interface EmittedAppContracts {
+  readonly contracts?: Readonly<Record<string, EmittedContractMembers>>;
+  readonly offers?: Readonly<Record<string, EmittedContractOffer>>;
+  readonly uses?: Readonly<Record<string, EmittedContractMembers>>;
+  readonly plugin?: true;
+}
+
+/** The refusal that spans fields: a plugin uses at least one contract (§4), or it has no host. */
+export function pluginWithoutUse(model: { readonly plugin?: true; readonly uses?: Readonly<Record<string, unknown>> }): string | null {
+  return model.plugin && Object.keys(model.uses ?? {}).length === 0
+    ? 'a plugin uses at least one contract: its host is the app its uses bind to (app-contracts §4)'
+    : null;
+}
+
+const storedContracts = z.object(emittedAppContractFields).superRefine((model, ctx) => {
+  const problem = pluginWithoutUse(model);
+  if (problem) ctx.addIssue({ code: 'custom', path: ['plugin'], message: problem });
+});
+
+/**
+ * The contracts a STORED manifest's model declares, or null: no manifest, unparseable, no model, or
+ * contract fields that do not parse (a push refuses those, so only a hand-made row has them). An
+ * empty object is a model that declares none. What an install's binding reads, for the app being
+ * installed and for every live install that might offer it a contract.
+ */
+export function appContractsOfManifestJson(manifestJson: string | null | undefined): EmittedAppContracts | null {
+  if (!manifestJson) return null;
+  try {
+    const model = (JSON.parse(manifestJson) as { model?: unknown }).model;
+    if (model === undefined || model === null) return null;
+    const parsed = storedContracts.safeParse(model);
+    if (!parsed.success) return null;
+    const { contracts, offers, uses, plugin } = parsed.data;
+    return {
+      ...(contracts ? { contracts } : {}),
+      ...(offers ? { offers } : {}),
+      ...(uses ? { uses } : {}),
+      ...(plugin ? { plugin } : {}),
+    };
+  } catch {
+    return null;
+  }
+}

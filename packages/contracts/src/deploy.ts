@@ -2124,7 +2124,7 @@ export const permissionRegistryScopeType = z.object({
   roles: z.array(z.string().min(1)),
   stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
   children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
-  accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+  accepts: z.array(z.enum(['direct', 'parent', 'app'])).min(1),
   // #3962: omitted when the type declares none, so a vertical that names no owner role per type
   // keeps the permission digest it had.
   ownerRole: z.string().min(1).optional(),
@@ -2783,7 +2783,7 @@ export function assertScopeTypesKept(vertical: string, held: readonly string[], 
  */
 export function scopeTypesOfManifestJson(
   manifestJson: string | null | undefined,
-): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[]; ownerRole?: string }[] | undefined {
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent' | 'app')[]; ownerRole?: string }[] | undefined {
   if (!manifestJson) return undefined;
   let raw: unknown;
   try {
@@ -3584,6 +3584,14 @@ export const storedDeployManifest = deployManifest.extend({
    * version pushed before it, which keeps what it had: no broker.
    */
   platformBroker: z.boolean().optional(),
+  /**
+   * K-74, G (#3473): recorded at push beside `platformBroker`, whether this version's scopes hand a
+   * report their sweeper writes to the broker (#4281, adapter-cloudflare 0.255.0), read from the
+   * bundle ({@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}). Only such a version's scopes may leave the
+   * drain (`DELIVERY_DRAIN_RETIRED`): an older one's sweeper reports reach no broker, so a retired
+   * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
+   */
+  platformBrokerSweepHandOff: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

@@ -65,7 +65,7 @@ async function sendAsAddress(
       actor: w.actor,
       senders: w.senders,
       openAttachment: async (connectionId, attachmentId) =>
-        (await w.host.getConnectorAttachments(connectionId, input.scopeId)).open(attachmentId),
+        (await w.host.getConnectorAttachments(connectionId, input.scopeId, undefined, { tenantId: input.tenantId })).open(attachmentId),
     },
     {
       tenantId: input.tenantId,

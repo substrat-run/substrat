@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { PlanimaMock, runPlanimaCall, type PlanimaConnectionSweepResult } from '../src/index.js';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { CONNECTOR_PROBE_PATH, connectorCallResponse, connectorConnectionSweepResult } from '@substrat-run/contracts';
+import { PLANIMA_RATE_WINDOW_KEY, PlanimaMock, planimaSyncOfPages, runPlanimaCall, type PlanimaConnectionSweepResult } from '../src/index.js';
+import script from '../src/script.js';
 import { FACILITIES } from './fixture.js';
 
 /** Planima over the one call contract (#3377): what `runPlanimaCall` admits, and what it answers. */
@@ -83,6 +86,84 @@ describe('planima over the call contract', () => {
       expect(scopes.map((s) => s.scopeId)).toEqual([A]);
       expect(scopes.flatMap((s) => s.state.map((w) => w.key))).toEqual([`planima:binding:${A}`]);
       expect(report.failed).toEqual([{ scopeId: B, error: expect.stringMatching(/options do not read as Planima's/) }]);
+    });
+
+    describe('over a hop (the connector\'s own script)', () => {
+      const T = Date.parse('2026-12-10T08:00:00.000Z');
+
+      it("answers the wire's strict result for its one binding, writes its rate window back, and throttles on the window it carried", async () => {
+        const planima = new PlanimaMock({ facilities: FACILITIES });
+        let now = T;
+        const slept: number[] = [];
+        const clocks = { now: () => now, sleep: async (ms: number) => void slept.push(ms, (now += ms)) };
+        // Ten requests in the last ten seconds on this token: the first read has to wait for the oldest to leave.
+        const full = Array.from({ length: 10 }, (_, i) => T - 9_000 + i * 100);
+        const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase }, state: [{ key: PLANIMA_RATE_WINDOW_KEY, value: full }] }), { fetch: planima.fetch, clocks, hop: true });
+        expect(answer.status).toBe(200);
+        const body = connectorCallResponse.parse(answer.body);
+        if (!body.ok) throw new Error(body.error);
+        const result = connectorConnectionSweepResult.parse(body.result);
+        expect(result.scopes.map((s) => s.scopeId)).toEqual([A]);
+        expect(slept[0]).toBe(1_000);
+        const written = body.state.find((w) => w.key === PLANIMA_RATE_WINDOW_KEY)?.value as number[];
+        // The last ten sends on the token, this call's last: what the next call of the pass throttles on.
+        expect(written).toHaveLength(10);
+        expect(written.at(-1)).toBeGreaterThanOrEqual(T + 1_000);
+        // What the in-process report says of the scope, read back off its pages.
+        const local = resultOf(await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: planima.fetch }));
+        expect(planimaSyncOfPages(A, result.scopes[0]!.land as never)).toEqual(local.report.changed[0]);
+      });
+
+      it('keeps a failure past the cap on uses, and counts what it dropped: a large plan whose last request fails answers it, not a run of successes', async () => {
+        // 40 facilities is 1 + 3 × 40 = 121 requests, past the 100 uses an answer carries.
+        const facilities = Array.from({ length: 40 }, (_, i) => ({ ...FACILITIES[0]!, id: 100 + i, organizationId: 1 }));
+        const planima = new PlanimaMock({ facilities });
+        let now = T;
+        const clocks = { now: () => now, sleep: async (ms: number) => void (now += ms) };
+        let sent = 0;
+        const failingLast: typeof planima.fetch = async (input, init) => {
+          sent += 1;
+          if (sent === 121) throw new Error('the last read failed');
+          return planima.fetch(input, init);
+        };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        // In process the egress records every request and nothing reads the answer's uses: no loss to report.
+        await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: failingLast, clocks });
+        expect(sent).toBe(121);
+        expect(warn).not.toHaveBeenCalled();
+        sent = 0;
+        const answer = await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: failingLast, clocks, hop: true });
+        expect(sent).toBe(121);
+        // The 21 the answer could not carry are counted where the script's logs keep them.
+        expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ connector: 'planima', role: 'sweep-connection', usesDropped: 21, usesAnswered: 100 }]);
+        warn.mockRestore();
+        const body = connectorCallResponse.parse(answer.body);
+        expect(body).toMatchObject({ ok: false, error: expect.stringMatching(/the last read failed/) });
+        expect(body.uses).toHaveLength(100);
+        expect(body.uses.at(-1)).toMatchObject({ ok: false });
+      });
+
+      it.each([
+        ['a read that fails', { fetch: async () => { throw new Error('offline'); } }, sweep(), /offline/],
+        ["a binding whose options are not Planima's", {}, sweep({ bindings: [binding(A, { folder: '/x' })] }), /options do not read as Planima's/],
+      ])("answers %s as the call's own failure, writing nothing", async (_, deps, body, error) => {
+        const planima = new PlanimaMock({ facilities: FACILITIES });
+        const answer = await runPlanimaCall({ ...body, config: { apiBase: planima.apiBase } }, { fetch: planima.fetch, ...deps, hop: true });
+        expect(answer).toMatchObject({ status: 200, body: { ok: false, refused: false, error: expect.stringMatching(error) } });
+      });
+
+      it('is served on the connection-level route alone, and refuses a call carrying more than one binding before reading anything', async () => {
+        const call = (path: string, body: unknown) =>
+          script.fetch(new Request(`https://connector${path}`, { method: 'POST', body: JSON.stringify(body) })) as Promise<Response>;
+        expect((await call('/internal/connector-call', sweep())).status).toBe(404);
+        const refused = await call(CONNECTOR_PROBE_PATH, sweep({ bindings: [binding(A), binding(B)] }));
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toEqual({ error: 'a sweep-connection call over a hop carries one binding, not 2' });
+        // What the deploy reads: a name, an entry, a date, and nothing it could store a credential in.
+        const declared = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as Record<string, unknown>;
+        expect(Object.keys(declared).sort()).toEqual(['compatibility_date', 'main', 'name', 'observability', 'workers_dev']);
+        expect(declared).toMatchObject({ name: 'substrat-connector-planima', main: 'src/script.ts' });
+      });
     });
   });
 });

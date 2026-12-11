@@ -361,6 +361,150 @@
         }
       }
     },
+    "/api/teams/{teamId}/billing/card": {
+      "post": {
+        "operationId": "dashboard-add-billing-card",
+        "summary": "Open Stripe's page that saves a card for this team (owner or admin). Answers where to send the person",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "returnPath": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^\\/(?![/\\\\])[^\\s]*$"
+                  }
+                },
+                "required": [
+                  "returnPath"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "live": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "live"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "get": {
+        "operationId": "dashboard-read-billing-card",
+        "summary": "Whether this team has a card on file (owner or admin)",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "hasCard": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "hasCard"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/domains": {
       "post": {
         "operationId": "dashboard-add-domain",
@@ -6242,6 +6386,143 @@
                   "required": [
                     "available",
                     "buckets"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/teams/{teamId}/install/contracts": {
+      "get": {
+        "operationId": "dashboard-contract-choices",
+        "summary": "What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verticalSlug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "plugin": {
+                      "type": "boolean"
+                    },
+                    "hosts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "uses": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "contract": {
+                            "type": "string"
+                          },
+                          "candidates": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "scopeId": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "scopeId",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "contract",
+                          "candidates"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "refusal": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "plugin",
+                    "hosts",
+                    "uses",
+                    "refusal"
                   ],
                   "additionalProperties": false
                 }
@@ -17084,7 +17365,8 @@
                                       "type": "string",
                                       "enum": [
                                         "direct",
-                                        "parent"
+                                        "parent",
+                                        "app"
                                       ]
                                     }
                                   },
@@ -17583,7 +17865,8 @@
                                       "type": "string",
                                       "enum": [
                                         "direct",
-                                        "parent"
+                                        "parent",
+                                        "app"
                                       ]
                                     }
                                   },
@@ -19096,6 +19379,26 @@
                   "peopleMaster": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "contracts": {
+                    "type": "object",
+                    "properties": {
+                      "host": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uses": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -24217,6 +24520,87 @@
         }
       }
     },
+    "/api/teams/{teamId}/billing/card/portal": {
+      "post": {
+        "operationId": "dashboard-manage-billing-card",
+        "summary": "Open the portal where this team replaces or removes its card (owner or admin). Answers where to send the person",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "returnPath": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^\\/(?![/\\\\])[^\\s]*$"
+                  }
+                },
+                "required": [
+                  "returnPath"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/model-catalog": {
       "get": {
         "operationId": "dashboard-model-catalog",
@@ -27308,6 +27692,291 @@
         }
       }
     },
+    "/api/teams/{teamId}/billing/allowance": {
+      "get": {
+        "operationId": "dashboard-read-billing-allowance",
+        "summary": "This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "month": {
+                      "type": "string"
+                    },
+                    "readAt": {
+                      "type": "string"
+                    },
+                    "allowanceUsd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "usedUsd": {
+                      "type": "string"
+                    },
+                    "remainingUsd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "overUsd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lowerBound": {
+                      "type": "boolean"
+                    },
+                    "platform": {
+                      "type": "object",
+                      "properties": {
+                        "usedUsd": {
+                          "type": "string"
+                        },
+                        "liveUsd": {
+                          "type": "string"
+                        },
+                        "previewUsd": {
+                          "type": "string"
+                        },
+                        "closedDays": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "readDays": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "through": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "byDimension": {
+                          "type": "object",
+                          "properties": {
+                            "rowsWritten": {
+                              "type": "string"
+                            },
+                            "rowsRead": {
+                              "type": "string"
+                            },
+                            "storage": {
+                              "type": "string"
+                            },
+                            "requests": {
+                              "type": "string"
+                            },
+                            "cpu": {
+                              "type": "string"
+                            },
+                            "doRequests": {
+                              "type": "string"
+                            },
+                            "duration": {
+                              "type": "string"
+                            },
+                            "containerMemory": {
+                              "default": "0",
+                              "type": "string"
+                            },
+                            "containerCpu": {
+                              "default": "0",
+                              "type": "string"
+                            },
+                            "containerDisk": {
+                              "default": "0",
+                              "type": "string"
+                            },
+                            "containerEgress": {
+                              "default": "0",
+                              "type": "string"
+                            },
+                            "scheduledWakes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "rowsWritten",
+                            "rowsRead",
+                            "storage",
+                            "requests",
+                            "cpu",
+                            "doRequests",
+                            "duration",
+                            "containerMemory",
+                            "containerCpu",
+                            "containerDisk",
+                            "containerEgress"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "usedUsd",
+                        "liveUsd",
+                        "previewUsd",
+                        "closedDays",
+                        "readDays",
+                        "through",
+                        "state",
+                        "byDimension",
+                        "truncated"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "models": {
+                      "type": "object",
+                      "properties": {
+                        "usedUsd": {
+                          "type": "string"
+                        },
+                        "calls": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "unpriced": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "zeroRatedCalls": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "until": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "usedUsd",
+                        "calls",
+                        "unpriced",
+                        "zeroRatedCalls",
+                        "until"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "servingCeiling": {
+                      "type": "object",
+                      "properties": {
+                        "ceilingUsd": {
+                          "type": "string"
+                        },
+                        "heldUntil": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ceilingUsd",
+                        "heldUntil"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "month",
+                    "readAt",
+                    "allowanceUsd",
+                    "usedUsd",
+                    "remainingUsd",
+                    "overUsd",
+                    "lowerBound",
+                    "platform",
+                    "models"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/metered-usage": {
       "get": {
         "operationId": "dashboard-read-metered-usage",
@@ -28469,6 +29138,9 @@
                         "containerEgress": {
                           "default": "0",
                           "type": "string"
+                        },
+                        "scheduledWakes": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -28545,6 +29217,9 @@
                               },
                               "containerEgress": {
                                 "default": "0",
+                                "type": "string"
+                              },
+                              "scheduledWakes": {
                                 "type": "string"
                               }
                             },
@@ -28655,6 +29330,9 @@
                                   "containerEgress": {
                                     "default": "0",
                                     "type": "string"
+                                  },
+                                  "scheduledWakes": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -28717,6 +29395,9 @@
                                   },
                                   "containerEgress": {
                                     "default": "0",
+                                    "type": "string"
+                                  },
+                                  "scheduledWakes": {
                                     "type": "string"
                                   }
                                 },
@@ -28800,6 +29481,9 @@
                                     "containerEgress": {
                                       "default": "0",
                                       "type": "string"
+                                    },
+                                    "scheduledWakes": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -28841,6 +29525,9 @@
                     },
                     "truncated": {
                       "type": "boolean"
+                    },
+                    "scheduledWakesCounted": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -28859,6 +29546,71 @@
                     "apps",
                     "days",
                     "truncated"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/teams/{teamId}/billing/card/refresh": {
+      "post": {
+        "operationId": "dashboard-refresh-billing-card",
+        "summary": "Read this team's card from Stripe now, for a return from the card page (owner or admin)",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "hasCard": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "hasCard"
                   ],
                   "additionalProperties": false
                 }
@@ -29669,6 +30421,26 @@
                   "peopleMaster": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "contracts": {
+                    "type": "object",
+                    "properties": {
+                      "host": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uses": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -30035,6 +30807,30 @@
                   "scopeId": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "peopleMaster": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contracts": {
+                    "type": "object",
+                    "properties": {
+                      "host": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uses": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "required": [

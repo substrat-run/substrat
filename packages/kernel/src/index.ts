@@ -18,6 +18,8 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ConnectionOfTenant,
+  ServingCheckClaim,
   MigrateScopeOutcome,
   ReconcileOutcome,
   MigrationFrontier,
@@ -54,6 +56,7 @@ export type {
   ScopedSql,
   ScopeFilter,
   ScopeHost,
+  TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
   ScopeStub,
@@ -112,6 +115,7 @@ export {
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
+export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
@@ -341,7 +345,9 @@ export type { ResolvedScopeRecord } from './scope-record.js';
 // #2993: which modules a scope of each declared type runs, and the type a provision fixes.
 // #2995: the parent link a provision-child writes, and the doors it decides.
 export {
+  childCallerActor,
   childDoorRefusal,
+  childStoreCallerActor,
   childScopeRefusal,
   directAccessRefusal,
   HOME_SCOPE_TYPE,
@@ -401,7 +407,7 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
-export { STORE_PROOF_DDL, confirmStoreProof, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
+export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
   AttachmentVerbs,
@@ -494,6 +500,10 @@ export {
 export type { DerivedPlans } from './derived-objects.js';
 export { createTrashedReads, searchStateWhere, uncheckedView } from './entity-state-reads.js';
 export type { TrashedReadDeps, TrashedReads } from './entity-state-reads.js';
+export { assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
+export type {
+  HeldCursors, ReadTogetherDoor, ReadTogetherLimits, ReadTogetherOptions, TogetherAnswer, TogetherFailure, TogetherRead,
+} from './read-together.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
@@ -686,29 +696,25 @@ export {
   type ConnectLinkKeyRow,
 } from './connect-links.js';
 export {
+  PENDING_PAGE_BYTES,
+  PENDING_PAGE_ROWS,
   PLATFORM_REQUEST_COLUMNS,
+  PLATFORM_REQUEST_ROW_BYTES_SQL,
   platformRequestHistoryQuery,
   platformRequestOf,
+  readPendingPlatformRequest,
+  readPendingPlatformRequestPage,
 } from './platform-request-query.js';
-export type { PlatformRequestRawRow } from './platform-request-query.js';
+export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
-  assertBrokerLiveRoom,
   assertPlatformRequestRoom,
-  brokerLiveRoomRefusal,
-  brokerLiveRoutedRoomRefusal,
-  BROKER_LIVE_MODULE_RESERVE_BYTES,
-  BROKER_LIVE_MODULE_RESERVE_ROWS,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
-  MAX_PENDING_BROKER_LIVE_BYTES,
-  MAX_PENDING_BROKER_LIVE_REQUESTS,
   MAX_PENDING_CONNECTOR_DISPATCHES,
-  PENDING_INTENT_LOAD_SQL,
-  pendingIntentLoadOf,
 } from './platform-request-cap.js';
-export type { IntentCapsFacts, PendingIntentLoad } from './platform-request-cap.js';
+export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
@@ -1164,7 +1170,12 @@ export {
 export type { SplitManifest } from './version-migrations.js';
 export {
   admitPeer,
+  boundMarker,
+  boundOfferedKeys,
+  collectOffers,
   collectPeers,
+  platformCalledOfferKeysOf,
+  platformCalledOffererOf,
   peerGrantsStatus,
   peerSeats,
   boundToPeerDeclarations,
@@ -1215,8 +1226,9 @@ export {
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
-export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ChildDoorActor } from './scope-types.js';
+export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerBindingFor, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1479,6 +1491,7 @@ export {
   runConnectorSweep,
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   drainScopeEvents,
+  type EventDrainHost,
   UNREADABLE_SCOPE_ROWS_NAMED,
   startPlatformSweeper,
   StorageReadUnsupported,
@@ -1894,11 +1907,14 @@ export {
   parseDirectoryLakeCapture,
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
+  type DirectoryLakePruneVerdict,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeCensusPage,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -1908,6 +1924,19 @@ export {
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
 } from './directory-lake.js';
+// K-68: the staff team list, read from the registry (owner decision 2026-12-10).
+export {
+  REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_PAGE_MAX,
+  REGISTRY_TENANT_DELETED,
+  applyRegistryTenantSummaryIn,
+  listRegistryTenantsIn,
+  type RegistryTenant,
+  type RegistryTenantEntry,
+  type RegistryTenantPage,
+  type RegistryTenantQuery,
+  type RegistryTenantSummary,
+} from './directory-registry-tenants.js';
 // #3481: what of the admin and access logs the directory lake may hold, per action and read method.
 export {
   ACCESS_LOG_LAKE_KEEP,
@@ -1957,3 +1986,11 @@ export {
 } from './directory-crossing.js';
 // K-73 (amends K-24; #3326): the platform's bookkeeping reads, one access-log row per pass.
 export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSummaryResult } from './access-summary.js';
+// K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
+export {
+  createPipelinesEventSink,
+  MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  byteLength as pipelineRowBytes,
+  sendPacked,
+  type EventRowShape,
+} from './pipelines-sink.js';

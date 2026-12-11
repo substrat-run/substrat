@@ -1,12 +1,15 @@
 import {
   callDepthMessage,
   callsDeclares,
+  instant,
   PEER_CALL_DEPTH_MAX,
   peerRecording,
   previewCallerMessage,
   publicReadOfJson,
   routeTarget,
   scopeSignIn,
+  isServingHeld,
+  SERVING_HELD_DETAIL,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerRecording,
@@ -104,6 +107,9 @@ export interface RouteRowLike {
    *  when none is recorded: either resolves `signIn: null`. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-88: when the tenant's serving hold lapses. Absent from a resolver that predates it, and null
+   *  when the tenant is not held: either resolves `servingHeldUntil: null`. */
+  serving_held_until?: string | null;
 }
 
 /** The one method this needs from the control-plane DO. */
@@ -140,6 +146,15 @@ function scopeStoresOf(json: string | null | undefined): { binding: string; driv
 function signInOf(row: RouteRowLike): RouteTarget['signIn'] {
   if (!row.sign_in_issuer || !row.sign_in_client_id) return null;
   const parsed = scopeSignIn.safeParse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id });
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * D-88: the tenant's serving hold, when it is a well-formed instant. A malformed one never breaks
+ * routing: it reads as no hold, so the request is served, as with none written.
+ */
+function servingHeldUntilOf(row: RouteRowLike): string | null {
+  const parsed = instant.safeParse(row.serving_held_until);
   return parsed.success ? parsed.data : null;
 }
 
@@ -191,6 +206,7 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     primary: row.primary,
     hostnames: row.scope_hostnames,
     signIn: signInOf(row),
+    servingHeldUntil: servingHeldUntilOf(row),
   });
 }
 
@@ -370,6 +386,8 @@ export interface PeerCallTargetRowLike {
     state: 'ok' | 'unknown' | 'not-primary' | 'inactive';
     status: string | null;
     tenantSlug?: string | null;
+    /** D-88: when the tenant's serving hold lapses; absent when it is not held. */
+    heldUntil?: string;
     environment?: string;
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
@@ -711,6 +729,39 @@ export function createRelaySubscribersReader(
   };
 }
 
+/** The one method `createScopeLinkReader` needs from the control-plane DO, and what it reads of its row. */
+interface ScopeRecordReader {
+  getScopeRecord(
+    tenantId: string,
+    scopeId: string,
+  ): Promise<{ parent_scope_id: string | null; vertical: string | null; status: string; serving_ref: string | null } | undefined>;
+}
+
+/** What a scope's directory record says about its link (#2995, K-64): its parent, its app, and where it runs. */
+export interface ScopeLink {
+  /** The scope this one is a child of; null for a scope that is nobody's child. */
+  parentScopeId: string | null;
+  vertical: string | null;
+  status: string;
+  /** The script the scope's data lives in; null for one dispatched per version. */
+  servingRef: string | null;
+}
+
+/**
+ * A scope's link, read from the directory (K-64): what the router judges a store call naming a child
+ * of the dispatched scope by. Undefined for a scope the tenant does not hold. The stub is made per
+ * call, as `createPeerCallResolver`'s is.
+ */
+export function createScopeLinkReader(
+  controlPlane: DurableObjectNamespace,
+): (tenantId: string, scopeId: string) => Promise<ScopeLink | undefined> {
+  return async (tenantId, scopeId) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as ScopeRecordReader;
+    const row = await cp.getScopeRecord(tenantId, scopeId);
+    return row && { parentScopeId: row.parent_scope_id, vertical: row.vertical, status: row.status, servingRef: row.serving_ref };
+  };
+}
+
 /**
  * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
@@ -756,6 +807,11 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
         `'${caller.vertical}' may not call other apps from a ${row.caller.status ?? 'non-active'} ` +
         'scope — only a live primary instance acts as its app',
     };
+  }
+  // D-88: a held tenant's apps serve nothing, a call between two of them included (caller and target
+  // are one tenant). Judged on the clock here, so the hold lapses at its instant with no write.
+  if (isServingHeld(row.caller.heldUntil, Date.now())) {
+    return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
   // target before the count would report "not installed" for a tenant that runs two.

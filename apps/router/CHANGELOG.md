@@ -1,5 +1,93 @@
 # @substrat-run/router
 
+## 0.9.30
+
+### Patch Changes
+
+- 16bd071: D-88's serving hold: `HostAdmin.setServingHold` holds every tenant a team's payer pays for until a given instant, and a tenant provisioned under a held team is held too. A held tenant's routes answer 503 with `Retry-After` at the hold's end, and its peer calls are refused. Nothing sets a hold yet.
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [6ce4608]
+- Updated dependencies [88d77e5]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+
+## 0.9.29
+
+### Patch Changes
+
+- ba27fc9: A call the router makes into an app (an app-to-app call, a connector call, a broker message, a store proof check) is sent once more when the app's scope was still starting and its entry could not verify the call.
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [5b27b96]
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+
+## 0.9.28
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [8d5c776]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/adapter-cloudflare@0.257.0
+
+## 0.9.27
+
+### Patch Changes
+
+- Updated dependencies [c354da5]
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [5c65b13]
+  - @substrat-run/adapter-cloudflare@0.256.0
+  - @substrat-run/contracts@0.250.0
+
+## 0.9.26
+
+### Patch Changes
+
+- d0f1951: The supervisor relay entrypoint admits an app only while `SUPERVISOR_RELAY_FIRST_PARTY_APPS` names it exactly (#3491). Unset, as it ships, the router admits no app, as before.
+- 9ec8648: The K-67 store settings (`STORE_CALLER_ENVELOPE_V2_SCRIPT`, `STORE_PLATFORM_ENVELOPE_V2_SCRIPT`, `STORE_ENVELOPE_MIN_SCRIPT`) also take `all`, selecting every store script; one exact script name stays the canary form.
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [fafebb0]
+- Updated dependencies [85d9a95]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [d040d6a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+  - @substrat-run/adapter-cloudflare@0.255.0
+
 ## 0.9.25
 
 ### Patch Changes

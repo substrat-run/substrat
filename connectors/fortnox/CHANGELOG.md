@@ -1,5 +1,17 @@
 # @substrat-run/connector-fortnox
 
+## 0.16.1
+
+### Patch Changes
+
+- 3a6f2d1: Decoding a SIE4 export holds about the file's own size in memory, not twenty times it.
+
+## 0.16.0
+
+### Minor Changes
+
+- 618cc9b: A failed call answers `ok: false` with its status, who refused and the platform's code (contracts' `connectorCallFailureOf`) and is never thrown: `rethrow` is gone from the call's deps. The contracts peer floor rises to 0.234.0.
+
 ## 0.15.0
 
 ### Minor Changes

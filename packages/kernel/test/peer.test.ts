@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   errorCodeOf,
   moduleManifest,
+  offerSpec,
   peerSpec,
   scopeId as scopeIdOf,
   tenantId as tenantIdOf,
@@ -11,12 +12,15 @@ import {
 import {
   actorOf,
   admitPeer,
+  boundMarker,
+  collectOffers,
   collectPeers,
   peerGrantsStatus,
   peerSeats,
   resolvePeerInstanceFrom,
   samePeerVertical,
   peerVerticalSpellings,
+  peerBindingName,
   peerCallerAt,
   resolveVerticalInstanceFrom,
   seatScopeTuple,
@@ -188,10 +192,61 @@ describe('peerSeats + admitPeer (#1706)', () => {
   });
 });
 
+describe('a bound install is admitted to the contract it is bound for (app contracts step 5)', () => {
+  const CONTRACT = '@acme/directory.person@1';
+  const offers = collectOffers([
+    { offers: [offerSpec.parse({ contract: CONTRACT, operations: ['person/list'], permissions: ['person:read'] })] },
+  ]);
+  const peers = collectPeers([
+    { peers: [peerSpec.parse({ vertical: CALLER, operations: ['doc/list'], permissions: ['doc:read'] })] },
+  ]);
+  const NOTES = 'acme/notes';
+  const notes = { vertical: NOTES, scope: callerScope };
+  const bind = (db: DatabaseSync, contract = CONTRACT, vertical = NOTES) => {
+    const m = boundMarker({ vertical, contract, callerScopeId: callerScope });
+    const st = seatScopeTuple(m.subject, m.relation, m.object, null);
+    db.prepare(st.sql).run(...st.params);
+  };
+
+  it('admits the bound install to the offer’s operations only; unbound, another install, or an unoffered contract, nothing', () => {
+    const { db, sql } = fresh();
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/nor is this install of it bound/);
+    bind(db);
+    expect(admitPeer(sql, new Map(), notes, 'person/list', offers)).toEqual({ kind: 'vertical', id: NOTES, scope: callerScope });
+    expect(admitPeer(sql, new Map(), notes, null, offers)).toMatchObject({ kind: 'vertical' });
+    expect(() => admitPeer(sql, new Map(), notes, 'doc/list', offers)).toThrow(/bound to here \(@acme\/directory\.person@1\)/);
+    // The marker names the caller's install: a second install of the same app is not bound.
+    expect(() => admitPeer(sql, new Map(), { vertical: NOTES, scope: S }, 'person/list', offers)).toThrow(/not a declared peer/);
+    // A marker for a contract the running code no longer offers admits nothing.
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', new Map())).toThrow(/not a declared peer/);
+    // A declared peer that is also bound gets both allowlists.
+    bind(db, CONTRACT, CALLER);
+    const board = { vertical: CALLER, scope: callerScope };
+    expect(admitPeer(sql, peers, board, 'doc/list', offers)).toMatchObject({ kind: 'vertical' });
+    expect(admitPeer(sql, peers, board, 'person/list', offers)).toMatchObject({ kind: 'vertical' });
+  });
+
+  it('an unbound marker (tombstoned) admits nothing, and the switch still refuses a bound app', () => {
+    const { db, sql } = fresh();
+    bind(db);
+    db.prepare('UPDATE _substrat_tuples SET revoked_at = ? WHERE relation = ?').run('2026-12-11T00:00:00.000Z', `bound:${CONTRACT}`);
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/not a declared peer/);
+    db.prepare('DELETE FROM _substrat_tuples').run();
+    bind(db);
+    // OFF moves only an app holding something here, so seat its offered key as the binding will.
+    const st = seatScopeTuple(`vertical:${NOTES}`, 'granted:person:read', `scope:${S}`, null);
+    db.prepare(st.sql).run(...st.params);
+    switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-11T00:00:00.000Z' });
+    expect(() => admitPeer(sql, new Map(), notes, 'person/list', offers)).toThrow(/switched off/);
+  });
+});
+
 describe('resolveVerticalInstanceFrom (#1706)', () => {
   const T = tenantIdOf.parse(ulid());
   const U = tenantIdOf.parse(ulid());
   const exact = { id: T, slug: null };
+  // Each row is provisioned a second after the one before, so the earliest is the first made.
+  let made = 0;
   const row = (over: Partial<VerticalInstanceCandidate> = {}): VerticalInstanceCandidate => ({
     id: scopeIdOf.parse(ulid()),
     tenantId: T,
@@ -199,6 +254,8 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     status: 'active',
     kind: 'default',
     forkedFrom: null,
+    parentScopeId: null,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
     ...over,
   });
 
@@ -210,9 +267,10 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     });
   });
 
-  it('never counts another tenant’s, a preview, a fork, a suspended or an archived one', () => {
+  it('never counts another tenant’s, a preview, a fork, a child, a suspended or an archived one', () => {
     const noise = [
       row({ tenantId: U }),
+      row({ parentScopeId: scopeIdOf.parse(ulid()) as ScopeId, scopeType: 'project' }),
       row({ kind: 'preview' }),
       row({ forkedFrom: scopeIdOf.parse(ulid()) as ScopeId }),
       row({ status: 'suspended' }),
@@ -228,22 +286,42 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     expect(resolveVerticalInstanceFrom([...noise, row()], exact, 'acme/crm').outcome).toBe('resolved');
   });
 
-  it('two live instances are ambiguous', () => {
-    expect(resolveVerticalInstanceFrom([row(), row()], exact, 'acme/crm')).toEqual({
+  it('of several live installs, the home scope answers: the earliest made, then the lowest id (#3625)', () => {
+    const home = row();
+    const later = row();
+    expect(resolveVerticalInstanceFrom([later, home], exact, 'acme/crm')).toEqual({
+      outcome: 'resolved',
+      instance: { tenantId: T, scopeId: home.id, vertical: 'acme/crm' },
+      among: 2,
+    });
+    const [low, high] = [row(), row()].map((r) => ({ ...r, createdAt: home.createdAt })).sort((a, b) => (a.id < b.id ? -1 : 1));
+    expect(resolveVerticalInstanceFrom([high!, low!], exact, 'acme/crm')).toMatchObject({ instance: { scopeId: low!.id } });
+  });
+
+  it('a home scope that is not active is not stood in for: the rest are ambiguous', () => {
+    const home = row({ status: 'suspended' });
+    expect(resolveVerticalInstanceFrom([home, row(), row()], exact, 'acme/crm')).toEqual({
       outcome: 'ambiguous',
       tenantId: T,
       vertical: 'acme/crm',
       count: 2,
     });
+    // An archived one is no home: the earliest live install takes the role.
+    const next = row();
+    expect(resolveVerticalInstanceFrom([row({ status: 'archived', createdAt: home.createdAt }), next, row()], exact, 'acme/crm'))
+      .toMatchObject({ instance: { scopeId: next.id } });
   });
 
   it('an explicit binding chooses exactly its live, same-tenant primary scope', () => {
+    const other = row(); // the home scope, made first
     const chosen = row();
-    const other = row();
     expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', chosen.id)).toEqual({
       outcome: 'resolved', instance: { tenantId: T, scopeId: chosen.id, vertical: 'acme/crm' },
     });
-    expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', null).outcome).toBe('ambiguous');
+    expect(resolvePeerInstanceFrom([other, chosen], exact, 'acme/crm', null)).toMatchObject({ instance: { scopeId: other.id } });
+    // A child is never a binding's target: it is reached through its parent's door.
+    const child = row({ parentScopeId: other.id, scopeType: 'project' });
+    expect(resolvePeerInstanceFrom([other, child], exact, 'acme/crm', child.id).outcome).toBe('bound-unavailable');
   });
 
   it('a stale binding never falls back to a remaining live instance', () => {
@@ -260,9 +338,26 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
   });
 });
 
+describe('peerBindingName — the one name a binding to an app is written under', () => {
+  const name = (declared: string[], how: { asked?: string; elsewhere?: string[] } = {}) =>
+    peerBindingName({ app: 'acme/rack', tenantSlug: 'acme', declared, ...how });
+  it.each([
+    ['the bare name the caller declares', ['todo', 'rack'], {}, 'rack'],
+    ['the registered name, where it declares both', ['rack', 'acme/rack'], {}, 'acme/rack'],
+    ['the registered name, where it declares neither', ['todo', 'other/rack'], {}, 'acme/rack'],
+    ['the registered name, where the bare one already means another app to it', ['rack'], { elsewhere: ['rack'] }, 'acme/rack'],
+    ['the declared name a person picked by', ['rack', 'acme/rack'], { asked: 'rack' }, 'rack'],
+    ['the declared name, over an undeclared one a person picked by', ['rack'], { asked: 'acme/rack' }, 'rack'],
+    ['the name picked by, where the version declares none for the app', [], { asked: 'rack' }, 'rack'],
+  ] as const)('%s', (_, declared, how, expected) => {
+    expect(name([...declared], how as Parameters<typeof name>[1])).toBe(expected);
+  });
+});
+
 describe('a tenant-pinned registration is the same peer vertical, in its own tenant only (#2252)', () => {
   const T2 = tenantIdOf.parse(ulid());
   const own = { id: T2, slug: 't-abc' };
+  let made = 0;
   const scope = (vertical: string): VerticalInstanceCandidate => ({
     id: scopeIdOf.parse(ulid()),
     tenantId: T2,
@@ -270,6 +365,8 @@ describe('a tenant-pinned registration is the same peer vertical, in its own ten
     status: 'active',
     kind: '',
     forkedFrom: null,
+    parentScopeId: null,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
   });
 
   it('a bare declared name reaches its exact spelling and this tenant\'s pinned one, nothing else', () => {
@@ -323,10 +420,10 @@ describe('a tenant-pinned registration is the same peer vertical, in its own ten
     });
   });
 
-  it('two pinned installs stay ambiguous until one is bound', () => {
+  it('two pinned installs answer the earlier, the home scope, until another is bound', () => {
     const a = scope('t-abc/crm');
     const b = scope('t-abc/crm');
-    expect(resolveVerticalInstanceFrom([a, b], own, 'crm')).toMatchObject({ outcome: 'ambiguous', count: 2 });
+    expect(resolveVerticalInstanceFrom([b, a], own, 'crm')).toMatchObject({ outcome: 'resolved', instance: { scopeId: a.id } });
     expect(resolvePeerInstanceFrom([a, b], own, 'crm', b.id)).toMatchObject({ outcome: 'resolved', instance: { scopeId: b.id } });
   });
 

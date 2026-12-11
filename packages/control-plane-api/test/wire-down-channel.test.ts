@@ -10,12 +10,14 @@ import {
   wireCutoverHolds,
   wireCutoverTally,
   wireDownChannelAdmitted,
+  wireCutoverWindowOf,
   wireDownChannelOf,
   WIRE_CUTOVER_WINDOW_DAYS,
   WIRE_DOWN_CHANNEL_HOLDS as H,
   type WireCountRow,
   type WireCounts,
 } from '../src/wire-down-channel.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
@@ -36,6 +38,16 @@ describe('the down-channel setting', () => {
     expect(wireDownChannelOf(' signed-only ')).toBe('signed-only');
     for (const v of ['signedonly', 'on', 'legacy-only']) expect(wireDownChannelOf(v), v).toEqual({ refused: 'WIRE_DOWN_CHANNEL is `dual` or `signed-only`' });
     expect(wireDownChannelOf(1)).toEqual({ refused: 'WIRE_DOWN_CHANNEL is not text' });
+  });
+});
+
+describe('the cutover window setting', () => {
+  it('is the week unset or empty, a whole number of hours up to the week, and refused as the week otherwise', () => {
+    expect(WIRE_CUTOVER_WINDOW_DAYS * 24).toBe(168);
+    for (const unset of [undefined, null, '', '  ']) expect(wireCutoverWindowOf(unset)).toEqual({ hours: 168 });
+    expect(wireCutoverWindowOf(' 1 ')).toEqual({ hours: 1 });
+    expect(wireCutoverWindowOf('168')).toEqual({ hours: 168 });
+    for (const bad of ['0', '169', '1.5', '1h', '-1', 1]) expect(wireCutoverWindowOf(bad), String(bad)).toMatchObject({ hours: 168, refused: expect.stringContaining('WIRE_CUTOVER_WINDOW_HOURS') });
   });
 });
 
@@ -74,12 +86,28 @@ describe('the cutover counts (RFC §8)', () => {
     }, new Date());
     expect(failing).toEqual({ unread: H.unread });
     expect(wireCutoverHolds(failing)).toEqual([H.unread]);
+    // The log store client's failures say their kind, and never the store's own text.
+    const kinds: [ControlPlaneError, string][] = [
+      [new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window'), `${H.unread}: the log store timed out`],
+      [new ControlPlaneError(503, 'the log store is busy — try again shortly'), `${H.unread}: the log store was busy`],
+      [new ControlPlaneError(502, 'the log store refused the query (HTTP 400): filter key deploymentRef echoed'), `${H.unread}: the log store refused the query (HTTP 400)`],
+    ];
+    for (const [error, reason] of kinds) {
+      const read = await readWireCounts(async () => {
+        throw error;
+      }, new Date());
+      expect(read).toEqual({ unread: reason });
+    }
   });
 
   it('are read over the window ending now', async () => {
     const now = new Date('2026-12-07T00:00:00.000Z');
     const read = await readWireCounts(async (w) => counts([], w), now);
     expect(read).toMatchObject({ until: now.toISOString(), since: new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString() });
+    // A shorter window is read, and named, in hours.
+    const hour = await readWireCounts(async (w) => counts([], w), now, 1);
+    expect(hour).toMatchObject({ since: new Date(now.getTime() - 3_600_000).toISOString() });
+    expect(wireCutoverHolds(counts([row('signed-accepted', 'valid', 1), row('legacy-accepted', 'valid', 2)]), 1)).toEqual(['2 legacy acceptances in the last 1 hour']);
   });
 });
 

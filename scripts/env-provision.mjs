@@ -39,15 +39,16 @@
  *   2. Resources. Read from each app's `wrangler.jsonc` for this env — the D1 databases, R2
  *      buckets, KV namespaces and dispatch namespaces it binds, the wildcard zone route's proxied
  *      DNS record and ACM certificate. Declared once, there; this file adds no second list to
- *      drift. A KV binding names no namespace, only an id, so its title is derived from the
- *      binding (`kvTitleOf`): ROUTES is `substrat-routes`, `substrat-routes-test` in test.
+ *      drift. A KV binding names no namespace, only an id, so its title is derived from the id's
+ *      placeholder (`kv-title.mjs`): CF_KV_ROUTES_ID is `substrat-routes`, `substrat-routes-test` in
+ *      test, and CF_KV_DASHBOARD_ROUTES_ID is the dashboard's own `substrat-dashboard-routes`.
  *   2b. Lakes (prod only). The Tier-2 lakes the control plane's prod deploy binds
  *      (apps/control-plane/wrangler.deploy.json → scripts/lake/lakes.mjs): the lake's two standing
  *      tokens (R2_LAKE_CATALOG_TOKEN, R2_LAKE_SQL_TOKEN, scoped to its bucket), then each lake through
  *      scripts/lake-provision.mjs under a 30-minute token minted for the step and deleted after it, and
  *      each stream's id into the env file for the deploy and CI. A lake that differs from its
  *      declaration stops the run: Cloudflare cannot update a stream or a sink, and a recreate drops
- *      history, so that is a person's `pnpm lake:provision --recreate`. A test env binds no stream.
+ *      history, so that is a person's `pnpm lake:provision --recreate --apply`. A test env binds no stream.
  *   3. Placeholder scripts. The platform workers bind each other in a cycle (the control plane
  *      binds the builder and the router, which bind it back), and Cloudflare refuses a binding
  *      to a script that does not exist — so a brand-new env cannot deploy any of them first. A
@@ -96,6 +97,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../tools/jsonc.mjs';
 import { GENERATABLE, MANIFEST, generateValue, parseEnvText } from './secrets.mjs';
+import { kvNamespaceOf } from './kv-title.mjs';
 import { LAKES } from './lake/lakes.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -458,13 +460,6 @@ async function cfAll(token, path) {
 }
 
 // ── wrangler configs → the env's resources ───────────────────────────────────
-/**
- * A KV namespace's title, from its binding and the env whose block binds it. A KV binding carries
- * only an id (an account id, a `${…}` placeholder in the committed config), so the title is the
- * rule both this script and a person creating one by hand follow: `substrat-<binding>[-<env>]`.
- */
-const kvTitleOf = (binding, env) => `substrat-${binding.toLowerCase().replace(/_/g, '-')}${env === 'prod' ? '' : `-${env}`}`;
-
 function configOf(app) {
   const top = parseJsonc(readFileSync(join(ROOT, 'apps', app, 'wrangler.jsonc'), 'utf8'));
   // A named env inherits no bindings, only the name (`<name>-<env>`), so its block is the whole truth.
@@ -492,7 +487,10 @@ function resourcesOf() {
       d1.set(db.database_name, key);
     }
     for (const b of block.r2_buckets ?? []) r2.add(b.bucket_name);
-    for (const k of block.kv_namespaces ?? []) kv.set(kvTitleOf(k.binding, ENV), /^\$\{(\w+)\}$/.exec(k.id ?? '')?.[1]);
+    for (const k of block.kv_namespaces ?? []) {
+      const { title, key } = kvNamespaceOf(k, ENV);
+      kv.set(title, key);
+    }
     for (const n of block.dispatch_namespaces ?? []) namespaces.add(n.namespace);
     for (const a of block.artifacts ?? []) artifacts.add(a.namespace);
     for (const [binding, feature] of FEATURE_BINDINGS) if (block[binding]?.length ?? block[binding]) needs.add(feature);
@@ -1091,7 +1089,7 @@ async function main() {
         delete env.CLOUDFLARE_API_KEY;
         delete env.CLOUDFLARE_EMAIL;
         for (const { name, lake } of lakes) {
-          const args = ['scripts/lake-provision.mjs', '--lake', name, '--file', FILE_REL, '--no-epilogue'];
+          const args = ['scripts/lake-provision.mjs', '--lake', name, '--file', FILE_REL, '--no-epilogue', '--apply'];
           console.log(`  $ node ${args.join(' ')}`);
           const r = spawnSync('node', args, { cwd: ROOT, env, stdio: 'inherit' });
           if (r.status !== 0) {
@@ -1371,9 +1369,9 @@ async function configIds(deploy, account, prodValues) {
     const { top } = configOf(app);
     for (const [env, block] of [['prod', top], ...Object.entries(top.env ?? {})]) {
       for (const k of block.kv_namespaces ?? []) {
-        const key = /^\$\{(\w+)\}$/.exec(k.id ?? '')?.[1];
+        const { title, key } = kvNamespaceOf(k, env);
         if (!key || out[key]) continue;
-        const v = process.env[key] ?? values[key] ?? prodValues[key] ?? kvAll.find((n) => n.title === kvTitleOf(k.binding, env))?.id;
+        const v = process.env[key] ?? values[key] ?? prodValues[key] ?? kvAll.find((n) => n.title === title)?.id;
         if (v) out[key] = v;
         else if (env !== ENV) out[key] = '0'.repeat(32);
       }
@@ -1419,7 +1417,7 @@ function gh(args, input) {
  */
 const CI_DEPLOY_VARIABLES = [
   'CLOUDFLARE_ACCOUNT_ID', 'CF_D1_AUTH_DB_ID', 'CF_D1_AUTH_DB_ID_TEST', 'CF_PIPELINE_OUTBOX_STREAM_ID', 'CF_PIPELINE_DIRECTORY_STREAM_ID',
-  'CF_KV_ROUTES_ID', 'CF_KV_ROUTES_ID_TEST',
+  'CF_KV_ROUTES_ID', 'CF_KV_ROUTES_ID_TEST', 'CF_KV_DASHBOARD_ROUTES_ID', 'CF_KV_DASHBOARD_ROUTES_ID_TEST',
 ];
 
 async function github(deploy, account, smokeFailed) {

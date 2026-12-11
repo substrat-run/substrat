@@ -38,8 +38,6 @@ import { storedDeployManifest } from './deploy.js';
 export interface PlatformScopeStoreDispatch {
   /** PKCS8 Ed25519 private key, base64url. Signs audience `platform`. */
   readonly platformKey: string;
-  /** One rebuilt store script that accepts the platform actor on envelope v2 (K-67). */
-  readonly envelopeV2Script?: string;
   fetch(scriptName: string, request: Request): Promise<Response>;
 }
 
@@ -367,7 +365,7 @@ function signedStoreSend(
         name: objectName,
         op: request.operation,
         body,
-        ...(dispatch.envelopeV2Script === scriptName ? { v: 2, actor: 'platform' } as const : {}),
+        actor: 'platform',
       });
     } catch (error) {
       if (!(error instanceof ScopeStoreKeyError)) throw error;

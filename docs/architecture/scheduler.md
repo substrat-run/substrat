@@ -270,8 +270,9 @@ must pass, and a nudge over an index whose selection is empty reads one index pa
 **K-69's order, the note before the arm (#3540).** A due-work object given
 `indexOrder: 'note-first'` notes first and arms after. The control plane can try that order for one
 tenant by naming its exact ID in `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` alongside
-`TENANT_DUE_INDEX_NOTES=on`. A pilot arm requires a fresh acknowledgment. Clearing the tenant
-setting restores arm-first, keeps the stamp floor and clears what the pilot previously recorded
+`TENANT_DUE_INDEX_NOTES=on`, or for every tenant with the value `all`. Either way it takes the
+per-tenant path, so every arm requires a fresh acknowledgment. Clearing the setting
+restores arm-first, keeps the stamp floor and clears what was previously recorded
 as acknowledged coverage. The reserve pass still checks handoffs.
 
 The object records in its own storage the newest note
@@ -426,6 +427,16 @@ is set, therefore:
   (`directory could not arm tenant due work`);
 - a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
   no copy-ledger write, so its receipts stand without one.
+
+### 3.2.3 One pass at a time, and each slot once (#4189)
+
+A cron slot can be delivered a second time after its pass finished, together with a later slot. Two
+passes then read the same pending work and both do it, and a mail is sent before its intent is
+settled, so it can be sent twice. `scheduled` therefore claims the pass first, in one instance of the
+drain object's class (`apps/control-plane/src/scheduled-pass.ts`). A slot no newer than the last one
+started, or one that arrives while a pass runs, does nothing and logs one `scheduledPass: 'skipped'`
+line. The claim is released when the pass ends and otherwise ends after 13 minutes, so a pass that
+exhausted its isolate never costs the next slot. A claim that cannot be asked for runs the pass.
 
 ### 3.3 The CP-less app's own timer (#461) — landed
 

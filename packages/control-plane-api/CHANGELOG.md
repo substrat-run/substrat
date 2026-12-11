@@ -1,5 +1,161 @@
 # @substrat-run/control-plane-api
 
+## 0.259.0
+
+### Minor Changes
+
+- be34991: A connector that declares `injectsConnectionCalls` holds no credential in its probe or its whole-connection sweep either: the platform injects it for the one connection the call is made for.
+- de7f52f: An install binds each contract its app uses to a live install that offers it, as its peer binding for that install's app (`POST /tenants/:tenantId/scopes/:scopeId/contract-bindings`), refusing what the plan refuses, two installs of one app, and a different choice than a binding already held. Archiving an install a contract binding names is refused, through the archive route and through an app's own archive request, and so is moving it onto another app. `GET /tenants/:tenantId/scopes/:scopeId/bound-installs` answers that refusal before anything is removed: the dashboard's Delete reads it first, and Retire, there and in the console, archives before it releases a hostname. Deleting an organization clears the bindings between apps that hold each other, so none of them keeps serving, and logs one it could not take down.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- 7be92d2: While a deployment accepts both credentials, a platform call with a valid one is served when the store that remembers used envelopes fails; the failure is counted.
+- eb0693a: The connector-state calls take the connection's tenant as an optional last argument (`ConnectionOfTenant`); the hosted directory refuses a call naming a tenant the connection does not belong to, and the control plane's connector paths name it where they hold the connection.
+- a284763: A first-party connection, a delivery's connection and a keyed sweep name the tenant they opened the connection by on its state calls, so the directory reaches the tenant's object without a lookup (K-68).
+- 50072ee: A mail an app asks for is claimed before it is sent, so two drains holding the same request no longer send it twice, and a send whose settle was lost is settled instead of repeated.
+- 6ce4608: An outside connector release whose live approval records an isolation condition unmet is refused on every use (#2614).
+- 7f9e0ac: A team's payment standings apply in the order the billing app raised them: a newer standing waits while an older one for the same team is still being retried.
+- 6e36215: The wire walk skips a version that has no stored manifest (`no-manifest`) and names it, instead of reporting it as a failure on every pass.
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3c42929]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.258.0
+
+### Minor Changes
+
+- 6bc5f69: `brokerHandOffRequired`: a push whose version would still need the old delivery path (no platform broker, or scopes that do not hand a sweeper's report to it) is refused with the adapter-cloudflare release to update to. Off by default (K-74, #3473).
+- 586b68e: The install preflight reports, for an app that uses contracts, which live install of the tenant each use would bind to and what an install would be refused for (`contracts`), read from the offers the tenant's installs run. It refuses nothing yet. `appContractsOfManifestJson` reads a stored manifest's contracts.
+- 7746a8f: The studio can ask for its sign-in at the issuer a scope signs in at (D-94), naming the tenant and the scope: `POST /internal/builder/studio-sign-in` (`ControlPlaneClient.studioSignIn`, `studioSignInFor` in control-plane-api), off until `STUDIO_TENANT_SIGN_IN` names the studio's hostname. A managed tenant's scope reap also removes the studio's client at its manager's auth-servers.
+- f64d399: `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>`, `fleet`; off by default): an app's serving uploads carry values of their own in place of the shared legacy credentials.
+
+### Patch Changes
+
+- 84d0fe2: The D-88 change gate reads a team's month in a fixed number of rounds however many tenants the team manages, and keeps it for 60 seconds per team (`billingGateCache`, `gateAllowanceCache`); the card is still read on every change.
+- d89bf7f: Deleting a preview no longer fails with 503 when its scope object is cold or was wiped a moment before: a wiped object keeps its nonce tables, and the control plane signs a call again and resends it once when the platform's entry could not verify it.
+- 1e7d581: The wire readiness report and the flip's gate say why a count could not be read (the log store timed out, was busy, or refused the query with its HTTP status), never the store's own text.
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/control-plane-client@0.15.0
+
+## 0.257.0
+
+### Minor Changes
+
+- 22ca6c0: K-68: the staff team list and a hostname's claim are read from the directory registry — a summary row per tenant that the tenant objects will project into it (nothing projects yet, so the list stays empty and `GET /tenants` stays the staff list), and `GET /directory-registry/tenants` and `GET /directory-registry/hostnames/:hostname`, staff only and each on the access log (`listRegistryTenants`, `readHostnameClaim`).
+- 00afcf5: K-69: a team's platform usage breaks each app's fixed-cadence rows out of its rows written and read as a "scheduled wakes" line (`scheduledWakes`, `scheduledWakesCounted`), priced as the rows it came from, so the total is the same; the dashboard's usage view shows it.
+
+### Patch Changes
+
+- cb9640e: A call from another app reaches the app's home scope when the tenant runs several installs of it, where it was refused as ambiguous (K-64, #3625); a child scope is never the instance a call or a binding reaches. A resolution that chose the home scope says how many installs it chose among (`among`). The people binding, event edges and their replay lever keep needing exactly one install.
+- 58b091d: The fleet walk writes no script from a settings read it cannot recognise as that script's own (empty, or without its vertical and version settings), so a release never records a stripped script as current.
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+
+## 0.256.0
+
+### Minor Changes
+
+- f193c5f: Add a card in Billing (D-88): an owner or admin opens Stripe's page that saves a card for the team, and the portal where it is replaced or removed, through the platform billing app's own Stripe connection. On the way back the card is read from Stripe at once. Behind `BILLING_CARD=on` with `BILLING_APP`, off by default. Nothing is charged yet.
+- 131b38d: The monthly overage (D-88): staff charge a month that has ended, and each team holding a card is charged what it used past its free allowance, cut to whole cents, as one Stripe invoice on its saved card. A month is charged once per team, however often it is run. Behind `BILLING_OVERAGE=on`, off by default.
+- a0dce40: A failed connector call may say how long the refuser asked to be left alone (`retryAfterSeconds`, at most a day), and `connectorCallFailureOf` reads it off a throw's `retryAfter`. `ConnectorCallFailed` holds it as `retryAfter`, where the email relay reads a sender's, so a send that answered its throttle is retried no sooner than one that threw it.
+- b1e5c87: The drain is retired (`DELIVERY_DRAIN_RETIRED`) only for a scope whose running version was recorded at push as handing a sweeper's report to the delivery broker: `platformBrokerSweepHandOff` on the stored manifest, decided from the bundle by `platformBrokerSweepHandOffDecision` (it carries `PLATFORM_BROKER_SWEEP_HANDOFF_MARK`, adapter-cloudflare 0.255.0 and later), and read by the host's new `scopeLeavesDrain`. A version pushed before the record, or built on an older adapter, keeps the drain.
+- c4617cb: Add the install review read (`GET /tenants/:tenantId/install-review`): what a version of an app asks of the tenant that installs it, with a digest over all of it, for a listing's approval and an installer to read. Its owner and staff read it for any one version, a pending one included, at `GET /verticals/:slug/versions/:id/install-review`.
+- 7307a8e: K-70: the access log is windowed on its lake copy (owner decision 2026-12-08, #3481). `prunableDirectoryDatasets` admits it without a history-read switch (`DIRECTORY_LAKE_WINDOWED_ON_COPY`); the admin log is still never pruned on its projected copy. `DIRECTORY_LAKE_PRUNE` stays off.
+- 08d3799: K-70: a read-only census of the directory lake. `HostAdmin.directoryLakeCensus` reads the keys of the rows a prune of a data set to its window would delete, with the prune's verdict, and `GET /directory-lake/census` names each one the lake does not hold.
+- 91b625f: A staff admission of a version may carry the digest of the install review it was made on (`POST /verticals/:slug/versions/:id/admit` with `{ review: { digest } }`). The admission's admin-log row records it, and the control plane refuses one whose digest the version's stored rows no longer give (`install_review_stale`). An admission without one is judged as before.
+- 60e2c97: A team's month against its free allowance counts the tenants it provisioned, itemised in `managed`; a managed tenant's own read names the team it is billed through (`billedThrough`), and its changes are judged by that team's card and month (D-80).
+- f6146e5: A manager can list the tenants it provisioned (`GET /tenants/:tenantId/managed-tenants`), behind the `managedTenantList` option (off by default; `MANAGED_TENANT_LIST=on` in the control plane). `HostAdmin.listTenants` takes a `provisionedByTenant` filter.
+- 0215242: A team that pays for managed tenants reads its monthly overage invoice itemised: a line for its own usage, one per managed tenant and one taking off the free allowance (`overageLines`).
+- 53ce91b: Planima's sweep can run as its own script, one binding to a call (`PLANIMA_SCRIPT_ROLES`, `planimaSyncOfPages`); `sweepFirstPartyConnection` takes `bindingsPerCall` and carries an answer's own writes into the next call of the sweep.
+
+### Patch Changes
+
+- 7a8debb: contracts: `DEPLOY_CLIENT_HEADER`, `deployClientHeader` and `deployClientOf`, the label a deploy client names itself with (D-66).
+  cli: `substrat push` names itself and its version on the deploy request.
+  control-plane-api: the deploy route writes one `deploy-build` line per build, accepted or waited for, with the client that asked.
+- 2896605: A broker-live scope whose intent caps are lifted (B18, K-74) refuses at nothing: the 256-row and 4 MiB ceiling, and the reserve a routed connector delivery left for the module's own intents, are removed now that the drain reads pending intents in pages (#4183). Removed from the kernel: `MAX_PENDING_BROKER_LIVE_REQUESTS`, `MAX_PENDING_BROKER_LIVE_BYTES`, `BROKER_LIVE_MODULE_RESERVE_ROWS`, `BROKER_LIVE_MODULE_RESERVE_BYTES`, `PENDING_INTENT_LOAD_SQL`, `pendingIntentLoadOf`, `PendingIntentLoad`, `brokerLiveRoomRefusal`, `brokerLiveRoutedRoomRefusal` and `assertBrokerLiveRoom`. Every other scope refuses as before.
+- 352e3b1: A team's month past its allowance is charged once, whichever Stripe connection the billing app is on: the overage run reads what the app's other Stripe connections recorded for the month before charging through the current one.
+- 5c65b13: `POST /sign-in-records/adopt` records, for an app's scopes with no sign-in record, the sign-in each instance already holds (K-67): read from the instance, dry unless `apply: true`, nothing delivered.
+  `HostAdmin.beginScopeSignIn` takes `{ unrecorded: true }`: the hold is refused, and nothing cleared, while the scope has a record.
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [7307a8e]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [5c65b13]
+  - @substrat-run/contracts@0.250.0
+  - @substrat-run/kernel@0.256.0
+
+## 0.255.0
+
+### Minor Changes
+
+- 3d0fd7a: A team's free allowance (D-88): Billing shows this month's usage at the platform's price against 5 USD free, with what is left or over. The control plane answers it at `GET /tenants/:tenantId/billing/allowance`, behind `BILLING_ALLOWANCE=on`. Nothing is charged yet.
+- 7849297: Changes past the free allowance (D-88): a team past this month's 5 USD with no card on file is refused pushes, deploys, promotes, previews, environments, new apps and studio changes, with a message telling the owner to add a card in Billing. Running apps keep serving. Behind `BILLING_GATE=on`, off by default.
+- 1ac9295: A team's card on file (D-88): the platform's billing app tells the control plane whether a team has a card through a new `set-payment-standing` request, and the control plane grants or revokes the team's `payment-method` entitlement. Only the app named by `BILLING_APP`, in its own tenant, is admitted; unset, the request is not handled.
+- a7444b8: The drain can be retired per live tenant or app (K-74, G). `DELIVERY_DRAIN_RETIRED`, off by default, leaves every pending intent of a live scope it names to the broker, from any kick but the broker's own. Each pass writes a `delivery-drain-retired` line counting what the drain would have run. The drain engine takes `brokerOverdueBefore` and reports `brokerOverdue`.
+- 677cd85: Issuer mail can be proven on the broker (K-74). An issuer answers `GET /internal/delivery-mode` with the mode it holds, read without telling it anything (`IssuerDeliveryModeState`, `ISSUER_DELIVERY_MODE_PATH`), and `VerticalClient.issuerDeliveryMode` reads it (an issuer from before the read, answering 404 or 501, is unacknowledged). Retirement readiness then answers an issuer's mail `broker` only when the control plane routes it to the broker and the issuer acknowledges the live fence; otherwise `unsupported`, naming which half is missing.
+- 129bd24: K-67: a preview's sign-in record follows the version it serves, so an older push's delivery records nothing (#4134), and a subject erasure that names no sign-in finds the person's own: the issuer the directory records and each login the app binds to them (`/internal/people/logins`, `HostAdmin.scopeSignIn`, `personLogins`).
+- 0e7930c: The uploader can give a listed app's script its own lake writer's bindings (K-74): the outbox stream, the control plane's sealer with the app in its props, and the row shape (`lakeWriter` on the uploader; `OUTBOX_LAKE_BINDING`, `OUTBOX_LAKE_TRACE_ID_BINDING`). Off unless `DELIVERY_BROKER_LAKE_WRITER_APPS` names an app.
+- 598be9e: The platform drain reads a scope's pending intents in bounded pages (#4183): `ScopeHost.listPlatformRequestPage`, `readPendingPlatformRequestPage`, a paged answer on the vertical's pending route, and `VerticalClient.listPlatformRequestPage`, which reads an older deployment's whole list as one page.
+  A row's stored bytes (`PLATFORM_REQUEST_ROW_BYTES_SQL`, which the page bound and the broker-live budget share) now count every column, its id, status, attempts and instants included, since a restored row carries them as stored.
+- 54e9ba1: `payerOf` and `payerSql` say which tenant pays for a tenant: the root of its provisioning chain (D-80). `provision-tenant` refuses a provisioner already `PAYER_ANCESTORS_MAX` (3) levels deep.
+- fafebb0: One pending platform intent by id (`ScopeHost.getPendingPlatformRequest`, `readPendingPlatformRequest`, `id=` on the vertical's pending route, `VerticalClient.getPendingPlatformRequest`). The connect doors read the request they redeem this way instead of the scope's whole pending list; an older deployment's whole list is searched as before.
+
+### Patch Changes
+
+- e077e27: The broker's lake receiver can ship a scope's events from the app's own script, sealed and stamped through the platform's sealer, where the uploader bound the outbox stream and the sealer (K-74). The Pipelines event sink moves into the kernel; control-plane-api re-exports it.
+  The writer splits a batch into seal calls under both of the sealer's bounds, `LAKE_SEALER_MAX_ITEMS` and `LAKE_SEALER_MAX_CHARS` (now in contracts), so a backlog of large payloads is not refused as one call.
+- bdd1d5c: A staff read, `POST /sign-in-records/readiness`, pages an app's active and suspended scopes and names those with no recorded sign-in (K-67), the check before an app is listed for person store calls.
+- 9ec8648: The K-67 store settings (`STORE_CALLER_ENVELOPE_V2_SCRIPT`, `STORE_PLATFORM_ENVELOPE_V2_SCRIPT`, `STORE_ENVELOPE_MIN_SCRIPT`) also take `all`, selecting every store script; one exact script name stays the canary form.
+- c58a2ee: The wire cutover counts read every `wire` line again: grouped only by fields every line carries, with refusal reasons read in a second query, so an accepted line (no reason, no fault) is no longer dropped and the `signed-only` gate can see signed calls.
+- f7cdcd4: The signed-only gate's clean-count window is a control-plane setting, `WIRE_CUTOVER_WINDOW_HOURS` (1 to 168 hours, the week by default).
+- e6ec6c9: The wire capability record says whether a deployment's entry admits the internal MCP line's caller row, and the readiness report and `wire-keys version2-preflight --mcp-line` list what blocks the router naming it (#4159).
+- 780e97f: The wire readiness report counts the up-calls that arrived on the shared credential, per script and family, beside what each script's route text says it can call, and holds the credential's withdrawal while any arrive.
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [54e9ba1]
+- Updated dependencies [fafebb0]
+- Updated dependencies [85d9a95]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+  - @substrat-run/kernel@0.255.0
+
 ## 0.254.0
 
 ### Minor Changes

@@ -164,7 +164,10 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   The body may name the person's sign-ins at the app, `{ "signIns": [{ "issuer", "sub" }] }`
   (at most 8): each scope store is then also asked to erase what it keeps under the pseudonymous
   id the platform signs for that person on a store call. A control plane that cannot compute it
-  answers `503` before anything is erased.
+  answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
+  plane finds them itself: the issuer the platform records for the scope, and each login the app's
+  own directory binds to the person there. An app that cannot say (a deployment pushed before the
+  lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under
@@ -188,6 +191,31 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   close; both log routes set `x-substrat-logs-incomplete: 1` beside the list when the page
   may be missing lines) — the permission surface, the append-only audit history, operational failures,
   billable readings, and fleet telemetry.
+- **A team's free allowance** (D-88) — `GET /tenants/:tenantId/billing/allowance` is path-pinned
+  like platform usage and priced the same way: the month's closed UTC days of platform usage plus
+  its platform-provided model calls so far, at the platform's price, against the month's free
+  allowance (5 USD). `?month=YYYY-MM`, default the current UTC month, back two months. It answers
+  `usedUsd`, `remainingUsd` and `overUsd`, each part on its own (`platform`, `models`), and
+  `lowerBound` while the month is not fully counted: the current month always, since a day is read
+  only once it has closed. The allowance starts with December 2026: an earlier month in the window
+  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
+  and nothing is charged yet. A team's month counts every tenant below it (D-80), the ones its
+  managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
+  managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
+  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+- **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
+  and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
+  promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
+  or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
+  problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
+  card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
+  (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
+  turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
+  its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
+  through. The card is read on every change; the month is kept for 60 seconds per team, so a team that
+  crosses its allowance can still make changes for up to a minute, while a card it adds counts at once.
+  Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
   default yesterday) what the team's apps used of the platform (rows written and read, storage,
@@ -196,7 +224,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   platform's price, by app and live or preview. It carries the price only, never the platform's cost or
   markup, and `chargedUsd` is `0`: nothing is charged yet. `state` is `not-read` while the daily
   cost rollup has read no day of the window, `empty` when it has and the team used nothing,
-  else `partial` or `complete`; a day not read yet carries nulls, never zeros. Workers Logs and
+  else `partial` or `complete`; a day not read yet carries nulls, never zeros. The rows an app's
+  schedules ran on a fixed cadence are broken out of its rows written and read as `scheduledWakes`
+  (rows written and read together, and their price), never charged on top: each keeps the price of
+  the rows it came from, so the total is the same. It is an estimate from the scope objects' own
+  count, and `scheduledWakesCounted` is `false` where it could not be read, when the rows keep them
+  all. Workers Logs and
   traces volume is measured per app and installation (the staff `GET /meters/cloudflare-costs`
   rows `log_events`, `log_bytes`, `span_events`, `span_bytes`) but is not part of this answer yet:
   it is not priced until the platform decides who pays for a listed app's lines.
@@ -229,6 +262,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **The tenants a manager provisioned** — `GET /tenants/:tenantId/managed-tenants` lists, for the
+  manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
+  ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
+  and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
+  builder's credential is refused, and a tenant that provisioned none lists none. The hosted platform
+  has it on. A control plane run without it, which is the default, answers `501`.
 - **A managed tenant's usage, read by its manager** —
   `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
   path with the usage of one tenant it provisioned: the same window, sections and states as the
@@ -285,6 +324,19 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   refused with a validation error. The dashboard's team route checks `dashboard:read-event-lake`
   (held by owner and admin) before it makes that call. Builders are refused. The R2 SQL transport
   is implemented but remains unverified against the real lake; this is not yet a history browser.
+- **The directory registry's staff reads** (K-68) — `GET /directory-registry/tenants` lists tenants
+  for staff from the summary each tenant's directory object projects into the registry, never by
+  walking them. A tenant object projects its summary only where the control plane's
+  `DIRECTORY_TENANT_SUMMARY` is on, which it is not by default, so until then the list is empty,
+  `asOf` is null, and `GET /tenants` stays the staff list. Once it is on, a tenant enters the list on
+  its next write, or when staff run the backfill page by page (`POST /api/directory-split/summary/backfill?after=&limit=`,
+  `after` the answer's `next`), which asks each tenant object to project once: `?q=` matches a slug prefix or any part of the name, `?status=` and
+  `?provisionedByTenant=` narrow it, and `?after=&limit=` pages it (at most 200). A removed tenant is
+  left out unless `?status=deleted` asks for it. The page says when its rows were true (`asOf`, the
+  oldest row's, and `consistency: 'eventual'`). `GET /directory-registry/hostnames/:hostname` answers
+  which tenant and scope the registry's live claim on a hostname names, or `404`. A staff action still
+  opens the tenant itself. Staff only, and each read writes an access-log row; both return `501` unless
+  the host supplies `directoryRegistry`.
 - **Capabilities** — `/tenants/:t/scopes/:s/capabilities` (#1686): the operator's read of the
   directory behind link shares and claim links — what each may do (mode, entity, keys, operation
   allowlist, or the principal a claim link yields), who minted and revoked it, its expiry, use

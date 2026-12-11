@@ -40,9 +40,11 @@ whatever the setting says.
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
+| `substrat client [dir]` | Emit the typed browser client `substrat.client` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in file has drifted or is missing. Offline. |
 | `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
-| `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. |
+| `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. One login per control plane: `--list` shows them, `--use <url>` picks the one used without `--cp`. [Several environments](#login). |
+| `substrat logout` | Remove one control plane's stored login from this machine (`--cp`, else the current one). |
 | `substrat doctor [dir]` | Check that this machine and project can push: Node, the project's wrangler and, on Windows, long paths. `--fix` turns long paths on. |
 | `substrat whoami` | Print who you are and the workspaces you can build for. |
 | `substrat dev [dir]` | Run the project's dev script with local request traces, your declared outbound hosts and recorded calls for a local connector run, and — for a project that uses models — real Workers AI through your login's workspace, with no Cloudflare token. |
@@ -201,6 +203,55 @@ build makes it again on the revision it builds, with the model-emit your project
 the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
 entry, and none of them judges it.
 
+### `client`
+
+```bash
+substrat client                  # write the browser client substrat.client declares
+substrat client ./apps/helpdesk  # a project in another directory
+substrat client --check          # write nothing; exit 1 if the file has drifted or is missing
+```
+
+Your app's pages call its API through a client generated from the model: one typed method for each
+operation that declares an `http` binding, the entities as interfaces, and `follow` for a paged
+read. A path, a parameter or an answer's type is then never written by hand. Declare where the model
+is and where the file goes:
+
+```json
+"substrat": {
+  "client": {
+    "model": "spec/model.ts",
+    "entities": "deskEntities",
+    "operations": "deskOperations",
+    "out": "app/src/api.generated.ts",
+    "name": "Desk"
+  }
+}
+```
+
+| Field | What it names |
+|---|---|
+| `model` | the module or modules the model is declared in. An entry that is not a file is a package, which is how the schemas of a published module you compose are reached |
+| `entities` | the export, or exports, holding the entities. Optional: without it, a row's type is spelled out where it is used |
+| `operations` | the export, or exports, holding the operations. The first one's prefix is dropped from the method names |
+| `schemas` | other exported schemas to name, as `"InterfaceName": "exportName"` |
+| `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
+| `out` | the file to write, a `*.generated.ts` inside the project |
+| `name` | the interface becomes `<name>Client` |
+
+`substrat.client` may also be a list, one entry for each base URL the app serves.
+
+```ts
+import { createClient } from './api.generated';
+
+const api = createClient();
+const page = await api.listTickets({ status: 'open' });   // page.entries, page.next
+```
+
+The file imports nothing, so your web app needs no Substrat package for it. Like the entry, it is
+rendered by the `@substrat-run/model-emit` your project depends on, 0.25 or later, and it is part of your source:
+commit it, and run `substrat client --check` in CI. A schema it cannot spell is refused by name
+(exit 2), never printed as `any`.
+
 ### `surface`
 
 ```bash
@@ -212,6 +263,9 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 `spec/model.ts`, `src/model.ts` or `src/entities.ts`), `openapi.json` (the `API_DOCUMENT` of
 `src/api.ts`) and `PERMISSIONS.md` (the permission surface `substrat.permissions` names). Nothing
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
+
+A project that declares [`substrat.client`](#client) has that file written and checked by this command
+too. The platform's build does not judge it.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
 before the build assembles anything it re-emits each of the three files your source declares and
@@ -348,6 +402,10 @@ reason; `--check` refuses one that does not.
 substrat login                     # browser loopback (PKCE) — a per-human session
 substrat login --workspace acme-co # …and set the default workspace without being asked
 substrat login --token <SERVICE_TOKEN>   # CI: store a service-actor credential
+substrat login --cp https://<test console>/api   # sign in to a second control plane too
+substrat login --list              # the control planes you are signed in to (no tokens)
+substrat login --use https://console.substrat.net/api   # the one used without --cp
+substrat logout --cp https://<test console>/api        # forget one of them
 ```
 
 The browser flow starts a one-shot `127.0.0.1` server, opens the platform's CLI broker, signs
@@ -364,6 +422,21 @@ saved without a new default; the CLI says how to set one, and an earlier default
 one of yours. A sign-in completed in the browser is always saved. An unknown `--workspace` is
 saved too, then reported with your workspaces listed and a non-zero exit. If the browser does not
 open, visit the URL the CLI prints.
+
+**Several environments.** The CLI keeps one login per control plane, keyed by its origin, so you
+can be signed in to production and a test environment at once. `substrat login --cp <url>` adds
+or replaces only that control plane's login, together with its own default workspace (a
+workspace on one control plane is not one on another), and makes it the **current** one: the
+one a command uses when neither `--cp` nor `SUBSTRAT_CP_URL` names another. A command given
+`--cp` uses the login stored for that control plane, and refuses with `not signed in to …` when
+there is none. It never sends another environment's login.
+
+`substrat login --list` prints each stored control plane, which credential it holds and its
+default workspace, with `*` on the current one. It never prints a token.
+`substrat login --use <url>` makes a stored one current without signing in again. `substrat logout [--cp <url>]`
+removes one login (the one `--cp`, then `SUBSTRAT_CP_URL`, then the current one names) and leaves
+the rest. It deletes the token from this machine only. The session itself expires at the
+control plane on its own schedule.
 
 ### `doctor`
 
@@ -385,6 +458,7 @@ substrat dev                      # the project's `dev` script, with local reque
 substrat dev --tenant acme-co     # model calls for this workspace instead
 substrat dev --no-models          # leave model access out
 substrat dev --no-trace           # leave the trace preload out
+substrat dev --any-outbound       # let the app call a host it does not declare, in this run
 substrat dev --connectors record  # keep every exchange a local connector run makes
 substrat dev --connectors replay  # answer a local connector run from that recording
 ```
@@ -436,6 +510,19 @@ connector you run locally is held to it the way the platform holds it hosted; se
 [Running it locally](/connectors/your-own#running-it-locally). If the list is one a push would
 refuse, `dev` hands over none and prints one warning, and every host is refused.
 
+Your app's own `fetch` is held to the same list. A call to a host it does not name is not sent: it
+gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, and the first one per
+host prints a line naming the host to add. These are always sent: `localhost` and the other names of
+your own machine, the platform's own hosts, and the host in `OIDC_ISSUER`.
+
+`--any-outbound` lets every call leave for that run, and a `substrat serve` your dev script starts
+follows it. Your declaration, and a connector's hold, stay as they are.
+
+The hold covers the global `fetch` of a process that runs one of your project's own files. An app that
+a tool runs inside its own process (a Vite plugin, `wrangler dev`) is not held, nor is a call made with
+another HTTP client; [`serve`](#serve) holds every call the worker makes. A redirect is followed
+before its target is judged, so a call that ends at an undeclared host is refused after it was sent.
+
 `--connectors record` and `--connectors replay` are handed to the dev script as
 `SUBSTRAT_DEV_CONNECTORS`. Your dev server's connector network reads them; see
 [Recorded calls](/connectors/your-own#recorded-calls).
@@ -449,6 +536,7 @@ substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
 substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer calls between them
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
+substrat serve --any-outbound     # let the app call a host it does not declare, in this run
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -506,6 +594,12 @@ the reasons `dev` gives: not signed in, a service token, or a workspace you do n
 shell's environment and the project's `.env` never reach a served worker, so a key there neither
 reaches it nor stops the relay. In every case the worker still starts, without models if it has none.
 
+**Your declared outbound hosts.** Any other request your worker makes is held to `substrat.outbound`,
+as the platform holds it and with the exceptions [`dev`](#dev) makes: a call to a host it does not
+name gets the platform's 403 and prints one line per host, and each hop of a redirect is judged before
+it is sent. A call from inside a Durable Object is held too, which the platform does not do today.
+`--any-outbound` turns it off for the run, for the peers as well.
+
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
@@ -517,8 +611,7 @@ installed in the tenant.
 
 What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
-nothing but mail and peer calls, any other request your worker makes leaves as it is (your
-`substrat.outbound` is not enforced), and as a clean room the scope runs no connector deliveries. `substrat dev`'s
+nothing but mail and peer calls, and as a clean room the scope runs no connector deliveries. `substrat dev`'s
 request traces reach a node process; the worker does not read them.
 
 ### `recording scrub`
@@ -1073,31 +1166,51 @@ One-way by design: you pull and diverge; nothing syncs back.
 
 At request time the CLI resolves, in order:
 
-- **Credential** — explicit `--token` / `SUBSTRAT_SERVICE_TOKEN` (a service actor, for CI) → a
-  stored browser session (sent as `Authorization: Bearer`) → a stored service token.
-- **Control-plane URL** — `--cp` → `SUBSTRAT_CP_URL` → the stored config (default
-  `https://console.substrat.net/api`).
+- **Credential** — explicit `--token` / `SUBSTRAT_SERVICE_TOKEN` (a service actor, for CI) → the
+  stored browser session for the resolved control plane (sent as `Authorization: Bearer`) → its
+  stored service token.
+- **Control-plane URL** — `--cp` → `SUBSTRAT_CP_URL` → the current stored environment
+  (`substrat login --use`). `substrat login` itself defaults to `https://console.substrat.net/api`.
+- **Stored login** — the one kept for that URL's control plane (matched by origin, so a path or
+  a trailing slash does not matter). A login stored for one control plane is never sent to another.
 - **Workspace** (browser session only) — sent as `x-substrat-tenant`. For **push** it is the
   *project's* choice: `--tenant` → `SUBSTRAT_TENANT` → `"substrat": { "tenant" }` in
   `package.json` — never the stored login default, because the first push of a slug **claims**
   `<workspace>/<slug>` for whatever workspace resolved. With no pin, an interactive push lists
   your workspaces and offers to write the pin; a non-TTY push refuses. Other commands
-  (`promote`, `scope pull`) fall back to the workspace stored at login.
+  (`promote`, `scope pull`) fall back to the workspace stored with that control plane's login.
 
 You are always authenticated **as yourself** — a push is attributable to the human or service
 that ran it, never a hand-picked actor.
 
 ## Config file
 
-`~/.substrat/config.json`, written `0600`:
+`~/.substrat/config.json`, written `0600`, one login per control-plane origin:
 
 ```json
 {
-  "controlPlaneUrl": "https://console.substrat.net/api",
-  "bearerToken": "…",        // a browser session (per-human)
-  "serviceToken": "…",       // a machine credential (CI)
-  "defaultTenant": "acme-co" // the workspace promote/scope act for (push pins one per project)
+  "current": "https://console.substrat.net",
+  "environments": {
+    "https://console.substrat.net": {
+      "controlPlaneUrl": "https://console.substrat.net/api",
+      "bearerToken": "…",        // a browser session (per-human)
+      "defaultTenant": "acme-co" // the workspace promote/scope act for (push pins one per project)
+    },
+    "https://<test console>": {
+      "controlPlaneUrl": "https://<test console>/api",
+      "serviceToken": "…"        // a machine credential (CI)
+    }
+  },
+  "controlPlaneUrl": "https://console.substrat.net/api", // the current login again, for
+  "bearerToken": "…",                                    // a CLI from before environments
+  "defaultTenant": "acme-co"
 }
 ```
+
+The current environment's login is also written at the top level, the only place a CLI from
+before environments reads, so an older version pinned in another project keeps working. When
+that older CLI signs in, it rewrites the top level and keeps the rest; the next newer command
+reads that login back into its environment. A file from before environments is read as one
+environment, and the next write adds the `environments` map around it.
 
 It is a home-dir file, never committed to a repo.

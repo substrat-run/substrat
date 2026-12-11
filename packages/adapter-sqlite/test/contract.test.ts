@@ -52,6 +52,7 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
   processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
@@ -82,6 +83,7 @@ import {
   listContractSuite,
   migrationDigestContractSuite,
   inputParseContractSuite,
+  readTogetherContractSuite,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
   entityTrashContractSuite,
@@ -531,9 +533,11 @@ scheduleContractSuite('adapter-sqlite', async () => {
     },
   };
 }, (host, suspend, resumeBeforeCatch) => {
-  const original = host.getSystemScope.bind(host);
+  // The pass opens the host's own system door, not the public one (K-64 judges a child there).
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let once = false;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (!once) {
       once = true;
       await suspend();
@@ -545,16 +549,17 @@ scheduleContractSuite('adapter-sqlite', async () => {
       throw error;
     }
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 }, (host, suspend) => {
   // Each fire opens its own system door, so the second open is after the first fire.
-  const original = host.getSystemScope.bind(host);
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let opened = 0;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (++opened === 2) await suspend();
     return original(...args);
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 });
 
 // #1654: a composed engine's own schedule runs without the engine's SKU, and nothing else
@@ -1375,6 +1380,19 @@ inputParseContractSuite('adapter-sqlite', async () => {
   };
 });
 
+// #4361: many reads over one moment. The DEFAULT checker, for the refusal among them.
+readTogetherContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-together-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #954: the spine guard on ctx.sql. Allow-all checker — the module's forge
 // operations check nothing, because what is being pinned is the connection, not
 // the permission in front of it.
@@ -1637,6 +1655,19 @@ jobStartContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-platform-contract-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {

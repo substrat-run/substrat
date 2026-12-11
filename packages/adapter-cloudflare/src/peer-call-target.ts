@@ -5,7 +5,9 @@ import {
   environmentPeerResolutionIn,
   environmentPreviewOfScopeIn,
   isPrimaryScopeRow,
+  peerBindingFor,
   peerVerticalSpellings,
+  type HeldPeerBinding,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
@@ -47,7 +49,11 @@ export interface PeerCallTargetRow {
    * `pair`: the environment of the target app a person paired it with (`setEnvironmentPeerPair`), only
    * when there is one; absent, the pair is the environment of its own name.
    */
-  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string };
+  caller: {
+    state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string;
+    /** D-88: when the caller's tenant's serving hold lapses; absent when it is not held. Caller and target are one tenant. */
+    heldUntil?: string;
+  };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
@@ -97,7 +103,7 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The binding and the tenant's slug join the caller read, so even an unbound
+ * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
@@ -129,23 +135,22 @@ export function readPeerCallTarget(
     .exec(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
-              t.status AS tenant_status, pb.target_scope_id AS bound_target_scope_id,
-              pb.invalidated AS binding_invalidated,
+              t.status AS tenant_status, t.serving_held_until,
+              (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false'))))
+                 FROM (SELECT * FROM peer_bindings WHERE tenant_id = s.tenant_id AND caller_scope_id = s.scope_id ORDER BY vertical)) AS bindings_json,
               (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
          FROM scopes s
          LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
-         LEFT JOIN peer_bindings pb ON pb.tenant_id = s.tenant_id
-           AND pb.caller_scope_id = s.scope_id AND pb.vertical = ?
         WHERE s.scope_id = ?`,
       tenantId,
-      vertical,
       callerScopeId,
     )
     .toArray()[0] as
     | {
         tenant_id: string; vertical: string | null; status: string; tenant_status: string | null; kind: string | null;
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
-        bound_target_scope_id: string | null; binding_invalidated: number | null; peer_tenant_slug: string | null;
+        bindings_json: string; peer_tenant_slug: string | null;
+        serving_held_until: string | null;
       }
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
@@ -153,6 +158,7 @@ export function readPeerCallTarget(
   const candidates = sql
     .exec(
       `SELECT s.scope_id, s.tenant_id, s.vertical, s.status, s.kind, s.forked_from,
+              s.parent_scope_id, s.scope_type, s.created_at,
               COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
               -- #3530 step 4, as READ_ROUTE_SQL: a scope on its environment's own script (\`ae\`) runs
               -- the version it is bound to, so its policy is that version's, never production's.
@@ -175,7 +181,9 @@ export function readPeerCallTarget(
       JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
     )
     .toArray() as unknown as Array<
-      PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number }
+      PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number } &
+      // #3625: the parent, type and creation time decide which of several installs is the home scope.
+      { parent_scope_id: string | null; scope_type: string | null; created_at: string }
     >;
   // D-83 (#3530 step 5): a caller that is not an install is answered per environment, by the kernel's
   // rule both adapters' `resolvePeerInstance` apply: a named environment's scope reaches the same
@@ -192,19 +200,24 @@ export function readPeerCallTarget(
   const callerEnvironment = callerEnvironmentOf?.name ?? null;
   // D-83 (#3530): the environment of the target app it was paired with, when not its own name's.
   const callerPair = callerEnvironmentOf ? environmentPeerPairIn(readSql(sql), tenant, callerEnvironmentOf, vertical) : null;
+  const scopes = candidates.map((r) => ({
+    id: r.scope_id as ScopeId,
+    tenantId: r.tenant_id as TenantId,
+    vertical: r.vertical,
+    status: r.status as ScopeStatus,
+    kind: r.kind ?? '',
+    forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+    parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+    ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+    createdAt: r.created_at,
+  }));
+  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as HeldPeerBinding[], scopes, tenant, vertical);
   const resolution = perEnvironment ?? resolvePeerInstanceFrom(
-    candidates.map((r) => ({
-      id: r.scope_id as ScopeId,
-      tenantId: r.tenant_id as TenantId,
-      vertical: r.vertical,
-      status: r.status as ScopeStatus,
-      kind: r.kind ?? '',
-      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
-    })),
+    scopes,
     tenant,
     vertical,
-    (caller?.bound_target_scope_id as ScopeId | undefined) ?? null,
-    caller?.binding_invalidated === 1,
+    (binding?.targetScopeId as ScopeId | undefined) ?? null,
+    binding?.invalidated,
   );
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
@@ -243,6 +256,7 @@ export function readPeerCallTarget(
         status: caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status,
         // The directory's own, for the tenant this call was authenticated in.
         tenantSlug: tenant.slug,
+        ...(caller?.serving_held_until ? { heldUntil: caller.serving_held_until } : {}),
         ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
         ...(callerEnvironment !== null && callerPair !== null ? { pair: callerPair } : {}),
       },

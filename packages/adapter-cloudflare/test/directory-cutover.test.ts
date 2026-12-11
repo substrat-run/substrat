@@ -950,6 +950,41 @@ const withMeridianScope = (sql: SqlStorage, w: World): void => {
 };
 
 describe('directory cut-over, connections (K-68 step 3e)', () => {
+  it('a connection call that names its tenant is held to it: the right one is served, another is refused before anything is written', async () => {
+    // A directory with no cut-over: the check holds whichever store has the connection.
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`named-${ulid()}`)) as unknown as Directory;
+    const world = { t: ulid(), other: ulid(), connection: `conn-${ulid()}` };
+    await runInDurableObject(directory as unknown as DurableObjectStub, (_i, state) => {
+      for (const id of [world.t, world.other]) insertOf(state.storage.sql, 'tenants', { tenant_id: id, slug: `n-${id.toLowerCase()}`, name: 'N', status: 'active', created_at: NOW });
+      insertOf(state.storage.sql, '_substrat_connections', { id: world.connection, tenant_id: world.t });
+    });
+    await directory.putConnectorState(world.connection, 'named', '"mine"', NOW, world.t);
+    expect(await directory.getConnectorState(world.connection, 'named', world.t)).toBe('"mine"');
+    expect(await directory.listConnectorState(world.connection, 'named', world.t)).toEqual([{ key: 'named', value: '"mine"' }]);
+    expect(await directory.recordConnectionUse(world.connection, null, NOW, world.t)).toMatchObject({ tenantId: world.t });
+    const key = { connectionId: world.connection, keyId: 'sk-1', publicKey: 'pub-1', wrappedKeyId: 'w', wrappedPrivate: 'wp-1', createdAt: NOW };
+    expect(await directory.insertConnectionKey(key, world.t)).toEqual({ key_id: 'sk-1', public_key: 'pub-1' });
+    await directory.updateConnectionSecret(world.connection, 'k1', 'sealed-mine', null, NOW, entry(world.t, 'reconnect') as never);
+    for (const call of [
+      () => directory.recordConnectionUse(world.connection, 'boom', NOW, world.other),
+      () => directory.putConnectorState(world.connection, 'named', '"theirs"', NOW, world.other),
+      () => directory.swapConnectorState(world.connection, 'named', '"mine"', '"theirs"', NOW, world.other),
+      () => directory.putConnectorStateFenced(world.connection, 'named', '"mine"', [{ key: 'named', value: '"theirs"' }], NOW, world.other),
+      () => directory.getConnectorState(world.connection, 'named', world.other),
+      () => directory.listConnectorState(world.connection, undefined, world.other),
+      () => directory.readConnection(world.connection, world.other),
+      () => directory.readConnectionKeys(world.connection, world.other),
+      () => directory.insertConnectionKey({ ...key, keyId: 'sk-2' }, world.other),
+      () => directory.updateConnectionSecret(world.connection, 'k2', 'sealed-theirs', FAR, NOW, entry(world.other, 'reconnect') as never),
+      () => directory.revokeConnection(world.connection, NOW, entry(world.other, 'disconnect') as never),
+    ]) {
+      await expect(call).rejects.toThrow(/does not belong to tenant/);
+    }
+    expect(await directory.getConnectorState(world.connection, 'named')).toBe('"mine"');
+    expect(await directory.readConnection(world.connection, world.t)).toMatchObject({ last_error: null, expires_at: null, revoked_at: null });
+    expect((await directory.readConnectionKeys(world.connection, world.t)).map((k) => k.key_id)).toEqual(['sk-1']);
+  });
+
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
     const { directory, world } = await verified(withMeridianScope);
     const t = world.t;
@@ -1514,6 +1549,54 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       }
     });
     expect(await holds()).toEqual([{ tainted: 1 }]);
+  });
+
+  it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    const recorded = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).toArray(),
+      );
+    expect(await directory.recordScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toBe(true);
+    expect(await recorded()).toEqual([a]);
+    // An older push's delivery into its own version, which the scope no longer serves: nothing cleared, held or written.
+    const b = { ...a, clientId: 'client-b' };
+    const begun = await directory.beginScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, 'a-version-it-does-not-serve');
+    if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+    expect(await holds()).toEqual([]);
+    expect(await recorded()).toEqual([a]);
+    // Kept here, beside the holds, so that version records null once served while this one may land.
+    const detached = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT version_id FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray());
+    expect(await detached()).toEqual([{ version_id: 'a-version-it-does-not-serve' }]);
+    expect(await directory.recordScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, begun.hold, 'a-version-it-does-not-serve')).toBe(true);
+    expect(await recorded()).toEqual([a]);
+    expect(await detached()).toEqual([]);
+  });
+
+  it('clears a cut-over tenant’s recorded sign-in with a bind onto a version a detached delivery may still land in, and only if the bind moves (#4134)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const b = { ...a, clientId: 'client-b' };
+    const row = () =>
+      runInDurableObject(tenantObject(t), (_i, state) =>
+        state.storage.sql.exec(`SELECT vertical_version_id AS version, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).one(),
+      );
+    expect(await directory.bindScopeVersion(world.scope, 'v2', 'cutover-app')).toBe(true);
+    expect(await directory.recordScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toBe(true);
+    const begun = await directory.beginScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, 'v1');
+    if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+    // A bind onto v1 whose compare-and-set fails moves nothing and clears nothing: v2 serves with its record.
+    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'a-stale-version', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(false);
+    expect(await row()).toEqual({ version: 'v2', clientId: 'client-a' });
+    // The bind that moves clears it in the same write, since b may still land in v1.
+    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'v2', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await row()).toEqual({ version: 'v1', clientId: null });
   });
 });
 

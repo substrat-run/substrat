@@ -14,7 +14,7 @@ import { brokerRelayScopesTest, brokerRelayTest, relayAppHost, relayBrokerStub, 
 const handleOf = (stubOf: (app: string) => DeliveryBrokerStub) => (app: string): RelayBrokerHandle => {
   const stub = () => stubOf(app);
   return {
-    handOff: (m) => stub().handOff(m),
+    handOff: (m, options) => stub().handOff(m, options),
     request: (r) => stub().request(r),
     reply: (r) => stub().reply(r),
     waitOf: (id) => stub().waitOf(id),

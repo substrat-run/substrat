@@ -95,9 +95,10 @@ If a scope's read volume genuinely outgrows its executor, the **outbox** already
 the way out. Event emission is transactional with the write it describes
 ([Events & audit](/concepts/events)), so a second drain sink can maintain a denormalized
 read model in external storage (D1, KV) without any risk of a write that never reaches it.
-That pump is the control plane's drain today. A delivery broker per tenant and app, which
-takes custody of a scope's messages right after commit, is being built to take it over; it is
-switched on for no deployment yet.
+That pump is the control plane's drain by default. A delivery broker per tenant and app, which
+takes custody of a scope's messages right after commit, is being built to take it over. It is
+switched on per tenant or app, and where it is off the drain is the path
+([The platform](/concepts/platform)).
 
 ::: warning Read-your-writes does not survive the crossing
 D1's Sessions API provides sequential consistency *within D1's version space* — a
@@ -119,9 +120,11 @@ Read-your-writes isn't a problem you have; it's a problem you'd **acquire** by l
 ### 3. History tier — not a read tier
 
 Domain events can flow to Iceberg on R2. The history tier is intended for **reporting,
-reconciliation, audit and cross-scope history**. Its tenant-scoping query gateway is
-implemented, staff-only and disabled until configured; the R2 SQL transport has not yet
-been verified against the real lake. See [lake reads](/reference/control-plane-api).
+reconciliation, audit and cross-scope history**. Its query gateway reads one tenant at a time and
+answers event envelopes, never payloads. Staff read it without a time limit. A team's owner or
+admin reads their own tenant's through the dashboard, at most 31 days at a time. It is disabled
+until configured, and the R2 SQL transport has not yet been verified against the real lake. See
+[lake reads](/reference/control-plane-api).
 It is not an interactive list-view backend.
 
 <ReadPaths />
@@ -181,6 +184,10 @@ Three things worth knowing before you design a screen around it:
   cannot carry both. The static segment is registered ahead of `/customers/{id}`
   automatically, so the two never collide.
 
+An entity that can be [archived or binned](/concepts/archive-and-trash) is found only while it is
+active. Pass `view: 'archived'` to search the archive, and use `ctx.searchTrashed` for the bin, which checks
+the entity's trash permission.
+
 Short terms are refused rather than answered by a scan — two characters for the default
 `prefix` tokenizer, three for `substring`, which is the trigram index's own floor. Enforce
 the same minimum in your operation's input schema so a caller gets a 400 that names the
@@ -216,7 +223,10 @@ loosen them. Every attachment records how its extraction went: `pending`,
 Module code reads that record with `readAttachmentText(ctx, attachmentId)`, so a file that
 yielded nothing can say so rather than look like a search with no match. The job runs off
 the upload, so a file is not searchable in the same breath it lands. On a hosted app,
-the scope sweeper drives it when its `runJobs` option is on. Files uploaded before a scope had
+the scope sweeper drives it when its `runJobs` option is on, which it is not by default: the sweeper
+the platform supplies to an app that exports none leaves it off. A scope with an event-driven
+schedule (`due: 'event'`) can also run its jobs from its own alarm, where the platform has switched
+that on. Files uploaded before a scope had
 extraction are queued by the same driver, once per scope, a batch at a time.
 
 Unlike `ctx.search`, this search **does** check permission. It works out which files the
@@ -253,7 +263,7 @@ Three feed shapes serve different audiences:
 | Subscription | What the scope checks | What the browser receives |
 |---|---|---|
 | Ordinary feed, optionally narrowed with `within: entity` | The subscriber's declared read key on each changed entity | A change hint naming the entity |
-| `checkedWithin(entity, permission)` | The principal's key on the root, checked again during delivery | A bare nudge, with no entity or event type |
+| `checkedWithin(entity, permission)` | The principal's key on the root, checked again at each delivery; a refusal closes the socket | A bare nudge, with no entity or event type |
 | `vouchedWithin(entity, { because })` | The host proves access before subscribing; the feed does not recheck that proof | A bare nudge; every read it triggers must still be authorized |
 
 Use `checkedWithin` when there is a grant to check. A vouched socket can keep receiving
@@ -316,10 +326,7 @@ outgrow its execution domain. The answer is never "shard the scope":
 - **Split it.** A scope that's too hot is usually a consistency domain drawn too large. This
   is the same move as the [granularity rule](/concepts/tenancy) — and it's the right answer
   more often than it looks.
-- **A future option is storage shape B**, where the execution domain becomes a control plane
-  (hot state, locks) fronting a separate database for bulk storage and read replicas. The
-  choice is per scope, and **invisible to module code**.
-
-Shape B is not implemented by the current adapters. Splitting the consistency domain is
-the available route today; moving storage behind the same `ctx.sql` contract is a future
-adapter design, not a migration command a builder can run.
+- **There is no other storage to move a scope to.** [Storage shape B](/concepts/tenancy#storage-shapes),
+  an execution domain fronting a separate database for bulk storage and read replicas, is designed
+  and not built, and it was rejected as a scope's primary store. What an app can add today is a
+  store of its own beside the scope, as [above](#two-more-surfaces-and-neither-is-a-read-tier).

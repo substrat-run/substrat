@@ -82,29 +82,23 @@ scope's wake has not asked for a drain. Outside that broker window, the usual K-
 applies. Both holds yield once the scope holds 16 pending rows (`PLATFORM_REQUEST_HOLD_CEILING`, half
 of the 32-intent cap) so the scope can keep accepting intents during delivery trouble. The number is
 fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
-not from half of its 256 ceiling.
+judged by its whole pending count, which every page of the drain's read carries.
 
 The caps can be lifted app by app (B18, owner decision 2026-12-08). The control plane's
 `VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, and the uploader binds `SUBSTRAT_INTENT_CAPS=broker`
 on their scripts; nothing is fleet-wide and the issuer whose mail the broker carries is never bound.
 A scope of a listed app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
-`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's. It then refuses at one
-ceiling over every pending row of any kind instead: 256 rows (`MAX_PENDING_BROKER_LIVE_REQUESTS`)
-and 4 MiB of their stored bytes, the new row included (`MAX_PENDING_BROKER_LIVE_BYTES`, read by
-`PENDING_INTENT_LOAD_SQL`). Every column the read returns that can grow counts, the kind as well as
-the payload, at every writer. The drain lists every pending row and its payload in one Durable Object
-RPC, whose message limit is 32 MiB, before it settles one, and the broker's kick and the pass both
-go through that read. A payload may be any size, so a row count alone would not keep that read
-bounded, and past its limits neither path could settle a single row. The budget is sized for the
-read's largest form, not its stored one: the app's pending route serializes the list with
-`c.json()` and the control plane's `VerticalClient` buffers the body with `res.text()`. JSON escapes
-a control character as `\u00XX`, six bytes for one, so 4 MiB stored is at most 24 MiB of JSON, and
-the serialized string and the buffered body together at most 48 MiB, well under a Worker's 128 MB
-(#4193). A kind is a handler's name, so `ctx.requestPlatform` refuses one over 256 UTF-8 bytes
-(`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as a parse failure. A kind the
-platform builds itself, such as a `connector:` delivery's, does not pass that parse; it is counted
-toward the budget like any other column, not capped. The ceiling and
-the budget go once the drain reads in pages bounded by encoded size (#4183). The lift holds only with the platform's broker
+`MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's, and it then refuses at
+nothing. Every control-plane read of a scope's pending intents is bounded however many it holds: the
+drain reads them in pages (#4183) of at most 50 rows and 1 MiB of stored bytes, a larger row read
+alone (a Durable Object row is at most 2 MB), so one answer stays near 6 MiB, or 12 MiB for one such
+row, even after JSON escapes a control character sixfold (#4193),
+and the connect doors read the one request they redeem by id. Until #4183 the drain listed every
+pending row in one Durable Object RPC, and a lifted scope refused at a ceiling of 256 rows and 4 MiB
+to keep that read bounded; both are gone. A kind is a handler's name, so `ctx.requestPlatform`
+refuses one over 256 UTF-8 bytes (`MAX_PLATFORM_REQUEST_KIND_BYTES` in contracts) in every scope, as
+a parse failure. A kind the platform builds itself, such as a `connector:` delivery's, does not pass
+that parse. The lift holds only with the platform's broker
 bound, which the uploader does only for a version whose recorded `platformBroker` says so, and the
 scope told `live` for production's broker (`intentCapsLifted` in the kernel, which both adapters
 call; the pure host takes `intentCaps: 'broker'`). Off, shadow and a named environment's scope keep
@@ -281,7 +275,7 @@ the operation, so a rolled-back operation sends nothing. The control plane's han
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
-Three additions to the general mechanism, each usable by later kinds:
+Five additions to the general mechanism, each usable by later kinds:
 
 - **A settle can write one event.** `settlePlatformRequestIn` (kernel, shared by both
   adapters) writes a kernel-authored outcome event (`email.sent`, `email.refused`,
@@ -299,6 +293,26 @@ Three additions to the general mechanism, each usable by later kinds:
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
   than leaving the give-up to the generic ceiling, which writes no event.
+- **A spent daily quota is waited out (#4374).** The platform's sender has one quota a day for the
+  whole account. Ten attempts last about three hours and the quota is back within a day, so a mail it
+  refuses waits up to `EMAIL_QUOTA_WAIT_MS` (48 hours from the request) and counts only the first
+  refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
+  One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
+  quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
+  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
+  from a tenant's own address keep the ten attempts.
+- **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
+  beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
+  sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
+  drain can reach whatever bundle the app runs. A drain that finds the mail claimed defers it. The
+  object also keeps a sent mail's outcome for seven days, written before the settle, so a lost settle
+  is answered from there and nothing is sent again.
+
+**Sent twice rather than never.** A claim ends by itself after five minutes. A drain that dies before
+sending therefore delays the mail, and one that dies between the provider's answer and the note of it
+has it sent a second time. Neither provider documents a key that would close that gap. Where the
+object cannot be reached, the mail is sent without a claim. `connect-link-send` runs under the same
+claim.
 
 **Personal data.** A `send-email` row holds a recipient's address and a message, which is the
 case §13.1 limit 7 warns about: an intent kind carrying a person directly. `requestEmail`
@@ -567,12 +581,25 @@ the connector deliveries a full room left due (`/internal/platform-requests/rout
 stops with more to do runs again at the end of the object's two-second window. Kicks within one
 window cost one drain and a trailing one.
 
+**What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
+`Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
+that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and
+then every fifteen, until the scope has nothing pending or the app is no longer live. Another kick
+does not start these over, and while the scheduled pass still runs the app's old intents
+(`DELIVERY_DRAIN_RETIRED` does not name it) the fifteen-minute ones only look whether any is left:
+an intent has 100 attempts, counted for one run every fifteen minutes. The wait is
+stored before the drain runs, so one cut off is come back for too. The kick's answer says so
+(`brokerKept`), and the broker then counts the intent as handed over. One built before that answer
+counts it as failed: five in a row pause the app's other intents, and after eight it gives up, which
+loses nothing, since the object still comes back. Where `DELIVERY_DRAIN_RETIRED` keeps the pass from
+running an intent older than the hold, the pass hands it to the same object. That covers one no broker
+was told of: raised before the app was live, or by a new install before it first heard that it is.
+
 Routed connector deliveries have a room of their own, `MAX_PENDING_CONNECTOR_DISPATCHES` (32). It is
 kept apart from module intents and `sweep-runs` reports, and neither counts against the other. A
-scope whose caps are lifted (B18, above) counts every pending row against one ceiling and byte budget,
-so a routed delivery there stops short of a reserve kept for the app's own intents:
-`BROKER_LIVE_MODULE_RESERVE_ROWS` (32) rows and `BROKER_LIVE_MODULE_RESERVE_BYTES` (1 MiB), so a
-connector backlog still never refuses `ctx.requestPlatform`. A delivery that finds the room full is
+scope whose caps are lifted (B18, above) has no room to fill: a routed delivery is always routed, and
+a connector backlog takes nothing from `ctx.requestPlatform`, which refuses at nothing either. A
+delivery that finds the room full is
 not an attempt. It stays due, and the call, the scope's sweeper
 pass and a connection being connected or rotated each ask for a drain. Staff re-drive a `failed`
 connector intent or a dead-lettered executor delivery with `POST /tenants/:t/scopes/:s/redrive`,
@@ -688,7 +715,7 @@ every scope, so the idle cost falls only when that lands.
   (opaque `kind`/`payload`), mirroring the outbox.
 - **Backpressure.** Two bounds for v1: `ctx.requestPlatform` **refuses when the scope already has N
   pending requests** (the operation fails, surfacing to the user; a broker-live scope of an app
-  whose caps are lifted refuses at 256 pending rows or 4 MiB instead, B18), and the drain processes a
+  whose caps are lifted refuses at nothing, B18, #4183), and the drain processes a
   **bounded batch per scope per pass**. For `provision-sibling` specifically, the per-plan site
   quota (the M1 gate) is the real limiter. Sophisticated per-tenant rate limiting is deferred.
 - **Ordering.** **Unordered** per scope (each request is independent + idempotent). Site creation
@@ -706,7 +733,7 @@ privileged action an app needs — and it reuses the machinery the platform alre
 
 The Auth Server keeps its own mail journal. Its broker hands off the intent id, kind and time and reads back only the status. The control plane's existing per-scope drain still sends the mail and settles the same journal row.
 
-The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. Then add the exact `<tenant id>:<registry app slug>` pair to `DELIVERY_BROKER_LIVE`. A tenant-only entry or `all` keeps issuer mail on drain. Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
+The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. Then add the exact `<tenant id>:<registry app slug>` pair to `DELIVERY_BROKER_LIVE`. A tenant-only entry or `all` keeps issuer mail on drain. While every tenant is live, write the pair beside it: `all,<tenant id>:<registry app slug>`. Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
 
 The broker kick, the router kick and the reserve pass for the selected app use the same per-scope drain object. A retry rereads the intent before asking for a kick. A mail that settled before a broker acknowledgement was lost does not send again. As with ordinary drain, this is not a provider deduplication guarantee if a provider accepted a send and the platform never learned the outcome.
 

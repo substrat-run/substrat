@@ -3,6 +3,7 @@
  * substrat — authenticated deploy tooling for the platform.
  *
  *   substrat login  [--cp <url>] [--token <serviceToken>] [--workspace <slug>]
+ *   substrat login  --list | --use <url>        substrat logout [--cp <url>]
  *   substrat push   [dir]  [--slug <slug>] [--version <v>] [--name <name>]
  *                   [--cp <url>] [--token <serviceToken>]
  *   substrat push   [dir] --check [--json]   the local gate: layer rules + the declared
@@ -14,8 +15,9 @@
  * SUBSTRAT_TENANT), never the machine-wide login default — see cmdPush.
  *
  * Auth is a service token (the control plane's SERVICE_TOKEN), sent as x-service-token
- * and resolved to the platform's service actor. `login` stores it in ~/.substrat/config.json
- * so `push` just works; any command also accepts --cp/--token or SUBSTRAT_CP_URL /
+ * and resolved to the platform's service actor. `login` stores it in ~/.substrat/config.json,
+ * one login per control plane (`login --list`, `login --use <url>`, `logout`), so `push`
+ * just works; any command also accepts --cp/--token or SUBSTRAT_CP_URL /
  * SUBSTRAT_SERVICE_TOKEN. A push is not a deploy — the version lands PENDING; admission
  * (in the console) still gates serving.
  *
@@ -30,7 +32,20 @@ import { readFileSync, rmSync } from 'node:fs';
 import { ask } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
-import { loadConfig, saveConfig, resolveAuth } from './config.js';
+import {
+  currentEnvironment,
+  DEFAULT_CONTROL_PLANE_URL,
+  environmentFor,
+  environmentKey,
+  formatStoredLogins,
+  loadConfig,
+  resolveAuth,
+  resolveControlPlaneUrl,
+  saveConfig,
+  withEnvironment,
+  withoutEnvironment,
+  type EnvironmentLogin,
+} from './config.js';
 import { browserLogin, LOGIN_HOW_TO_SET, loginWorkspace } from './login.js';
 import {
   push,
@@ -91,6 +106,7 @@ import {
   generatedEntryRequired,
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
+import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
@@ -164,8 +180,16 @@ Usage:
                                               (slug or id) instead of asking. With no
                                               terminal (agent, pipe, CI) nothing is
                                               asked: the URL is --cp, else the stored
-                                              one, else console.substrat.net
+                                              one, else console.substrat.net. One login
+                                              per control plane: --cp <url> adds or
+                                              replaces that one, the others stay, and it
+                                              becomes the one used without --cp
   substrat login    --token <serviceToken>    store a service credential (CI)
+  substrat login    --list                    the control planes you are signed in to
+                                              (* = used without --cp); prints no token
+  substrat login    --use <url>               use a stored control plane without --cp
+  substrat logout   [--cp <url>]              remove one control plane's stored login:
+                                              --cp, else SUBSTRAT_CP_URL, else the current
   substrat doctor   [dir] [--fix]             is this machine and project ready to push:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
@@ -182,13 +206,15 @@ Usage:
   substrat review <id> [--wait]                print your review in the checklist's report
                                                shape; --wait polls until it has run (10 min)
   substrat review list                         list your reviews (a builder: its workspace's)
-  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>] [--connectors live|record|replay]
+  substrat dev      [dir] [--no-trace] [--no-models] [--any-outbound] [--tenant <slug>] [--connectors live|record|replay]
                                                run the project's dev script with local request traces;
                                                a project with substrat.usesModels reaches Workers AI
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
-                                               answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--tenant <slug>]
+                                               answers them from the recording; the app's own calls
+                                               are refused a host package.json substrat.outbound
+                                               does not declare, as hosted: --any-outbound sends them
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -198,7 +224,8 @@ Usage:
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
-                                               peers, each signs in as the OIDC client named by its slug
+                                               peers, each signs in as the OIDC client named by its slug;
+                                               outbound calls are held as with dev
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -488,12 +515,19 @@ Usage:
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
+  substrat client [dir] [--check]             emit the typed browser client substrat.client
+                                              declares, rendered by the @substrat-run/model-emit
+                                              the project pins. Offline; --check writes nothing
+                                              and exits 1 when the checked-in file has drifted
+                                              or is missing
   substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
                                               from the source, PERMISSIONS.md with the
                                               @substrat-run/model-emit the project pins. --check
                                               writes nothing and exits 1 when one differs, is
                                               missing, or has no renderer pinned: the check
                                               the platform build refuses a release on (D-76)
+                                              A declared substrat.client is emitted and
+                                              held here too
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -541,8 +575,10 @@ acknowledgement answers that review, and is refused if prod moved since it was r
 permission or migration acknowledgement is refused without one). For a non-prod environment, run the version against a copy of the data with 'substrat preview
 create' — dev/staging channels were retired (#509).
 
-Auth resolves: explicit --token/SUBSTRAT_SERVICE_TOKEN → stored browser session →
-stored service token. URL resolves flag → SUBSTRAT_CP_URL → ~/.substrat/config.json.
+URL resolves flag → SUBSTRAT_CP_URL → the current stored environment. Auth resolves:
+explicit --token/SUBSTRAT_SERVICE_TOKEN → the browser session stored for that URL's
+control plane → its stored service token; a login for one control plane is never sent to
+another. Logins live in ~/.substrat/config.json, one per control-plane origin.
 
 The control plane advertises the CLI's minimum-supported and latest versions on every
 authenticated response; an out-of-date CLI prints a one-line upgrade nudge to stderr
@@ -550,10 +586,17 @@ authenticated response; an out-of-date CLI prints a one-line upgrade nudge to st
 `;
 
 async function cmdLogin(): Promise<void> {
-  const existing = loadConfig();
-  const cpDefault = existing.controlPlaneUrl ?? 'https://console.substrat.net/api';
+  // `--list` and `--use` read and switch the stored environments; neither signs anyone in.
+  if (argv.includes('--list')) {
+    for (const line of formatStoredLogins(loadConfig())) console.log(line);
+    return;
+  }
+  if (argv.includes('--use')) return useEnvironment(optionValue('use'));
+
+  const cfg = loadConfig();
+  const cpDefault = currentEnvironment(cfg)?.controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL;
   // No TTY (an agent, piped stdin, CI, some Windows terminals): nobody can answer a prompt,
-  // so the URL is --cp, else the stored one, else the public plane — said out loud.
+  // so the URL is --cp, else the current environment's, else the public plane — said out loud.
   const interactive = Boolean(process.stdin.isTTY);
   let cpInput = flag('cp');
   if (cpInput === undefined && interactive) {
@@ -564,13 +607,18 @@ async function cmdLogin(): Promise<void> {
   }
   const cp = (cpInput || cpDefault).replace(/\/$/, '');
   const wanted = flag('workspace');
+  // Only this environment's login is replaced; every other one stays as it was. This one
+  // becomes the current environment, as a login always made it the one commands use.
+  const existing = environmentFor(cfg, cp);
+  const save = (login: Omit<EnvironmentLogin, 'controlPlaneUrl'>): string =>
+    saveConfig(withEnvironment(cfg, { ...existing, ...login, controlPlaneUrl: cp }));
 
   // CI path: a service credential, no browser. There is no account to check --workspace
   // against, so it is stored as given — the control plane resolves it per request, as --tenant.
   const serviceToken = flag('token');
   if (serviceToken) {
-    const path = saveConfig({ ...existing, controlPlaneUrl: cp, serviceToken, ...(wanted ? { defaultTenant: wanted } : {}) });
-    console.log(`✓ saved service credential → ${path}`);
+    const path = save({ serviceToken, ...(wanted ? { defaultTenant: wanted } : {}) });
+    console.log(`✓ saved service credential for ${cp} → ${path}`);
     return;
   }
 
@@ -588,16 +636,63 @@ async function cmdLogin(): Promise<void> {
     wanted,
     tenants,
     signedIn: Boolean(user),
-    storedDefault: existing.defaultTenant,
+    storedDefault: existing?.defaultTenant,
     // Without a TTY the question would go unanswered (see `ask`) — do not ask it.
     pick: interactive ? (count) => ask(`  default workspace [1-${count}, or a slug]: `) : undefined,
     log: (line) => console.log(line),
   });
-  const path = saveConfig({ ...existing, controlPlaneUrl: cp, bearerToken, defaultTenant });
-  console.log(`✓ signed in${user?.email ? ` as ${user.email}` : ''}. session saved to ${path}`);
+  const path = save({ bearerToken, defaultTenant });
+  console.log(`✓ signed in to ${cp}${user?.email ? ` as ${user.email}` : ''}. session saved to ${path}`);
+  const others = Object.keys(cfg.environments).filter((key) => key !== environmentKey(cp)).length;
+  if (others > 0) console.log(`  ${others} other environment${others === 1 ? '' : 's'} still signed in — \`substrat login --list\``);
   if (refused) {
     console.log(LOGIN_HOW_TO_SET);
     throw new Error(refused); // main() prints it and exits non-zero — a script must not read this as success
+  }
+}
+
+/**
+ * The workspace a non-push command acts for: --tenant → SUBSTRAT_TENANT → the default stored
+ * with the login for this control plane (a workspace on one environment is not one on another).
+ */
+function defaultWorkspace(controlPlaneUrl: string): string | undefined {
+  return flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? environmentFor(loadConfig(), controlPlaneUrl)?.defaultTenant;
+}
+
+/** `substrat login --use <url>`: make a stored environment the one commands use without --cp. */
+function useEnvironment(url: string | undefined): void {
+  if (!url) throw new Error('usage: substrat login --use <url>   (`substrat login --list` shows the stored environments)');
+  const cfg = loadConfig();
+  const login = environmentFor(cfg, url);
+  if (!login) {
+    throw new Error(`not signed in to ${environmentKey(url)} — run \`substrat login --cp <url>\` first (\`substrat login --list\` shows the stored environments)`);
+  }
+  saveConfig(withEnvironment(cfg, login));
+  console.log(`✓ commands now use ${login.controlPlaneUrl} when no --cp is given`);
+}
+
+/**
+ * `substrat logout [--cp <url>]`: forget one environment's stored login — the one `--cp`
+ * names, else SUBSTRAT_CP_URL's, else the current one. Local only: the session token is
+ * deleted from this machine, and the others stay.
+ */
+function cmdLogout(): void {
+  const cfg = loadConfig();
+  const url = resolveControlPlaneUrl(flag('cp'), cfg);
+  if (!url) {
+    console.log('not signed in to any environment');
+    return;
+  }
+  const key = environmentKey(url);
+  if (!cfg.environments[key]) {
+    console.log(`not signed in to ${key} — nothing to remove`);
+    return;
+  }
+  const next = withoutEnvironment(cfg, key);
+  saveConfig(next);
+  console.log(`✓ signed out of ${key} (the stored login is removed from this machine)`);
+  if (cfg.current === key && Object.keys(next.environments).length > 0) {
+    console.log('  no default environment now — choose one with `substrat login --use <url>` (`substrat login --list`)');
   }
 }
 
@@ -623,7 +718,7 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
   } else {
     console.log('this project has no pinned workspace. you belong to:');
     tenants.forEach((t, i) => console.log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
-    const suggested = loadConfig().defaultTenant;
+    const suggested = environmentFor(loadConfig(), auth.controlPlaneUrl)?.defaultTenant;
     const def = tenants.findIndex((t) => t.slug === suggested) + 1; // 0 = no login default among them
     const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `);
     if (pick === undefined) throw new Error(`no workspace selected — ${hint}`);
@@ -932,7 +1027,7 @@ async function cmdInstalls(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   await printInstalls(controlPlaneUrl, header, tenantId, slug);
 }
@@ -976,7 +1071,7 @@ async function cmdDashboard(): Promise<void> {
     process.exit(1);
   }
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const bearerToken = loadConfig().bearerToken;
+  const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
     throw new Error('the dashboard reads with your browser login, not a service token — run `substrat login`');
   }
@@ -987,7 +1082,7 @@ async function cmdDashboard(): Promise<void> {
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(auth.controlPlaneUrl),
   );
   console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
 }
@@ -1232,7 +1327,7 @@ async function cmdConnection(): Promise<void> {
     throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
   }
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
     console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
@@ -1299,7 +1394,7 @@ async function cmdScope(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   if (sub === 'status') {
     await scopeStatus({ controlPlaneUrl, header, tenantId, scopeId: scope });
@@ -1408,7 +1503,7 @@ async function cmdEntitlements(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   const target = { controlPlaneUrl, header, tenantId };
   const rows =
@@ -1474,7 +1569,7 @@ async function cmdHostnames(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
 
   if (sub === 'bind') {
@@ -1918,7 +2013,7 @@ async function cmdInit(): Promise<void> {
     process.exit(1);
   }
   const branch = flag('branch') ?? detectDefaultBranch(dir);
-  const cpUrl = (flag('cp') ?? loadConfig().controlPlaneUrl ?? 'https://console.substrat.net/api').replace(/\/$/, '');
+  const cpUrl = (flag('cp') ?? currentEnvironment(loadConfig())?.controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL).replace(/\/$/, '');
 
   const { file, overwritten } = writeCiWorkflow({
     dir, slug, branch, cpUrl,
@@ -2040,8 +2135,44 @@ async function cmdEntry(): Promise<void> {
 }
 
 /**
+ * `substrat client [dir] [--check]` — the app's typed browser client (#4361), emitted by the
+ * project's own model-emit. Offline. Exit 1 is a file to re-emit, exit 2 a setup to fix.
+ */
+async function cmdClient(): Promise<void> {
+  try {
+    const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    if (result.code !== 0) process.exit(result.code);
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
+ * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ */
+async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
+  if (!declaresClient(dir)) return 0;
+  try {
+    const result = await emitClients(dir, { check });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    return result.code;
+  } catch (err) {
+    if (!(err instanceof ClientRendererMissing)) throw err;
+    console.log(`– substrat.client was not looked at: ${err.message}`);
+    return 0;
+  }
+}
+
+/**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
+ * An app that declares a browser client has it held here too; the platform build does not ask.
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2049,10 +2180,12 @@ async function cmdSurface(): Promise<void> {
     if (argv.includes('--check')) {
       const report = await checkSurface(dir);
       (report.refused ? console.error : console.log)(formatSurfaceReport(report));
-      if (report.refused) process.exit(1);
+      const client = await surfaceClient(dir, true);
+      if (report.refused || client !== 0) process.exit(1);
       return;
     }
     console.log(formatSurfaceWrite(await writeSurface(dir)));
+    await surfaceClient(dir, false);
   } catch (err) {
     if (err instanceof CannotRun) {
       console.error(`error: ${err.message}`);
@@ -2187,9 +2320,10 @@ async function main(): Promise<void> {
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
-        dir: positional(0, ['no-trace', 'no-models']),
+        dir: positional(0, ['no-trace', 'no-models', 'any-outbound']),
         trace: !argv.includes('--no-trace'),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
@@ -2198,11 +2332,12 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models']),
+        dir: positional(0, ['no-models', 'any-outbound']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;
@@ -2216,6 +2351,8 @@ async function main(): Promise<void> {
     }
     case 'login':
       return cmdLogin();
+    case 'logout':
+      return cmdLogout();
     case 'doctor':
       return cmdDoctor();
     case 'versions':
@@ -2273,6 +2410,8 @@ async function main(): Promise<void> {
       return cmdPlan();
     case 'entry':
       return cmdEntry();
+    case 'client':
+      return cmdClient();
     case 'surface':
       return cmdSurface();
     case 'version':

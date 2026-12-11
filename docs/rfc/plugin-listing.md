@@ -80,7 +80,8 @@ direction on 2026-12-04 (owner decision Q1).
 What a plugin may use of its host is **what the host offers**. Today a host names its plugins:
 `demos/todo` admits Notes as a peer for the person contract, and a third party cannot write a plugin
 against a host that does not name it. With offers, a third party can write against exactly what a
-listed host offers ([app-contracts.md](app-contracts.md) §6). That is owner decision Q2.
+listed host offers ([app-contracts.md](app-contracts.md) §6), and the host's publisher does not limit
+who does (owner decision Q2, answered 2026-12-10).
 
 ## 4. Admission on the bytes
 
@@ -176,7 +177,7 @@ the export is the admin's to make. The plugin's data is deleted with its scope, 
 | | Question | Recommendation |
 |---|---|---|
 | Q1 | How a plugin names its host | **Direction given, 2026-12-04:** through contracts, not a host app. The host offers contracts named `@owner/name@major`, the plugin uses them, a use matches an offer by shape, only a declared offer can match, and the admin confirms the match at install. [app-contracts.md](app-contracts.md) designs it, with its own owner questions C1 to C8. This replaces the earlier recommendation, `substrat.plugin: { host, major }`. **Answered, owner decision 2026-12-08:** a plugin names its host in the one `dependencies` declaration (one-model §5.4), which comes before the contracts and keeps the five older declarations working. The uses it carries are matched to a host's offers as app-contracts.md designs, over the widened schema subset (#3977). Q2 to Q8 stay open. D-80 was ratified on 2026-12-08, after lane 4's spike. |
-| Q2 | Who may list a plugin before the host declares what can be extended (step 3) | With contracts ([app-contracts.md](app-contracts.md) §6), any plugin that uses only what a listed host offers. Until hosts offer contracts: only a plugin that uses what the host's current major opens to it by name. Step 2 then covers the host's own publisher and the publishers it names. A third party listing against a host that does not name it waits for step 3. |
+| Q2 | Who may list a plugin before the host declares what can be extended (step 3) | With contracts ([app-contracts.md](app-contracts.md) §6), any plugin that uses only what a listed host offers. Until hosts offer contracts: only a plugin that uses what the host's current major opens to it by name. Step 2 then covers the host's own publisher and the publishers it names. A third party listing against a host that does not name it waits for step 3. **Answered, owner decision 2026-12-10:** no limit. A host app's publisher does not restrict who builds on what it offers; the store's approval of a listing and the installing admin's confirmation are what protect a tenant. |
 | Q3 | Admission on the bytes for plugins only, or for every listed release | Every listed release. A plugin is a listed app on this placement, and one admission rule is cheaper to hold than two. |
 | Q4 | The install review for plugins only, or for every install of an app the tenant does not own | Every install of somebody else's listed app. Nothing in it is plugin-specific except the host-contract row. Plugins first, if the order matters. |
 | Q5 | A release inside a major that widens what the admin saw | Ranked major for a listed plugin (§6), so the admin sees the widening at the move between majors. Leave a listed app that is not a plugin under today's rule until it is decided for apps. |

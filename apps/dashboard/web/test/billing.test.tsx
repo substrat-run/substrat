@@ -8,9 +8,11 @@ import { Billing } from '../src/views/Billing';
 const read = vi.hoisted(() => vi.fn());
 const readUsage = vi.hoisted(() => vi.fn());
 const readPlatform = vi.hoisted(() => vi.fn());
+const readAllowance = vi.hoisted(() => vi.fn());
+const cardApi = vi.hoisted(() => ({ readBillingCard: vi.fn(), refreshBillingCard: vi.fn(), addBillingCard: vi.fn(), manageBillingCard: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/lib/api')>(),
-  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform }),
+  teamApi: () => ({ listEntitlements: read, readMeteredUsage: async () => ({ days: [], ...await readUsage() }), readPlatformUsage: readPlatform, readBillingAllowance: readAllowance, ...cardApi }),
 }));
 
 let container: HTMLDivElement;
@@ -20,6 +22,12 @@ beforeEach(() => {
   read.mockReset();
   readUsage.mockReset();
   readPlatform.mockReset();
+  readAllowance.mockReset();
+  // A plane with the allowance switched off: Billing shows none (D-88).
+  readAllowance.mockRejectedValue(new ApiError(501, 'Not Implemented', null));
+  for (const f of Object.values(cardApi)) f.mockReset();
+  // A plane with cards switched off: Billing offers none (D-88).
+  cardApi.readBillingCard.mockRejectedValue(new ApiError(501, 'Not Implemented', null));
   readPlatform.mockResolvedValue(platformReading({ state: 'not-read', readDays: 0, lastReadAt: null, days: [] }));
   readUsage.mockResolvedValue({
     readAt: '2026-10-29T00:00:00Z',
@@ -336,6 +344,8 @@ it('shows what platform usage would cost by app and kind, marked not charged', a
   expect(section.textContent).toContain('CRM · preview');
   expect(section.querySelector('[data-gap="2026-11-20"]')).not.toBeNull();
   expect(section.textContent).not.toMatch(/markup|our cost/i);
+  // A plane that did not count the scheduled wakes shows no such column, never a zero.
+  expect(section.textContent).not.toContain('Scheduled wakes');
 
   // A bar explains itself: hovering it names the meters the day went on and the app behind it.
   const bar = section.querySelector('[data-day="2026-11-19"]')!;
@@ -349,10 +359,137 @@ it('shows what platform usage would cost by app and kind, marked not charged', a
   expect(section.querySelector('[data-bar-detail="2026-11-20"]')?.textContent).toContain('Not read yet.');
 });
 
+it("shows the scheduled wakes the plane carved out of an app's rows, inside the same total", async () => {
+  const quantities = { ...zero, rowsWritten: '1500000', scheduledWakes: '500000' };
+  readPlatform.mockResolvedValue(platformReading({
+    state: 'complete', readDays: 1, totalDays: 1, wouldCostUsd: '4', liveWouldCostUsd: '4', previewWouldCostUsd: '0', quantities, scheduledWakesCounted: true,
+    apps: [{ vertical: 'acme/crm', kind: 'live', wouldCostUsd: '4', quantities }],
+    days: [{
+      day: '2026-11-19', read: true, wouldCostUsd: '4', liveWouldCostUsd: '4', previewWouldCostUsd: '0', quantities,
+      wouldCostByDimension: { ...zero, rowsWritten: '3', scheduledWakes: '1' },
+      byApp: [{ vertical: 'acme/crm', kind: 'live', wouldCostUsd: '4', wouldCostByDimension: { ...zero, rowsWritten: '3', scheduledWakes: '1' } }],
+    }],
+  }));
+  await render(true, new Map([['acme/crm', 'CRM']]));
+  const section = container.querySelector('section[aria-label="Platform usage"]')!;
+  expect([...section.querySelectorAll('th')].map((th) => th.textContent)).toContain('Scheduled wakes');
+  await act(async () => { section.querySelector('[data-day="2026-11-19"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+  const detail = section.querySelector('[data-bar-detail="2026-11-19"]')!;
+  expect([...detail.querySelectorAll('[data-meter]')].map((row) => row.textContent)).toEqual(['Rows written1.5M$3.0075%', 'Scheduled wakes500k rows$1.0025%']);
+});
+
 it('shows platform usage even when the metered read fails', async () => {
   readUsage.mockRejectedValue(new Error('metered read failed'));
   readPlatform.mockResolvedValue(platformReading({ state: 'empty', readDays: 30 }));
   await render();
   expect(container.textContent).toContain('Usage is unavailable. Try again later.');
   expect(container.querySelector('section[aria-label="Platform usage"]')?.textContent).toContain('No platform usage.');
+});
+
+const allowanceReading = (over: object) => ({
+  month: '2026-12', readAt: '2026-12-09T10:00:00.000Z', allowanceUsd: '5', usedUsd: '1.25', remainingUsd: '3.75', overUsd: '0', lowerBound: true,
+  platform: { usedUsd: '1', liveUsd: '0.75', previewUsd: '0.25', closedDays: 8, readDays: 8, through: '2026-12-08', state: 'complete', byDimension: zero, truncated: false },
+  models: { usedUsd: '0.25', calls: 3, unpriced: 0, zeroRatedCalls: 0, until: '2026-12-09T10:00:00.000Z' },
+  ...over,
+});
+
+it('shows no allowance where the plane has it switched off', async () => {
+  await render();
+  expect(readAllowance).toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Free allowance"]')).toBeNull();
+});
+
+it("shows the month's usage against the free allowance as a lower bound, and what is left at most", async () => {
+  readAllowance.mockResolvedValue(allowanceReading({}));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.textContent).toContain('December 2026');
+  expect(section?.textContent).toContain('≥ $1.25 of $5.00 free');
+  expect(section?.textContent).toContain('$3.75 of the free allowance left at most.');
+  // A partial count proves only that the month is within the allowance so far.
+  expect(section?.textContent).toContain('Within the free allowance so far');
+  expect(section?.textContent).toContain('previews $0.25, at cost');
+  expect(section?.textContent).toContain('counted through Dec 8');
+  expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('25');
+});
+
+it('reads the allowance again once the UTC month has turned, on a page left open', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-31T23:30:00Z'));
+    readAllowance.mockResolvedValue(allowanceReading({}));
+    await render();
+    expect(readAllowance).toHaveBeenCalledTimes(1);
+    readAllowance.mockResolvedValue(allowanceReading({ month: '2027-01' }));
+    await act(async () => { vi.advanceTimersByTime(60 * 60 * 1000); });
+    expect(readAllowance).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[aria-label="Free allowance"]')?.textContent).toContain('January 2027');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('says how far over the free allowance a team is, and that nothing is charged yet', async () => {
+  readAllowance.mockResolvedValue(allowanceReading({ usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: false }));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.textContent).toContain('Over the free allowance');
+  expect(section?.textContent).toContain('$2.30 over the free allowance. Nothing is charged yet.');
+  expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
+});
+
+it.each([
+  ['warns a team near the serving ceiling', { usedUsd: '42', servingCeiling: { ceilingUsd: '50', heldUntil: null } }, 'status', 'has used at least $42.00 of the $50.00 limit'],
+  ['says a held team is paused and when it resumes', { usedUsd: '51', servingCeiling: { ceilingUsd: '50', heldUntil: '2027-01-01T00:00:00.000Z' } }, 'alert', 'resume on January 1'],
+] as const)('%s (D-88)', async (_, over, role, text) => {
+  readAllowance.mockResolvedValue(allowanceReading(over));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.querySelector(`[role="${role}"]`)?.textContent).toContain(text);
+});
+
+it('shows no ceiling banner to a team well under it', async () => {
+  readAllowance.mockResolvedValue(allowanceReading({ servingCeiling: { ceilingUsd: '50', heldUntil: null } }));
+  await render();
+  const section = container.querySelector('[aria-label="Free allowance"]');
+  expect(section?.querySelector('[role="alert"], [role="status"]')).toBeNull();
+});
+
+it('offers no card where the plane has cards switched off', async () => {
+  await render();
+  expect(cardApi.readBillingCard).toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Card on file"]')).toBeNull();
+});
+
+it('sends a team with no card to the page that saves one, coming back to this page', async () => {
+  cardApi.readBillingCard.mockResolvedValue({ hasCard: false });
+  cardApi.addBillingCard.mockResolvedValue({ url: 'https://checkout.example.com/c/pay/cs_test_1', live: false });
+  const assign = vi.fn();
+  vi.stubGlobal('location', { ...window.location, href: 'http://localhost/acme-x1/billing', pathname: '/acme-x1/billing', assign });
+  try {
+    await render();
+    const section = container.querySelector('[aria-label="Card on file"]');
+    expect(section?.textContent).toContain('changes to this team are paused until a card is added');
+    await act(async () => { (Array.from(section!.querySelectorAll('wa-button, button')).find((b) => b.textContent === 'Add a card') as HTMLElement).click(); });
+    expect(cardApi.addBillingCard).toHaveBeenCalledWith({ returnPath: '/acme-x1/billing' });
+    expect(assign).toHaveBeenCalledWith('https://checkout.example.com/c/pay/cs_test_1');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('reads the card from Stripe at once on the way back from saving it, and drops the marker from the address', async () => {
+  window.history.replaceState(null, '', '/acme-x1/billing?card=saved');
+  cardApi.refreshBillingCard.mockResolvedValue({ saved: true, hasCard: true });
+  try {
+    await render();
+    expect(cardApi.refreshBillingCard).toHaveBeenCalledTimes(1);
+    expect(cardApi.readBillingCard).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+    const section = container.querySelector('[aria-label="Card on file"]');
+    expect(section?.textContent).toContain('Card on file');
+    expect(Array.from(section!.querySelectorAll('wa-button, button')).map((b) => b.textContent)).toContain('Manage card');
+  } finally {
+    window.history.replaceState(null, '', '/');
+  }
 });

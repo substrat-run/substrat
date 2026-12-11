@@ -25,12 +25,12 @@ import type { HostnameReader, PeerCallReader } from './route-resolver.js';
  */
 export const CONTROL_PLANE_RPC_METHODS = [
   'kickDirectoryMirror', 'settleDirectoryMirror', 'directoryMirrorStatus', 'settleDirectoryBackfill',
-  'directoryBackfillStatus', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
+  'directoryBackfillStatus', 'requestTenantSummaries', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
   'directoryCutoverStatus', 'directoryCutoverPreflight', 'settleDirectoryCutover', 'directoryCutoverParity',
   'directoryTenantCutoverParity', 'directoryObjectBookmarks', 'rewindDirectoryObject', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',
   'publishRouteReadModel', 'reconcileRouteReadModel', 'alarm', 'exportDump', 'exportDumpPage', 'importDump',
   'stageRestorePage', 'commitStagedRestore', 'discardStagedRestore', 'createTenant', 'setTenantStatus',
-  'reapTenant', 'setTenantName', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
+  'reapTenant', 'setTenantName', 'setServingHold', 'servingHoldOf', 'claimServingCheck', 'servingPayersDue', 'recordServingNotice', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
   'putTenantStore', 'listTenantStores', 'getBlobStore', 'putBlobStore', 'listBlobStores',
   'recordStoreDriverRelease', 'getStoreDriverRelease', 'storeDriverApprovals', 'liveStoreDriverApproval',
   'approveStoreDriverReleaseAndAudit', 'storeDriverRevokeWalk', 'recordStoreDriverRevokeWalk',
@@ -86,7 +86,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'swapConnectorState', 'putConnectorStateFenced', 'getConnectorState', 'listConnectorState', 'linkIdentity',
   'unlinkIdentity', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
   'markAccessLogDrained', 'setDirectoryLakeCapture', 'directoryLakeCapture', 'directoryOutbox',
-  'ackDirectoryOutbox', 'directoryLakeBackfill', 'advanceDirectoryLakeBackfill', 'pruneDirectoryLakeWindow',
+  'ackDirectoryOutbox', 'directoryLakeBackfill', 'directoryLakeCensus', 'advanceDirectoryLakeBackfill', 'pruneDirectoryLakeWindow',
   'pruneAccessLog', 'readSubjectKey', 'readSubjectKeys', 'listShreddedSubjects', 'insertSubjectKey',
   'tombstoneSubjectKey', 'writeImpersonation', 'readImpersonation', 'endImpersonation', 'listImpersonations',
   'recordAdmin', 'auditLog', 'lifecycleTargets', 'raiseLifecycleEpoch', 'recordTenantAsks',

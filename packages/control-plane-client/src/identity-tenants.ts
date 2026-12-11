@@ -30,3 +30,35 @@ export const identityTenant = z.object({
 export const identityTenantsResponse = z.object({ tenants: z.array(identityTenant) });
 
 export type IdentityTenant = z.infer<typeof identityTenant>;
+
+/**
+ * The studio's sign-in for one scope at the issuer that scope signs in at (D-94), as the control
+ * plane answers it (`POST /internal/builder/studio-sign-in`). The secret is a new one on every
+ * answer, which ends the one before it, so a studio keeps it and asks again only when the issuer
+ * refuses the one it holds.
+ */
+export const studioSignInResponse = z.object({
+  issuer: z.string().url(),
+  clientId: z.string().min(1),
+  clientSecret: z.string().min(1),
+});
+
+export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
+
+/**
+ * The app's answer to whether a login may build in the studio for one scope (D-94,
+ * `@substrat/studio.builder@1`), as the control plane answers it
+ * (`POST /internal/builder/studio-builder`). `not_offered`: the app the scope runs does not offer the
+ * contract, so the platform asked nobody. Anything but `allowed: true` lets nobody in.
+ */
+export const studioBuilderResponse = z.object({
+  allowed: z.boolean(),
+  reason: z.literal('not_offered').optional(),
+  /**
+   * D-94: with an allowed answer, the credential the studio pushes with for this login and scope,
+   * as long as the answer holds. The studio's own: never shown to the person.
+   */
+  pushToken: z.string().min(1).optional(),
+});
+
+export type StudioBuilderResponse = z.infer<typeof studioBuilderResponse>;

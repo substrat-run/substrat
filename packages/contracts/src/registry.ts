@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { instant, permissionKey, tenantId, verticalSlug } from './ids.js';
+import { instant, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { envVarSpec, capability, lifecycleHold } from './manifest.js';
 import { declaredSurface } from './routing.js';
 import { platformScriptCollision, platformScriptRefusal } from './script-names.js';
@@ -229,6 +229,13 @@ export const vertical = z.object({
    * app that never released a second major, which keeps its one script and name.
    */
   earlierMajors: earlierMajors.optional(),
+  /**
+   * D-94: the scope this app was built for, when a person the app holding that scope let build in
+   * the studio pushed it (a plugin). Written at the app's registration by that push and never
+   * changed by a later one; absent for every other app. A later push by such a builder is
+   * admitted only for the scope recorded here, and an install into any other scope is refused.
+   */
+  builtForScope: scopeId.nullish(),
   createdAt: instant,
 });
 export type Vertical = z.infer<typeof vertical>;
@@ -293,7 +300,7 @@ export function effectiveTraceSampling(asked: number, platformDefault: number | 
 }
 
 export const registerVerticalInput = vertical
-  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true })
+  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true, builtForScope: true })
   .extend({
   /**
    * #1923: a slug that would deploy under one of the platform's own script names is refused
@@ -660,7 +667,7 @@ export function promoteReviewReasonIn(body: unknown): PromoteReviewReason | unde
 }
 
 /** A problem body's `reason`, when it is one of `reasons`. Text (a transport's raw body) or parsed. */
-function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'stale' | 'unbound', R>>): R | undefined {
+function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<string, R>>): R | undefined {
   let parsed = body;
   if (typeof body === 'string') {
     try {
@@ -670,7 +677,7 @@ function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'sta
     }
   }
   const reason = (parsed as { reason?: unknown } | null)?.reason;
-  return reason === reasons.stale || reason === reasons.unbound ? (reason as R) : undefined;
+  return (Object.values(reasons) as unknown[]).includes(reason) ? (reason as R) : undefined;
 }
 
 /**
@@ -698,4 +705,27 @@ export type RebindReviewReason = (typeof REBIND_REVIEW_REASONS)[keyof typeof REB
 /** Which rebind review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
 export function rebindReviewReasonIn(body: unknown): RebindReviewReason | undefined {
   return reasonIn(body, REBIND_REVIEW_REASONS);
+}
+
+/**
+ * #3613: what a staff admission of a listed app's version carries when it was made on the version's
+ * install review (`GET /verticals/:slug/versions/:id/install-review`): the review's digest. A
+ * published app is reviewed and approved before it is listed (owner decision 2026-12-09), and this
+ * ties the approval to what was read. Optional: an admission that carries none is judged as before.
+ */
+export const admissionReview = z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+export type AdmissionReview = z.infer<typeof admissionReview>;
+
+/**
+ * #3613: the `reason` on an admission's refusal of its review (`precondition_failed`): the stored
+ * rows of the version no longer give the digest the review was read with. Read the review again.
+ */
+export const INSTALL_REVIEW_REASONS = {
+  stale: 'install_review_stale',
+} as const;
+export type InstallReviewReason = (typeof INSTALL_REVIEW_REASONS)[keyof typeof INSTALL_REVIEW_REASONS];
+
+/** Which install review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
+export function installReviewReasonIn(body: unknown): InstallReviewReason | undefined {
+  return reasonIn(body, INSTALL_REVIEW_REASONS);
 }

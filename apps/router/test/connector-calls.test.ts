@@ -124,13 +124,19 @@ describe('ConnectorCalls', () => {
   it.each([
     ['probe', { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }],
     ['sweep-connection (#3376)', { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }],
-  ])('dispatches a connection-level %s on the probe path with an empty scope, so egress gives it no scope identity', async (_, request) => {
+  ])('dispatches a connection-level %s on the probe path with an empty scope and the connection it is for, its only identity at egress', async (_, request) => {
     const ns = dispatch(() => new Response('upstream exploded', { status: 500 }));
     const out = await call({ DISPATCH: ns }, target({ scopeId: null }), request);
     // Status passes through; a body that is not JSON comes back as null.
     expect(out).toEqual({ status: 500, body: null });
-    expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { scope: string }).scope).toBe('');
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).toMatchObject({ scope: '', connection: CONNECTION.id });
     expect(new URL(ns.seen()[0]!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+  });
+
+  it('names no connection for a probe-candidate, which is made before one exists (#3476)', async () => {
+    const ns = dispatch();
+    await call({ DISPATCH: ns }, target({ scopeId: null }), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } });
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).not.toHaveProperty('connection');
   });
 });
 
@@ -197,12 +203,25 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ['a candidate whose target names a tenant', scriptTarget(), candidate, /probe-candidate call belongs to no tenant/],
     ['a probe with no tenant on its target', scriptTarget({ tenantId: null }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
+    ['a sweep-connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'sweep-connection', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, bindings: [BINDING], state: [] }, /another tenant/],
     ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls only, not bind/],
   ])('refuses %s without dispatching', async (_, t, r, message) => {
     const ns = dispatch();
     const out = await callScript({ DISPATCH: ns }, t, r);
     expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(message) } });
     expect(ns.seen()).toHaveLength(0);
+  });
+
+  it("dispatches a connection's sweep (phase 2) on the connection-level route, under its tenant", async () => {
+    const ns = dispatch(() => Response.json({ ok: true, result: { scopes: [], more: false }, state: [], uses: [] }));
+    const sweepCall = { role: 'sweep-connection', provider: 'planima', connection: { ...CONNECTION, provider: 'planima' }, bindings: [BINDING], state: [] };
+    const out = await callScript({ DISPATCH: ns }, scriptTarget({ script: 'substrat-connector-planima', hosts: ['api.planima.se'] }), sweepCall);
+    expect(out.status).toBe(200);
+    const [seen] = ns.seen();
+    expect(seen!.name).toBe('substrat-connector-planima');
+    expect(seen!.outbound).toMatchObject({ OUTBOUND_POLICY: { tenant: TENANT, scope: '', hosts: ['api.planima.se'] } });
+    expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+    expect(await seen!.request!.json()).toEqual(sweepCall);
   });
 
   it('answers 503 when the script is not deployed, after the one retry', async () => {

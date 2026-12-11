@@ -20,6 +20,10 @@ export { z } from 'zod';
 
 export * from './ids.js';
 export * from './registry.js';
+// D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
+export * from './contract-shape.js';
+// D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
+export * from './app-contracts.js';
 export * from './release-version.js';
 export * from './request-trace.js';
 export * from './trace-sink.js';
@@ -28,7 +32,6 @@ export * from './script-names.js';
 export {
   SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
-  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -56,7 +59,6 @@ export {
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
-  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
@@ -97,6 +99,7 @@ export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
 export * from './egress-deny.js';
+export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
@@ -115,6 +118,7 @@ export * from './peer.js';
 export * from './peer-transport.js';
 export * from './broker-relay.js';
 export * from './issuer-mail-broker.js';
+export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './broker-dead-letters.js';
@@ -166,6 +170,7 @@ export * from './routed-geo.js';
 export * from './model-usage.js';
 export * from './markup.js';
 export * from './platform-usage.js';
+export * from './billing-allowance.js';
 export * from './container-labels.js';
 export * from './seam.js';
 export * from './signals.js';
@@ -186,5 +191,6 @@ export * from './source-build.js';
 export * from './changes.js';
 export * from './builder-turns.js';
 export * from './people.js';
+export * from './studio-builder.js';
 export * from './dependencies.js';
 export * from './provision-reconcile.js';

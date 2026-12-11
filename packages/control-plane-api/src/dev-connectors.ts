@@ -214,7 +214,7 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
         created = true;
       } else {
         id = live[0]!.id;
-        await host.admin.updateConnectionSecret(actor, id, secret);
+        await host.admin.updateConnectionSecret(actor, id, secret, undefined, { tenantId });
         created = false;
       }
       for (const permission of declaration.grants) {

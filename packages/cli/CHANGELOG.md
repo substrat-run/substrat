@@ -1,5 +1,86 @@
 # @substrat-run/cli
 
+## 0.88.0
+
+### Minor Changes
+
+- a2f0da0: `substrat client [dir]` writes the typed browser client an app declares as `substrat.client`, rendered by the model-emit it pins; `--check` exits 1 when the file has drifted. `substrat surface` holds it too.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [cc5ea32]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/model-view@0.13.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.87.1
+
+### Patch Changes
+
+- b9b452c: `substrat serve` no longer now and then fails to start with `EADDRINUSE`: the port it picks for a worker is never one it serves on, a peer's, or the issuer's.
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/model-view@0.12.0
+  - @substrat-run/control-plane-client@0.15.0
+
+## 0.87.0
+
+### Minor Changes
+
+- 731145b: One login per control plane: `substrat login --cp <url>` adds or replaces only that environment's login, and the others stay, so you can be signed in to more than one at once. Every command uses the login and default workspace of the control plane it resolves to, and never sends one environment's credential to another. `substrat login --list` shows the stored environments (no tokens), `substrat login --use <url>` picks the one used without `--cp`, and `substrat logout [--cp <url>]` removes one. An existing `~/.substrat/config.json` is read as one environment and kept.
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+
+## 0.86.3
+
+### Patch Changes
+
+- 7a8debb: contracts: `DEPLOY_CLIENT_HEADER`, `deployClientHeader` and `deployClientOf`, the label a deploy client names itself with (D-66).
+  cli: `substrat push` names itself and its version on the deploy request.
+  control-plane-api: the deploy route writes one `deploy-build` line per build, accepted or waited for, with the client that asked.
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+  - @substrat-run/contracts@0.250.0
+
+## 0.86.2
+
+### Patch Changes
+
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+
 ## 0.86.1
 
 ### Patch Changes

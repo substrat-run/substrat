@@ -5,7 +5,18 @@
  * join, no invitation. Who may call these is decided in another app, and arrives as the role in
  * `src/provision.ts` (see `spec/concept.md`).
  */
-import { defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
+import {
+  IDENTITY_PERSON_CONTRACT,
+  appContractsOf,
+  defineEntities,
+  defineOperations,
+  emitModel,
+  personProfileInput,
+  personProfileOutput,
+  personResolveInput,
+  personResolveOutput,
+  z,
+} from '@substrat-run/contracts';
 
 export const notesEntities = defineEntities({
   /** A note. `author_id` is the principal who wrote it: the same id that person has in Todo. */
@@ -115,4 +126,21 @@ export const notesOperations = defineOperations(notesEntities, NOTES_PERMISSIONS
   },
 });
 
-export const notesModel = emitModel(notesEntities, { operations: notesOperations });
+/**
+ * Notes is a plugin (app-contracts §4): its host is the one app its use of the person contract is
+ * bound to at install, which is how it learns who a login is and what they are called. It names no
+ * host; any app offering `identity.person@1` with a fitting shape can be one.
+ */
+export const notesContracts = appContractsOf(notesOperations, {
+  plugin: true,
+  uses: {
+    [IDENTITY_PERSON_CONTRACT]: {
+      operations: {
+        resolve: { input: personResolveInput, output: personResolveOutput },
+        profile: { input: personProfileInput, output: personProfileOutput },
+      },
+    },
+  },
+});
+
+export const notesModel = emitModel(notesEntities, { operations: notesOperations, appContracts: notesContracts });

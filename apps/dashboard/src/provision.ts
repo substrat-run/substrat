@@ -29,6 +29,7 @@ import { bindExportBreakRefusal, ulid, type ScopeHost } from '@substrat-run/kern
 import { invitesModule } from '@substrat-run/engine-invites';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice, type RegisterOidcClientFn } from './auth-wiring.js';
 import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type TeamIssuer } from './mcp-resources.js';
 import { clearAppDelegations } from './delegations.js';
@@ -298,6 +299,12 @@ export async function createApp(
      */
     peopleMaster?: ScopeId;
     /**
+     * The install's contract choice (app-contracts §6): a plugin's host, or the install each use
+     * binds to, where several fit. The `contracts` step passes it on; the install route has already
+     * refused one the binding would refuse. Absent ⇒ bound only where one install fits.
+     */
+    contracts?: ContractBindingChoice;
+    /**
      * The install form's Identity choice (§2.4): which issuer this app authenticates
      * against. Applied AFTER the hostname binds — the OIDC callback URL needs the app's
      * URL, and a team Auth Server registers the client against it — then delivered as
@@ -423,6 +430,8 @@ export async function createApp(
 
   // 3.5. Bind a dependent to its master (K-63), once its version is bound and served.
   if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  // 3.6. Bind its contract uses (app-contracts §6), once it is a live install of its version.
+  if (input.controlPlane) await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
 
   // 4. Flip the account's record to active, recording the hostname if one bound and the
   //    vertical's non-secret provision result (#426) — the facts a first run needs (a
@@ -439,9 +448,10 @@ export async function createApp(
  * rendered in this order (`seq` = index). 'provision' and 'identity' only exist in
  * connected mode (they are vertical round-trips); a step that never ran has no row.
  * 'people' (K-63) is appended rather than placed, so no stored row's `seq` moves; it has a
- * row only for an app that takes its people from another.
+ * row only for an app that takes its people from another. 'contracts' (app-contracts §6) is
+ * appended after it for the same reason, and has a row only for an app that uses a contract.
  */
-export const INSTALL_STEPS = ['directory', 'provision', 'activate', 'hostname', 'identity', 'people'] as const;
+export const INSTALL_STEPS = ['directory', 'provision', 'activate', 'hostname', 'identity', 'people', 'contracts'] as const;
 export type InstallStepName = (typeof INSTALL_STEPS)[number];
 
 /** Run `fn` as one recorded install step: running → done, or failed with the error verbatim. */
@@ -540,6 +550,34 @@ async function bindPeopleMasterStep(
   await step('people', async () => {
     if (problem) throw new Error(problem);
   }).catch(() => {});
+}
+
+/**
+ * The install's `contracts` step (app-contracts §6): bind the uses its version declares, through the
+ * control plane, which plans them against the tenant's active installs and writes one peer binding per
+ * offering app (a plugin's one, to its host). An app that uses no contract records no step, nor does
+ * a control plane without the route (404, 501). A refusal records a FAILED step carrying the control
+ * plane's words, and the install still completes, as the people step's does: the install route
+ * refused, before anything was made, what the plan refused then, so this one is something that moved
+ * since, or a resume, and the app's peers panel is where the binding is made.
+ */
+async function bindContractsStep(
+  cp: TenantNarrowedControlPlane,
+  appScopeId: ScopeId,
+  step: RunInstallStep,
+  choice?: ContractBindingChoice,
+): Promise<void> {
+  let answer: Awaited<ReturnType<TenantNarrowedControlPlane['bindContracts']>>;
+  try {
+    answer = await cp.bindContracts(appScopeId, choice);
+  } catch (e) {
+    // 404 is only a route or a scope that is not there: a refused target is a 409 (`binding_unavailable`).
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
+    await step('contracts', () => Promise.reject(e)).catch(() => {});
+    return;
+  }
+  if (answer.outcome === 'no-uses') return;
+  await step('contracts', async () => {}).catch(() => {});
 }
 
 /** What the platform effect reports back: the bound hostname + the vertical's provision result. */
@@ -645,8 +683,13 @@ export async function deprovisionApp(
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
-  //    exactly as createApp does, before any platform effect.
+  //    exactly as createApp does, before any platform effect. An app another install is bound to
+  //    is refused between the two: after the record is gone, nothing here could try again.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  if (input.controlPlane) {
+    await scope.invoke('dashboard/authorize-scope-change', {});
+    await input.controlPlane.assertNothingBoundTo(input.appScopeId);
+  }
   await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
   // 1.5. Un-register the app's MCP endpoint at its issuer, BEFORE its hostnames are
@@ -708,6 +751,46 @@ export async function deprovisionApp(
   }
 }
 
+/** The plane's refusal to remove an app that another live install is bound to (app-contracts §6). */
+export const isInstallBound = (e: unknown): boolean =>
+  e instanceof ControlPlaneError && e.status === 409 && e.message.startsWith('install_bound:');
+
+/**
+ * Deprovision every app of a team that is being deleted, best-effort per app: one stuck app must
+ * not leave the rest running. An app another one is bound to is tried again once that one is gone,
+ * so a host goes after its plugins whatever order the list has. When a pass removes nothing, the
+ * apps left hold each other, or are held by one that could not be removed: every install here is
+ * going away, so `release` clears the bindings on each of them, once, and they are tried again. An
+ * app still left after that is logged, because it keeps serving a team that no longer exists.
+ */
+export async function deprovisionAll(
+  appScopeIds: readonly string[],
+  deprovision: (appScopeId: string) => Promise<void>,
+  release: (appScopeId: string) => Promise<void>,
+): Promise<void> {
+  let released = false;
+  for (let left = appScopeIds; left.length > 0; ) {
+    const bound: string[] = [];
+    for (const id of left) {
+      // Any other failure is recorded on the app's own trail; the team's delete proceeds.
+      await deprovision(id).catch((e: unknown) => void (isInstallBound(e) && bound.push(id)));
+    }
+    if (bound.length === left.length) {
+      if (released) {
+        console.error('dashboard: team delete left apps running, each still bound to', { appScopeIds: bound });
+        return;
+      }
+      released = true;
+      for (const id of bound) {
+        await release(id).catch((e: unknown) =>
+          console.error('dashboard: contract binding release failed', { appScopeId: id, reason: e instanceof Error ? e.message : String(e) }),
+        );
+      }
+    }
+    left = bound;
+  }
+}
+
 /** The scope statuses `archiveScope` accepts — anything else means the scope is already
  *  torn down, so deprovision skips the archive rather than throwing an illegal transition. */
 const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
@@ -759,7 +842,9 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
  * directory scope created but the vertical instance missing, which a naive re-run
  * would trip over. A retry that still can't come up marks the fresh row `failed` and
  * surfaces the real error, exactly like the first create. The deprovision is
- * best-effort: the app already failed, so anything that won't tear down is harmless.
+ * best-effort: the app already failed, so anything that won't tear down is harmless. The one
+ * exception is an app another install is bound to: a fresh scope would leave that install behind on
+ * the failed one, so the refusal is the answer.
  */
 export async function retryApp(
   host: ScopeHost,
@@ -779,13 +864,19 @@ export async function retryApp(
     modelKeys?: string[];
     /** The installer's issuer-verified address, as `createApp` takes it (#3723). */
     ownerEmail?: string;
+    /** The master install the person retrying chose (K-63), as `createApp` takes it. */
+    peopleMaster?: ScopeId;
+    /** The contract choice of the person retrying, as `createApp` takes it. */
+    contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
   await deprovisionApp(host, {
     node: input.node,
     appScopeId: input.failedScopeId,
     controlPlane: input.controlPlane,
-  }).catch(() => {});
+  }).catch((e: unknown) => {
+    if (isInstallBound(e)) throw e;
+  });
   return createApp(host, {
     node: input.node,
     appScopeId: input.newScopeId,
@@ -797,6 +888,8 @@ export async function retryApp(
     tenantName: input.tenantName,
     ...(input.modelKeys ? { modelKeys: input.modelKeys } : {}),
     ...(input.ownerEmail ? { ownerEmail: input.ownerEmail } : {}),
+    ...(input.peopleMaster ? { peopleMaster: input.peopleMaster } : {}),
+    ...(input.contracts ? { contracts: input.contracts } : {}),
   });
 }
 
@@ -839,6 +932,8 @@ export async function resumeApp(
      * attempt made is kept whatever is chosen here.
      */
     peopleMaster?: ScopeId;
+    /** The contract choice of the person resuming, as `createApp` takes it. A binding already held is kept, and a choice of another install is refused. */
+    contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
   // Authorize + record + guard (only a `provisioning` row resumes), in the caller's own
@@ -864,6 +959,8 @@ export async function resumeApp(
   // Unlike identity, the people binding is re-derived from what the control plane holds, so a
   // resume runs it, and a binding the first attempt made is kept.
   if (input.controlPlane) await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  // The contract bindings too: the route keeps a row the first attempt wrote, and never replaces one.
+  if (input.controlPlane) await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
 
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,

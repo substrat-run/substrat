@@ -217,8 +217,12 @@ describe('vertical-defined connectors', () => {
       expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
       const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { password: 'hunter2' } });
       for (const role of ['bind', 'sweep', 'dispatch'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toEqual({ ...opened, secret: {} });
-      // A connection-level call serves no scope, so nothing could be injected for it: it keeps the credential.
-      for (const role of ['probe', 'sweep-connection'] as const) expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+      // A version pushed before injectsConnectionCalls reads the credential in its probe: it keeps it.
+      for (const role of ['probe', 'sweep-connection'] as const) {
+        expect(callConnectionFor({ credential: 'injected' }, role, opened)).toBe(opened);
+        expect(callConnectionFor({ credential: 'injected', injectsConnectionCalls: true }, role, opened)).toEqual({ ...opened, secret: {} });
+      }
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [user, injected], injectsConnectionCalls: true }).error?.issues[0]?.path).toEqual(['injectsConnectionCalls']);
       expect(callConnectionFor({}, 'bind', opened)).toBe(opened);
     });
 
@@ -458,6 +462,9 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
     // The drain reads any numeric status as the provider's; 0 is no HTTP status, so none is carried.
     ['a transport failure carrying status 0, as the drain reads it', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'provider' }],
     ['a thrown string', 'no', { origin: 'unknown' }],
+    // #2102: a throttle's wait rides with its status, and one past a day is clamped to the day.
+    ["a provider's throttle, with the wait it asked for", Object.assign(new Error('throttled'), { status: 429, retryAfter: 30 }), { status: 429, origin: 'provider', retryAfterSeconds: 30 }],
+    ['a wait of two days', Object.assign(new Error('throttled'), { status: 503, retryAfter: 172_800 }), { status: 503, origin: 'provider', retryAfterSeconds: 86_400 }],
   ])('reads %s', (_, thrown, facts) => {
     expect(connectorCallFailureOf(thrown)).toEqual(facts);
     // Spread into a failed answer, it is one the contract admits.

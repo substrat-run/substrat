@@ -1,6 +1,5 @@
-import type { DeployAssets, PermissionRegistry, PlatformActorId, TenantId, VersionOrigin } from '@substrat-run/contracts';
-import { errorCodeOf, LIST_PAGE_MAX, storedDeployManifest, substratError, type DeployManifest } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
+import type { TenantId, VersionOrigin } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, substratError } from '@substrat-run/contracts';
 import type { TenantNarrowedControlPlane } from './authority.js';
 
 /**
@@ -10,11 +9,9 @@ import type { TenantNarrowedControlPlane } from './authority.js';
  * channel points where; they self-serve `dev`/`staging` promotion, while `prod` stays a
  * staff decision (model B).
  *
- * Ownership is `vertical.ownerTenant === tenant` (the `owner_tenant` column). Two sources
- * satisfy the same shape: the shared control plane (connected mode, prod) and the local
- * host (embedded / single-process). Both are filtered to the caller's tenant HERE — the
- * dashboard authenticated the customer and pinned their tenant, so a slug from another
- * tenant is never assembled and never promotable (checked again in `assertOwned`).
+ * Ownership is `vertical.ownerTenant === tenant` (the `owner_tenant` column), read from the
+ * shared control plane with a credential narrowed to the caller's tenant: a slug from
+ * another tenant is never assembled and never promotable (checked in `assertOwnedFromCp`).
  */
 
 export interface DeploymentVersion {
@@ -125,24 +122,6 @@ function shape(
   };
 }
 
-/** From the local host (embedded / single-process). listVerticals returns ALL; filter here. */
-export async function listDeploymentsFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  tenantId: TenantId,
-): Promise<Deployment[]> {
-  const owned = (await host.admin.listVerticals(actor)).filter((v) => v.ownerTenant === tenantId);
-  return Promise.all(
-    owned.map(async (v) =>
-      shape(
-        v,
-        await host.admin.listVersions(actor, v.slug),
-        await host.admin.listChannels(actor, v.slug),
-      ),
-    ),
-  );
-}
-
 /** From the shared control plane (connected mode). `cp.listVerticals()` is tenant-filtered. */
 export async function listDeploymentsFromCp(cp: TenantNarrowedControlPlane): Promise<Deployment[]> {
   const owned = await cp.listVerticals();
@@ -179,8 +158,8 @@ const notOwned = (slug: string): Error => substratError('not_found', `vertical '
  * The ownership gate alone — for a route that acts on a slug and reads nothing off the
  * deployment record. The tenant-filtered vertical list answers it; hydrating every
  * version of every vertical the team owns to reach the same boolean is what these
- * routes used to do (#1459 fixed one of them). Throws exactly as `assertOwned` does, and
- * hands back the vertical row for the caller that wants a fact off it (`listed`).
+ * routes used to do (#1459 fixed one of them). Throws `not_found` for a slug that is not
+ * theirs, and hands back the vertical row for the caller that wants a fact off it (`listed`).
  */
 export async function assertOwnedFromCp(
   cp: TenantNarrowedControlPlane,
@@ -227,9 +206,6 @@ export async function ownedDeploymentOrThrow(cp: TenantNarrowedControlPlane, slu
  */
 export async function verticalDeploymentFromCp(cp: TenantNarrowedControlPlane, slug: string): Promise<Deployment> {
   return shape({ slug, name: slug, source: 'builtin', ownerTenant: null }, await cp.listVersions(slug), await cp.listChannels(slug));
-}
-export async function verticalDeploymentFromHost(host: ScopeHost, actor: PlatformActorId, slug: string): Promise<Deployment> {
-  return shape({ slug, name: slug, source: 'builtin', ownerTenant: null }, await host.admin.listVersions(actor, slug), await host.admin.listChannels(actor, slug));
 }
 
 /** A `Deployment` whose `versions` is ONE keyset page (newest first); `nextCursor` walks older. */
@@ -293,90 +269,6 @@ export async function verticalDeploymentPageFromCp(
   return { ...shape({ slug, name: slug, source: 'builtin', ownerTenant: null }, [], channels), versions, nextCursor };
 }
 
-export async function verticalDeploymentPageFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  slug: string,
-  page: { limit: number; cursor?: string },
-): Promise<DeploymentPage> {
-  const fetchLimit = versionsFetchLimit(page.limit);
-  const [raws, channels] = await Promise.all([
-    host.admin.listVersions(actor, slug, { limit: fetchLimit, cursor: page.cursor, order: 'desc' }),
-    host.admin.listChannels(actor, slug),
-  ]);
-  const { versions, nextCursor } = shapeVersionsPage(
-    raws,
-    page.limit,
-    // A full fetch MAY have more (pageOf semantics); a short one is exhausted.
-    raws.length >= fetchLimit ? (raws[raws.length - 1]?.id ?? null) : null,
-  );
-  return { ...shape({ slug, name: slug, source: 'builtin', ownerTenant: null }, [], channels), versions, nextCursor };
-}
-
-/**
- * One version's declared permission registry (D-39, #336) from the local host (embedded /
- * single-process) — parsed out of the retained manifest with the platform actor. `null` for
- * a version that retained no manifest (pushed pre-#286) or declared no surface. The connected
- * path uses `cp.versionRegistry`, which does the same read behind the tenant-narrowed plane.
- */
-export async function versionRegistryFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  slug: string,
-  versionId: string,
-): Promise<PermissionRegistry | null> {
-  const json = await host.admin.versionManifest(actor, slug, versionId);
-  if (!json) return null;
-  return storedDeployManifest.parse(JSON.parse(json)).registry ?? null;
-}
-
-/**
- * The static files (#340) one version ships, from the local host — the same read as
- * `versionRegistry` above, out of the same retained manifest, parsed with the LENIENT stored
- * schema so a version pushed before the permission registry was required stays readable.
- * `null` for a version that retained no manifest or shipped no static files.
- */
-/**
- * #1232: the embedded-mode twin of `versionSchedules` — null without a manifest or the
- * field, and null for a MISSING or cross-lineage version id too, matching the HTTP twin:
- * the adapters' one rejection here is `not_found` (`unknown version …`), and a caller holding a stale
- * id (a version deleted between list and read) deserves the same empty panel the
- * CP-backed path gives, not a 500. Anything else still propagates — a parse failure is
- * a real defect, never an absence.
- */
-export async function versionSchedulesFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  slug: string,
-  versionId: string,
-): Promise<DeployManifest['schedules'] | null> {
-  let json: string | null;
-  try {
-    json = await host.admin.versionManifest(actor, slug, versionId);
-  } catch (e) {
-    if (errorCodeOf(e) === 'not_found') return null;
-    throw e;
-  }
-  if (!json) return null;
-  return storedDeployManifest.parse(JSON.parse(json)).schedules ?? null;
-}
-
-export async function versionAssetsFromHost(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  slug: string,
-  versionId: string,
-): Promise<DeployAssets | null> {
-  const json = await host.admin.versionManifest(actor, slug, versionId);
-  if (!json) return null;
-  return storedDeployManifest.parse(JSON.parse(json)).assets ?? null;
-}
-
-/**
- * The security check every promotion needs: the slug being promoted MUST be one the
- * caller's tenant owns. The dashboard acts on the shared plane with a staff-level service
- * token, so without this a customer could name another tenant's vertical. Throws if not.
- */
 /**
  * The (running, update) version pair every per-app tab reasons about (#1236):
  * "running" is the router's truth — the bound version, else the prod head for an
@@ -402,8 +294,4 @@ export function versionPair(
   const labelOf = (id: string | null): string | null =>
     id === null ? null : (deployment.versions.find((v) => v.id === id)?.version ?? null);
   return { runningId, runningLabel: labelOf(runningId), updateId, updateLabel: labelOf(updateId) };
-}
-
-export function assertOwned(deployments: Deployment[], slug: string): void {
-  if (!deployments.some((d) => d.slug === slug)) throw notOwned(slug);
 }

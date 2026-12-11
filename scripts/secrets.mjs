@@ -393,6 +393,8 @@ const GITHUB_VARIABLES = {
   CF_D1_AUTH_DB_ID_TEST: 'the same for the test env',
   CF_KV_ROUTES_ID: 'the routing read model KV namespace (#3395), which the committed wrangler configs do not name',
   CF_KV_ROUTES_ID_TEST: 'the same for the test env',
+  CF_KV_DASHBOARD_ROUTES_ID: "the dashboard's own directory's read model KV namespace (K-68), never the router's",
+  CF_KV_DASHBOARD_ROUTES_ID_TEST: 'the same for the test env',
   CF_PIPELINE_OUTBOX_STREAM_ID: 'the Tier-2 outbox stream (#1334) — CHANGES on every lake --recreate',
   CF_PIPELINE_DIRECTORY_STREAM_ID: 'the directory lake stream (K-70) — CHANGES on every `lake --lake directory --recreate`',
   CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: 'the delivery broker\'s delivery-events stream (#3472), spliced into BROKER_DELIVERY_LAKE_STREAM — CHANGES on every `lake --lake delivery --recreate`',
@@ -863,7 +865,7 @@ function randBase64(bytes) {
  * `tools/wrangler-config.mjs` resolves them from `process.env` before this file, which is
  * how one declaration serves both paths — but only if CI actually holds them. Doing it by
  * hand works exactly once and then rots: the stream id changes on every
- * `pnpm lake:provision --recreate`, and a stale one means the control plane ships events
+ * `pnpm lake:provision --recreate --apply`, and a stale one means the control plane ships events
  * nowhere, silently, until somebody redeploys.
  *
  * Values are compared, never printed. A variable is readable back (that is what makes it

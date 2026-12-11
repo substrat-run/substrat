@@ -574,7 +574,8 @@ export function peerContractSuite(adapterName: string, makeFixture: () => Promis
 
 /**
  * `HostAdmin.resolveVerticalInstance` (#1706) — the directory's half, against both adapters: the
- * kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory.
+ * kernel's one rule (same tenant, primary, active, parentless; of several, the home scope) over each
+ * adapter's own directory.
  */
 export function verticalResolutionContractSuite(
   adapterName: string,
@@ -626,8 +627,11 @@ export function verticalResolutionContractSuite(
       await scope(t, { kind: 'preview' });
       const source = await scope(u); // a fork's source, in the OTHER tenant so it does not count here
       await scope(t, { forkedFrom: source, forkedAt: new Date().toISOString() });
-      await scope(t, {}, false);
+      const pending = await scope(t, {}, false);
       expect((await host.admin.resolveVerticalInstance(t, slug)).outcome).toBe('not-installed');
+      // It would be the app's home scope in the tenant (the earliest live install, #3625), and is not
+      // what the cases below are about.
+      await host.admin.archiveScope(staff, t, pending);
     });
 
     it('twin: one primary, active scope resolves — and only in its own tenant', async () => {
@@ -655,14 +659,26 @@ export function verticalResolutionContractSuite(
     });
 
     let secondary: ScopeId;
-    it('two live instances are ambiguous — refused, never guessed', async () => {
+    it('of two live installs the home scope answers: the earlier made (#3625)', async () => {
       secondary = await scope(t);
+      await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
+        outcome: 'resolved',
+        instance: { tenantId: t, scopeId: primary, vertical: slug },
+        among: 2,
+      });
+    });
+
+    it('a suspended home scope is not stood in for: two others are ambiguous — refused, never guessed', async () => {
+      const third = await scope(t);
+      await host.admin.suspendScope(staff, t, primary);
       await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
         outcome: 'ambiguous',
         tenantId: t,
         vertical: slug,
         count: 2,
       });
+      await host.admin.unsuspendScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, third);
     });
 
     it('a caller chooses one of two targets; stale and foreign choices never redirect', async () => {
@@ -673,30 +689,31 @@ export function verticalResolutionContractSuite(
         await host.admin.activateScope(staff, t, id);
       }
       const read = () => host.admin.resolvePeerInstance(t, caller, slug);
-      expect((await read()).outcome).toBe('ambiguous');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
-      await expect(read()).resolves.toEqual({ outcome: 'resolved', instance: { tenantId: t, scopeId: primary, vertical: slug } });
-      expect((await host.admin.resolvePeerInstance(t, secondCaller, slug)).outcome).toBe('ambiguous');
-      await host.admin.suspendScope(staff, t, primary);
+      const at = (scopeId: ScopeId) => ({ outcome: 'resolved', instance: { tenantId: t, scopeId, vertical: slug } });
+      // Unbound, of two live installs: the home scope, saying how many it was chosen among.
+      const home = { ...at(primary), among: 2 };
+      await expect(read()).resolves.toEqual(home);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
+      await expect(read()).resolves.toEqual(at(secondary));
+      await expect(host.admin.resolvePeerInstance(t, secondCaller, slug)).resolves.toEqual(home);
+      await host.admin.suspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
       // A remaining singleton is never silently substituted for an explicit choice.
-      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual({
-        outcome: 'resolved', instance: { tenantId: t, scopeId: secondary, vertical: slug },
-      });
-      await host.admin.unsuspendScope(staff, t, primary);
+      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual(at(primary));
+      await host.admin.unsuspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('resolved');
-      await host.admin.archiveScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await host.admin.unarchiveScope(staff, t, primary);
+      await host.admin.unarchiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
       expect((await read()).outcome).toBe('resolved');
       const foreign = (await host.admin.resolveVerticalInstance(u, slug));
       if (foreign.outcome !== 'resolved') throw new Error('foreign fixture absent');
       await expect(host.admin.setPeerBinding(staff, t, caller, slug, foreign.instance.scopeId)).rejects.toThrow();
       expect((await read()).outcome).toBe('resolved');
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
-      expect((await read()).outcome).toBe('ambiguous');
+      await expect(read()).resolves.toEqual(home);
     });
 
     // #2252: a push pinned to a tenant registers `<tenantSlug>/<slug>`, while `calls` and `peers`
@@ -741,6 +758,38 @@ export function verticalResolutionContractSuite(
       it('never the reverse: a declared pinned name does not reach a bare install', async () => {
         await install(bare('desk'));
         expect((await host.admin.resolvePeerInstance(p, caller, `${pSlug}/${bare('desk')}`)).outcome).toBe('not-installed');
+      });
+
+      it('a binding is one row per app, read and written under either of the app\'s names', async () => {
+        const [name, pinnedName] = [bare('rack'), `${pSlug}/${bare('rack')}`];
+        const [first, second] = [await install(pinnedName), await install(pinnedName)];
+        const called = async (by: string) => {
+          const r = await host.admin.resolvePeerInstance(p, caller, by);
+          return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+        };
+        const rows = async () => (await host.admin.peerBindings(staff, p, caller)).filter((b) => b.vertical.endsWith(name)).map((b) => [b.vertical, b.targetScopeId]);
+        expect(await called(name)).toBe(first); // unbound: the home scope
+        // Written under either name, a call by either name reaches the bound install.
+        for (const [under, at] of [[pinnedName, second], [name, first], [pinnedName, second]] as const) {
+          await expect(host.admin.setPeerBinding(staff, p, caller, under, at)).resolves.toMatchObject({ changed: true });
+          expect(await rows()).toEqual([[under, at]]);
+          expect([await called(name), await called(pinnedName)]).toEqual([at, at]);
+          expect(await host.admin.peerBinding(staff, p, caller, under === name ? pinnedName : name)).toMatchObject({ vertical: under, targetScopeId: at });
+        }
+        // The same pick under the other name moves the row's name alone, and then nothing.
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: true, previous: second });
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: false, previous: second });
+        // An install that goes away leaves the choice standing, under either name.
+        await host.admin.archiveScope(staff, p, second);
+        expect([await called(name), await called(pinnedName)]).toEqual(['bound-unavailable', 'bound-unavailable']);
+        await expect(host.admin.setPeerBinding(staff, p, caller, pinnedName, null)).resolves.toEqual({ changed: true, previous: second });
+        expect([await rows(), await called(name)]).toEqual([[], first]);
+        // Another app installed under exactly the bare name is what that name means: the pinned app's row is not its.
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, first);
+        const exact = await install(name);
+        expect([await called(name), await called(pinnedName)]).toEqual([exact, first]);
+        await host.admin.setPeerBinding(staff, p, caller, name, exact);
+        expect(await rows()).toEqual([[pinnedName, first], [name, exact]].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
       });
 
       it('an exact install wins over the pinned one, rather than making the tenant ambiguous', async () => {

@@ -51,6 +51,8 @@ describe('the fleet walk', () => {
   let unwrapped: Set<string>;
   /** Scripts whose entry, read back, is one built to verify version 2 (K-66): its text carries the tag. */
   let bothVersions: Set<string>;
+  /** Scripts whose entry also admits the MCP line's caller row (#4159). */
+  let mcpLine: Set<string>;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-wire-walk-'));
@@ -63,6 +65,7 @@ describe('the fleet walk', () => {
     readFails = new Set();
     unwrapped = new Set();
     bothVersions = new Set();
+    mcpLine = new Set();
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
     routerKeys = `${r1!.publicKey},${r2!.publicKey}`;
     platformKeys = `${p1!.publicKey},${p2!.publicKey}`;
@@ -120,7 +123,8 @@ describe('the fleet walk', () => {
         moduleFetches.push(ref);
         const kind = 'application/javascript+module';
         const own = { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind };
-        const entry = bothVersions.has(ref) ? 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";' : 'export default {}';
+        const v2 = 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";';
+        const entry = bothVersions.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
       },
       wireSettings: settingsApi,
@@ -278,7 +282,7 @@ describe('the fleet walk', () => {
     for (const s of v.scripts) {
       expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
       // The up-calls the upload read are carried: a walk changes no code.
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -400,6 +404,42 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
   });
 
+  it('WIRE_CREDENTIAL_WITHDRAW: an app it names is served with values of its own; any other, a version’s own script, or a refused setting keeps the shared ones (K-58 step 7, W6)', async () => {
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+    });
+    const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    const served = async (tenant: string, setting: (slug: string) => string) => {
+      const pushed = await push(appWith(fleet(), { deployVertical }), await tenantOf(tenant));
+      await promote(appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(pushed.verticalSlug) }), pushed.verticalSlug, pushed.id);
+      return { slug: pushed.verticalSlug, serving: stableDeploymentRefFor(pushed.verticalSlug), version: deploymentRefFor(pushed.verticalSlug, pushed.id) };
+    };
+
+    const named = await served('withdraw-named', (slug) => `canary:${slug}`);
+    const own = [secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')];
+    expect(own).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
+    expect((await recordsOf(named.slug))[named.serving]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(own[0]!),
+      platformDigest: await deploymentCredentialDigest(own[1]!),
+    });
+    // The version's own script, uploaded at its push, keeps the shared ones and holds no values.
+    expect([secret(named.version, 'ROUTER_SECRET'), secret(named.version, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    expect((await recordsOf(named.slug))[named.version]?.record.perDeployment).toBeUndefined();
+
+    for (const [tenant, setting] of [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug: string) => `canary:${slug},x`]] as const) {
+      const other = await served(tenant, setting);
+      expect([secret(other.serving, 'ROUTER_SECRET'), secret(other.serving, 'PLATFORM_SECRET')], tenant).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+      expect((await recordsOf(other.slug))[other.serving]?.record.perDeployment, tenant).toBeUndefined();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const refused = (await host.admin.listOpsFailures(person, {})).filter((f) => f.stage === 'credential-withdraw');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.message).toContain('a canary names one app');
+    expect(JSON.stringify([refused, await host.admin.auditLog(person)])).not.toContain(own[1]!);
+  });
+
   it('a read after the update that differs holds the script, by binding name, until a person releases it', async () => {
     const tenant = await tenantOf('walk-verify');
     const v = await vertical(appWith(off()), tenant);
@@ -474,6 +514,15 @@ describe('the fleet walk', () => {
     bothVersions.add(newerScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, streamMarker: 1, state: 'dual', audience: newerScript });
+    // Built before the MCP line's caller row (#4159), it is not recorded as admitting it; one built after is.
+    expect((await recordsOf(newer.verticalSlug))[newerScript]?.record.mcpLineCaller).toBeUndefined();
+    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
+    const newest = await push(appWith(off()), tenant);
+    const newestScript = deploymentRefFor(newest.verticalSlug, newest.id);
+    bothVersions.add(newestScript);
+    mcpLine.add(newestScript);
+    await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect((await recordsOf(newest.verticalSlug))[newestScript]?.record).toMatchObject({ envelope: 2, mcpLineCaller: 1 });
   });
 
   it('a script with no record that runs without the platform’s entry is skipped by name: no lists, no record saying it verifies', async () => {
@@ -493,6 +542,27 @@ describe('the fleet walk', () => {
     expect(await recordsOf(verticalSlug)).toEqual({});
     const [latest] = (await walkRows()).slice(-1);
     expect(latest?.after).toMatchObject({ walked: 1, updated: [], skipped: [{ deploymentRef: script, reason: 'no-entry' }] });
+  });
+
+  it('a script with no record whose version has no stored manifest is skipped by name, and files no failure', async () => {
+    const tenant = await tenantOf('walk-nomanifest');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable'));
+    const { id, verticalSlug } = await push(appWith(off()), tenant);
+    spy.mockRestore();
+    const script = deploymentRefFor(verticalSlug, id);
+    // Uploaded before manifests were stored.
+    const manifests = vi.spyOn(host.admin, 'versionManifest').mockResolvedValue(null);
+    calls.length = 0;
+    const walked = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect(walked).toEqual([expect.objectContaining({ deploymentRef: script, action: 'skipped', reason: 'no-manifest' })]);
+    expect(calls).toEqual([]);
+    expect(await recordsOf(verticalSlug)).toEqual({});
+    expect(await failuresOf(verticalSlug)).toEqual([]);
+    // A manifest that cannot be READ is still a failure, filed as one.
+    manifests.mockRejectedValue(new Error('directory unavailable'));
+    expect(await walkAll(appWith(fleet()), { apply: true, limit: 10 })).toEqual([expect.objectContaining({ deploymentRef: script, action: 'failed', reason: 'entry-unknown' })]);
+    expect((await failuresOf(verticalSlug)).map((f) => f.stage)).toEqual(['entry-unknown']);
   });
 
   it('passes over a vertical that is gone, a saved cursor naming one included, and audits a pass that stops with what it did', async () => {
@@ -611,9 +681,19 @@ describe('the fleet walk', () => {
     expect(hit).toMatchObject({ action: 'failed', reason: 'verify', held: true });
     expect(hit.released).toBeUndefined();
     expect((await walkRows()).slice(-1)[0]?.after).toMatchObject({ released: [] });
-    // Its positive twin: the write confirmed, released.
+    // Released while its settings read back stripped (secrets only): written from, that read would
+    // verify, and the script would be recorded current with its bindings gone. Nothing is written.
     writeHook = null;
-    scripts.set(odd, [...(scripts.get(odd) ?? []), scope]);
+    const kept = scripts.get(odd) ?? [];
+    scripts.set(odd, kept.filter((b) => b.type === 'secret_text'));
+    calls.length = 0;
+    const stripped = (await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)!;
+    expect(stripped).toMatchObject({ action: 'failed', reason: 'unidentified' });
+    expect(stripped.released).toBeUndefined();
+    expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
+    expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    // Its positive twin: the write confirmed, released.
+    scripts.set(odd, [...kept, scope]);
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)).toMatchObject({
       action: 'updated',
       released: true,

@@ -177,7 +177,7 @@ script and the reason, and the pass goes on to the next one. What each script's 
 | `would-change` | A dry run: these settings would change. |
 | `updated` | Changed, read back, and recorded. |
 | `held` | An earlier pass held it, below. Not read. |
-| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. |
+| `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. Or `no-manifest`, a script with no record whose version was uploaded before manifests were stored, so the walk can't tell. It stays as it is until it is pushed again. |
 | `failed` | Not done, with `reason`. |
 
 In an environment where `WIRE_KEYS_ROLLOUT` was never set, a pass makes no call to the runtime at all
@@ -189,6 +189,15 @@ binding names that differ, never a value), or the served version moved under the
 (`serve-in-flight`), the walk marks the script's record held. Later passes leave it alone until a
 person has looked. Read the operational failure, check the script, then either push or promote it
 again (the upload writes a fresh record) or name it in a pass: `"release": ["<script>"]`.
+
+**An unidentified script.** A write sends back the bindings it read, so the walk never writes from a
+read it cannot recognise as the script's own: an empty list, one carrying neither `SUBSTRAT_VERTICAL`
+nor `SUBSTRAT_VERSION_ID`, or one naming another vertical or version. That script fails as
+`unidentified` and nothing is written, in a dry run too (which files nothing), and a held one stays
+held: a release never records it current. Read its bindings in the Cloudflare dashboard before
+anything else. If they are gone, push it again (or delete it). If they are there, the read was a
+momentary one: release it. A script uploaded before either setting existed carries neither, and is
+pushed again before a walk can write it.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
@@ -279,6 +288,14 @@ most a setting or a vertical, never a key, a key id or a tenant.
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
   families. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
+- **The up-calls that arrive** (K-58 step 7, W3). The control plane writes an `up-call` line for every
+  call a credential-gated route lets in. Each page reads, over the cutover window, the calls let in on
+  the shared credential from a public origin, by the script serving the scope each named and by family
+  (`upCallsArrived` on each script; `upCallCounts` on the page). A script's up-call reason then says
+  which of its families `arrived` and which are `named, not called`, and a script whose text names
+  none is still named when calls arrived for it. Calls that named a scope no script was found serving
+  hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
+  (a service binding's origin) and calls on a script's own Q10 values are not counted.
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
@@ -298,13 +315,50 @@ most a setting or a vertical, never a key, a key id or a tenant.
   digests, never the values, and the control plane accepts the platform one only for the scopes that
   script serves. **Apply only once the router and the control plane sign every call they make to it**
   (every answer says so): a script holding values of its own refuses a call no envelope proves. A
-  later ordinary push or serve of the script gives it the shared credentials again. An install routed
+  later ordinary push or serve of the script gives it the shared credentials again, unless
+  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. An install routed
   to a version's own archive script is not reached; the readiness report still names that script.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
   confirming pass immediately before any flip or drop, and run the report after it. Every page says
   so (`asOf`).
+
+## Withdrawing the shared credentials from an app
+
+K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
+read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every **serving** upload of
+an app it names (a promote, a serve, a re-serve) carry two values minted for that script alone in
+place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
+digests, never the values. The platform entry hands the app's own checks that value for a call an
+envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
+serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each serving
+upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
+
+- **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
+  or that is given no lists, keeps the shared ones: it could be reached on nothing else.
+- **A version's own script keeps the shared ones**, so a preview routed to it still works. The
+  readiness report still names those scripts for the withdrawal.
+- **Before naming an app**, the router and the control plane must sign every call they make to it
+  (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
+  A script holding values of its own refuses a call no envelope proves, `dual` or not.
+- **It takes effect at the app's next serving upload.** A walk does not upload, so promote or serve the
+  app again (or wait for its owner's next promote). The record then reads `perDeployment`, and the
+  readiness report stops naming that script's up-calls.
+- **Check it:** one request to the app answers as before, and its `wire` line reads
+  `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
+  matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
+- **Every serving upload opens a short window.** The script takes its new values before its record
+  names their digests, and an isolate of the control plane reads those again on an unknown value at
+  most every 5 seconds. For about that long after each serving upload (plus the record write), its
+  up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
+  may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
+  the outgoing upload still running with the old values are refused once an isolate reads the new record.
+- **Revert:** set it back (or delete it) and serve the app again: the upload carries the shared ones,
+  and its record drops the digests. A value the control plane has accepted stays accepted for up to a
+  minute on an isolate that read it.
+
+The router still sends the shared value to such a script until the legacy headers are removed (W10).
 
 ## The router signing version 2
 
@@ -344,6 +398,19 @@ setting existed, line for line. No committed config and no env file carries the 
   flag off refuses every peer call, relay and connector call.
 - **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
   version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
+- **The MCP line's caller row (#4159).** The router's `MCP_LINE_CALLER` makes a delivery on the
+  internal MCP line name its caller (K-66 amended, #4149). An entry built before the amendment
+  verifies version 2 and refuses that row as `caller`, which fails the delivery, so it waits until
+  every entry takes the row. The readiness report lists what blocks it under `mcpLineCaller`: every
+  `version2` blocker, and each script whose record does not say its entry admits the row. A fleet
+  walk changes no code, so only a new push clears one. Fold the same saved pages with the flag:
+
+  ```sh
+  pnpm wire-keys version2-preflight --mcp-line page-1.json page-2.json …
+  ```
+
+  It holds on a page saved before the report listed the row. Set it only after `activate`, with
+  version 2 already on; unset it to revert.
 
 ## The control plane signing version 2
 
@@ -399,10 +466,16 @@ up-channel still uses it, and only step 7 withdraws it.
   in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
-  the last week clean: at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
+  the window clean (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below): at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
   no fault and no refusal outside the noise of a client that sent nothing (no envelope and no legacy
   credential). Counts that are sampled, cut short or unread hold it. A held pass gives `dual`, and its
   answer and its `walkWireAuth` row say why (`downChannel`, `downChannelHeld`).
+- **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
+  168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
+  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
+  `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
+  window. A short window proves less: set it only when the rollout's soak says the hour is enough, with
+  the counts over it read clean on the report first.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
   the pass names it (`signedOnlyHeld`). The fix is a push on a current release.
@@ -410,7 +483,7 @@ up-channel still uses it, and only step 7 withdraws it.
   and never reads the counts itself. Once a pass gave it, later passes and uploads keep giving it
   without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
 - **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
-  walk with its confirming pass, test first and production after a week (#3373).
+  walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
 - **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
   `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
   deploy the control plane and walk: every upload gives

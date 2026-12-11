@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ChannelName,
   OpsFailureEntry,
@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -31,8 +31,10 @@ import {
 } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
+import type { InstallReview } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
+import { retireScope } from '../lib/retire';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
   boundAcknowledgement,
@@ -111,6 +113,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // The promote dialog: a target (channel, version) plus the acknowledgements the
   // digest diff requires. Null when closed.
   const [promote, setPromote] = useState<{ channel: ChannelName; versionId: string } | null>(null);
+  // D-84 (owner decision 2026-12-09): a published app is reviewed before it is listed. Admit and
+  // Vouch read the version's install review first and approve against its digest, so the admission
+  // row records what was read, and the control plane refuses it if the version's rows moved since.
+  const [admit, setAdmit] = useState<AdmitState | null>(null);
   const [ack, setAck] = useState<PromotionAcknowledgement>({});
   // #1705 PR 3: whom the promotion in the dialog breaks, re-read whenever its target changes.
   const [impact, setImpact] = useState<ImpactState>({ kind: 'loading' });
@@ -297,23 +303,13 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     }
   }
 
-  // Retire one scope: release its names, then reap it (a fork is hard-deleted). Unbinding
-  // FIRST is what satisfies reap's bound-hostname guard — the same order the platform
-  // enforces — so a still-serving scope can never be wiped by accident.
+  // Retire one scope, in `retireScope`'s order (a fork is hard-deleted).
   async function confirmRetire() {
     if (!retire) return;
     const s = retire.scope;
     await run(
       'retire',
-      async () => {
-        for (const h of retire.hostnames) await api.unbindHostname(h);
-        if (s.forkedFrom) {
-          await api.deleteScope(s.tenantId, s.id);
-        } else {
-          if (s.status !== 'archived') await api.archiveScope(s.tenantId, s.id);
-          await api.reapScope(s.tenantId, s.id);
-        }
-      },
+      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
     ).then(() => setRetire(null));
@@ -425,8 +421,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     }
   }
 
-  // Retire the whole selection, each scope in the platform's own order (release names →
-  // fork-delete, or archive → reap). A mid-run failure is counted, not fatal — the
+  // Retire the whole selection, each scope in `retireScope`'s order. A mid-run failure is counted, not fatal — the
   // reload shows exactly which rows remain.
   async function confirmBulkRetire() {
     if (!bulkRetire) return;
@@ -435,13 +430,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     let failed = 0;
     for (const s of bulkRetire.scopes) {
       try {
-        for (const h of bulkRetire.hostnames.get(s.id) ?? []) await api.unbindHostname(h);
-        if (s.forkedFrom) {
-          await api.deleteScope(s.tenantId, s.id);
-        } else {
-          if (s.status !== 'archived') await api.archiveScope(s.tenantId, s.id);
-          await api.reapScope(s.tenantId, s.id);
-        }
+        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
         ok++;
       } catch {
         failed++;
@@ -675,9 +664,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               size="sm"
               loading={busy === `admit:${v.id}`}
               disabled={pageBusy}
-              onClick={() =>
-                run(`admit:${v.id}`, () => api.admitVersion(vertical.slug, v.id), 'Version admitted', v.version)
-              }
+              onClick={() => openAdmit(v, 'admit')}
             >
               Admit
             </Button>
@@ -709,15 +696,54 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             size="sm"
             loading={busy === `vouch:${v.id}`}
             disabled={pageBusy}
-            onClick={() =>
-              run(`vouch:${v.id}`, () => api.admitVersion(vertical.slug, v.id), 'Version vouched for', v.version)
-            }
+            onClick={() => openAdmit(v, 'vouch')}
           >
             Vouch
           </Button>
         ) : null,
     },
   ];
+
+  async function readAdmissionReview(versionId: string) {
+    try {
+      const value = await api.versionInstallReview(vertical.slug, versionId);
+      setAdmit((a) => (a && a.versionId === versionId ? { ...a, review: { kind: 'ready', value } } : a));
+    } catch (e) {
+      const message = (e as Error).message;
+      setAdmit((a) => (a && a.versionId === versionId ? { ...a, review: { kind: 'error', message } } : a));
+    }
+  }
+
+  function openAdmit(v: { id: string; version: string }, mode: AdmitState['mode']) {
+    setAdmit({ versionId: v.id, version: v.version, mode, review: { kind: 'loading' } });
+    void readAdmissionReview(v.id);
+  }
+
+  async function confirmAdmit() {
+    if (!admit || admit.review.kind !== 'ready') return;
+    const { versionId, version, mode } = admit;
+    const key = `${mode}:${versionId}`;
+    setBusy(key);
+    try {
+      await api.admitVersion(vertical.slug, versionId, { digest: admit.review.value.review.digest });
+    } catch (e) {
+      if (installReviewReasonIn((e as { body?: unknown }).body) !== undefined) {
+        // The version's stored rows no longer give the digest this review was read with: show
+        // the review as it is now, in this same dialog, and ask again.
+        setAdmit((a) => (a ? { ...a, review: { kind: 'loading' } } : a));
+        void readAdmissionReview(versionId);
+        onToast('Review again', 'The version changed while you were reviewing it — this is the review as it is now.', 'danger');
+      } else {
+        onToast('Refused', (e as Error).message, 'danger');
+      }
+      return;
+    } finally {
+      setBusy(null);
+    }
+    onChanged();
+    toastAfter(await loadDetail(vertical.slug), mode === 'admit' ? 'Version admitted' : 'Version vouched for', version);
+    setAdmit(null);
+  }
 
   async function confirmPromote() {
     if (!promote) return;
@@ -1103,6 +1129,27 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       {/* K-69: how far a promote's provision reconcile has reached this vertical's installs. */}
       <ReconcileProgress api={api} slug={vertical.slug} />
 
+      {/* Admit or vouch for one version: its install review first, approved against its digest. */}
+      <Dialog
+        open={admit !== null}
+        width={720}
+        title={admit ? `${admit.mode === 'admit' ? 'Admit' : 'Vouch for'} ${vertical.slug} ${admit.version}` : ''}
+        description="What an install of this version is asked to accept. The admission records this review's digest, and is refused if the version's stored rows change before it lands."
+        confirmLabel={admit?.mode === 'vouch' ? 'Vouch for this version' : 'Admit this version'}
+        confirmDisabled={admit?.review.kind !== 'ready'}
+        busy={admit !== null && busy === `${admit.mode}:${admit.versionId}`}
+        onConfirm={() => void confirmAdmit()}
+        onCancel={() => setAdmit(null)}
+      >
+        {admit?.review.kind === 'loading' && <Skeleton w="100%" h={120} />}
+        {admit?.review.kind === 'error' && (
+          <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>
+            Could not read the install review ({admit.review.message}). Reopen this dialog to retry before admitting.
+          </div>
+        )}
+        {admit?.review.kind === 'ready' && <InstallReviewView review={admit.review.value} />}
+      </Dialog>
+
       {/* Delete — type the slug to confirm. The control plane refuses while any scope is
           still bound, so a mistaken confirm cannot strand a live scope. */}
       <Dialog
@@ -1145,7 +1192,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Unbinds every hostname below, then archives and reaps the scope — its storage is wiped. Irreversible; there is no restore.'
+            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1158,7 +1205,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             {retire.hostnames.length > 0 ? (
               <div style={{ fontSize: 12.5 }}>
                 <div style={{ color: 'var(--text-tertiary)', marginBottom: 6 }}>
-                  These names go offline first:
+                  These names go offline:
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {retire.hostnames.map((h) => (
@@ -1446,6 +1493,128 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
           </code>
         ))
       )}
+    </div>
+  );
+}
+
+type AdmitState = {
+  versionId: string;
+  version: string;
+  mode: 'admit' | 'vouch';
+  review: { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; value: InstallReview };
+};
+
+/**
+ * One version's install review (D-84): what an install is asked to accept, as the control plane
+ * computed it from the version's stored rows. Every string is the pusher's, so each goes through
+ * `reviewLine`, and the SQL through `reviewSql`.
+ */
+export function InstallReviewView({ review }: { review: InstallReview }) {
+  const section = (title: string, body: ReactNode) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ fontWeight: 600 }}>{title}</div>
+      {body}
+    </div>
+  );
+  const quiet = (text: string) => <span style={{ color: 'var(--text-tertiary)' }}>{text}</span>;
+  const tags = (items: readonly string[]) => (
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+      {items.map((i) => (
+        <Tag key={i} mono>
+          {reviewLine(i)}
+        </Tag>
+      ))}
+    </span>
+  );
+  const { permissions } = review;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, fontSize: 12.5 }}>
+      {review.unreadable.length > 0 && (
+        <div style={{ color: 'var(--status-danger-fg)' }}>
+          These declarations are present and do not parse, so this review cannot show them: {review.unreadable.map(reviewLine).join(', ')}.
+        </div>
+      )}
+      {section(
+        'Permissions',
+        permissions === null ? (
+          quiet('No permission registry recorded for this version.')
+        ) : (
+          <>
+            {permissions.permissions.map((p) => (
+              <div key={p.key}>
+                <Tag mono>{reviewLine(p.key)}</Tag> {reviewLine(p.description)}
+                {p.holder === 'system' && <> ({RESERVED_KEY_MARK})</>}
+              </div>
+            ))}
+            {permissions.roles.map((r) => (
+              <div key={r.key}>
+                role <Tag mono>{reviewLine(r.key)}</Tag>
+                {r.holder === 'system' && ' (held by the system)'}: {tags(r.permissions)}
+              </div>
+            ))}
+          </>
+        ),
+      )}
+      {section(
+        'Granted to the installing admin',
+        review.ownerGrants === null ? quiet('Nothing beyond the owner role.') : tags(review.ownerGrants),
+      )}
+      {section(
+        'Migrations',
+        review.migrations === null
+          ? quiet('Not available for this version.')
+          : review.migrations.length === 0
+            ? quiet('None.')
+            : review.migrations.map((m) => (
+                <div key={`${m.moduleId}:${m.version}`}>
+                  <Tag mono>{reviewLine(`${m.moduleId}@${m.version}`)}</Tag>
+                  <DeclarationLines entry={m} />
+                  {m.sql === null ? (
+                    quiet('SQL withheld.')
+                  ) : (
+                    <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', fontSize: 12 }}>{reviewSql(m.sql)}</pre>
+                  )}
+                </div>
+              )),
+      )}
+      {section(
+        'Other apps it names',
+        !review.apps.declared && review.apps.named.length === 0
+          ? quiet('Declares none.')
+          : review.apps.named.length === 0
+            ? quiet('None.')
+            : review.apps.named.map((a) => (
+                <div key={a.app}>
+                  <Tag mono>{reviewLine(a.app)}</Tag> by {a.via.join(' and ')}
+                </div>
+              )),
+      )}
+      {section(
+        'Reaches outside the platform',
+        <>
+          <div>
+            Outbound hosts:{' '}
+            {review.outbound === null ? quiet('not recorded for this version') : review.outbound.length === 0 ? quiet('none') : tags(review.outbound)}
+          </div>
+          <div>
+            Public read: {review.publicRead === null ? quiet('none') : `up to ${review.publicRead.maxBytes} bytes per answer`}
+          </div>
+          <div>
+            Connectors:{' '}
+            {review.connectors === null
+              ? quiet('none')
+              : review.connectors.map((c) => (
+                  <div key={c.provider} style={{ marginLeft: 12 }}>
+                    <Tag mono>{reviewLine(c.provider)}</Tag> {reviewLine(c.label)}
+                    {c.grants.length > 0 && <> — grants {tags(c.grants)}</>}
+                  </div>
+                ))}
+          </div>
+        </>,
+      )}
+      <div style={{ color: 'var(--text-tertiary)' }}>
+        Review digest <Tag mono>{review.review.digest.slice(0, 12)}</Tag>
+      </div>
     </div>
   );
 }

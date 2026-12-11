@@ -31,8 +31,10 @@
  *
  * Coverage is reported, not assumed: a scope limit, an evidence limit and a read that failed each
  * make the answer `incomplete`, and the reason says which. An app that is a team issuer (it provides
- * `oidc-issuer`, or the legacy `auth-server` slug) retains the `unsupported` configuration verdict:
- * the mail receipt reports past delivery and does not verify the receiver binding. Scopes on versions
+ * `oidc-issuer`, or the legacy `auth-server` slug) is `unsupported` unless, for every install read, the
+ * control plane routes its mail to its broker (`issuerMailFor`) and the issuer itself says it holds the
+ * live fence with both bindings bound (`GET /internal/delivery-mode`, K-74); then it is
+ * `broker-configured`. The mail receipt alone reports past delivery and verifies no binding. Scopes on versions
  * that disagree about the platform's broker are `unknown` (`mixed`), as is anything the classifier cannot tell.
  */
 import {
@@ -53,6 +55,7 @@ import {
   PROVISION_TENANT_KIND,
   SEND_EMAIL_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   SWEEP_RUNS_KIND,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
@@ -63,6 +66,7 @@ import {
   storedDeployManifest,
   type PlatformActorId,
   type PlatformRequestEntry,
+  type IssuerDeliveryModeState,
   type PlatformRequestFilter,
   type Scope,
   type ScopeId,
@@ -88,7 +92,7 @@ export const READINESS_KIND_ROWS = 50;
  * model host's recorded usage line (`model-usage`), a delivered peer call (`peer-invoke`), and the
  * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
  * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
- * `set-entitlements`), and the relay writes a vertical asks for by writing (`connection-bind`,
+ * `set-entitlements`), a team's card on file (`set-payment-standing`), and the relay writes a vertical asks for by writing (`connection-bind`,
  * `connection-unbind`, `connect-link-revoke`, `mail-in-address`), and a mailed connect link
  * (`connect-link-send`, #3374 (b)). Every connector delivery records
  * it too (#3834), matched by prefix.
@@ -104,6 +108,7 @@ export const PATH_RECORDING_KINDS = [
   ARCHIVE_SCOPE_KIND,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
+  SET_PAYMENT_STANDING_KIND,
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,
@@ -186,7 +191,16 @@ export interface ReadinessReadDeps {
   switches: RetirementSwitches;
   shipsLakeFromDrainObject: boolean;
   /** The scope's journal, through the deployment that serves it; undefined when none resolves. */
-  journalFor(scope: Scope): Promise<{ listPlatformRequestHistory(t: TenantId, s: ScopeId, f?: PlatformRequestFilter): Promise<PlatformRequestEntry[]> } | undefined>;
+  journalFor(scope: Scope): Promise<{
+    listPlatformRequestHistory(t: TenantId, s: ScopeId, f?: PlatformRequestFilter): Promise<PlatformRequestEntry[]>;
+    /** K-74: an issuer's own word on its delivery mode, read without telling it anything; null from an issuer from before. */
+    issuerDeliveryMode?(t: TenantId, s: ScopeId): Promise<IssuerDeliveryModeState | null>;
+  } | undefined>;
+  /**
+   * K-74: whether the control plane routes this issuer scope's mail to its broker, as the drain decides
+   * it (`issuerMail` on the scope's delivery). Absent: never, and an issuer stays `unsupported`.
+   */
+  issuerMailFor?(scope: Scope): Promise<boolean>;
 }
 
 export interface ReadinessQuery {
@@ -377,15 +391,15 @@ async function platformBrokerOf(
   actor: PlatformActorId,
   app: string,
   versionId: string,
-): Promise<{ platformBroker: boolean | null } | { error: string }> {
+): Promise<{ platformBroker: boolean | null; handsOffReports: boolean } | { error: string }> {
   try {
     const json = await admin.versionManifest(actor, app, versionId);
-    if (json === null) return { platformBroker: null };
+    if (json === null) return { platformBroker: null, handsOffReports: false };
     const raw: unknown = JSON.parse(json);
-    const field = raw !== null && typeof raw === 'object' ? Reflect.get(raw, 'platformBroker') : undefined;
-    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field);
+    const field = (name: string) => (raw !== null && typeof raw === 'object' ? Reflect.get(raw, name) : undefined);
+    const parsed = storedDeployManifest.shape.platformBroker.safeParse(field('platformBroker'));
     if (!parsed.success) return { error: `version ${versionId}: platformBroker is not a boolean` };
-    return { platformBroker: parsed.data ?? null };
+    return { platformBroker: parsed.data ?? null, handsOffReports: field('platformBrokerSweepHandOff') === true };
   } catch (e) {
     return { error: `version ${versionId}: ${reason(e)}` };
   }
@@ -445,7 +459,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   } catch (e) {
     servingError = `serving pointer: ${reason(e)}`;
   }
-  const brokerOf = new Map<string, { platformBroker: boolean | null } | { error: string }>();
+  const brokerOf = new Map<string, Awaited<ReturnType<typeof platformBrokerOf>>>();
   const switches = deliveryBrokerSwitchesOf(deps.switches);
   const priorSwitches = deliveryBrokerSwitchesOf(deps.switches, false);
 
@@ -462,6 +476,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       }
     }
     let platformBroker: boolean | null | 'unread' = 'unread';
+    let handsOffReports = false;
     if (servingError) errors.push(servingError);
     else {
       const versionId = runningVersionOf(scope, serving);
@@ -474,7 +489,25 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
           brokerOf.set(versionId, read);
         }
         if ('error' in read) errors.push(read.error);
-        else platformBroker = read.platformBroker;
+        else ({ platformBroker, handsOffReports } = read);
+      }
+    }
+
+    // K-74: issuer mail is the broker's only when the control plane routes it there AND the issuer says it
+    // holds the live fence. Its word is read only when the first half holds, through its own deployment.
+    let mail: { configured: boolean; acknowledged: boolean } | undefined;
+    if (issuer && errors.length === 0 && deps.issuerMailFor) {
+      try {
+        const configuredMail = await deps.issuerMailFor(scope);
+        let acknowledged = false;
+        if (configuredMail) {
+          const issuerJournal = await deps.journalFor(scope);
+          const state = issuerJournal?.issuerDeliveryMode ? await issuerJournal.issuerDeliveryMode(q.tenantId, scope.id) : null;
+          acknowledged = state?.issuerMailLive === true;
+        }
+        mail = { configured: configuredMail, acknowledged };
+      } catch (e) {
+        errors.push(`issuer mail: ${reason(e)}`);
       }
     }
 
@@ -482,11 +515,14 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     let mode: DeliveryBrokerMode = 'off';
     if (errors.length === 0) {
       const entry: FleetEntry = issuer
-        ? { issuer: { tenantId: q.tenantId, app: q.app } }
+        ? { issuer: { tenantId: q.tenantId, app: q.app, ...(mail ? { mail } : {}) } }
         : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
       const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
-      const tenantEligible = !issuer && isPrimaryScope(scope) && platformBroker === true && knownServing;
-      const selected = tenantEligible ? switches : priorSwitches;
+      // The rule `effectiveDeliveryOfScope` applies: live's `all` judges a production install alone, and asks more of it.
+      const install = !issuer && isPrimaryScope(scope);
+      const needs = switches.liveProofFor(q.tenantId, q.app, install);
+      const eligible = install && platformBroker === true && knownServing && (needs !== 'leaves' || handsOffReports);
+      const selected = eligible || needs === null ? switches : priorSwitches;
       const paths = configuredPathsOf(selected, entry, deps.shipsLakeFromDrainObject);
       configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
       mode = issuer || paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';
@@ -548,8 +584,12 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   const decided = rows.filter((r) => r.platformBroker !== 'unread').map((r) => r.platformBroker === true);
   const adapters = new Set(decided).size > 1 ? 'mixed' : 'uniform';
   const paths = rows.flatMap((r) => (r.configured ? [r.configured.intents, r.configured.lake] : []));
+  // K-74: an issuer is `broker-configured` only when every install's mail is the broker's (configured and
+  // acknowledged) with nothing missing; otherwise `unsupported`, as before.
   const verdict: ConfiguredVerdict = issuer
-    ? 'unsupported'
+    ? configuredGaps.length === 0 && rows.length > 0 && rows.every((r) => r.configured?.intents.path === 'broker')
+      ? 'broker-configured'
+      : 'unsupported'
     : configuredGaps.length > 0 || rows.length === 0
       ? 'incomplete'
       : adapters === 'mixed' || paths.some((p) => p.path === 'unknown' || p.path === 'unsupported')

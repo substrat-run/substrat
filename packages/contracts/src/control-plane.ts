@@ -145,6 +145,7 @@ export const adminAction = z.enum([
   // exactly as suspend/unsuspend are — the reap that follows is its own action below.
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
+  'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
   // tombstone. Irreversible, so it only leaves `deleting`, never `active`. The tenant-level
@@ -341,6 +342,10 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
   // Names the app, the preview's scope and the key; never the value, which a person typed.
   'setEnvironmentSetting',
+  // D-94 — the platform let a login build in the studio for a scope, because the app holding it
+  // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
+  // names the scope, the app, the version that answered, and the login's issuer and subject.
+  'admitStudioBuilder',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -1048,7 +1053,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  */
 export const ACCESS_LOG_METHODS = [
   'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
-  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
+  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
@@ -1057,7 +1062,7 @@ export const ACCESS_LOG_METHODS = [
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
-  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals',
+  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
@@ -1065,7 +1070,7 @@ export const ACCESS_LOG_METHODS = [
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
-  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readMeters',
+  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
@@ -1238,6 +1243,15 @@ export const delegatedReadRecord = z.union([
   }),
   z.object({
     method: z.literal('lakeDirectory'),
+    tenantId: tenantId.nullable(),
+    scopeId: scopeId.nullable(),
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
+  // K-68: the staff team list and a hostname's claim, read from the directory registry rather than
+  // through `HostAdmin`. Neither names a tenant: a list spans them, and a lookup starts from a hostname.
+  z.object({
+    method: z.enum(['listRegistryTenants', 'readHostnameClaim']),
     tenantId: tenantId.nullable(),
     scopeId: scopeId.nullable(),
     params: z.unknown(),
@@ -2929,6 +2943,16 @@ export const wireAuthRecord = z
      * on a record written before it was read. Only beside an envelope version.
      */
     nonceStore: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded entry admits the caller row a route delivered on the internal MCP line
+     * carries (K-66 as amended by #4149): the master app, its scope and the person, at the fleet MCP
+     * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
+     * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
+     * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
+     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
+     * (#4159). Only beside an entry that verifies version 2.
+     */
+    mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -3018,6 +3042,9 @@ export const wireAuthRecord = z
     }
     if (r.nonceStore !== undefined && r.envelope === null) {
       ctx.addIssue({ code: 'custom', path: ['nonceStore'], message: 'the nonce store is spent only by an entry that verifies an envelope' });
+    }
+    if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
+      ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
     }
     if (r.envelopeMin !== undefined && r.withheld !== null) {
       ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });

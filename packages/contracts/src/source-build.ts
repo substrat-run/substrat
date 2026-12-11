@@ -245,6 +245,33 @@ export type SourceBuildPublished = z.infer<typeof sourceBuildPublished>;
 export const RESPOND_ASYNC = 'respond-async';
 
 /**
+ * The header a deploy client names itself in on `POST /verticals/:slug/deploy` (D-66): `cli/<version>`
+ * from `substrat push`, `studio` from the builder studio. The control plane records it beside whether
+ * the build was waited for or accepted, which is what tells when a waited-for build is still asked
+ * for and by which CLI: the CLI's default changes, and the waited-for path is retired, on that count.
+ * A CLI released before the header sends none, so a push without it is read as one of those. It is
+ * a label the client chooses, never an authority: nothing is decided on it.
+ */
+export const DEPLOY_CLIENT_HEADER = 'x-substrat-deploy-client';
+
+/** Who sent a deploy, as its header says; `unnamed` without one, `unrecognised` for any other value. */
+export type DeployClient =
+  | { client: 'cli'; version: string | null }
+  | { client: 'studio' | 'unnamed' | 'unrecognised'; version: null };
+
+/** The header's value for a deploy client. */
+export const deployClientHeader = (client: 'cli' | 'studio', version?: string): string =>
+  version ? `${client}/${version}` : client;
+
+/** Reads `DEPLOY_CLIENT_HEADER`. A version is kept only in a semver's characters, at most 64 of them. */
+export function deployClientOf(value: string | null | undefined): DeployClient {
+  if (value === null || value === undefined || value.trim() === '') return { client: 'unnamed', version: null };
+  const m = /^(cli|studio)(?:\/([0-9A-Za-z.+-]{1,64}))?$/.exec(value.trim());
+  if (!m) return { client: 'unrecognised', version: null };
+  return m[1] === 'cli' ? { client: 'cli', version: m[2] ?? null } : { client: 'studio', version: null };
+}
+
+/**
  * The deploy route's 202 when it accepted the build (#2951): the build's id, the registry id it
  * deploys as, and `status`, the path (from the API root) its progress is read at.
  */
@@ -334,6 +361,13 @@ export const sourceBuilderToolchain = z.object({
 });
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 
+/**
+ * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
+ * The studio keeps such a person's projects apart from their tenant's, in a workspace of the scope's
+ * own, so the builder has to be told which one holds the source.
+ */
+export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
+
 export interface SourceBuildService {
   /**
    * The package versions the builder builds with; null when the builder does not say (one from
@@ -352,8 +386,11 @@ export interface SourceBuildService {
    * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
    * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
    * encoded all at once went over its isolate's memory limit on a push.
+   *
+   * `builtForScope` (here and on the reads below) names the scope whose workspace holds the source,
+   * for a caller that may build for that scope alone (D-94).
    */
-  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string): Promise<BuiltSource>;
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string, builtForScope?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
@@ -371,10 +408,10 @@ export interface SourceBuildService {
    * a request whose scalars differ from these. Optional: a service without it is sent the body read
    * whole (`build`).
    */
-  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>): Promise<BuiltSource>;
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
-  /** Null when the tenant's builder holds no record of that build. */
-  record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;
+  /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
+  record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
   /**

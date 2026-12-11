@@ -16,13 +16,11 @@ import {
   connectionProbe,
   credentialBindingsOf,
   matchesOutboundHost,
-  substratError,
-  toProblem,
+  undeclaredOutboundRefusal,
   CONNECTION_LEVEL_CONNECTOR_ROLES,
   isConnectionLevelConnectorRole,
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
-  PROBLEM_CONTENT_TYPE,
   connectorBindResult,
   connectorCallFailureOf,
   connectorCallRequest,
@@ -103,6 +101,11 @@ export interface ConnectorDefinition {
    * which is how a connector says it; the platform then sends its calls no secret.
    */
   credential?: 'injected';
+  /**
+   * With `credential: 'injected'`: `probe` and `sweepConnection` hold no credential either. Set by
+   * {@link injectedConnector} from a {@link FullyInjectedConnectorDefinition}.
+   */
+  injectsConnectionCalls?: true;
 }
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
@@ -114,15 +117,26 @@ export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'sec
  * `injectAs`, and the code names it by reference (`x-substrat-credential`) on a request to a host its
  * `sentTo` admits, for the platform to inject for the call's scope.
  *
- * The connection-level hooks keep the credential: `probe` and `sweepConnection` serve no scope, so
- * the fence has no caller to inject for, and the probe every connector must answer could otherwise
- * never succeed. So does `probeCandidate`, which is handed what the tenant typed. Each loses it once
- * the platform can run those calls through the fence itself.
+ * The connection-level hooks, `probe` and `sweepConnection`, keep the credential unless the definition
+ * says `injectsConnectionCalls: true` ({@link FullyInjectedConnectorDefinition}). `probeCandidate` is
+ * always handed what the tenant typed: there is no stored connection to inject yet.
  */
-export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch' | 'credential'> {
+export interface InjectedConnectorDefinition extends Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch' | 'credential' | 'injectsConnectionCalls'> {
+  injectsConnectionCalls?: undefined;
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
   dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
+}
+
+/**
+ * An {@link InjectedConnectorDefinition} whose `probe` and `sweepConnection` also name the credential
+ * by reference: they are handed a context without `secret`, and the platform injects for the one
+ * connection the call was made for. `probeCandidate` is the only hook left that sees a credential.
+ */
+export interface FullyInjectedConnectorDefinition extends Omit<InjectedConnectorDefinition, 'probe' | 'sweepConnection' | 'injectsConnectionCalls'> {
+  injectsConnectionCalls: true;
+  probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
+  sweepConnection?(ctx: Omit<ConnectionSweepContext, 'secret'>): Promise<ConnectionSweepOutput>;
 }
 
 /** The context with its `secret` taken off, whatever a call carried. */
@@ -134,16 +148,31 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
 /**
  * Define a connector whose code holds no credential on a scoped call: `credential: 'injected'` on its
  * declaration, so the platform sends its scoped calls none, and `bind`, `sweep` and `dispatch` are
- * handed a context without `secret`. A push refuses it while a secret field declares no `injectAs`.
+ * handed a context without `secret`; with `injectsConnectionCalls: true`, so are `probe` and
+ * `sweepConnection`. A push refuses it while a secret field declares no `injectAs`.
  */
-export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
-  const { bind, sweep, dispatch, ...rest } = def;
+export function injectedConnector(def: InjectedConnectorDefinition | FullyInjectedConnectorDefinition): ConnectorDefinition {
+  const { bind, sweep, dispatch } = def;
   return {
-    ...rest,
+    ...connectionHooksOf(def),
     credential: 'injected',
     ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
     ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
     ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
+  };
+}
+
+/** Everything but the scoped hooks, with the connection-level ones handed no `secret` where the definition says so. */
+function connectionHooksOf(def: InjectedConnectorDefinition | FullyInjectedConnectorDefinition): Omit<ConnectorDefinition, 'bind' | 'sweep' | 'dispatch'> {
+  if (!def.injectsConnectionCalls) {
+    const { bind: _b, sweep: _s, dispatch: _d, injectsConnectionCalls: _i, ...rest } = def;
+    return rest;
+  }
+  const { bind: _b, sweep: _s, dispatch: _d, sweepConnection, ...rest } = def;
+  return {
+    ...rest,
+    probe: (ctx) => def.probe(withoutSecret(ctx)),
+    ...(sweepConnection ? { sweepConnection: (ctx: ConnectionSweepContext) => sweepConnection.call(def, withoutSecret(ctx)) } : {}),
   };
 }
 
@@ -202,6 +231,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           dispatches: typeof d.dispatch === 'function',
           // Present only when set, so a connector that holds its credential declares what it did before.
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
+          ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
         })),
       );
     },
@@ -454,8 +484,7 @@ export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: En
   }
 }
 
-/** The header the egress worker marks its own refusal with, so it reads apart from a destination's 403 (#2192). */
-export const EGRESS_HEADER = 'x-substrat-egress';
+export { EGRESS_HEADER } from '@substrat-run/contracts';
 
 /** The outbound policy a call is dispatched under: the hosts the version declares, and whose they are. */
 export interface OutboundHold {
@@ -480,15 +509,7 @@ export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike 
     // A URL that does not parse cannot be sent: the runtime's fetch throws before any egress.
     const hostname = new URL(input).hostname.toLowerCase();
     if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
-    const detail =
-      `'${hostname}' is not in this app's declared outbound surface. ` +
-      `Add it to package.json substrat.outbound (e.g. ["${hostname}"]); hosted, the egress worker ` +
-      'refuses this request the same way (self-serve-deploy.md §4.2, #303).';
-    const body = { ...toProblem(substratError('forbidden', detail)), error: 'outbound refused', host: hostname, vertical: hold.slug };
-    return new Response(JSON.stringify(body), {
-      status: 403,
-      headers: { 'content-type': PROBLEM_CONTENT_TYPE, [EGRESS_HEADER]: 'refused' },
-    }) as unknown as ConnectorResponse;
+    return undeclaredOutboundRefusal(hostname, hold.slug) as unknown as ConnectorResponse;
   };
 }
 
@@ -504,12 +525,12 @@ export type ConnectorDoorHost = Pick<ScopeHost, 'getConnectorScope' | 'getConnec
  */
 export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['host'] {
   return {
-    connectorInvokeLocal: async (connectionId, _tenantId, scopeId, operation, input) =>
-      (await host.getConnectorScope(connectionId, scopeId)).invoke(operation, input),
-    connectorAttachmentUploadLocal: async (connectionId, _tenantId, scopeId, upload) =>
-      (await host.getConnectorAttachments(connectionId, scopeId)).upload(upload),
-    connectorAttachmentOpenLocal: async (connectionId, _tenantId, scopeId, attachmentId, eventId) =>
-      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId })).open(attachmentId),
+    connectorInvokeLocal: async (connectionId, tenantId, scopeId, operation, input) =>
+      (await host.getConnectorScope(connectionId, scopeId, { tenantId })).invoke(operation, input),
+    connectorAttachmentUploadLocal: async (connectionId, tenantId, scopeId, upload) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, undefined, { tenantId })).upload(upload),
+    connectorAttachmentOpenLocal: async (connectionId, tenantId, scopeId, attachmentId, eventId) =>
+      (await host.getConnectorAttachments(connectionId, scopeId, eventId === undefined ? undefined : { eventId }, { tenantId })).open(attachmentId),
   };
 }
 

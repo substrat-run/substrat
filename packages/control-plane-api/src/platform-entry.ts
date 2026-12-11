@@ -32,6 +32,7 @@
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
@@ -249,6 +250,57 @@ export function platformBrokerDecision(
   if (platformEntrySkipReason(bundle) !== undefined) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_DELIVERY_BROKER_KEY)) return { supply: true };
   return { supply: false };
+}
+
+/**
+ * K-74, G (#3473): whether a version's scopes hand a sweeper's report to their broker (#4281), decided
+ * once at push and recorded with the version (`platformBrokerSweepHandOff`), as `platformBroker` is.
+ * Only a version supplied the broker can, and only one whose scope object carries
+ * {@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}: an older adapter-cloudflare writes a sweeper's report
+ * with no wake and no handoff, so with the drain retired that report would reach nobody. Never a
+ * refusal: such a version keeps the drain.
+ */
+export function platformBrokerSweepHandOffDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_SWEEP_HANDOFF_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-74, H (#3473): where the plane requires it (`brokerHandOffRequired`), the refusal of a version
+ * whose scopes would still need the drain, or undefined. The drain can be retired only once no
+ * version needs it; a push of one would otherwise put its scopes back on the drain, and the census
+ * (`brokerRetirementVerdict`) would never stay ready. Read from the two decisions above, so a version
+ * is refused exactly where it would have been recorded without the broker or without the hand-off.
+ * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here. A version
+ * accepted before the setting is never refused at a later upload: only a push asks.
+ */
+export function brokerHandOffRefusal(
+  required: boolean,
+  declared: { provides?: readonly string[] },
+  broker: { supply: boolean },
+  handOff: { supply: boolean },
+): string | undefined {
+  if (!required || declared.provides?.includes('oidc-issuer')) return undefined;
+  if (!broker.supply) {
+    return (
+      "this version cannot take the platform's delivery broker: its @substrat-run/adapter-cloudflare predates the " +
+      'broker, or its worker binds a broker of its own. This platform no longer accepts a version whose messages need ' +
+      'the old delivery path. Update @substrat-run/adapter-cloudflare to 0.255.0 or later, remove any broker binding ' +
+      'of your own, and push again'
+    );
+  }
+  if (!handOff.supply) {
+    return (
+      "this version's scopes do not hand a sweeper's report to their broker: its @substrat-run/adapter-cloudflare " +
+      'predates 0.255.0. This platform no longer accepts a version whose messages need the old delivery path. ' +
+      'Update @substrat-run/adapter-cloudflare to 0.255.0 or later, and push again'
+    );
+  }
+  return undefined;
 }
 
 /** The kernel's launcher key (`CONTAINER_PASSES_KEY`): a bundle whose scope host reads it carries it. */

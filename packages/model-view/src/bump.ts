@@ -198,8 +198,11 @@ export function resolveRefs(node: unknown, root: unknown = node, seen: readonly 
  * Which way a schema's values travel. An `input` is what a caller SENDS: requiring more of it
  * breaks the caller, accepting more does not. An `output` is what a caller READS (a response, a
  * stored row, an event payload): promising less of it breaks the reader, promising more does not.
+ * A `matched` schema is an output read through a contract: the match (contracts'
+ * `contractOperationFits`) refuses an offer that may send a value the use does not list, so there
+ * an added enum value breaks too.
  */
-export type Direction = 'input' | 'output';
+export type Direction = 'input' | 'output' | 'matched';
 
 /**
  * Numeric limits, and which way is tighter. A lower bound rising or an upper bound falling
@@ -266,7 +269,7 @@ function compareSchema(
       const removed = [...b].filter((v) => !h.has(v));
       const added = [...h].filter((v) => !b.has(v));
       if (removed.length) push('major', path, `enum value(s) removed: ${removed.join(', ')}`);
-      if (added.length) push('minor', path, `enum value(s) added: ${added.join(', ')}`);
+      if (added.length) push(dir === 'matched' ? 'major' : 'minor', path, `enum value(s) added: ${added.join(', ')}`);
     }
   }
 
@@ -323,7 +326,7 @@ function compareSchema(
   // (output). The reverse flip, or a flip in the direction that does not use the field, is minor.
   for (const [k, narrows] of [['readOnly', 'input'], ['writeOnly', 'output']] as const) {
     if (!!base[k] === !!head[k]) continue;
-    push(dir === narrows && head[k] ? 'major' : 'minor', path, head[k] ? `became ${k}` : `is no longer ${k}`);
+    push((dir === 'input' ? 'input' : 'output') === narrows && head[k] ? 'major' : 'minor', path, head[k] ? `became ${k}` : `is no longer ${k}`);
   }
 
   for (const k of [...LOWER_BOUNDS, ...UPPER_BOUNDS]) {
@@ -469,15 +472,16 @@ function compareBranches(
   }
 
   // 3. Different counts: what is left over was removed or added.
+  const way = dir === 'input' ? 'input' : 'output';
   const anyway = k === 'allOf' ? { removed: 'output', added: 'input' } : { removed: 'input', added: 'output' };
   for (const b of baseLeft) {
     const level: Level =
-      dir === anyway.removed || (oneOf && !alone(b, base)) ? 'major' : 'minor';
+      way === anyway.removed || (oneOf && !alone(b, base)) ? 'major' : 'minor';
     push(level, at(b), `'${k}' alternative removed: ${b.key}`);
   }
   for (const h of headLeft) {
     const level: Level =
-      dir === anyway.added || (oneOf && !alone(h, head)) ? 'major' : 'minor';
+      way === anyway.added || (oneOf && !alone(h, head)) ? 'major' : 'minor';
     push(level, at(h), `'${k}' alternative added: ${h.key}`);
   }
 }
@@ -552,7 +556,7 @@ function presence(artifact: Artifact, base: unknown, head: unknown, out: Change[
 // ─── model.json ───────────────────────────────────────────────────────────────────────────────
 
 /** Top-level `model.json` keys this classifier reads. Any other key changing is judged major. */
-const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 'version']);
+const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 'version', 'contracts', 'offers', 'uses', 'plugin']);
 /** Entity keys read on their meaning. */
 const ENTITY_KEYS = new Set([
   'table', 'fields', 'erasable', 'erasure', 'parents', 'key', 'primaryKey', 'archive', 'trash', 'stamps', 'outsideText',
@@ -616,11 +620,65 @@ export function classifyModel(baseText: string | null, headText: string | null):
     },
   });
 
+  classifyAppContracts(push, b, h);
+
   // `version` is an engine's manifest version: the RESULT of a bump, never a reason for one.
   for (const k of [...new Set([...Object.keys(b), ...Object.keys(h)])].sort()) {
     if (!MODEL_KEYS.has(k)) wholeValue(push, k, b[k], h[k]);
   }
   return classification(out);
+}
+
+/**
+ * An app's contracts (app-contracts §3–§4), ranked by who relies on each. An OFFER is relied on by
+ * every install bound to it, so it is ranked as an operation or an exported event is: a contract or
+ * member gained is minor, one lost or a shape narrowed is major. A USE is relied on by this app's own
+ * installs: one added has no binding on an install made before it, so it is major; one dropped
+ * relies on less. The plugin marker changes how the app is installed. A definition is what another
+ * app copies a use from; a match never reads it (§3), so any change to one is minor.
+ */
+function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  keyed(recordOf(b.offers), recordOf(h.offers), {
+    removed: (name) => push('major', `offers.${name}`, 'offered contract removed — an install bound for it is refused its calls'),
+    added: (name) => push('minor', `offers.${name}`, 'offered contract added'),
+    both: (name, bo, ho) => {
+      const path = `offers.${name}`;
+      keyed(recordOf(recordOf(bo).operations), recordOf(recordOf(ho).operations), {
+        removed: (m) => push('major', `${path}.operations.${m}`, 'member no longer offered'),
+        added: (m) => push('minor', `${path}.operations.${m}`, 'member offered'),
+        both: (m, bm, hm) => {
+          const [be, he] = [recordOf(bm), recordOf(hm)];
+          compareSchema(push, 'input', `${path}.operations.${m}.input`, resolveRefs(be.input), resolveRefs(he.input));
+          compareSchema(push, 'matched', `${path}.operations.${m}.output`, resolveRefs(be.output), resolveRefs(he.output));
+          if (be.operation !== he.operation) push('minor', `${path}.operations.${m}`, `served by ${String(he.operation)} in place of ${String(be.operation)}`);
+        },
+      });
+      keyed(recordOf(recordOf(bo).events), recordOf(recordOf(ho).events), {
+        removed: (m) => push('major', `${path}.events.${m}`, 'member no longer offered'),
+        added: (m) => push('minor', `${path}.events.${m}`, 'member offered'),
+        both: (m, bm, hm) => {
+          const [be, he] = [recordOf(bm), recordOf(hm)];
+          if (be.type !== he.type) push('major', `${path}.events.${m}`, `carried by ${String(he.type)} in place of ${String(be.type)}`);
+          compareSchema(push, 'matched', `${path}.events.${m}.payload`, resolveRefs(be.payload), resolveRefs(he.payload));
+        },
+      });
+    },
+  });
+  keyed(recordOf(b.uses), recordOf(h.uses), {
+    removed: (name) => push('minor', `uses.${name}`, 'contract no longer used'),
+    added: (name) => push('major', `uses.${name}`, 'contract used — an install made before has no binding for it'),
+    both: (name, bu, hu) => {
+      if (canon(bu, false) !== canon(hu, false)) push('major', `uses.${name}`, 'what the use relies on changed — a bound install is judged against it again');
+    },
+  });
+  if (b.plugin !== h.plugin) push('major', 'plugin', h.plugin ? 'now a plugin: installed under a host it binds to' : 'no longer a plugin');
+  keyed(recordOf(b.contracts), recordOf(h.contracts), {
+    removed: (name) => push('minor', `contracts.${name}`, 'definition removed'),
+    added: (name) => push('minor', `contracts.${name}`, 'definition added'),
+    both: (name, bd, hd) => {
+      if (canon(bd, false) !== canon(hd, false)) push('minor', `contracts.${name}`, 'definition changed');
+    },
+  });
 }
 
 function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
@@ -862,6 +920,8 @@ export interface PermissionSnapshot {
   readonly schedules: Record<string, { keys: string[]; terms: string[] }>;
   /** Peer vertical and its declaring module (#1706) → the keys it holds here, then what it may invoke. */
   readonly peers: Record<string, { keys: string[]; terms: string[] }>;
+  /** App contracts step 5: an offered contract and its declaring module → the keys a bound install holds, then what it may invoke. */
+  readonly offers: Record<string, { keys: string[]; terms: string[] }>;
   /** #3161: an app that may act for a person here, and its declaring module → the keys it may act with, and its channels. */
   readonly delegations: Record<string, { keys: string[]; channels: string[] }>;
   /**
@@ -921,7 +981,7 @@ function tableOf(section: string): string[][] {
 
 const rowsOf = (section: string): string[][] => tableOf(section).slice(1); // the header row
 
-/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`, as declared. */
+/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`/`app`, as declared. */
 export interface ScopeTypeRow {
   readonly modules: string[];
   readonly roles: string[];
@@ -936,7 +996,7 @@ const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'R
 /** #3962: the column `lint:permissions` adds once a type names its owner role. */
 const OWNER_ROLE_COLUMN = 'Owner role';
 const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
-const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
+const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent', 'as the app through its parent': 'app' };
 
 /** A list cell as the emitter writes it: `—`, or code spans joined by `, `. Anything else is `undefined`. */
 function listCell(cell: string): string[] | undefined {
@@ -1033,6 +1093,7 @@ export function parsePermissions(text: string): PermissionSnapshot {
     grantShapes: {} as Record<string, { keys: string[]; terms: string[] }>,
     schedules: {} as Record<string, { keys: string[]; terms: string[] }>,
     peers: {} as Record<string, { keys: string[]; terms: string[] }>,
+    offers: {} as Record<string, { keys: string[]; terms: string[] }>,
     delegations: {} as Record<string, { keys: string[]; channels: string[] }>,
     unread: {} as Record<string, string>,
   } as PermissionSnapshot;
@@ -1062,6 +1123,14 @@ export function parsePermissions(text: string): PermissionSnapshot {
       // entry is named by both: two modules naming one app are two declarations.
       for (const cells of rowsOf(body)) {
         snap.peers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
+          keys: codesIn(cells[cells.length - 1] ?? ''),
+          terms: cells.slice(2, -1),
+        };
+      }
+    } else if (/^Offered to bound installs\b/.test(heading)) {
+      // | Contract | Declared by | May invoke | Holds | — named by both, as a peer's row is.
+      for (const cells of rowsOf(body)) {
+        snap.offers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
           keys: codesIn(cells[cells.length - 1] ?? ''),
           terms: cells.slice(2, -1),
         };
@@ -1155,10 +1224,14 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   holders('scheduled operation', keysOf(b.schedules), keysOf(h.schedules));
   // Another app of the tenant is ranked as a role is: what it may do here is the keys shown.
   holders('peer app', keysOf(b.peers), keysOf(h.peers));
+  // An offered contract is ranked as a peer app is: what any install bound for it may do here is the
+  // keys shown. Taking one away from a bound install is refused at push (app-contracts step 4).
+  holders('offered contract', keysOf(b.offers), keysOf(h.offers));
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
     ['peer app', b.peers, h.peers],
+    ['offered contract', b.offers, h.offers],
   ] as const) {
     for (const name of Object.keys(bm)) {
       if (name in hm && canon(bm[name]!.terms, false) !== canon(hm[name]!.terms, false)) {
@@ -1262,7 +1335,8 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
     breaks('scope types', `section cannot be read ${side} (${h.scopeTypesUnreadable ?? b.scopeTypesUnreadable}) — judged as breaking`);
     return;
   }
-  const reach = (a: readonly string[]) => a.map((x) => (x === 'direct' ? 'directly' : 'through its parent')).join(', ');
+  const reach = (a: readonly string[]) =>
+    a.map((x) => Object.keys(REACHED).find((words) => REACHED[words] === x) ?? x).join(', ');
   const listed = (xs: readonly string[]) => xs.join(', ') || 'nothing';
 
   if (b.scopeTypes === undefined && h.scopeTypes !== undefined) {

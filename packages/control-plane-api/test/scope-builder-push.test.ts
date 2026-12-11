@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import {
+  STUDIO_BUILDER_ANSWER_TTL_MS,
+  appContractsOf,
+  migrationDigestOf,
+  platformActorId,
+  scopeId,
+  tenantId,
+  z,
+  type EmittedAppContracts,
+  type SourceBuildService,
+} from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { createControlPlaneApi, mintScopeBuilderToken, scopeBuilderTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+
+/**
+ * D-94: a person the app holding a scope let build pushes with a scope-builder credential, and the
+ * control plane holds the bounds: only a plugin, only uses the app serving the scope offers, only
+ * an app recorded as built for that scope, no other app named, and only the deploy routes. The first push records the
+ * scope on the app. The source build is a fake whose manifest carries the model's contracts.
+ */
+const CONTRACT = '@acme/shop.hooks@1';
+const hookInput = z.object({ orderId: z.string() });
+const hookOutput = z.object({ ok: z.boolean() });
+const HOST_VERSION = 'v-host';
+
+const hostModel = appContractsOf(
+  { 'shop/on-order': { input: hookInput, output: hookOutput } },
+  { offers: { [CONTRACT]: { operations: { onOrder: 'shop/on-order' } } } },
+);
+const pluginModel = (contract = CONTRACT): EmittedAppContracts =>
+  appContractsOf({}, { plugin: true, uses: { [contract]: { operations: { onOrder: { input: hookInput, output: hookOutput } } } } });
+
+describe('a scope builder’s push (D-94)', () => {
+  let root: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const staff = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const store = scopeId.parse(ulid());
+  const secret = 'scope-builder-test';
+  const deploy = vi.fn(async () => {});
+  const record = vi.fn<SourceBuildService['record']>(async () => null);
+  let model: EmittedAppContracts | null;
+  let calls: string[];
+  let imports: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[];
+  let now: number;
+  let built: () => Promise<unknown>;
+
+  const build = vi.fn<SourceBuildService['build']>(async (_tenant, _slug, input) => {
+    await built();
+    const form = new FormData();
+    form.set('manifest', JSON.stringify({
+      version: input.version, entry: 'worker.js', compatibilityDate: '2026-06-01',
+      doClasses: [], bindings: [], migrations: [],
+      calls,
+      registry: { permissions: [], roles: [], entityGrants: [], imports },
+      digests: { manifest: 'manifest', permission: 'permission', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
+      ...(model ? { model: { entities: {}, ...model } } : {}),
+    }));
+    form.set('worker.js', new Blob(['export default {fetch(){return new Response("built")}}'], { type: 'application/javascript+module' }), 'worker.js');
+    return { form, projectId: 'project-1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } };
+  });
+
+  const token = (scope = store, at = now) =>
+    mintScopeBuilderToken(secret, { tenantId: tenant, tenantSlug: 'acme', scopeId: scope, issuer: 'https://login.acme.test', sub: 'owner-1' }, at, STUDIO_BUILDER_ANSWER_TTL_MS);
+  const push = async (slug: string, version: string, credential?: string) =>
+    app.request(`/verticals/${slug}/deploy`, {
+      method: 'POST',
+      headers: { 'x-service-token': credential ?? (await token()), 'content-type': 'application/json' },
+      body: JSON.stringify({ version, revision: 'a'.repeat(40) }),
+    });
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'scope-builder-push-'));
+    host = new SqliteScopeHost({ dir: root });
+    now = Date.now();
+    model = pluginModel();
+    calls = ['acme/shop'];
+    imports = [];
+    built = async () => {};
+    build.mockClear(); deploy.mockClear(); record.mockClear();
+    await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'acme/shop', name: 'Shop', source: 'cli', ownerTenant: tenant });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: store, vertical: 'acme/shop' });
+    await host.admin.activateScope(staff, tenant, store);
+    // The directory records no version for a scope provisioned here; the host app runs HOST_VERSION.
+    const scopeRecord = host.admin.getScopeRecord.bind(host.admin);
+    vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (a, t, s) => {
+      const found = await scopeRecord(a, t, s);
+      return found ? { ...found, verticalVersionId: HOST_VERSION } : found;
+    });
+    const manifestOf = host.admin.versionManifest.bind(host.admin);
+    vi.spyOn(host.admin, 'versionManifest').mockImplementation(async (a, slug, v) =>
+      v === HOST_VERSION ? JSON.stringify({ model: hostModel }) : manifestOf(a, slug, v));
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: scopeBuilderTokenAuth(secret, staff, () => now),
+      sourceBuilds: { build, projects: vi.fn(), record, changes: vi.fn() },
+      deployVertical: deploy,
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('publishes a plugin bound to the app serving the scope, records the scope, and takes a later push of it', async () => {
+    const first = await push('board', '1.0.0');
+    expect(first.status, await first.clone().text()).toBe(201);
+    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'acme/board')?.builtForScope).toBe(store);
+    expect((await push('board', '1.0.1')).status).toBe(201);
+    expect(deploy).toHaveBeenCalledTimes(2);
+    // Built from the scope's own studio workspace, never the tenant's, and followed there too.
+    expect(build.mock.calls.map((call) => call[4])).toEqual([store, store]);
+    expect((await app.request('/verticals/board/deploy/b1', { headers: { 'x-service-token': await token() } })).status).toBe(404);
+    expect(record).toHaveBeenCalledWith(tenant, 'b1', store);
+  });
+
+  it('starts no build for an app that is not theirs, since a build saves its source', async () => {
+    await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant, builtForScope: scopeId.parse(ulid()) });
+    expect([(await push('shop', '1.0.0')).status, (await push('board', '1.0.0')).status]).toEqual([403, 403]);
+    // Nor for a scope that is not open any more: its source would be kept for a place that is gone.
+    await host.admin.archiveScope(staff, tenant, store);
+    expect((await push('till', '1.0.0')).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it('publishes nothing into an app its tenant registered while the bundle was uploading', async () => {
+    deploy.mockImplementationOnce(async () => {
+      await host.admin.registerVertical(staff, { slug: 'acme/board', name: 'acme/board', source: 'cli', ownerTenant: tenant });
+    });
+    expect((await push('board', '1.0.0')).status).toBe(409);
+    expect(deploy).toHaveBeenCalledTimes(1);
+    expect(await host.admin.listVersions(staff, 'acme/board')).toEqual([]);
+  });
+
+  it.each([
+    ['an app that is not a plugin', () => { model = null; return push('board', '1.0.0'); }, 403],
+    ['a use the app serving the scope does not offer', () => { model = pluginModel('@acme/other.hooks@1'); return push('board', '1.0.0'); }, 403],
+    ['a call to another app of the tenant', () => { calls = ['acme/shop', 'crm']; return push('board', '1.0.0'); }, 403],
+    ['an event taken by name, from the host app too', () => { imports = [{ from: 'acme/shop', type: 'shop.ordered', schemaVersion: 1, declaredBy: ['@acme/board'] }]; return push('board', '1.0.0'); }, 403],
+    ['an app registered to somebody else while it was built', async () => {
+      built = () => host.admin.registerVertical(staff, { slug: 'acme/board', name: 'Board', source: 'cli', ownerTenant: tenant });
+      return push('board', '1.0.0');
+    }, 403],
+    ['an expired credential', async () => push('board', '1.0.0', await token(store, now - STUDIO_BUILDER_ANSWER_TTL_MS)), 401],
+    ['a route beyond the deploy', async () => app.request('/verticals', { headers: { 'x-service-token': await token() } }), 403],
+  ])('refuses %s, publishing nothing', async (_name, attempt, status) => {
+    expect((await attempt()).status).toBe(status);
+    expect(deploy).not.toHaveBeenCalled();
+  });
+});

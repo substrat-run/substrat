@@ -13,9 +13,9 @@
  * - `live`: as `shadow`, and each intent is also owed to the real receiver (`LIVE_RECEIVER`), which
  *   asks the platform's drain engine to run that scope's intents now and holds the delivery until
  *   the intent is settled. The control plane stops driving that tenant's young intents itself; the
- *   broker is the one that asks. Events keep their existing path in every mode until their real
- *   receivers are hosted (the lake as a subscriber, A6; the relay, A3's hosted half), and are only
- *   recorded.
+ *   broker is the one that asks. An event is only recorded, unless the control plane gives its
+ *   real receivers to the broker as well: the lake (`lake`, A6) and the relay to the tenant's other
+ *   apps (`relay`, K-74). Each rides on live only, and each is told per scope on the wake answer.
  *
  * **Which receivers a message is owed is fixed when the broker accepts it**, from the mode the
  * scope handed it off under (`receiversFor`), and stored with the message (`handoff_mode`). That is
@@ -78,6 +78,13 @@ export interface HandOffOptions {
    */
   lake?: boolean;
   /**
+   * K-74 (the relay's sending half): the scope's events go to the app's relay as well
+   * (`DELIVERY_BROKER_RELAY`), so each event is also owed `RELAY_SUBSCRIPTION`, which hands it to
+   * every app of the tenant that imports its type. Only with `mode: 'live'`, like `lake`; ignored
+   * otherwise. A broker given no relay has no such subscription, so the event is owed nothing more.
+   */
+  relay?: boolean;
+  /**
    * The marks this scope began handing off after, when its mode last went on: the comparison's
    * window starts there (`ShadowRecorder.start`). Sent, with no messages if need be, until the broker
    * has acknowledged one handoff carrying it.
@@ -86,14 +93,38 @@ export interface HandOffOptions {
 }
 
 /**
+ * The subscription an adapter registers the relay under (`BrokerRelay.receiver`). Its deliveries
+ * have the store's retries, pause and dead letter (A4) like any receiver's. Declared here, beside
+ * the modes that owe it, and re-exported by `broker-relay.ts`.
+ */
+export const RELAY_SUBSCRIPTION = 'relay';
+
+/**
+ * K-74: the handoff modes a broker stores for a message handed off `live` with the relay on, without
+ * and with the lake. A broker from before never sees them: only a scope on the same kernel, told by
+ * a control plane that knows them, hands off with `relay`.
+ */
+export const LIVE_RELAY_MODE = 'live+relay';
+export const LIVE_LAKE_RELAY_MODE = 'live+lake+relay';
+
+/** Each live mode, and the receivers beyond the recorder its events are owed. */
+const LIVE_EVENT_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
+  live: [],
+  [LIVE_LAKE_MODE]: [LAKE_RECEIVER],
+  [LIVE_RELAY_MODE]: [RELAY_SUBSCRIPTION],
+  [LIVE_LAKE_RELAY_MODE]: [LAKE_RECEIVER, RELAY_SUBSCRIPTION],
+};
+
+/**
  * The receivers a message is owed, from the mode it was handed off under: `undefined` is every
  * receiver the store has (no mode: A1–A4's behaviour). Only names the store knows are owed.
  */
 export function receiversFor(mode: string | null | undefined, kind: BrokerMessageKind): readonly string[] | undefined {
   if (mode === 'shadow') return [SHADOW_RECEIVER];
-  if (mode === 'live') return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER];
-  // A6: as live, and an event is also owed the lake.
-  if (mode === LIVE_LAKE_MODE) return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER, LAKE_RECEIVER];
+  // Live: an intent is owed the real receiver; an event the lake (A6) and the relay (K-74) where its
+  // mode says so. Neither ever owes an intent: there is nothing to ship or relay.
+  const extra = mode && Object.hasOwn(LIVE_EVENT_RECEIVERS, mode) ? LIVE_EVENT_RECEIVERS[mode] : undefined;
+  if (extra) return kind === 'intent' ? [SHADOW_RECEIVER, LIVE_RECEIVER] : [SHADOW_RECEIVER, ...extra];
   // K-74's receiver's half: an event another app's broker relayed is owed its one import subscription.
   if (mode?.startsWith(RELAYED_MODE_PREFIX)) return [mode.slice(RELAYED_MODE_PREFIX.length)];
   return undefined;
@@ -107,12 +138,15 @@ export function receiversFor(mode: string | null | undefined, kind: BrokerMessag
 export const RELAYED_MODE_PREFIX = 'relayed:';
 
 /**
- * The mode a broker stores with a message, from what its handoff said: `live` with `lake` is
- * `LIVE_LAKE_MODE`; anything else is the mode as handed off (A5), and null for none.
+ * The mode a broker stores with a message, from what its handoff said: `live` with `lake` and/or
+ * `relay` is the live mode naming them; anything else is the mode as handed off (A5), and null for
+ * none. Shadow never owes the lake or the relay, whatever the handoff says.
  */
 export function storedHandoffMode(options: HandOffOptions): string | null {
-  if (options.mode === 'live' && options.lake === true) return LIVE_LAKE_MODE;
-  return options.mode ?? null;
+  if (options.mode !== 'live') return options.mode ?? null;
+  const lake = options.lake === true;
+  const relay = options.relay === true;
+  return lake && relay ? LIVE_LAKE_RELAY_MODE : lake ? LIVE_LAKE_MODE : relay ? LIVE_RELAY_MODE : 'live';
 }
 
 /** How long a record is kept: the week the comparison is read over, and a day. */
@@ -571,8 +605,11 @@ export const intentStateQuery = (id: string): { sql: string; params: unknown[] }
 export const intentStateOf = (rows: readonly { status?: unknown }[]): IntentState =>
   rows.length === 0 ? 'absent' : rows[0]!.status === 'pending' ? 'pending' : 'settled';
 
-/** What the platform answered the live receiver's ask: it ran (or queued) the drain, or the tenant is not live. */
-export type DriveAnswer = 'driven' | 'not-live';
+/**
+ * What the platform answered the live receiver's ask: it ran (or queued) the drain, it did and comes
+ * back for what that drain leaves pending (`kept`), or the tenant is not live.
+ */
+export type DriveAnswer = 'driven' | 'kept' | 'not-live';
 
 export interface LiveIntentReceiverDeps {
   /** The intent's state in its scope, now. */
@@ -596,6 +633,10 @@ export const LIVE_SETTLE_WAITS_MS: readonly number[] = [500, 1_000, 2_000, 4_000
  * under its policy. An event is never owed here (`receiversFor`), and is delivered as a no-op if one
  * ever is.
  *
+ * `kept`: pending is no failure where the platform comes back for it. An intent can wait for hours (a
+ * provider's `Retry-After`, a person who has not given consent), and counting that as failed attempts
+ * paused this receiver for every other intent of the app, then gave up on one that was only waiting.
+ *
  * `not-live`: the platform says this tenant is not live (a cut-back). The intent is the drain's
  * again, and the delivery settles here, so the broker never asks twice for what it no longer owns.
  */
@@ -607,11 +648,13 @@ export function liveIntentReceiver(deps: LiveIntentReceiverDeps): DeliveryReceiv
     deliver: async (m) => {
       if (m.kind !== 'intent') return;
       if ((await deps.state(m)) !== 'pending') return;
-      if ((await deps.drive(m)) === 'not-live') return;
+      const answer = await deps.drive(m);
+      if (answer === 'not-live') return;
       for (const ms of waits) {
         await sleep(ms);
         if ((await deps.state(m)) !== 'pending') return;
       }
+      if (answer === 'kept') return;
       throw new DeliveryFailure(`intent ${m.id} is still pending after the drain was asked to run it`, { status: 503 });
     },
   };

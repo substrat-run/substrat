@@ -1,5 +1,5 @@
-import { createExecutionContext, env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -8,7 +8,8 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { platformCallRefusalFor } from '../src/relay-caller.js';
+import { platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
+import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -420,6 +421,7 @@ describe('the relay holds a proven caller to its own scope', () => {
     // keeps the digest. The value is accepted for the scopes that script serves, and nowhere else.
     const value = mintDeploymentCredential();
     let rewrapped: ScopeId;
+    let rewrappedRef: string;
 
     beforeAll(async () => {
       const host = hostFor();
@@ -428,6 +430,7 @@ describe('the relay holds a proven caller to its own scope', () => {
       await host.admin.activateScope(staff, tA, rewrapped);
       const id = ulid();
       const deploymentRef = `${vertical}-${id.toLowerCase()}`;
+      rewrappedRef = deploymentRef;
       await host.admin.publishVersion(staff, {
         id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p',
         migrationDigest: await migrationDigestOf({ doClasses: [], migrations: [] }), deploymentRef,
@@ -455,13 +458,35 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(sent).toHaveLength(before + 1);
     });
 
+    it('each call it lets in writes one up-call line after the answer: the family, how it was let in, and the script serving the scope (W3)', async () => {
+      const lines: unknown[] = [];
+      const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+        if (typeof l === 'string' && l.startsWith('{"substrat":"up-call"')) lines.push(JSON.parse(l));
+      });
+      try {
+        for (const credential of [value, SECRET]) {
+          const ctx = createExecutionContext();
+          const res = await worker.fetch(request('/internal/email/send', mail(tA, rewrapped), { 'x-substrat-platform': credential }), testEnv(), ctx);
+          expect(res.status).toBe(200);
+          await waitOnExecutionContext(ctx);
+        }
+        // A refused call writes none: the wire lines and the route's answer count those.
+        expect((await direct('/internal/email/send', mail(tB, sB), { 'x-substrat-platform': 'wrong' })).status).toBe(403);
+      } finally {
+        spy.mockRestore();
+      }
+      const line = { substrat: 'up-call', family: 'email-relay', path: '/internal/email/send', origin: 'public', vertical, deploymentRef: rewrappedRef };
+      expect(lines).toEqual([{ ...line, admitted: 'per-deployment' }, { ...line, admitted: 'credential' }]);
+    });
+
     // Last in the file: it moves this isolate's window ahead of the clock the cases above ran on.
-    it('a value no record holds costs the directory one read of the held digests a minute, and no scope read', async () => {
+    it('a value no record holds costs the directory one read of the held digests per floor, and no scope read; one an upload just gave is accepted after the floor (W6)', async () => {
       const reads = { held: 0, scope: 0 };
-      const known = await deploymentCredentialDigest('known-value');
+      const held = new Map([[await deploymentCredentialDigest('known-value'), { vertical, deploymentRef: 'held-script' }]]);
+      const fresh = { vertical, deploymentRef: 'fresh-script' };
       const values = {
-        held: async () => (reads.held++, new Map([[known, { vertical, deploymentRef: 'held-script' }]])),
-        servingScript: async () => (reads.scope++, undefined),
+        held: async () => (reads.held++, new Map(held)),
+        servingScript: async () => (reads.scope++, fresh),
       };
       const call = (v: string, at: number) =>
         platformCallRefusalFor(new Request('https://cp.test/x', { headers: { 'x-substrat-platform': v } }), { PLATFORM_SECRET: SECRET }, { proofSuffices: false }, { tenantId: tA, scopeId: sA }, values, at);
@@ -471,6 +496,45 @@ describe('the relay holds a proven caller to its own scope', () => {
       // A held value reads the scope, and is refused for one its script does not serve.
       expect((await call('known-value', t0 + 10))?.status).toBe(403);
       expect(reads).toEqual({ held: 1, scope: 1 });
+      // A serving upload gives a new value just after this isolate read the set: refused inside the
+      // floor with no read, then one read past it lets it in; the misses that follow wait for the next floor.
+      held.set(await deploymentCredentialDigest('fresh-value'), fresh);
+      expect((await call('fresh-value', t0 + 1_000))?.status).toBe(403);
+      expect(reads).toEqual({ held: 1, scope: 1 });
+      expect(await call('fresh-value', t0 + 5_000)).toBeUndefined();
+      expect(reads).toEqual({ held: 2, scope: 2 });
+      for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + 5_001 + i))?.status).toBe(403);
+      expect(reads).toEqual({ held: 2, scope: 2 });
     });
+  });
+});
+
+describe('the up-call line (W3): what a reader of what arrives is told', () => {
+  const named = { tenantId: '01JZ0000000000000000TNT001', scopeId: '01JZ0000000000000000SCP001' };
+  const script = { vertical: 'crm', deploymentRef: 'crm-01jz0000000000000000ver001' };
+  const valuesCounting = () => {
+    const reads = { scope: 0 };
+    const values: DeploymentValues = { held: async () => new Map(), servingScript: async () => (reads.scope++, script) };
+    return { reads, values };
+  };
+  const at = (url: string) => new Request(url, { method: 'POST' });
+
+  it('a credential call over a service binding (the router kick) is the platform\'s: told apart by origin, never attributed, no read', async () => {
+    const { reads, values } = valuesCounting();
+    expect(await upCallLineOf(at('https://control-plane/internal/drain-scope'), { admitted: 'credential' }, named, values)).toEqual({
+      substrat: 'up-call', family: 'drain-prompt', path: '/internal/drain-scope', admitted: 'credential', origin: 'binding', vertical: null, deploymentRef: null,
+    });
+    expect(reads.scope).toBe(0);
+  });
+
+  it('a proven call is the caller\'s; a path the table does not list is written with no family; one scope is read once a minute per isolate', async () => {
+    const { reads, values } = valuesCounting();
+    const t0 = Date.now() + 60 * 60_000;
+    const proof = { admitted: 'proof', caller: { vertical: 'crm', tenantId: tenantId.parse(named.tenantId), scopeId: scopeId.parse(named.scopeId) } } as const;
+    expect(await upCallLineOf(at('https://control-plane/internal/connections/bindings'), proof, named, values, t0)).toMatchObject({ family: 'synchronous-read', admitted: 'proof', origin: 'binding', ...script });
+    expect(await upCallLineOf(at('https://cp.test/internal/elsewhere'), { admitted: 'credential' }, named, values, t0 + 1)).toMatchObject({ family: null, path: '/internal/elsewhere', ...script });
+    expect(reads.scope).toBe(1);
+    await upCallLineOf(at('https://cp.test/internal/drain-scope'), { admitted: 'credential' }, named, values, t0 + 60_001);
+    expect(reads.scope).toBe(2);
   });
 });

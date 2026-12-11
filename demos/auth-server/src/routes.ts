@@ -19,7 +19,8 @@
  * (#590 — backed-up reap, wipe, and data-carrying rebind), `/internal/preview-client`
  * mints and deletes a preview's own client (#1704), and `/internal/machine-client` ensures
  * and removes an app's machine client (#3134), and `/internal/managed-client` ensures and
- * removes a managed tenant's sign-in client (#3261), and `/internal/platform-requests` (list,
+ * removes a managed tenant's sign-in client (#3261), and `/internal/studio-client` ensures
+ * and removes the studio's sign-in client for a tenant (D-94), and `/internal/platform-requests` (list,
  * history, settle) is the platform's drain over the issuer's intent journal (#3374), and
  * `/internal/delivery-comparison` is the staff shadow comparison over its broker (#3695);
  * every OTHER `/internal/*` path answers a JSON 501 — NEVER the SPA fallback. (A platform
@@ -41,6 +42,9 @@ import {
   MANAGED_CLIENT_PATH,
   managedClientEnsure,
   managedClientRemove,
+  STUDIO_CLIENT_PATH,
+  studioClientEnsure,
+  studioClientRemove,
   PLACES_DISCOVERY_PATH,
   platformRequestFailure,
   platformRequestFilter,
@@ -53,6 +57,7 @@ import {
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
   DELIVERY_COMPARISON_PATH,
+  ISSUER_DELIVERY_MODE_PATH,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   environmentName,
@@ -650,6 +655,26 @@ app.delete(MANAGED_CLIENT_PATH, async (c) => {
 });
 
 /**
+ * The STUDIO'S sign-in client for one tenant (D-94, `src/managed-clients.ts`; the protocol is
+ * `@substrat-run/contracts`' `managed-client.ts`), so that tenant's people build in the studio with
+ * the sign-in they have here. Gated and addressed like the managed tenant's client:
+ *
+ *   - `POST   /internal/studio-client` — ensure the studio's client for the tenant; always its secret.
+ *   - `DELETE /internal/studio-client` — remove it.
+ */
+app.post(STUDIO_CLIENT_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = studioClientEnsure.parse(await c.req.json());
+  return answerPreviewCall(c, stubFor(c.env, body.scopeId).ensureStudioClient(body), 200);
+});
+
+app.delete(STUDIO_CLIENT_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = studioClientRemove.parse(await c.req.json());
+  return answerPreviewCall(c, stubFor(c.env, body.scopeId).removeStudioClient(body), 200);
+});
+
+/**
  * Every OTHER platform verb (snapshot, restore, rewind …) is honestly unimplemented:
  * a JSON 501 the control plane's error mapping can surface verbatim. This MUST precede the
  * SPA catch-all — an `/internal/*` request that falls through to the SPA returns 200
@@ -700,6 +725,15 @@ app.get('/internal/platform-requests', async (c) => {
   if (Array.isArray(list)) return c.json(list);
   c.header(ISSUER_MAIL_BROKER_AFTER_HEADER, list.liveAfter || ISSUER_MAIL_BROKER_START);
   return c.json(list.rows);
+});
+
+// K-74 (#3695): the delivery mode this issuer holds, for the platform's retirement readiness. A read
+// only: the drain's pending read above is what tells the mode, and this must not move it.
+app.get(ISSUER_DELIVERY_MODE_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
+  const state = await stubFor(c.env, q.scopeId).deliveryModeState(q.tenantId, q.scopeId);
+  return state === null ? notThisIssuer(c, q.scopeId) : c.json(state);
 });
 
 app.get('/internal/platform-requests/history', async (c) => {

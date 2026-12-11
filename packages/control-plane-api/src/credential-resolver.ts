@@ -1,4 +1,5 @@
 import {
+  connectionId as connectionIdSchema,
   credentialRef,
   credentialResolution,
   credentialResolutionCaller,
@@ -6,7 +7,10 @@ import {
   isVerticalConnectorProvider,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
+  type Connection,
+  type CredentialRef,
   type CredentialResolution,
+  type CredentialResolutionCaller,
   type OpenConnection,
   type ScopeId,
   type TenantId,
@@ -30,6 +34,11 @@ import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './v
  * an install (a preview, a fork, a named environment) is answered only from a connection of its own,
  * as its connector calls are (#3530 step 6), and the tenant's is never opened for it.
  *
+ * **A connection-level call names its one connection.** A `probe` or a `sweep-connection` serves no
+ * scope, so the router names the connection it dispatched the call for instead, and only that one is
+ * opened: the reference must name its provider, and its account if it names any. The connector must be
+ * one the app's serving version declares, which is the version such a call runs.
+ *
  * **Vertical-defined connectors only.** A first-party connector's credential (a plain slug) is used by
  * the platform's own code and never handed to an app's request: the app declares no binding for it,
  * and injecting it would hand the app the tenant's account at that provider.
@@ -47,7 +56,18 @@ export interface CredentialResolverDeps {
   reads: VerticalConnectorReads;
   /** `HostAdmin.openConnection`: the live connection's opened credential, or undefined. Throws when several are live and no account is named. */
   open(tenantId: TenantId, vertical: string, provider: string, account?: string, ownerScopeId?: ScopeId): Promise<OpenConnection | undefined>;
+  /** The live connection with this id among the (tenant, vertical, provider)'s, or undefined. Metadata only. */
+  connection(tenantId: TenantId, vertical: string, provider: string, id: string): Promise<Pick<Connection, 'id' | 'externalAccountRef' | 'ownerScopeId'> | undefined>;
   now(): string;
+}
+
+/** Which connection a caller may have opened, and the scope (null: none) whose running version must declare its connector. */
+interface Opening {
+  scopeId: ScopeId | null;
+  account: string | undefined;
+  owner: ScopeId | undefined;
+  /** Set when the caller named one connection: the row opened must be it. */
+  only?: string;
 }
 
 const refuse = (status: number, reason: string): CredentialResolution => ({ ok: false, status, reason });
@@ -56,34 +76,58 @@ const refuse = (status: number, reason: string): CredentialResolution => ({ ok: 
 const isSeveralLive = (e: unknown, provider: string): boolean =>
   e instanceof Error && e.message.includes(`has multiple live '${provider}' connections`);
 
+/** The scope caller's: its install's tenant connection, or an environment's own. */
+async function openingForScope(deps: CredentialResolverDeps, tenantId: TenantId, vertical: string, rawScope: string, ref: CredentialRef): Promise<Opening | CredentialResolution> {
+  const scope = scopeIdSchema.safeParse(rawScope);
+  if (!scope.success) return refuse(400, 'the caller names no valid tenant and scope');
+  const record = await deps.reads.scope(tenantId, scope.data);
+  if (!record || record.vertical !== vertical) return refuse(403, `scope ${scope.data} is not an install of '${vertical}' in this tenant`);
+  // A scope that is not an install calls out only through a connection of its own (#3530 step 6);
+  // `resolveVerticalConnectorTarget` refuses it unless it is a named environment given its own.
+  return { scopeId: scope.data, account: ref.account, owner: isPrimaryScope(record) ? undefined : scope.data };
+}
+
+/** The connection-level caller's: the one connection the call was dispatched for. */
+async function openingForConnection(deps: CredentialResolverDeps, tenantId: TenantId, vertical: string, rawId: string, ref: CredentialRef): Promise<Opening | CredentialResolution> {
+  const id = connectionIdSchema.safeParse(rawId);
+  if (!id.success) return refuse(400, 'the caller names no valid connection');
+  const row = await deps.connection(tenantId, vertical, ref.provider, id.data);
+  if (!row) return refuse(403, `this call is made for another connection than a live ${ref.provider} one of '${vertical}' in this tenant`);
+  if (ref.account !== undefined && ref.account !== row.externalAccountRef) {
+    return refuse(403, `this call is made for one ${ref.provider} connection, and the reference names another account`);
+  }
+  return { scopeId: null, account: row.externalAccountRef ?? undefined, owner: row.ownerScopeId ?? undefined, only: row.id };
+}
+
 /** Answer one reference for one caller. Never throws for a refusal; a read that fails throws, and the fence answers it as no answer. */
 export async function resolveInjectedCredential(deps: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
   const caller = credentialResolutionCaller.safeParse(rawCaller);
-  if (!caller.success) return refuse(400, 'the caller is not one the router sets on a dispatch: { vertical, tenantId, scopeId }');
-  const tenant = tenantIdSchema.safeParse(caller.data.tenantId);
-  const scope = scopeIdSchema.safeParse(caller.data.scopeId);
-  if (!tenant.success || !scope.success) return refuse(400, 'the caller names no valid tenant and scope');
+  if (!caller.success) return refuse(400, 'the caller is not one the router sets on a dispatch: { vertical, tenantId } and a scopeId or a connectionId');
+  const asking: CredentialResolutionCaller = caller.data;
+  const tenant = tenantIdSchema.safeParse(asking.tenantId);
+  if (!tenant.success) return refuse(400, 'the caller names no valid tenant');
   const ref = credentialRef.safeParse(rawRef);
   if (!ref.success) return refuse(400, 'the reference does not name a credential: { provider, field, account? }');
 
-  const { vertical } = caller.data;
-  const { provider, field, account } = ref.data;
+  const { vertical } = asking;
+  const { provider, field } = ref.data;
   const named = `${provider} field '${field}'`;
   if (!isVerticalConnectorProvider(provider)) {
     return refuse(403, `${provider} is a platform connector: its credential is used by the platform's own code and is never injected into an app's request`);
   }
 
-  const record = await deps.reads.scope(tenant.data, scope.data);
-  if (!record || record.vertical !== vertical) return refuse(403, `scope ${scope.data} is not an install of '${vertical}' in this tenant`);
-  // A scope that is not an install calls out only through a connection of its own (#3530 step 6);
-  // `resolveVerticalConnectorTarget` refuses it unless it is a named environment given its own.
-  const owner = isPrimaryScope(record) ? undefined : scope.data;
+  const opening =
+    'scopeId' in asking
+      ? await openingForScope(deps, tenant.data, vertical, asking.scopeId, ref.data)
+      : await openingForConnection(deps, tenant.data, vertical, asking.connectionId, ref.data);
+  if ('ok' in opening) return opening;
+  const { scopeId, account, owner, only } = opening;
   const target = await resolveVerticalConnectorTarget(deps.reads, {
     tenantId: tenant.data,
     vertical,
-    scopeId: scope.data,
+    scopeId,
     provider,
-    connectionOwner: scope.data,
+    connectionOwner: scopeId,
   });
   if ('refused' in target) return refuse(403, target.refused);
 
@@ -111,6 +155,7 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
     throw e;
   }
   if (!open) return refuse(404, `no live ${provider} connection${account ? ` for that account` : ''}`);
+  if (only !== undefined && open.id !== only) return refuse(409, `the connection this call is made for is no longer the live ${provider} one`);
   if (open.expiresAt !== null && Date.parse(open.expiresAt) <= Date.parse(deps.now())) {
     return refuse(409, `the ${provider} connection's credential has expired; reconnect it`);
   }

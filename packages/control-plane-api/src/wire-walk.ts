@@ -24,8 +24,13 @@
  * - **Only a script that verifies is given lists by it.** A script with no record is read back first, on
  *   every pass that reaches it (no verdict is kept between passes: pushing it again gives it a record);
  *   one that runs without the platform's entry is skipped (`no-entry`), never recorded as verifying.
+ *   So is one whose version holds no stored manifest to read it by (`no-manifest`): it was uploaded
+ *   before manifests were kept, and only pushing it again can change that.
  * - **One script's failure is that script's.** It is reported, recorded as an operational failure by
  *   reason, and the pass goes on.
+ * - **Never written from a read it cannot recognise.** A settings read that is empty, or carries neither
+ *   identity setting its upload gives it, or another script's, fails as `unidentified` and writes
+ *   nothing, on a release too, so a script whose bindings are gone is never recorded current.
  * - **A script it cannot vouch for is held.** When the read after an update differs, or the serve moved
  *   under it, the script's record is marked held, with the binding names that differed, and later passes
  *   leave it alone until a person names it in `release`, or an upload of it writes a fresh record.
@@ -51,7 +56,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
-import { wireEntryEnvelopeOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
+import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
 export const WIRE_WALK_LIMIT_DEFAULT = 25;
@@ -95,7 +100,7 @@ export type WireWalkAction =
   | 'unrecorded'
   /** Held by an earlier pass and not released: not read. */
   | 'held'
-  /** Not given lists, for `reason`: `no-entry`, a script with no record that runs without the platform's entry. */
+  /** Not given lists, for `reason`: `no-entry` or `no-manifest`, a script with no record that runs without the platform's entry, or whose version has no stored manifest to tell. */
   | 'skipped'
   /** Read: it already carries what the settings give now. Applied, its record is refreshed. */
   | 'unchanged'
@@ -116,7 +121,7 @@ export interface WireWalkScript {
   readonly changes?: readonly string[];
   /**
    * Why it failed (`concurrent-change`, `serve-in-flight`, `verify`, `entry-unknown`, `settings`,
-   * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`).
+   * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`, `no-manifest`).
    */
   readonly reason?: string;
   /** For `verify`: the binding names that differed. Never a value. */
@@ -309,23 +314,33 @@ export async function runWireWalk(
   /**
    * Whether the script carries the platform's entry, which holds the verifier, read back from the
    * script itself: its modules must hold the entry module, and its own bundle must be one the entry
-   * wraps. `no-manifest` when it cannot be told; `no-entry` when the script runs without one.
+   * wraps. `no-entry` when the script runs without one; `no-manifest` when its version holds no stored
+   * manifest to tell by; `unreadable` when this control plane has nothing to read it with.
    */
-  const entryOf = async (script: InventoryScript): Promise<WireEntry | 'no-manifest' | 'no-entry'> => {
-    if (!deps.fetchModules || script.versionId === null) return 'no-manifest';
+  const entryOf = async (script: InventoryScript): Promise<WireEntry | 'no-manifest' | 'no-entry' | 'unreadable'> => {
+    if (!deps.fetchModules || script.versionId === null) return 'unreadable';
     const manifestJson = await admin.versionManifest(actor, script.vertical, script.versionId);
     if (!manifestJson) return 'no-manifest';
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
     const modules = await deps.fetchModules(script.deploymentRef);
     const module = modules.find((m) => m.name === PLATFORM_ENTRY_MODULE);
     if (!module) return 'no-entry';
-    const { streamMarker: _assumed, ...entry } = wireEntryOf({ entry: manifest.entry, modules });
+    const { streamMarker: _assumed, mcpLineCaller: _assumedToo, ...entry } = wireEntryOf({ entry: manifest.entry, modules });
     if (entry.envelope === null) return 'no-entry';
     // The entry this script carries, which may predate the one an upload gives now: its version, and
     // whether it verifies the stream marker, are read from its own text, never assumed (K-66, RFC §3.6).
     // Its up-calls are read from the modules it runs.
     const streamMarker = wireEntryStreamMarkerOf(module.content);
-    return { ...entry, envelope: wireEntryEnvelopeOf(module.content), ...(streamMarker ? { streamMarker } : {}), upCalls: wireUpCallsOf(modules) };
+    const envelope = wireEntryEnvelopeOf(module.content);
+    // The MCP line's caller row (#4159), likewise: only an entry that verifies version 2 can admit it.
+    const mcpLineCaller = envelope === 2 ? wireEntryMcpLineCallerOf(module.content) : undefined;
+    return {
+      ...entry,
+      envelope,
+      ...(streamMarker ? { streamMarker } : {}),
+      ...(mcpLineCaller ? { mcpLineCaller } : {}),
+      upCalls: wireUpCallsOf(modules),
+    };
   };
 
   const walkOne = async (script: InventoryScript): Promise<WireWalkScript> => {
@@ -386,6 +401,7 @@ export async function runWireWalk(
             entrySkipped: stored.record.entrySkipped,
             ...(stored.record.streamMarker ? { streamMarker: stored.record.streamMarker } : {}),
             ...(stored.record.nonceStore ? { nonceStore: stored.record.nonceStore } : {}),
+            ...(stored.record.mcpLineCaller ? { mcpLineCaller: stored.record.mcpLineCaller } : {}),
             ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
             ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
           }
@@ -396,10 +412,11 @@ export async function runWireWalk(
         const probe = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry: { envelope: 1, entrySkipped: null } });
         if (probe.bindings.length === 0) return { ...base, action: 'unrecorded' };
         const read = await entryOf(script);
-        if (read === 'no-manifest') return failed('entry-unknown', 'no record, and no stored manifest to read its entry from: upload it again');
+        if (read === 'unreadable') return failed('entry-unknown', 'no record, and nothing to read its entry with');
         // It runs without the platform's entry, so nothing in it verifies: it is not given lists, nor
-        // recorded as verifying. Pushing it again wraps it.
-        if (read === 'no-entry') return { ...base, action: 'skipped', reason: 'no-entry' };
+        // recorded as verifying. Pushing it again wraps it. One with no stored manifest is left alone the
+        // same way: every pass would answer the same for it, so it is named and not filed as a failure.
+        if (read === 'no-entry' || read === 'no-manifest') return { ...base, action: 'skipped', reason: read };
         entry = read;
       }
       const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry }, deps.downChannel);
@@ -424,6 +441,7 @@ export async function runWireWalk(
           given.bindings.map((b) => ({ name: b.name, text: b.text })),
           {
             apply: input.apply,
+            identity: { vertical: script.vertical, ...(script.kind === 'version' && script.versionId !== null ? { versionId: script.versionId } : {}) },
             ...(script.kind === 'serving' && script.versionId !== null
               ? {
                   servedVersion: script.versionId,
@@ -450,6 +468,13 @@ export async function runWireWalk(
           }
           return outcome.outcome === 'updated' ? { ...base, action: 'updated', changes: outcome.changes, ...heldNote } : { ...base, action: 'unchanged', ...heldNote };
         }
+        case 'unidentified':
+          // Nothing was written, and a held script stays held: what was read is not vouched for as
+          // this script's own, and a write sends back what was read.
+          return failed(
+            'unidentified',
+            "its settings read as no script's or as another's (an empty list, no SUBSTRAT_VERTICAL or SUBSTRAT_VERSION_ID, or one naming another script): nothing was written; a person reads its bindings, then pushes it again or releases it",
+          );
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
         case 'serve-in-flight': {

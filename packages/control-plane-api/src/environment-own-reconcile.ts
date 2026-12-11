@@ -17,7 +17,7 @@
  * so its keys are its own connection's in place of the tenant's (`sealingKeysForReach`), and never
  * production's. It writes no provision receipt: the sweep reads receipts of installs alone.
  *
- * Off unless the control plane asks for it (`ENVIRONMENT_OWN_CONNECTION_RECONCILE`).
+ * The control plane runs it whenever an environment's own connection is stored.
  */
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';

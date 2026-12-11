@@ -504,7 +504,8 @@ export function verticalEventsContractSuite(
     const board = async (t: TenantId, s: ScopeId): Promise<BoardView> =>
       (await (await fx.consumer.getScope(reader, t, s)).invoke('board/read', undefined)) as BoardView;
 
-    const sweep = async (): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
+    /** `homeScopeEnds`: the K-64 setting (#3625), off unless a case turns it on. */
+    const sweep = async (opts: { homeScopeEnds?: boolean } = {}): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
       const runs: SweepRunInput[] = [];
       const report = await runPlatformSweep(fx.consumer, {
         actor: staff,
@@ -517,7 +518,7 @@ export function verticalEventsContractSuite(
         reconcileMigrations: false,
         runSchedules: false,
         recordSweepRun: (e) => runs.push(e),
-        crossVertical: { reach },
+        crossVertical: { reach, ...opts },
       });
       return { report, runs };
     };
@@ -1150,6 +1151,25 @@ export function verticalEventsContractSuite(
       await expect(lever(t, c, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL } });
     });
 
+    it('the lever moves no edge with two installs at either end, the home scope included: the sweep runs none (#3625)', async () => {
+      // A peer call reaches the home scope among several installs; an edge does not, and the lever
+      // reads the sweep's rule, so a move is never recorded on an edge no pass runs.
+      const t = await newTenant();
+      await install(t, CRM_VERTICAL);
+      await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      expect(String(await refusal(lever(t, c, skip('now'))))).toMatch(/more than one primary instance of/);
+      expect((await fx.consumer.admin.importState(staff, t, c)).cursors).toEqual([]);
+
+      const u = await newTenant();
+      await install(u, CRM_VERTICAL);
+      const consumers = [await install(u, BOARD_VERTICAL), await install(u, BOARD_VERTICAL)];
+      for (const cu of consumers) {
+        expect(String(await refusal(lever(u, cu, skip('now'))))).toMatch(/not its tenant's one primary instance/);
+        expect((await fx.consumer.admin.importState(staff, u, cu)).cursors).toEqual([]);
+      }
+    });
+
     it('a replay without its acknowledgement never reaches the store', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);
@@ -1271,11 +1291,11 @@ export function verticalEventsContractSuite(
 
     // -- edge health (#1705 PR 3) --------------------------------------------------------------
 
-    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}) =>
+    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}, opts: { homeScopeEnds?: boolean } = {}) =>
       crossVerticalHealth(fx.consumer, {
         actor: staff,
         tenantId: t,
-        crossVertical: { reach: { ...reach, ...override } },
+        crossVertical: { reach: { ...reach, ...override }, ...opts },
         ...(fx.door ? { door: fx.door } : {}),
       });
     const healthOf = async (t: TenantId, c: ScopeId, override: Partial<CrossVerticalReach> = {}) =>
@@ -1905,6 +1925,49 @@ export function verticalEventsContractSuite(
         reason: expect.stringContaining(`more than one primary instance of '${CRM_VERTICAL}'`),
       });
       expect((await board(t, c)).associations).toHaveLength(1);
+    });
+
+    it("with homeScopeEnds, an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
+      const t = await newTenant();
+      // The earliest live install of each app is its home scope.
+      const homeCrm = await install(t, CRM_VERTICAL);
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const secondCrm = await install(t, CRM_VERTICAL);
+      const secondBoard = await install(t, BOARD_VERTICAL);
+      await create(t, homeCrm, 'From the home crm');
+      await create(t, secondCrm, 'From the second crm');
+
+      const { report } = await sweep({ homeScopeEnds: true });
+      expect(into(report, homeBoard)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: homeCrm } });
+      expect((await board(t, homeBoard)).associations.map((r) => r.name)).toEqual(['From the home crm']);
+      // The second install is no end: the producer's grant names the app, whose home scope takes its events.
+      expect(into(report, secondBoard)).toMatchObject({ state: 'unresolved', reason: expect.stringContaining(`home scope of '${BOARD_VERTICAL}'`) });
+      expect((await board(t, secondBoard)).associations).toEqual([]);
+    });
+
+    it.each([
+      ['producer', CRM_VERTICAL],
+      ['consumer', BOARD_VERTICAL],
+    ])('with homeScopeEnds, a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
+      const t = await newTenant();
+      const home = await install(t, app);
+      const later = [await install(t, app), await install(t, app)];
+      const other = await install(t, app === CRM_VERTICAL ? BOARD_VERTICAL : CRM_VERTICAL);
+      const [crms, boards] = app === CRM_VERTICAL ? [later, [other]] : [[other], later];
+      for (const c of crms) await create(t, c, 'Waiting');
+      await hostFor(app).admin.suspendScope(staff, t, home);
+
+      // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`more than one primary instance of '${app}'`) };
+      const { report } = await sweep({ homeScopeEnds: true });
+      const seen = await health(t, {}, { homeScopeEnds: true });
+      for (const b of boards) {
+        expect(into(report, b)).toMatchObject(waits);
+        expect(seen.edges.find((e) => e.consumer.scopeId === b)).toMatchObject(waits);
+        expect((await board(t, b)).associations).toEqual([]);
+      }
+      // A suspended scope is judged, never asked.
+      expect(seen.edges.map((e) => e.consumer.scopeId)).not.toContain(home);
     });
   });
 }

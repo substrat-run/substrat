@@ -106,6 +106,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   createTenant: after('id', 'status', 'createdAt', 'deletingAt', 'provisionedByTenant'),
   setTenantStatus: STATUS,
   setTenantName: NONE,
+  // D-88: the hold's lapse instant and how many tenants it covers; the payer is the row's subject.
+  setServingHold: both(['until'], ['until', 'tenants']),
   reapTenant: STATUS,
   // Scopes: never the scope's name or slug.
   provisionScope: after('kind', 'vertical', 'storageShape', 'jurisdiction', 'forkedFrom', 'forkedAt', 'expiresAt'),
@@ -178,6 +180,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setVerticalEmailSender: both(['emailSender'], ['emailSender']),
   setVerticalTraceSampling: both(['serving', 'previews'], ['serving', 'previews']),
   recordMigrationsExtracted: after('vertical', 'versionId', 'digest'),
+  // D-94: never the login's issuer or subject, which name a person's account at an issuer.
+  admitStudioBuilder: after('vertical', 'versionId'),
   recordWireAuth: after(
     'vertical', 'deploymentRef', 'versionId', 'record.envelope', 'record.state', 'record.audience', 'record.routerKids',
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
@@ -274,7 +278,7 @@ const FILTER: LakeKeep = [
   'operation', 'code', 'fingerprint', 'unit', 'finding', 'dataset', 'table', 'entityType', 'entityTypes', 'entityId', 'eventId',
   'invocationId', 'consumer', 'subjectId', 'subjects', 'type', 'groupBy', 'reach', 'active', 'latest', 'includeRevoked',
   'entity', 'permission', 'source', 'attribution', 'position', 'moduleIds',
-  'outstandingOnly', 'ownerScopeId', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
+  'outstandingOnly', 'ownerScopeId', 'provisionedByTenant', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
   'drainedBefore', 'since', 'until', 'after', 'limit', 'offset', 'order', 'operations', 'paged', 'byReference',
 ];
 
@@ -288,6 +292,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,
+  directoryLakeCensus: FILTER,
   directoryOutbox: FILTER,
   dueDependentErasures: FILTER,
   entityHistory: FILTER,
@@ -339,6 +344,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listOpsFailures: FILTER,
   listOrgs: FILTER,
   listRefusals: FILTER,
+  listRegistryTenants: FILTER,
   listRequestDays: FILTER,
   listRequestMeterDays: FILTER,
   listRequestRollupDays: FILTER,
@@ -375,6 +381,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   // The SQL staff ran against a scope: a literal in it is recorded verbatim, so none of it ships.
   queryScope: [],
   readExportedEvents: FILTER,
+  readHostnameClaim: FILTER,
   readMeters: FILTER,
   readScopeTable: FILTER,
   readSubject: FILTER,

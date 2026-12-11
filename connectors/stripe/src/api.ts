@@ -40,6 +40,14 @@ export const STRIPE_KEY_PERMISSIONS = [
   'Account: Read (optional, names the account by its name in Test connection)',
 ] as const;
 
+/**
+ * What a restricted key needs beside {@link STRIPE_KEY_PERMISSIONS} to save cards (D-88): Customers to
+ * keep one per holder and set the card their invoices are charged to, PaymentMethods to read a
+ * holder's cards back, Customer portal to open the page they manage cards on, and Invoices to charge a
+ * month's overage. Only the platform's billing app saves cards; a shop's key never needs these.
+ */
+export const STRIPE_CARD_KEY_PERMISSIONS = ['Customers: Write', 'PaymentMethods: Read', 'Customer portal: Write', 'Invoices: Write'] as const;
+
 /** The account and mode a connection is pinned to, `acct_…:live` or `acct_…:test`. */
 const ACCOUNT_REF = /^acct_[A-Za-z0-9]+:(live|test)$/;
 
@@ -145,6 +153,10 @@ export const stripeCheckoutSession = z.object({
   /** The hosted page. Stripe stops answering it once the session is no longer open. */
   url: optStr(),
   livemode: z.boolean(),
+  /** `payment`, or `setup` for a session that saves a card (D-88). */
+  mode: optStr(),
+  /** The customer a setup session saves the card on. */
+  customer: z.union([z.string(), z.object({ id: z.string() }).passthrough()]).nullable().optional().transform((v) => (v === null || v === undefined ? null : typeof v === 'string' ? v : v.id)),
   metadata: z.record(z.string(), z.string()).nullable().optional().transform((v) => v ?? {}),
   payment_intent: z.union([z.string(), stripePaymentIntent]).nullable().optional().transform((v) => v ?? null),
 });
@@ -155,9 +167,67 @@ export const stripeEvent = z.object({
   type: z.string(),
   created: z.number().int(),
   livemode: z.boolean(),
-  data: z.object({ object: z.object({ id: z.string().optional(), object: z.string().optional() }).passthrough() }),
+  data: z.object({
+    object: z.object({ id: z.string().optional(), object: z.string().optional() }).passthrough(),
+    /** What changed, as it was before: a detached card's `customer` is only here. */
+    previous_attributes: z.record(z.string(), z.unknown()).nullable().optional(),
+  }),
 });
 export type StripeEvent = z.infer<typeof stripeEvent>;
+
+/** A customer, or the stub Stripe answers for one that was deleted. */
+export const stripeCustomer = z.object({
+  id: z.string(),
+  deleted: z.boolean().optional(),
+  email: optStr(),
+  livemode: z.boolean().optional(),
+  metadata: z.record(z.string(), z.string()).nullable().optional().transform((v) => v ?? {}),
+  invoice_settings: z
+    .object({
+      default_payment_method: z
+        .union([z.string(), z.object({ id: z.string() }).passthrough()])
+        .nullable()
+        .optional()
+        .transform((v) => (v === null || v === undefined ? null : typeof v === 'string' ? v : v.id)),
+    })
+    .nullable()
+    .optional()
+    .transform((v) => v ?? { default_payment_method: null }),
+});
+export type StripeCustomer = z.infer<typeof stripeCustomer>;
+
+/** A saved card: what a person recognises it by, never its number. */
+export const stripePaymentMethod = z.object({
+  id: z.string(),
+  type: z.string(),
+  created: z.number().int(),
+  card: z.object({ brand: z.string(), last4: z.string(), exp_month: z.number().int(), exp_year: z.number().int() }).nullable().optional(),
+});
+export type StripePaymentMethod = z.infer<typeof stripePaymentMethod>;
+
+/** A customer portal session: the page a card holder manages their cards on. */
+export const stripePortalSession = z.object({ id: z.string(), url: z.string() });
+
+/** A line waiting for the customer's next invoice (D-88's monthly overage). */
+export const stripeInvoiceItem = z.object({ id: z.string(), amount: z.number().int(), currency: z.string(), invoice: z.string().nullable().optional() });
+
+/** An invoice; with `charge_automatically` Stripe charges the customer's default card once it finalizes. */
+export const stripeInvoice = z.object({
+  id: z.string(),
+  status: z.string().nullable().optional().transform((v) => v ?? null),
+  amount_due: z.number().int(),
+  currency: z.string(),
+  livemode: z.boolean().optional(),
+});
+export type StripeInvoice = z.infer<typeof stripeInvoice>;
+
+/** A line on an invoice, carrying the metadata of the item it was made from. */
+export const stripeInvoiceLine = z.object({
+  id: z.string(),
+  amount: z.number().int(),
+  metadata: z.record(z.string(), z.string()).nullable().optional().transform((v) => v ?? {}),
+});
+export type StripeInvoiceLine = z.infer<typeof stripeInvoiceLine>;
 
 export const stripeWebhookEndpoint = z.object({
   id: z.string(),
@@ -345,6 +415,58 @@ export class StripeApi {
   /** Close an open session so it can no longer be paid. Stripe refuses one that is not open. */
   expireCheckoutSession(id: string): Promise<StripeCheckoutSession> {
     return this.call('POST', `/v1/checkout/sessions/${encodeURIComponent(id)}/expire`, stripeCheckoutSession, { idempotencyKey: `expire-${id}` });
+  }
+
+  createCustomer(body: Record<string, FormValue>, idempotencyKey: string): Promise<StripeCustomer> {
+    return this.call('POST', '/v1/customers', stripeCustomer, { body, idempotencyKey });
+  }
+
+  customer(id: string): Promise<StripeCustomer> {
+    return this.call('GET', `/v1/customers/${encodeURIComponent(id)}`, stripeCustomer);
+  }
+
+  /**
+   * Make `paymentMethodId` the card the customer's invoices are charged to. The caller mints the key
+   * for each attempt: Stripe replays a reused key's first answer for a day without running it again,
+   * so a key fixed per card would leave a default cleared since then unset.
+   */
+  setDefaultPaymentMethod(customerId: string, paymentMethodId: string, idempotencyKey: string): Promise<StripeCustomer> {
+    return this.call('POST', `/v1/customers/${encodeURIComponent(customerId)}`, stripeCustomer, {
+      body: { invoice_settings: { default_payment_method: paymentMethodId } },
+      idempotencyKey,
+    });
+  }
+
+  /** The customer's saved cards, newest first; the first page, which is more than a team keeps. */
+  async cards(customerId: string): Promise<StripePaymentMethod[]> {
+    const page = await this.call('GET', `/v1/payment_methods?customer=${encodeURIComponent(customerId)}&type=card&limit=100`, list(stripePaymentMethod));
+    return page.data;
+  }
+
+  createPortalSession(body: Record<string, FormValue>, idempotencyKey: string): Promise<z.infer<typeof stripePortalSession>> {
+    return this.call('POST', '/v1/billing_portal/sessions', stripePortalSession, { body, idempotencyKey });
+  }
+
+  createInvoiceItem(body: Record<string, FormValue>, idempotencyKey: string): Promise<z.infer<typeof stripeInvoiceItem>> {
+    return this.call('POST', '/v1/invoiceitems', stripeInvoiceItem, { body, idempotencyKey });
+  }
+
+  createInvoice(body: Record<string, FormValue>, idempotencyKey: string): Promise<StripeInvoice> {
+    return this.call('POST', '/v1/invoices', stripeInvoice, { body, idempotencyKey });
+  }
+
+  invoice(id: string): Promise<StripeInvoice> {
+    return this.call('GET', `/v1/invoices/${encodeURIComponent(id)}`, stripeInvoice);
+  }
+
+  /** An invoice's lines; the first page, which is more than one month's overage invoice holds. */
+  async invoiceLines(id: string): Promise<StripeInvoiceLine[]> {
+    return (await this.call('GET', `/v1/invoices/${encodeURIComponent(id)}/lines?limit=100`, list(stripeInvoiceLine))).data;
+  }
+
+  /** Finalize a draft invoice; with `auto_advance` Stripe then charges the default card. */
+  finalizeInvoice(id: string, body: Record<string, FormValue>, idempotencyKey: string): Promise<StripeInvoice> {
+    return this.call('POST', `/v1/invoices/${encodeURIComponent(id)}/finalize`, stripeInvoice, { body, idempotencyKey });
   }
 
   event(id: string): Promise<StripeEvent> {

@@ -83,9 +83,12 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
  * credential on a scoped call (`bind`, `sweep`, `dispatch`): the platform sends those calls none
  * (`callConnectionFor`), their context has no `secret`, and each secret field is used by reference and
  * injected by the platform, so every one declares `injectAs`. Absent, the code is handed the credential
- * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it, since a
- * call that serves no scope has no caller the fence can inject for; so does `probeCandidate`, until
- * the platform runs those through the fence itself.
+ * as it always was. The connection-level roles (`probe`, `sweep-connection`) still carry it unless the
+ * version also declares `injectsConnectionCalls` (#3476): its `probe` and `sweepConnection` name the
+ * credential by reference too, and the fence injects for the one connection the call was made for. It is
+ * its own opt-in, present only when true, because a version pushed with `credential: 'injected'` alone
+ * reads the credential in its probe. `probeCandidate` is always handed what the tenant typed: no
+ * connection exists yet for the fence to open.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -110,6 +113,7 @@ export const verticalConnectorDeclaration = z
     binds: z.boolean(),
     dispatches: z.boolean(),
     credential: z.literal('injected').optional(),
+    injectsConnectionCalls: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -123,6 +127,9 @@ export const verticalConnectorDeclaration = z
           });
         }
       }
+    }
+    if (d.injectsConnectionCalls && d.credential !== 'injected') {
+      ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
     }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
@@ -343,22 +350,27 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
-/** The roles whose call serves one scope: the only ones a credential can be injected for. */
+/** The roles whose call serves one scope, which the fence injects for. */
 const SCOPED_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['bind', 'sweep', 'dispatch']);
+/** The roles whose call is made for one stored connection and no scope: injected for when the version declares it. */
+const CONNECTION_CONNECTOR_ROLES: ReadonlySet<ConnectorCallRequest['role']> = new Set(['probe', 'sweep-connection']);
 
 /**
  * The connection as one call carries it: with its opened credential, or, on a scoped call to a
  * connector its running version declares `credential: 'injected'`, with none. A connection-level call
- * (`probe`, `sweep-connection`) keeps it: it serves no scope, so the fence has no caller to inject for,
- * and without the credential the probe every connector must answer could never succeed. Decided per
- * call, from that call's own declaration, since one connection's bindings may run different versions.
+ * (`probe`, `sweep-connection`) keeps it unless the version also declares `injectsConnectionCalls`: a
+ * version pushed before that reads it in its probe. Decided per call, from that call's own
+ * declaration, since one connection's bindings may run different versions.
  */
 export function callConnectionFor(
-  declaration: Pick<VerticalConnectorDeclaration, 'credential'>,
+  declaration: Pick<VerticalConnectorDeclaration, 'credential' | 'injectsConnectionCalls'>,
   role: ConnectorCallRequest['role'],
   opened: ConnectorCallConnection,
 ): ConnectorCallConnection {
-  return declaration.credential === 'injected' && SCOPED_CONNECTOR_ROLES.has(role) ? { ...opened, secret: {} } : opened;
+  const injected =
+    declaration.credential === 'injected' &&
+    (SCOPED_CONNECTOR_ROLES.has(role) || (declaration.injectsConnectionCalls === true && CONNECTION_CONNECTOR_ROLES.has(role)));
+  return injected ? { ...opened, secret: {} } : opened;
 }
 
 /**
@@ -699,11 +711,17 @@ const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
  * - `code` — the taxonomy code of a `platform` refusal, so it can be said precisely.
  * - `permission` — the permission key a `platform` refusal names (a landing or a delivery door the
  *   vertical refused), so the drain need not recover it from the message.
+ * - `retryAfterSeconds` — how long the refuser asked to be left alone (a throttle's `Retry-After`),
+ *   so a caller that retries waits at least that long (the email relay, #2102). At most a day:
+ *   {@link connectorCallFailureOf} clamps a longer wait to it.
  *
  * All are optional and absent on an answer written before they existed, which the platform reads
  * as it always did: a failure with no status, attributed by no one. {@link connectorCallFailureOf}
  * reads them off a throw by the drain's own rules.
  */
+/** The longest wait a failed call may ask for: a day. */
+export const CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS = 86_400;
+
 export const connectorCallFailure = z
   .object({
     ok: z.literal(false),
@@ -714,6 +732,7 @@ export const connectorCallFailure = z
     origin: platformRequestFailureOrigin.optional(),
     code: errorCode.optional(),
     permission: permissionKey.optional(),
+    retryAfterSeconds: z.number().positive().max(CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS).optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
@@ -727,7 +746,16 @@ export const connectorCallFailure = z
 export type ConnectorCallFailure = z.infer<typeof connectorCallFailure>;
 
 /** What {@link connectorCallFailureOf} reads off a throw: the failure's fields beside its message. */
-export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission'> & { origin: PlatformRequestFailureOrigin };
+export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission' | 'retryAfterSeconds'> & {
+  origin: PlatformRequestFailureOrigin;
+};
+
+/** The wait a throw asks for (`retryAfter`, seconds, as a sender sets it), clamped to a day; none when it asks for none. */
+function retryAfterFieldOf(e: unknown): Pick<ConnectorCallFailure, 'retryAfterSeconds'> {
+  const raw = (e as { retryAfter?: unknown } | null)?.retryAfter;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return {};
+  return { retryAfterSeconds: Math.min(raw, CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS) };
+}
 
 /** The permission key a throw carries as a field (`permission`, or a problem's `extensions.permission`). */
 function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
@@ -747,19 +775,21 @@ function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
  * anything else is `unknown`. Only an HTTP status (100–599) is carried: a transport failure's 0 was
  * never terminal either. A platform refusal also carries the permission key it names, when the
  * throw holds one as a field; one spelled only in its message is left for the drain to read there.
+ * Whoever refused, a throw's `retryAfter` (seconds) is carried as `retryAfterSeconds`.
  */
 export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
   const raw = (e as { status?: unknown } | null)?.status;
   const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
   const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
   const code: ErrorCode | undefined = errorCodeOf(e);
+  const wait = retryAfterFieldOf(e);
   const platform = code !== undefined || (e as { name?: unknown } | null)?.name === 'ControlPlaneError';
   if (platform) {
     const permission = permissionFieldOf(e);
-    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}) };
+    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}), ...wait };
   }
-  if (status !== undefined) return { ...http, origin: 'provider' };
-  return { origin: 'unknown' };
+  if (status !== undefined) return { ...http, origin: 'provider', ...wait };
+  return { origin: 'unknown', ...wait };
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [

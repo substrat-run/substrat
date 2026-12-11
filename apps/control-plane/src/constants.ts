@@ -13,9 +13,23 @@ import { PROVIDERS } from '@substrat-run/model-providers';
  */
 export const PLATFORM_DRAIN_KICK_WINDOW_MS = 2_000;
 
+/**
+ * K-74: how long a scope's drain object waits before it comes back for an intent a broker asked for
+ * and its drain left pending. Quick first, for a provider's hiccup, then the scheduled pass's cadence,
+ * which is what an intent's attempt ceiling is set for (`MAX_PLATFORM_REQUEST_ATTEMPTS`).
+ */
+export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 60_000, 15 * 60_000];
+
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
 export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
+
+/**
+ * #4183: one scope's share of the scheduled pass's drain. A scope whose intent caps are lifted has no
+ * ceiling on its backlog, so the pass stops between intents at this budget and leaves the rest
+ * (`more`) to the next pass or kick, rather than spending the pass on one scope.
+ */
+export const PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS = 30_000;
 
 /** K-69: the two kinds of work a scope's drain object runs, which a kick names. */
 export const PLATFORM_DRAIN_PARTS = ['intents', 'events'] as const;

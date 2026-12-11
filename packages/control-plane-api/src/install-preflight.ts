@@ -17,21 +17,27 @@
  */
 import {
   LIST_PAGE_MAX,
+  appContractsOfManifestJson,
   callsOfManifestJson,
+  type EmittedAppContracts,
   peopleOfManifestJson,
   type PlatformActorId,
   type Scope,
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
-import { majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
+import { contractBindingPlan, type ContractBindingPlan, type OfferingInstall } from './contract-binding.js';
 
 /** The declaration in which a version names another app. */
 export type NamedVia = 'calls' | 'people';
 
 /** The scope statuses that count as a live install: neither archived nor on the way there. */
 export const LIVE_INSTALL_STATUSES: readonly ScopeStatus[] = ['provisioning', 'active', 'suspended'];
+
+/** The statuses a contract binding may point at or be written from: what `setPeerBinding` accepts. */
+export const BINDABLE_INSTALL_STATUSES: readonly ScopeStatus[] = ['active'];
 
 /** One live install of a named app in the tenant: its scope, its status, the major its script serves and the version it runs. */
 export interface InstalledAs {
@@ -63,6 +69,12 @@ export interface InstallPreflight {
   readonly named: readonly NamedApp[];
   /** The named apps this tenant has no live install of, in slug order. */
   readonly missing: readonly string[];
+  /**
+   * Which live install each contract the version USES would bind to, and what an install would be
+   * refused for (app-contracts §6, `contract-binding.ts`). Null when the version declares no use and
+   * is not a plugin. Reported, never enforced yet.
+   */
+  readonly contracts: ContractBindingPlan | null;
 }
 
 /**
@@ -98,7 +110,10 @@ export interface InstallPreflightDeps {
 }
 
 /** The version a new install of `vertical` would bind: the newest major's serving version, otherwise `prod`'s. */
-async function versionToBind(deps: InstallPreflightDeps, vertical: string): Promise<string | null> {
+export async function versionToBind(
+  deps: { admin: Pick<HostAdmin, 'verticalServing' | 'listChannels'>; actor: PlatformActorId },
+  vertical: string,
+): Promise<string | null> {
   const serving = await deps.admin.verticalServing(deps.actor, vertical);
   if (serving) return serving.versionId;
   const channels = await deps.admin.listChannels(deps.actor, vertical);
@@ -138,8 +153,11 @@ export async function installPreflightOf(
 ): Promise<InstallPreflight> {
   const versionId = await versionToBind(deps, vertical);
   const record = versionId ? await deps.admin.getVersion(deps.actor, versionId, vertical) : null;
-  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [] };
-  const { declared, named } = namedAppsOf(await deps.admin.versionManifest(deps.actor, vertical, versionId), vertical);
+  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null };
+  const manifestJson = await deps.admin.versionManifest(deps.actor, vertical, versionId);
+  const { declared, named } = namedAppsOf(manifestJson, vertical);
+  const contracts = appContractsOfManifestJson(manifestJson);
+  const uses = usesContracts(contracts);
 
   const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
@@ -169,5 +187,109 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES))) : null,
   };
+}
+
+/** Whether a declaration binds anything at install: a plugin (to its host), or an app with a use. */
+export function usesContracts(declared: EmittedAppContracts | null): declared is EmittedAppContracts {
+  return declared !== null && (declared.plugin === true || Object.keys(declared.uses ?? {}).length > 0);
+}
+
+/** The contracts `scope`'s running version declares; null when it runs no version or declares none. */
+export async function runningContractsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, scope: Scope): Promise<EmittedAppContracts | null> {
+  if (!scope.vertical) return null;
+  const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+  if (!versionId) return null;
+  return appContractsOfManifestJson(await deps.admin.versionManifest(deps.actor, scope.vertical, versionId));
+}
+
+/** A live, primary install of the tenant with the contracts its running version declares. */
+export interface ContractInstall {
+  readonly scope: Scope;
+  readonly app: string;
+  readonly declared: EmittedAppContracts;
+}
+
+/**
+ * Every primary install of the tenant in one of `statuses` whose running version declares a contract,
+ * with the declaration. No fork and no preview, as `liveInstallsOf` reads them. Each version's
+ * manifest is read once. The binding plan asks for `BINDABLE_INSTALL_STATUSES`; the retire guard for
+ * `LIVE_INSTALL_STATUSES`, since a suspended install still holds its binding.
+ */
+export async function contractInstallsOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
+  tenantId: TenantId,
+  statuses: readonly ScopeStatus[],
+): Promise<ContractInstall[]> {
+  const scopes: Scope[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await deps.admin.listScopes(deps.actor, {
+      tenantId,
+      status: [...statuses],
+      limit: LIST_PAGE_MAX,
+      ...(cursor ? { cursor } : {}),
+    });
+    scopes.push(...page.filter((s) => !s.forkedFrom && s.kind !== 'preview' && s.vertical));
+    if (page.length < LIST_PAGE_MAX) break;
+    cursor = page.at(-1)!.id;
+  }
+  const declaredBy = new Map<string, Promise<EmittedAppContracts | null>>();
+  const out: ContractInstall[] = [];
+  for (const scope of scopes) {
+    const app = scope.vertical!;
+    const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+    if (!versionId) continue;
+    const key = `${app}\u0000${versionId}`;
+    if (!declaredBy.has(key)) {
+      declaredBy.set(key, deps.admin.versionManifest(deps.actor, app, versionId).then(appContractsOfManifestJson));
+    }
+    const declared = await declaredBy.get(key)!;
+    if (declared && Object.keys(declared).length > 0) out.push({ scope, app, declared });
+  }
+  return out;
+}
+
+/** The installs among `installs` that offer a contract, as the binding plan reads them. Never a child scope (K-64): no call reaches it, so no binding may. */
+export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
+  return installs
+    .filter((i) => i.scope.parentScopeId == null && Object.keys(i.declared.offers ?? {}).length > 0)
+    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, offers: i.declared.offers! }));
+}
+
+/**
+ * The retire guard's read (app-contracts §6): the live installs whose contract binding points at
+ * `target`. That is an install whose running version uses a contract `target`'s running version
+ * offers, and whose peer binding for `target`'s app, the row the binding wrote, names `target` and
+ * is not invalidated. Retiring `target` while one exists would leave that install bound to nothing.
+ */
+export async function installsBoundTo(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
+  target: Scope,
+): Promise<string[]> {
+  if (!target.vertical) return [];
+  // The target's own offers first: an install that offers nothing is bound by nobody, and the walk
+  // over the tenant's installs is then never made.
+  const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
+  if (offered.length === 0) return [];
+  const installs = await contractInstallsOf(deps, target.tenantId, LIVE_INSTALL_STATUSES);
+  const bound: string[] = [];
+  for (const { scope, declared } of installs) {
+    if (scope.id === target.id || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
+    const held = await deps.admin.peerBinding(deps.actor, target.tenantId, scope.id, target.vertical);
+    if (held && !held.invalidated && held.targetScopeId === target.id) bound.push(scope.id);
+  }
+  return bound.sort();
+}
+
+/** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
+export const retireBlockersOf = async (deps: Parameters<typeof installsBoundTo>[0], scope: Scope): Promise<string[]> =>
+  isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo(deps, scope) : [];
+
+/** The retire guard's sentence for `installsBoundTo`'s answer; null when nothing is bound to the install. */
+export function installBoundRefusal(bound: readonly string[]): string | null {
+  if (bound.length === 0) return null;
+  const [are, them] = bound.length === 1 ? ['is', 'it'] : ['are', 'them'];
+  return `install_bound: ${bound.join(', ')} ${are} bound to this install by a contract it uses; bind ${them} elsewhere first`;
 }

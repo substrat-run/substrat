@@ -130,6 +130,12 @@ export interface RouteEntry {
    */
   sign_in?: { issuer: string; client_id: string };
   /**
+   * D-88: when the tenant's serving hold lapses. Present only while one is written, so a route that
+   * is not held publishes the entry it always did, and an entry published before the field reads as
+   * none.
+   */
+  held_until?: string;
+  /**
    * Where the dispatch goes and whose policy it runs under:
    * - `serving`: the scope's data lives in a stable serving script (`scopes.serving_ref`). The
    *   policy is the vertical's serving version's, read from `v/<vertical>`; `vertical` null means
@@ -159,6 +165,8 @@ export interface PeerCallEntry {
   peer: true;
   /** The directory's slug for the caller's tenant (#2252). */
   caller_tenant_slug: string | null;
+  /** D-88: when the tenant's serving hold lapses. Present only while one is written, as a route's `held_until`. */
+  caller_held_until?: string;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -214,6 +222,7 @@ export function assembleRouteRow(
     scope_hostnames: route.scope_hostnames,
     sign_in_issuer: route.sign_in?.issuer ?? null,
     sign_in_client_id: route.sign_in?.client_id ?? null,
+    serving_held_until: route.held_until ?? null,
   };
 }
 
@@ -236,7 +245,10 @@ export function assemblePeerCallRow(
     policy = { outbound_json: d.outbound_json, calls_json: d.calls_json };
   }
   return {
-    caller: { state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug },
+    caller: {
+      state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug,
+      ...(entry.caller_held_until ? { heldUntil: entry.caller_held_until } : {}),
+    },
     outcome: 'resolved',
     count: 0,
     target: {

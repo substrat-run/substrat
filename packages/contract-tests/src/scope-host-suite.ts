@@ -698,11 +698,21 @@ export function scopeHostContractSuite(
       expect(mine.kind).toBe('provision-sibling');
       expect(mine.status).toBe('pending');
       expect(mine.payload).toEqual({ slug: 'padel' }); // JSON parsed back to the contract shape
+      // #4183: the drain's paged read answers the same rows (in insertion order, which two ids minted
+      // in one millisecond need not share), with the scope's count.
+      const page = await host.listPlatformRequestPage(t1, s1, null);
+      expect(page).toEqual({ requests: expect.arrayContaining(pending), next: null, pending: pending.length });
+      expect(page.requests).toHaveLength(pending.length);
+      // One request by id, as a connect door reads it; an id nothing is pending under is null.
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toEqual(mine);
+      expect(await host.getPendingPlatformRequest(t1, s1, ulid())).toBeNull();
 
       await host.settlePlatformRequest(t1, s1, mine.id, { status: 'done', result: { scopeId: 'NEWSITE' } });
 
-      // A settled intent drops out of the pending list…
+      // A settled intent drops out of the pending list, on every read…
       expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(false);
+      expect((await host.listPlatformRequestPage(t1, s1, null)).requests.some((r) => r.id === id)).toBe(false);
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toBeNull();
       // …and the row now reads done with its handler result recorded.
       const rows = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
       const settled = rows.find((r) => r.id === id)!;
@@ -13389,6 +13399,22 @@ export function scopeHostContractSuite(
       };
       const createdAtOf = async (slug: string) => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)!.createdAt;
 
+      it('a registration for one scope is refused on an app not recorded as built for it, which keeps what it declared (D-94)', async () => {
+        const owner = await newOwner();
+        const [store, other] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+        const [own, built] = [newSlug(), newSlug()];
+        const board = { name: 'Board', source: 'cli' as const, ownerTenant: owner };
+        await host.admin.registerVertical(staff, { ...board, slug: own, provides: ['kept'] });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        for (const slug of [own, built]) {
+          await expect(host.admin.registerVertical(staff, { ...board, slug, builtForScope: other })).rejects.toThrow(/was not built for scope/);
+        }
+        const rows = await host.admin.listVerticals(staff);
+        expect(rows.find((v) => v.slug === own)).toMatchObject({ provides: ['kept'] });
+        expect(rows.find((v) => v.slug === built)?.builtForScope).toBe(store);
+      });
+
       it('opens a period with the registration and closes it with the delete; a slug registered again opens a new one', async () => {
         const [first, second] = [await newOwner(), await newOwner()];
         const slug = newSlug();
@@ -13764,6 +13790,34 @@ export function scopeHostContractSuite(
         host.admin.listVersions(staff, 'callout', p),
       );
       // (A vertical has exactly one channel since #509, so there is no channel list to page.)
+    });
+
+    it('narrows the tenant registry to the tenants one manager provisioned, still paged (D-80)', async () => {
+      const manager = tenantId.parse(ulid());
+      const [a, b] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+      await host.admin.createTenant(staff, { id: manager, slug: `mgr-${manager.slice(-6).toLowerCase()}`, name: 'Manager' });
+      for (const [id, n] of [[a, 'a'], [b, 'b']] as const) {
+        await host.admin.createTenant(staff, { id, slug: `managed-${n}-${id.slice(-6).toLowerCase()}`, name: n, provisionedByTenant: manager });
+      }
+      const mine = await host.admin.listTenants(staff, { provisionedByTenant: manager });
+      const ids = [a, b].sort();
+      expect(mine.map((t) => t.id)).toEqual(ids);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: manager, limit: 1, cursor: ids[0] })).toEqual([mine[1]]);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
+    });
+
+    it("orders a fleet's payers by when the serving ceiling last checked them (D-88)", async () => {
+      const [long, short, never, managed] = Array.from({ length: 4 }, () => tenantId.parse(ulid())) as [TenantId, TenantId, TenantId, TenantId];
+      for (const [id, parent] of [[long, null], [short, null], [never, null], [managed, long]] as const) {
+        await host.admin.createTenant(staff, { id, slug: `due-${id.toLowerCase()}`, name: 'due', provisionedByTenant: parent });
+      }
+      const at = (hour: number) => `2026-12-01T0${hour}:00:00.000Z`;
+      // The managed tenant's claim stamps its payer, which is asked for through it alone.
+      await host.admin.claimServingCheck!(staff, managed, at(1), at(0));
+      await host.admin.claimServingCheck!(staff, short, at(2), at(0));
+      const due = (notBefore: string) => host.admin.servingPayersDue!(staff, [short, managed, never, tenantId.parse(ulid())], notBefore);
+      expect(await due(at(3))).toEqual([never, long, short]);
+      expect(await due(at(1))).toEqual([never, long]);
     });
 
     it('walks a list to completion by cursor, visiting every row exactly once', async () => {

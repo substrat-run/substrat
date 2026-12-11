@@ -3,7 +3,9 @@ import {
   isConnectorRefusal,
   isPrimaryScope,
   lifecycleRefusal,
+  PAYER_ANCESTORS_MAX,
   platformIntentFailureMessage,
+  provisioningChain,
   resolveScopeRecord,
   SIBLING_OF_HOME_REASON,
   ulid,
@@ -48,6 +50,7 @@ import {
   type PlatformActorId,
   type PlatformRequest,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFailure,
   type PlatformOutcomeEvent,
   type ConnectionReach,
@@ -71,6 +74,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
+import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
@@ -108,6 +112,15 @@ export interface PlatformRequestContext {
   connections?: ConnectionReach;
   /** The control plane's trigger for this drain while the app runs broker-live. */
   deliveryPath?: ProvisionReconcileResult['deliveryPath'];
+  /**
+   * #3186: the scope's intents this drain listed before this one and has not settled `done` or
+   * `failed`, oldest first: one whose handler threw or deferred this pass, one held for the scope's
+   * own wake, one skipped as tried earlier in the pass. A kind whose later intent replaces an earlier
+   * one (a team's payment standing) defers while an earlier one of its own is here, so a retry of the
+   * earlier never lands after the later. Order is the scope's own, so it holds within one scope only.
+   * Absent when the caller is not a drain.
+   */
+  unsettledBefore?: readonly PlatformRequest[];
 }
 
 /**
@@ -232,6 +245,11 @@ export interface PlatformDrainReport {
   /** Young live intents left for the broker, independent of the scope's wake. */
   leftToBroker?: number;
   /**
+   * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
+   * than it, which the drain would have run before it was retired. Absent when none were.
+   */
+  brokerOverdue?: number;
+  /**
    * #3461, with `PlatformDrainOptions.scopeWokeAt`: intents run because the scope's own wake had not
    * asked for a drain since they were requested (an older adapter that never wakes itself, or a
    * kick that was lost). Young or old, they are the pass's, as before check mode. Absent when none.
@@ -260,6 +278,9 @@ export const PLATFORM_REQUEST_HOLD_CEILING = MAX_PENDING_PLATFORM_REQUESTS / 2;
 
 /** How many stored ids an `unsettleable` report names; `count` stays exact. */
 export const UNSETTLEABLE_IDS = 10;
+
+/** #4183: the pages one drain round reads at most, whatever cursor the deployment hands back. */
+export const PLATFORM_DRAIN_MAX_PAGES = 64;
 
 /** Who refused an intent the drain would not run because its row did not decode. */
 const UNDECODED_REFUSAL: PlatformRequestFailure = { origin: 'platform', code: 'validation_failed', permission: null };
@@ -330,6 +351,11 @@ export interface PlatformDrainOptions {
   /** #3365: epoch ms (on {@link now}'s clock) after which no further intent is started; `more` then. */
   deadline?: number;
   /**
+   * #4183: the most pages one round reads (default {@link PLATFORM_DRAIN_MAX_PAGES}). The cursor comes
+   * from the vertical's deployment, so the walk bounds itself: at the cap the drain stops with `more`.
+   */
+  maxPages?: number;
+  /**
    * K-69 (no scheduled walk over tenants), step 4 check mode: an intent requested at or after this
    * instant is its scope's own wake's to drain (`scope-wake.ts` in adapter-cloudflare), so the pass
    * leaves it pending and counts it `leftToScope`. An older one is run as always: its wake did not
@@ -338,6 +364,11 @@ export interface PlatformDrainOptions {
   holdFrom?: string;
   /** A non-broker drain leaves live intents at or after this instant for the broker. */
   brokerHoldFrom?: string;
+  /**
+   * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
+   * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
+   */
+  brokerOverdueBefore?: string;
   /** Issuer mail needs an acknowledged live fence from the serving journal, even while configured. */
   issuerMailBroker?: boolean;
   /**
@@ -501,7 +532,8 @@ function withheldAttribution(failure: PlatformRequestFailure | undefined): Platf
  * The `VerticalClient` transport is narrowed so tests can pass a fake.
  */
 export async function drainScopePlatformRequests(
-  client: Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'> & Partial<Pick<VerticalClient, 'routeDueDeliveries'>>,
+  client: Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'> &
+    Partial<Pick<VerticalClient, 'routeDueDeliveries' | 'listPlatformRequestPage'>>,
   ctx: PlatformDrainContext,
   handlers: Record<string, PlatformRequestHandler>,
   opts?: PlatformDrainOptions,
@@ -522,6 +554,19 @@ export async function drainScopePlatformRequests(
   const scopeWokeAt = opts?.scopeWokeAt;
   const wokeAt = scopeWokeAt ? () => (woke ??= scopeWokeAt().catch(() => null)) : undefined;
   let issuerMailAfter: string | undefined;
+  // #3186: every decoded intent this drain has listed, in the order the scope requested them (a
+  // re-list keeps a row where it was first seen; a row first seen later is newer), and those it
+  // settled terminally. What lies between them is a handler's `unsettledBefore`.
+  const listedInOrder = new Map<string, PlatformRequest>();
+  const settledHere = new Set<string>();
+  const unsettledBefore = (id: string): PlatformRequest[] => {
+    const before: PlatformRequest[] = [];
+    for (const [seen, entry] of listedInOrder) {
+      if (seen === id) break;
+      if (!settledHere.has(seen)) before.push(entry);
+    }
+    return before;
+  };
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
     // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
@@ -564,7 +609,10 @@ export async function drainScopePlatformRequests(
         // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged
         // rows can be sent in that pass too, but are never credited to the broker.
         const ordinaryIssuerMail = opts?.issuerMailBroker && handlerCtx.deliveryPath === 'broker-kick' && !issuerMailOwned(request, issuerMailAfter);
-        outcome = await handler(ordinaryIssuerMail ? { ...handlerCtx, deliveryPath: 'drain' } : handlerCtx, request);
+        outcome = await handler(
+          { ...handlerCtx, ...(ordinaryIssuerMail ? { deliveryPath: 'drain' as const } : {}), unsettledBefore: unsettledBefore(id) },
+          request,
+        );
       } catch (e) {
         // A thrown handler is a transient failure — keep the intent drainable for the next pass.
         // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,
@@ -653,72 +701,110 @@ export async function drainScopePlatformRequests(
       failure: withheld === undefined ? (outcome.failure ?? null) : withheldAttribution(outcome.failure),
       ...(outcome.event ? { event: outcome.event } : {}),
     });
+    if (status !== 'pending') settledHere.add(id);
     report[status]++;
+  };
+  // #4183: the pending read, one bounded page at a time, so no call carries more than a page. A
+  // client without pages (a fake) and the issuer's mail read (its own journal, which bounds itself and
+  // is told the mode on this read) are read whole, as one page.
+  const readPage = async (after: string | null): Promise<PlatformRequestPage> => {
+    if (opts?.issuerMailBroker) {
+      const requests = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ctx.broker, (a) => { issuerMailAfter = a; });
+      return { requests, next: null, pending: requests.length };
+    }
+    if (client.listPlatformRequestPage) {
+      return client.listPlatformRequestPage(ctx.tenantId, ctx.scopeId, after, ...(ctx.broker ? [ctx.broker] : []));
+    }
+    const requests = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
+    return { requests, next: null, pending: requests.length };
   };
   for (let round = 0; round < rounds; round++) {
     issuerMailAfter = undefined;
-    const listed = opts?.issuerMailBroker
-      ? await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ctx.broker, (after) => { issuerMailAfter = after; })
-      : await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
-    // #1637: a row whose identity did not decode can be refused only if its stored id is still an
-    // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
-    // caught error, which would also swallow a transient outage. The rest are reported, not run.
-    const unsettleable = listed.filter((e) => isUndecodablePlatformRequest(e) && !platformRequestId.safeParse(e.id).success);
-    const untried = listed.filter((e) => !unsettleable.includes(e) && !(e.id !== null && tried.has(e.id)));
-    // K-69: what the scope's own wake will drain. A row that did not decode is never held: it is
-    // refused below, and its `requestedAt` cannot be trusted to say how old it is. Every round
-    // holds; only the first listing is counted, since a later one lists the same rows again.
-    const first = report === undefined;
-    const reported = unsettleable.length
-      ? { unsettleable: { count: unsettleable.length, ids: unsettleable.slice(0, UNSETTLEABLE_IDS).map((e) => e.id) } }
-      : {};
-    if (report === undefined) {
-      // #1713: a held scope's intents wait. Not settled `pending` either, since a settle counts an
-      // attempt and the ceiling would give up on an intent nobody tried.
-      if (lifecycleRefusal(ctx.lifecycle) !== null) {
-        return { drained: 0, done: 0, failed: 0, pending: untried.length, held: true, ...reported };
-      }
-      report = { drained: 0, done: 0, failed: 0, pending: 0, ...reported };
-    } else {
-      // The newest listing's count: an unsettleable row stays until an operator repairs it.
-      delete report.unsettleable;
-      Object.assign(report, reported);
-    }
-    const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
-    const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
-      ? await holdOf(listed, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter)
-      : null;
-    const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
-    if (first && hold) {
-      report.pending += hold.held.size;
-      if (hold.leftToScope > 0) report.leftToScope = hold.leftToScope;
-      if (hold.leftToBroker > 0) report.leftToBroker = hold.leftToBroker;
-      if (hold.unwoken) report.unwoken = hold.unwoken;
-      if (hold.overdue) report.overdue = hold.overdue;
-      if (hold.crowded) report.crowded = hold.crowded;
-    }
-    if (pending.length === 0) break;
-    const settledBefore = report.done + report.failed;
-    for (const request of pending) {
-      // #3365: a deadline stops between intents, never inside one; what is left is `more`.
-      if (opts?.deadline !== undefined && clock() >= opts.deadline) {
+    const settledBefore = report ? report.done + report.failed : 0;
+    let ran = false;
+    // #1637: the round's unsettleable rows, over every page it read.
+    let unsettleableCount = 0;
+    const unsettleableIds: (string | null)[] = [];
+    let after: string | null = null;
+    let pagesRead = 0;
+    do {
+      // #4183: a deadline stops before a later page is read, as it does before an intent; so does the
+      // page cap, since the cursor is the deployment's and nothing else bounds the walk.
+      if (after !== null && report !== undefined
+        && ((opts?.deadline !== undefined && clock() >= opts.deadline) || pagesRead >= (opts?.maxPages ?? PLATFORM_DRAIN_MAX_PAGES))) {
         report.more = true;
         return report;
       }
-      if (request.id !== null) tried.add(request.id);
-      report.drained++;
-      await drainOne(request, report);
-    }
+      const page = await readPage(after);
+      pagesRead++;
+      const listed = page.requests;
+      for (const e of listed) if (!isUndecodablePlatformRequest(e) && !listedInOrder.has(e.id)) listedInOrder.set(e.id, e);
+      // #1637: a row whose identity did not decode can be refused only if its stored id is still an
+      // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
+      // caught error, which would also swallow a transient outage. The rest are reported, not run.
+      const unsettleable = listed.filter((e) => isUndecodablePlatformRequest(e) && !platformRequestId.safeParse(e.id).success);
+      const untried = listed.filter((e) => !unsettleable.includes(e) && !(e.id !== null && tried.has(e.id)));
+      unsettleableCount += unsettleable.length;
+      for (const e of unsettleable) if (unsettleableIds.length < UNSETTLEABLE_IDS) unsettleableIds.push(e.id);
+      const reported = unsettleableCount ? { unsettleable: { count: unsettleableCount, ids: [...unsettleableIds] } } : {};
+      if (report === undefined) {
+        // #1713: a held scope's intents wait. Not settled `pending` either, since a settle counts an
+        // attempt and the ceiling would give up on an intent nobody tried. Rows on later pages are
+        // counted from the page's total rather than read.
+        if (lifecycleRefusal(ctx.lifecycle) !== null) {
+          return {
+            drained: 0, done: 0, failed: 0, pending: untried.length + Math.max(0, page.pending - listed.length), held: true, ...reported,
+          };
+        }
+        report = { drained: 0, done: 0, failed: 0, pending: 0, ...reported };
+      } else {
+        // The newest listing's count: an unsettleable row stays until an operator repairs it.
+        delete report.unsettleable;
+        Object.assign(report, reported);
+      }
+      // K-69: what the scope's own wake will drain. A row that did not decode is never held: it is
+      // refused below, and its `requestedAt` cannot be trusted to say how old it is. Every round
+      // holds; only the first round is counted, since a later one lists the same rows again.
+      const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
+      const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
+        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
+        : null;
+      const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      if (round === 0 && hold) {
+        report.pending += hold.held.size;
+        if (hold.leftToScope > 0) report.leftToScope = (report.leftToScope ?? 0) + hold.leftToScope;
+        if (hold.leftToBroker > 0) report.leftToBroker = (report.leftToBroker ?? 0) + hold.leftToBroker;
+        if (hold.brokerOverdue > 0) report.brokerOverdue = (report.brokerOverdue ?? 0) + hold.brokerOverdue;
+        if (hold.unwoken) report.unwoken = (report.unwoken ?? 0) + hold.unwoken;
+        if (hold.overdue) report.overdue = (report.overdue ?? 0) + hold.overdue;
+        if (hold.crowded) report.crowded = (report.crowded ?? 0) + hold.crowded;
+      }
+      for (const request of pending) {
+        // #3365: a deadline stops between intents, never inside one; what is left is `more`.
+        if (opts?.deadline !== undefined && clock() >= opts.deadline) {
+          report.more = true;
+          return report;
+        }
+        if (request.id !== null) tried.add(request.id);
+        report.drained++;
+        ran = true;
+        await drainOne(request, report);
+      }
+      // #4183: a page that does not advance (its cursor is the one it was read after, or it is empty
+      // with a cursor) ends the walk: a deployment answering the same page again would loop forever.
+      after = page.next !== null && page.next !== after && listed.length > 0 ? page.next : null;
+    } while (after !== null);
+    if (!ran) break;
     if (round === rounds - 1) {
       // Out of rounds with work still arriving: what the re-list would find is the next drain's.
-      if (rounds > 1) report.more = true;
+      if (rounds > 1) report!.more = true;
       break;
     }
     // #3365: the refill. Settles made room in the scope's journal; the deliveries a full room left
     // due are routed into it now, and the next round's listing finds them. Only when room was made,
     // and never a reason to fail the drain: a deployment that predates it answers null, and the
     // next pass routes them.
-    if (report.done + report.failed > settledBefore && client.routeDueDeliveries) {
+    if (report!.done + report!.failed > settledBefore && client.routeDueDeliveries) {
       await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch(() => null);
     }
   }
@@ -731,15 +817,17 @@ export async function drainScopePlatformRequests(
  * receipt is missing. Both holds yield when the queue is near the cap.
  */
 async function holdOf(
-  listed: readonly PlatformRequestEntry[],
+  /** #4183: every row the scope holds pending, on every page, whatever this drain has tried or will. */
+  pendingCount: number,
   untried: readonly PlatformRequestEntry[],
   holdFrom: string | undefined,
   brokerHoldFrom: string | undefined,
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
   issuerMailAfter?: string,
+  brokerOverdueBefore?: string,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
-  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, unwoken: 0, overdue: 0, crowded: 0 };
+  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
   const heldByBroker = (e: PlatformRequest) =>
@@ -748,13 +836,14 @@ async function holdOf(
   const needsScopeWake = holdFrom !== undefined && decoded.some((e) => !heldByBroker(e));
   const wokeAt = scopeWokeAt && needsScopeWake ? await scopeWokeAt().catch(() => null) : undefined;
   // Every pending row counts toward the cap, whatever this drain has tried or will.
-  const crowded = listed.length >= PLATFORM_REQUEST_HOLD_CEILING;
+  const crowded = pendingCount >= PLATFORM_REQUEST_HOLD_CEILING;
   for (const e of decoded) {
     if (heldByBroker(e)) {
       if (crowded) out.crowded++;
       else {
         out.held.add(e);
         out.leftToBroker++;
+        if (brokerOverdueBefore !== undefined && e.requestedAt < brokerOverdueBefore) out.brokerOverdue++;
       }
     } else if (holdFrom !== undefined) {
       if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
@@ -1168,7 +1257,8 @@ export interface ArchiveScopeDeps {
  * The `archive-scope` platform-request handler — archives a sibling scope named in the intent.
  * The scope being drained proves the tenant; the target must be under that same tenant and run the
  * same vertical (checked against the directory), so a vertical can only ever archive its own
- * tenant's scopes. Idempotent: an already-archived/reaped/absent target is a no-op success, so a
+ * tenant's scopes. One another install is bound to by a contract is refused, as the archive route
+ * refuses it (app-contracts §6). Idempotent: an already-archived/reaped/absent target is a no-op success, so a
  * retry never wedges.
  */
 export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHandler {
@@ -1182,6 +1272,8 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
+    if (bound) return { status: 'failed', error: bound };
     await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
@@ -1684,6 +1776,17 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     });
     if (!checked.ok) return checked.refusal;
     const { tenantId, scopeId, scopeInput } = checked.value;
+    // D-80: a managed tenant may provision tenants of its own, and the root of the chain pays for
+    // all of them. `payerOf` and `payerSql` reach the root through `PAYER_ANCESTORS_MAX` ancestors,
+    // so a provisioner that already has that many is refused rather than starting a chain they
+    // would stop short of. Terminal: the chain does not get shorter.
+    const chain = await provisioningChain(deps.host.admin, deps.actor, ctx.tenantId);
+    if (chain && chain.length - 1 >= PAYER_ANCESTORS_MAX) {
+      return {
+        status: 'failed',
+        error: `this tenant sits ${chain.length - 1} provisioning levels below the tenant that pays for it, and a tenant it provisioned would sit ${chain.length}; at most ${PAYER_ANCESTORS_MAX} are allowed`,
+      };
+    }
     let signIn: ManagedSignIn | undefined;
     if (payload.instance.signIn) {
       const resolved = await resolveManagedSignIn(deps, ctx, payload, payload.instance.signIn);
@@ -2259,7 +2362,11 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
   };
 }
 
-export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHandler {
+export function modelUsageHandler(deps: {
+  host: ScopeHost;
+  /** D-88's serving ceiling (#3186): run for the line's tenant once the line is recorded. Must not throw. */
+  afterUsage?: (tenantId: TenantId) => Promise<void>;
+}): PlatformRequestHandler {
   return async (ctx, request) => {
     const parsed = modelUsageLine.safeParse(request.payload);
     if (!parsed.success) {
@@ -2276,6 +2383,7 @@ export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHan
     }
     const line = { ...parsed.data, attribution: { ...attribution, vertical: ctx.vertical } };
     const { recorded } = await deps.host.admin.recordModelUsage({ requestId: request.id, line });
+    if (recorded && deps.afterUsage) await deps.afterUsage(attribution.tenant);
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {
       status: 'done',

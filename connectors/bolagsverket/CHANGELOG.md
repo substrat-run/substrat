@@ -1,5 +1,17 @@
 # @substrat-run/connector-bolagsverket
 
+## 0.2.1
+
+### Patch Changes
+
+- 9383863: The README says where the script pilot runs: the test environment's control plane sends the probes to it.
+
+## 0.2.0
+
+### Minor Changes
+
+- a4bd976: Export `BOLAGSVERKET_SCRIPT_ROLES`, the roles the connector's own script serves, so a registration declares where it may run from the connector itself.
+
 ## 0.1.13
 
 ### Patch Changes
