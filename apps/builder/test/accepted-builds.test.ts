@@ -194,6 +194,39 @@ describe('a build accepted without a waiting client', () => {
 			expect(runs.starts).toHaveLength(0);
 		});
 
+		it('keeps one that streams in to its end before the build is stored, and stores nothing of one cut short', async () => {
+			const source = kept();
+			const { storage, runs, isolate } = setup({ source });
+			async function* arriving(...pieces: string[]) {
+				for (const piece of pieces) {
+					expect(stored(storage)).toBeUndefined();
+					yield piece;
+				}
+			}
+			const collect = async (buildId: string, tree: unknown) => {
+				let text = '';
+				for await (const piece of tree as AsyncIterable<string>) source.sources.set(buildId, text += piece);
+			};
+			source.keep.mockImplementation(collect);
+			const scalars = { ...request, revision: undefined };
+			const build = { buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: scalars };
+			await isolate().accept(build, arriving('{"files":', '[]}'));
+			expect(source.sources.get('b1')).toBe('{"files":[]}');
+			// A submitted build whose directory nobody here has read: the start reads it once staged.
+			expect(stored(storage)!.submitted).toEqual({ directory: undefined });
+			await isolate().tick();
+			expect(runs.starts[0]!.build.submitted).toBeDefined();
+
+			const cut = setup({ source });
+			async function* ended() {
+				yield '{"files":';
+				throw new Error('ended before it was whole');
+			}
+			await expect(cut.isolate().accept({ ...build, buildId: 'b2' }, ended())).rejects.toThrow(/before it was whole/);
+			expect(source.sources.has('b2')).toBe(false);
+			expect(cut.storage.data.size).toBe(0);
+		});
+
 		it('keeps the snapshot through a reset and a queue wait, and drops it once the build has built', async () => {
 			const source = kept();
 			const { storage, runs, deliver, isolate } = setup({ source });
@@ -307,9 +340,12 @@ describe('the agent runs accepted builds from its alarm', () => {
 
 	it('stages an accepted build\'s kept snapshot on every start, and keeps it before answering', () => {
 		expect(agent).toMatch(/\} else if \(accepted\?\.submitted !== undefined\) \{[\s\S]*?if \(!await stageKeptSource\(this\.ctx\.storage, buildId, sb, '\/build\/snapshot\.json'\)\) \{\s*throw new SourceBuildError\(/);
-		expect(agent).toMatch(/source: \{\s*keep: async \(buildId, snapshot\) => void \(await keepSource\(this\.ctx\.storage, buildId, snapshot\)\),\s*drop: \(buildId\) => dropSource\(this\.ctx\.storage, buildId\),/);
+		// Staged: one that streamed in unread names where it builds from only there.
+		expect(agent).toMatch(/submittedDirectory \?\?= await stagedDirectory\(sb, '\/build\/snapshot\.json'\);/);
+		expect(agent).toMatch(/source: \{\s*keep: async \(buildId, snapshot\) => \{[\s\S]*?await dropUnfinished\(this\.ctx\.storage, this\.#keeping\);\s*this\.#keeping\.add\(buildId\);\s*try \{\s*await keepSource\(this\.ctx\.storage, buildId, snapshot\);\s*\} finally \{\s*this\.#keeping\.delete\(buildId\);/);
+		expect(agent).toMatch(/drop: \(buildId\) => dropSource\(this\.ctx\.storage, buildId\),/);
 		// Kept before the 202, so the answer means the tree is durable.
-		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, slug, request: parsed\.data \}\);[\s\S]{0,1200}return json\(202, \{ buildId \}\);/);
+		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.build \}, streamed\);[\s\S]{0,1200}return json\(202, \{ buildId \}\);/);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {

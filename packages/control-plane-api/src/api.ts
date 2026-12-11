@@ -15681,10 +15681,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the body is held: only the scalars before the snapshot are read and parsed here, every
       // decision below is made on them, and the body streams through to the builder, its shape
       // checked as it passes (`streamedSourceBody`). The builder parses the same bytes and refuses a
-      // request whose scalars differ from the ones judged here. A request whose client asked for the
-      // build to be accepted is still read whole when it is small enough, as sent, to be: an accepted
-      // build keeps its snapshot, and its paths and framing count against the request, not the
-      // snapshot (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
+      // request whose scalars differ from the ones judged here. A build its client asked to have
+      // accepted streams the same way, whatever its size, when the build service keeps a snapshot as
+      // it arrives (`acceptStream`); with one that does not, it is read whole when it is small enough,
+      // as sent, to be accepted (`ACCEPTED_SOURCE_REQUEST_BYTES_MAX`). A request read whole is bounded
       // (`BUFFERED_SOURCE_REQUEST_BYTES_MAX`): by its declared length before any of it is read, and
       // by counting as it is read when it declares none, so an older client's large push is refused
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
@@ -15698,8 +15698,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
+      const acceptStreams = acceptable && sourceBuilds.acceptStream !== undefined;
       const streams = sentLast && sourceBuilds.buildStream !== undefined &&
-        !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax);
+        (acceptStreams || !(acceptable && declaredBytes <= acceptedSourceRequestBytesMax));
       if (streams && declaredBytes > sourceRequestBytesMax) {
         return refuseStatus(c, 413, `the source request is over ${sourceRequestBytesMax} bytes`);
       }
@@ -15713,7 +15714,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (streams) {
         streamed = await streamedSourceBody(c.req.raw.body, sourceRequestBytesMax);
         input = streamed.scalars;
-        // Never accepted: the builder keeps an accepted build's snapshot, which was not read here.
+        // Not read here, so never accepted by its size: it is accepted as it streams, or built so.
         submittedBytes = Number.POSITIVE_INFINITY;
       } else {
         received = await boundedRequestText(c.req.raw.body, bufferedSourceRequestBytesMax, sentLast);
@@ -15750,10 +15751,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // above, the pin and ownership checks, has been judged for the caller by then. A preference is
         // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
         // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
-        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX`, which the builder cannot yet keep.
-        if (sourceBuilds.accept && received !== undefined && sourceTenant && acceptable && submittedBytes <= acceptedSourceBytesMax) {
-          // Parsed again whole, since an accepted build keeps its snapshot: one at most `acceptedSourceBytesMax`.
-          const accepting = sourceBuilds.accept(sourceTenant, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)));
+        // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX` in a request that was read whole.
+        const acceptor = sourceTenant;
+        const accepting = !acceptor || !acceptable ? undefined
+          : streamed && acceptStreams
+            ? streamed.accept((snapshot) => sourceBuilds.acceptStream!(acceptor, sourceSlug, streamed!.scalars, snapshot))
+            : sourceBuilds.accept && received !== undefined && submittedBytes <= acceptedSourceBytesMax
+              // Parsed again whole, since it is sent on whole: one at most `acceptedSourceBytesMax`.
+              ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)))
+              : undefined;
+        if (accepting && sourceTenant) {
           received = undefined;
           logDeployBuild('accepted', sourceSlug, sourceTenant);
           const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
@@ -19137,7 +19144,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
     // A snapshot can be tens of MB: read past Hono's body cache, as the deploy route does.
     let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
-    // No caller waits here to build it for, so a snapshot the builder cannot yet keep is refused.
+    // No caller waits here to build it for, so a snapshot too large to accept read whole is refused.
     const submitted = submittedSourceBytes(input);
     if (submitted > acceptedSourceBytesMax) {
       return refuseStatus(c, 413, `the submitted source is ${submitted} bytes, more than the ${acceptedSourceBytesMax} a build is accepted for; pin a revision, or deploy it through POST /verticals/:slug/deploy without asking for an answer at once`);

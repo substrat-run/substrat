@@ -196,6 +196,15 @@ export const SOURCE_SNAPSHOT_LAST = 'last';
  */
 export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 
+/**
+ * How the control plane sends the builder a snapshot to accept without either of them holding it
+ * (`SourceBuildService.acceptStream`): one line of JSON, `{ slug, scalars }`, then the snapshot's JSON
+ * byte for byte as the client sent it, then `SOURCE_STREAM_END`. JSON holds no raw NUL, so a body cut
+ * short, its client gone or refused midway, is told from a whole one by its last byte.
+ */
+export const SOURCE_STREAM_TYPE = 'application/x-substrat-source';
+export const SOURCE_STREAM_END = 0x00;
+
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
   z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
@@ -390,6 +399,14 @@ export interface SourceBuildService {
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
    */
   accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  /**
+   * `accept` for a snapshot the caller has not parsed, of any size the contract allows: `snapshot` is
+   * its JSON as the client sent it, checked by the caller as it streams (one it refuses errors the
+   * stream, and nothing is accepted), and `scalars` the rest of the request. The builder keeps it as
+   * it arrives and parses it in the build, so a snapshot the contract refuses fails the build rather
+   * than the accept. Optional: without it, only what `accept` takes is accepted.
+   */
+  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>): Promise<SourceBuildAccepted>;
   /**
    * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
    * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the
