@@ -1,4 +1,4 @@
-import { drainedEvent, instant, scopeId as scopeIdSchema, substratError } from '@substrat-run/contracts';
+import { drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
@@ -10,6 +10,7 @@ import type {
   Scope,
   StaleScopeFindingKind,
   ScopeId,
+  ScopeStatus,
   TenantId,
   DrainedEvent,
   LakeSealedPayload,
@@ -1557,6 +1558,14 @@ export interface CrossVerticalOptions {
   maxConsumers?: number;
   /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test fairness. */
   rng?: () => number;
+  /**
+   * K-64 (#3625): an edge's ends are the app's home scope where the tenant has several live installs,
+   * as a peer call's target is. Off by default (the control plane's `EVENT_EDGE_HOME_SCOPE`): an end
+   * with several installs is then `ambiguous` and the edge runs nothing. On, it is still `ambiguous`
+   * while the home scope is not active: a later install never stands in for it. The replay lever reads the
+   * same setting through its host's own option, so the two cannot disagree.
+   */
+  homeScopeEnds?: boolean;
 }
 
 /**
@@ -2727,16 +2736,15 @@ async function sweepCrossVertical(
   //
   // A producer-scoped run reads only that tenant's scopes: both ends of an edge are in one
   // tenant, so nothing outside it can be a consumer of this producer or change how it resolves.
-  const scopes = (
-    await listScopes({ status: 'active', ...(only ? { tenantId: only.tenantId } : {}) })
-  ).filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  const home = cv.homeScopeEnds === true;
+  const { scopes, judged } = edgeScopes(await listScopes({ status: edgeScopeStatuses(home), ...(only ? { tenantId: only.tenantId } : {}) }));
   // The kick names a scope, and the edges run are the ones whose producer RESOLVES to it. A
   // fork, a preview, a second install or a scope of another tenant is not a producer, so a
   // kick naming one runs nothing (the sweep would resolve the same way).
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? soleInstanceOf(judged, exactIn(named.tenantId), named.vertical, home) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2862,7 +2870,7 @@ async function sweepCrossVertical(
     // Sequential per consumer: its edges share the consumer's serialization queue anyway,
     // and one consumer with many sources must not hold more than one slot of the pass.
     for (const [from, wants] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      record(await sweepEdge(reach, scopes, consumer, from, wants, state, budget));
+      record(await sweepEdge(reach, judged, consumer, from, wants, state, budget, home));
     }
   });
   return out;
@@ -2950,9 +2958,27 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
-/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
-function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
-  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
+/**
+ * The scope statuses an edge's ends are judged over. Two installs hold an edge by default, so only the
+ * active ones matter. With `home` on, every live one does (all but `archived` and `reaped`, as
+ * `isHomeScopeCandidate` reads it): a suspended home scope keeps the role, and one the list left out
+ * would hand its events to a later install (#3625). A peer call's directory read holds them too.
+ */
+const edgeScopeStatuses = (home: boolean): ScopeStatus | ScopeStatus[] =>
+  home ? scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped') : 'active';
+
+/**
+ * The listed scopes an edge reads: `judged`, the primary ones its ends resolve over, and `scopes`, the
+ * active ones among them, which alone are asked, read from or delivered to.
+ */
+function edgeScopes(listed: readonly Scope[]): Record<'scopes' | 'judged', (Scope & { vertical: string })[]> {
+  const judged = listed.filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  return { judged, scopes: judged.filter((s) => s.status === 'active') };
+}
+
+/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge unless `home` lets the home scope stand (#3625). */
+function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string, home: boolean): VerticalResolution {
+  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical), { homeScope: home });
 }
 
 /**
@@ -2971,16 +2997,21 @@ function edgeEnds(
   scopes: readonly Scope[],
   consumer: Scope,
   from: string,
+  /** `CrossVerticalOptions.homeScopeEnds`: the home scope stands for an app with several installs. */
+  home: boolean,
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
+  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical, home);
+  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id && home) {
+    return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
+  }
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
     return {
       reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
     };
   }
-  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
+  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from, home);
   if (producer.outcome !== 'resolved') {
     return {
       reason:
@@ -3012,6 +3043,8 @@ async function sweepEdge(
   wants: WantedEvent[],
   state: ImportState,
   budget: number,
+  /** `CrossVerticalOptions.homeScopeEnds`. */
+  home: boolean,
 ): Promise<CrossVerticalEdge> {
   const vertical = consumer.vertical!;
   const edge = (
@@ -3026,7 +3059,7 @@ async function sweepEdge(
     duplicates: 0,
     ...rest,
   });
-  const ends = edgeEnds(scopes, consumer, from);
+  const ends = edgeEnds(scopes, consumer, from, home);
   if ('reason' in ends) return edge({ state: 'unresolved', reason: ends.reason });
   const { source } = ends;
   const at = { producer: source };
@@ -3155,6 +3188,7 @@ export async function crossVerticalHealth(
     history: { available: true, reason: null },
   };
   const cv = options.crossVertical ?? {};
+  const home = cv.homeScopeEnds === true;
   // No reach, on a host whose apps live in their own deployments (the shared control plane without
   // DISPATCH): this host's own verbs cannot see a single hosted scope, and its registered modules
   // import nothing, so the default would report "no edges". That is an answer it cannot give.
@@ -3180,17 +3214,15 @@ export async function crossVerticalHealth(
   };
 
   const listed = await (async () => {
-      const scopes = (await host.admin.listScopes(actor, { status: 'active', tenantId })).filter(
-        (s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null,
-      );
-      if (options.focus === undefined) return { scopes, candidates: await candidatesOf(scopes, { known }) };
+      const { scopes, judged } = edgeScopes(await host.admin.listScopes(actor, { status: edgeScopeStatuses(home), tenantId }));
+      if (options.focus === undefined) return { judged, candidates: await candidatesOf(scopes, { known }) };
       const focus = scopes.find((s) => s.id === options.focus);
-      if (!focus) return { scopes, candidates: [] as readonly Scope[] };
+      if (!focus) return { judged, candidates: [] as readonly Scope[] };
       const [into, outOf] = await Promise.all([
         candidatesOf([focus], { known }),
         candidatesOf(scopes, { from: focus.vertical, known }),
       ]);
-      return { scopes, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
+      return { judged, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
     })().then(
       (v) => ({ ok: true as const, ...v }),
       (err: unknown) => ({ ok: false as const, error: message(err) }),
@@ -3199,7 +3231,7 @@ export async function crossVerticalHealth(
     report.unavailable = `could not list this tenant's apps that import events: ${listed.error}`;
     return report;
   }
-  const { scopes, candidates } = listed;
+  const { judged, candidates } = listed;
   const focusScope = 'focus' in listed ? listed.focus : undefined;
   const focusVertical = focusScope?.vertical;
 
@@ -3277,7 +3309,7 @@ export async function crossVerticalHealth(
     });
 
     async function edgeHealthOf(from: string, wants: WantedEvent[]): Promise<EdgeHealth> {
-      const ends = edgeEnds(scopes, consumer, from);
+      const ends = edgeEnds(judged, consumer, from, home);
       if ('reason' in ends) return edge(from, { state: 'unresolved', reason: ends.reason });
       const { source } = ends;
       const cursor = state.cursors.find((c) => c.source === source.scopeId) ?? null;
