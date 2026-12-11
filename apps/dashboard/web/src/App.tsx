@@ -26,7 +26,7 @@ import { Overview } from './views/Overview';
 import { AddFromCode, VerticalDetail, VerticalDetailSkeleton } from './views/Verticals';
 import { installsOf, ownedVerticalOf } from './lib/app-objects';
 import { CreateApp, type CreateAppInput } from './views/CreateApp';
-import { ResumePeopleDialog, peopleChoiceOwed } from './components/PeopleMasterPicker';
+import { InstallChoiceDialog, installChoiceOwed, type InstallChoice } from './components/InstallChoiceDialog';
 import { AppDetail } from './views/AppDetail';
 import { Team } from './views/Team';
 import { Domains } from './views/Domains';
@@ -625,6 +625,31 @@ export function App() {
     [reloadApps, teamClient],
   );
 
+  // A resume and a retry ask the install form's two choices again, when the app owes one: where its
+  // people come from (K-63) and which installs its contract uses bind to. The first attempt's own
+  // choices were not recorded.
+  const [choiceAsk, setChoiceAsk] = useState<{
+    verb: 'Resume' | 'Retry';
+    appName: string;
+    people: PeopleMasterChoices | null;
+    contracts: ContractChoices | null;
+    resolve: (choice: InstallChoice | null) => void;
+  } | null>(null);
+  const askInstallChoice = useCallback(
+    async (verb: 'Resume' | 'Retry', scopeId: string): Promise<InstallChoice | null> => {
+      const row = apps.find((a) => a.app_scope_id === scopeId);
+      if (!row) return {};
+      // Unreadable choices offer none: the server then binds, or refuses, as it would without one.
+      const [people, contracts] = await Promise.all([
+        loadPeopleChoices(row.vertical_slug).catch(() => null),
+        loadContractChoices(row.vertical_slug).catch(() => null),
+      ]);
+      if (!installChoiceOwed(people, contracts)) return {};
+      return new Promise((resolve) => setChoiceAsk({ verb, appName: row.name, people, contracts, resolve }));
+    },
+    [apps, loadContractChoices, loadPeopleChoices],
+  );
+
   const retryingRef = useRef(false);
   const retryApp = useCallback(
     async (scopeId: string) => {
@@ -635,7 +660,9 @@ export function App() {
         if (DEV_MOCK) {
           setApps((a) => a.map((x) => (x.app_scope_id === scopeId ? { ...x, status: 'provisioning' } : x)));
         } else {
-          await teamClient().retryApp({ scopeId });
+          const choice = await askInstallChoice('Retry', scopeId);
+          if (choice === null) return;
+          await teamClient().retryApp({ scopeId, ...choice });
           await reloadApps();
         }
         go('/apps');
@@ -649,16 +676,9 @@ export function App() {
         retryingRef.current = false;
       }
     },
-    [reloadApps, teamClient],
+    [askInstallChoice, reloadApps, teamClient],
   );
 
-  // K-63: a resume of an app that takes its people from another, in a team with several installs of
-  // that one, asks which first; the stuck install's own choice was not recorded.
-  const [resumeAsk, setResumeAsk] = useState<{
-    appName: string;
-    choices: PeopleMasterChoices & { master: string };
-    resolve: (peopleMaster: string | null) => void;
-  } | null>(null);
   const resumingRef = useRef(false);
   const resumeApp = useCallback(
     async (scopeId: string) => {
@@ -668,16 +688,9 @@ export function App() {
         if (DEV_MOCK) {
           setApps((a) => a.map((x) => (x.app_scope_id === scopeId ? { ...x, status: 'active' } : x)));
         } else {
-          const row = apps.find((a) => a.app_scope_id === scopeId);
-          // Unreadable choices offer none: the resume then binds as it would without one.
-          const choices = row ? await loadPeopleChoices(row.vertical_slug).catch(() => null) : null;
-          let peopleMaster = '';
-          if (row && peopleChoiceOwed(choices)) {
-            const answer = await new Promise<string | null>((resolve) => setResumeAsk({ appName: row.name, choices, resolve }));
-            if (answer === null) return;
-            peopleMaster = answer;
-          }
-          await teamClient().resumeApp({ scopeId, ...(peopleMaster ? { peopleMaster } : {}) });
+          const choice = await askInstallChoice('Resume', scopeId);
+          if (choice === null) return;
+          await teamClient().resumeApp({ scopeId, ...choice });
           await reloadApps();
         }
         setToast({ status: 'success', title: 'Resumed', detail: 'Setup finished — the app is active.' });
@@ -690,7 +703,7 @@ export function App() {
         resumingRef.current = false;
       }
     },
-    [apps, loadPeopleChoices, reloadApps, teamClient],
+    [askInstallChoice, reloadApps, teamClient],
   );
 
   const promoteDeployment = useCallback(
@@ -1329,13 +1342,15 @@ export function App() {
         </div>
       </Dialog>
 
-      {resumeAsk && (
-        <ResumePeopleDialog
-          appName={resumeAsk.appName}
-          choices={resumeAsk.choices}
+      {choiceAsk && (
+        <InstallChoiceDialog
+          verb={choiceAsk.verb}
+          appName={choiceAsk.appName}
+          people={choiceAsk.people}
+          contracts={choiceAsk.contracts}
           onAnswer={(answer) => {
-            resumeAsk.resolve(answer);
-            setResumeAsk(null);
+            choiceAsk.resolve(answer);
+            setChoiceAsk(null);
           }}
         />
       )}

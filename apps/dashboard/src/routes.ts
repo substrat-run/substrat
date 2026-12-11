@@ -1528,7 +1528,9 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/retry-app': {
     summary: 'Re-provision a failed app under a fresh scope (409 unless it failed)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // Both choices as the install takes them: the failed attempt's are not kept, and a retry whose
+    // contract uses cannot be bound is refused (409) with the failed app left as it is.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/retry' },
     status: 201,
