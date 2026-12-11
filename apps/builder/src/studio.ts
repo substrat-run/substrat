@@ -13,7 +13,7 @@
  * and one module of the studio's own: **turns**, a summary row per turn across
  * every team, which is what the console filters on (turns.ts).
  *
- * One fixed node, Meridian-DEV_NODE-style constants. Team boundaries are held by
+ * One fixed node, as constants (a hard-coded tenant + scope pair). Team boundaries are held by
  * the per-team BuilderAgent, which only ever names its own projects' threads;
  * moving both records to per-team scopes is the step after this one.
  */
@@ -26,7 +26,7 @@ import { TURNS_PERM, turnsModule } from './turns.js';
 /** The modules the studio's ScopeDO bundles — worker.ts builds the DO class from this list. */
 export const STUDIO_MODULES = [meteringModule, assistantModule, turnsModule];
 
-/** The studio's fixed node — valid ULIDs, same shape as Meridian's DEV_NODE. */
+/** The studio's fixed node — valid ULIDs, a hard-coded tenant + scope pair. */
 export const STUDIO_NODE = {
 	tenantId: tenantId.parse('01JZ0000000000000000STD001'),
 	scopeId: scopeId.parse('01JZ0000000000000000STD002'),

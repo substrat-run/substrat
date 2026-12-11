@@ -35,13 +35,13 @@ import {
  *    derives its behavioural pair from `permission` (#891).
  * 2. The format could not hold them. A narrowed check named `entity: '<a type
  *    from a declared registry>'`, and this engine narrows to a subject whose type
- *    is the VERTICAL's — Meridian's `employee`, which appears in no registry
+ *    is the VERTICAL's — an HR vertical's `employee`, which appears in no registry
  *    absence can see. #890's `entityFrom` did not reach it either: it changes
  *    where the type name comes from, not that it has to be a name someone
  *    declared. `refFrom` names the field carrying the whole ref, so the type
  *    travels with it and needs no name here at all (#896).
  *
- * What is deliberately NOT here is `http`: an engine owns no URL shape. Meridian
+ * What is deliberately NOT here is `http`: an engine owns no URL shape. A vertical
  * composes this engine by CALL — importing `requestAbsence`, `balanceAsOf` and
  * the rest into its own operations — so these bindings are the engine's default
  * surface rather than the path any vertical serves.
@@ -63,8 +63,7 @@ import {
  * - **`list-requests` narrows only when the caller supplies a subject.** An
  *   `optional` field behind `refFrom` would claim a narrowing that a caller
  *   omitting it never gets — the unsafe direction for a review artifact to be
- *   wrong in, and the same call Meridian's `hr/list-leave-types` and Shop's
- *   `catalog` made (#892).
+ *   wrong in (#892).
  *
  * ## Paging, and why no `over`
  *
@@ -190,7 +189,7 @@ export const absenceOperations = defineOperations(absenceEntities, ABSENCE_PERMI
     // `effectiveDate` is the order and is NOT unique — it is caller-supplied, so
     // an accrual dated last year may be written today. The cursor is therefore
     // the (effectiveDate, id) pair, the same pair the SQL orders by; `sortKey`
-    // names the field a reader sorts by, as Handlebar's timeline does over a rowid.
+    // names the field a reader sorts by.
     paged: { sortKey: 'effectiveDate' },
   },
 });

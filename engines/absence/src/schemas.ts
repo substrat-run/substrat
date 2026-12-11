@@ -40,7 +40,7 @@ export const signedDecimal = z.string().regex(/^-?\d+(\.\d{1,6})?$/, 'must be a 
  * Every write names its subject: the vertical's opaque noun + the erasure key.
  *
  * The `ref` here is what #896 is about. Its `entityType` is the VERTICAL's —
- * Meridian passes `employee` — and this engine has no name for it, cannot declare
+ * an HR vertical passes `employee` — and this engine has no name for it, cannot declare
  * one, and is built not to know: *"It knows NOTHING about who a subject is (the
  * vertical owns the directory)."* An operation narrowing to it declares
  * `refFrom` and points at the field, because the field carries the type.

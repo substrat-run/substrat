@@ -185,7 +185,7 @@ systemSwitchContractSuite('adapter-cloudflare, scope-local permissions', async (
  * `apps/control-plane` sets it. A hosted scope's grants live in its vertical's deployment,
  * and this host's own `SCOPE` namespace is the placeholder — so the switch must be moved
  * THERE and audited HERE. The far end is a recording fake; the real one (the VerticalClient
- * against a deployed vertical's `/internal/system-switch`) is proven in `demos/meridian`.
+ * against a deployed vertical's `/internal/system-switch`) is not driven here.
  *
  * The placeholder is not empty in this test, deliberately: the scope is provisioned on
  * this host, so its own DO holds a live grant. That is what makes "the placeholder was

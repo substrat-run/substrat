@@ -410,7 +410,7 @@ point of the console.
 
 One exception, and only one: a module's **own declared schedule**, fired through the system
 door, is not gated on the module's key ([#1654](https://github.com/substrat-run/substrat/issues/1654)).
-A composed published module's schedule (meridian's `absence/expire-stale`) would otherwise fail on every
+A composed published module's schedule (`engine-absence`'s `absence/expire-stale`) would otherwise fail on every
 install that holds the app's keys but not the module's. Its authority is the schedule's
 `system:<moduleId>` grant, which provisioning seats and the kill switch pulls; every
 request-reachable door still demands the key. The full rule and its cost are in

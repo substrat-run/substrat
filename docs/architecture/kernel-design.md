@@ -891,7 +891,7 @@ since their own `entitlementKey` gate is untouched.
 
 **One exception: a module's own declared schedule, fired through the system door
 ([#1654](https://github.com/substrat-run/substrat/issues/1654)).** A composed published module's
-schedule runs in the module's name (meridian composes `engine-absence` by call, and
+schedule runs in the module's name (an app composes `engine-absence` by call, and
 `absence/expire-stale` is the module's operation), but a standard install grants the
 *app's* keys, so the gate refused it on every install. For an invoke through
 `getSystemScope` (#383) whose operation is bound by that same module *and* declared in its
@@ -1811,8 +1811,8 @@ twelfth once a module's own tables were, #2068):
    personal reply is deleted by its `owner` principal. The receipt reports at entity
    granularity, so it cannot list shared replies separately from the reached
    `savedReply` entity.
-   The other in-repo models still warned on by `lint:model` are shop, tock, todo,
-   callout, meridian, handlebar, and engine-invites. Their own subject links need
+   The other in-repo models still warned on by `lint:model` are tock, todo,
+   callout, and engine-invites. Their own subject links need
    adoption before their table data is inside this guarantee.
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until

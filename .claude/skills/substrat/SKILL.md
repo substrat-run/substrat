@@ -150,8 +150,8 @@ scope transaction and gets `ctx.connection(provider)`.
 
 Vocabulary, price list, screens, roles, and any domain the engines don't own. If the
 user's core noun isn't a job/inspection, this is most of the app — **and that is a normal,
-supported outcome, not a failure.** `demos/shop` in the Substrat repo is an entire
-e-commerce vertical with zero engine imports.
+supported outcome, not a failure.** `demos/manyfold` in the Substrat repo is an entire
+headless CMS with zero engine imports.
 
 ### Deliver it like this
 
@@ -239,7 +239,7 @@ in plain language, so nothing there is a surprise:
      TOFU owner claim, invites) as a third DO store, read the platform-delivered
      `substrat:auth` config per scope (`authWiring`), and build `oidcRpAuthProvider` per
      request — `@substrat-run/vertical-host/worker-door` does all of it, and
-     `demos/meridian/src/worker.generated.ts` is the reference. The dashboard's New-app
+     `demos/ticket0/src/worker.generated.ts` is the reference. The dashboard's New-app
      **Identity** section does the automatic half (dynamic client registration at the
      issuer + `/internal/configure` delivery) — but ONLY at app creation, and only for
      verticals that implement this seam. An install created without the identity choice
@@ -441,7 +441,7 @@ see other customers' data?*
 Only if the user asks. Local-first is a legitimate stopping point.
 
 Substrat runs on Cloudflare via `@substrat-run/adapter-cloudflare` (Durable Objects).
-`demos/ticket0/src/worker.generated.ts` and `demos/meridian/src/worker.generated.ts`
+`demos/ticket0/src/worker.generated.ts` and `demos/manyfold/src/worker.generated.ts`
 (both generated, `substrat.entry`) are the references for the Worker topology (own ScopeDO + IdentityDO). A vertical declares what it needs at runtime with a `substrat.runtimeNeeds`
 block in `package.json` (stores, node-compat, build) instead of hand-authoring wrangler
 config — though the demos still ship an authored `wrangler.jsonc` today.

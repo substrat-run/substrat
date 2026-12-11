@@ -6207,17 +6207,17 @@ export function scopeHostContractSuite(
         // D-30's blast-radius boundary, made real: verticals are built by
         // different companies (D-33), so one vendor's host code must not reach a
         // credential another vendor connected for the same tenant.
-        expect(await host.admin.openConnection(t1, 'handlebar', 'scrive')).toBeUndefined();
+        expect(await host.admin.openConnection(t1, 'tock', 'scrive')).toBeUndefined();
         // …and the same tenant may connect the SAME provider for another vertical.
         await host.admin.createConnection(staff, {
           id: connectionId.parse(ulid()),
           tenantId: t1,
-          vertical: 'handlebar',
+          vertical: 'tock',
           provider: 'scrive',
           label: 'Nordljus Scrive (bike shop)',
           secret: { accessToken: 'tok-other-vertical' },
         });
-        const open = await host.admin.openConnection(t1, 'handlebar', 'scrive');
+        const open = await host.admin.openConnection(t1, 'tock', 'scrive');
         expect(open?.secret).toEqual({ accessToken: 'tok-other-vertical' });
       });
 

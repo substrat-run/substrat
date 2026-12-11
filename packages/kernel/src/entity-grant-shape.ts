@@ -28,7 +28,7 @@ declare const console: { warn(message: string): void };
  * A declared entity-grant SHAPE, reconciled (#2071).
  *
  * A vertical declares the keys a person is given on their own record (`ENTITY_GRANTS`:
- * meridian's `EMPLOYEE_SELF` on `employee`, todo's owner grant on `owner`). They used to be
+ * an HR vertical's self grant on `employee`, todo's owner grant on `owner`). They used to be
  * minted key by key, once, when the person arrived, so a key added to the shape by a later
  * release reached only the people who arrived after it, while `PERMISSIONS.md` said everyone
  * held it.

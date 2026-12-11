@@ -9,13 +9,13 @@ import { firstPartyConnectionDoor, firstPartyPassReturnDoor, landConnectionSweep
  */
 describe('a first-party connection door', () => {
   const tenantId = ulid();
-  const at = { tenantId, vertical: 'meridian' };
+  const at = { tenantId, vertical: 'ticket0' };
 
   function host(liveId: string) {
     const calls: string[] = [];
     const h = {
       admin: {
-        openConnection: async () => ({ id: liveId, tenantId, vertical: 'meridian', provider: 'scrive', secret: { token: 't' }, expiresAt: null }),
+        openConnection: async () => ({ id: liveId, tenantId, vertical: 'ticket0', provider: 'scrive', secret: { token: 't' }, expiresAt: null }),
         getConnectorState: async (id: string, key: string, of?: { tenantId: string }) => void calls.push(`get ${id} ${key} ${of?.tenantId ?? 'unnamed'}`),
         putConnectorState: async (id: string, key: string) => void calls.push(`put ${id} ${key}`),
         listConnectorState: async (id: string) => (calls.push(`list ${id}`), []),
@@ -39,7 +39,7 @@ describe('a first-party connection door', () => {
     await conn.scope(scope);
     await conn.attachments(scope);
     expect(calls).toEqual([`get ${id} k unnamed`, `get ${id} k ${tenantId}`, `use ${id} true ${tenantId}`, `scope ${id} ${scope}`, `attachments ${id} ${scope}`]);
-    expect(conn.connection).toMatchObject({ id, tenantId, vertical: 'meridian', provider: 'scrive' });
+    expect(conn.connection).toMatchObject({ id, tenantId, vertical: 'ticket0', provider: 'scrive' });
   });
 
   it("holds the opened egress to the credential's binding beneath the use recorder, so a refusal is a failed use (D-81, #3640)", async () => {
@@ -116,7 +116,7 @@ describe('a first-party connection sweep over the call contract', () => {
     const calls: string[] = [];
     const h = {
       admin: {
-        openConnection: async () => ({ id: liveId, tenantId, vertical: 'meridian', provider: 'planima', secret: { token: 't' }, expiresAt: null }),
+        openConnection: async () => ({ id: liveId, tenantId, vertical: 'ticket0', provider: 'planima', secret: { token: 't' }, expiresAt: null }),
         getConnectorState: async () => undefined,
         putConnectorState: async (_: string, key: string) => void calls.push(`put ${key}`),
         listConnectorState: async () => [],
@@ -130,7 +130,7 @@ describe('a first-party connection sweep over the call contract', () => {
     const options = { currency: 'SEK' };
     return {
       binding: { scopeId, operation: 'maintenance/record-plan', permission: 'plan:record', options, declared: options, boundAt: '2026-06-01T00:00:00.000Z' },
-      at: { tenantId, vertical: 'meridian' },
+      at: { tenantId, vertical: 'ticket0' },
       state: [{ key: `binding:${scopeId}`, value: { scopeId } }],
     };
   };
@@ -154,7 +154,7 @@ describe('a first-party connection sweep over the call contract', () => {
     expect(seen[0]!.request).toMatchObject({
       role: 'sweep-connection',
       provider: 'planima',
-      connection: { id, tenantId, vertical: 'meridian', secret: { token: 't' } },
+      connection: { id, tenantId, vertical: 'ticket0', secret: { token: 't' } },
       bindings: [a.binding, b.binding],
       state: [...a.state, ...b.state],
       config: { apiBase: 'https://planima.example' },

@@ -69,9 +69,9 @@ describe('BROKER_DELIVERY_LAKE_STREAM reaches the bind only when ready (#3472)',
 
   it('passes an exact app list to the uploader and binds nothing for an invalid list', () => {
     const setting = `${stream}@${BROKER_DELIVERY_STREAM_SCHEMA_ID}`;
-    expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,meridian'))).toMatchObject({
+    expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,ticket0'))).toMatchObject({
       brokerDeliveryLakeStream: stream,
-      brokerDeliveryLakeApps: new Set(['acme/todo', 'meridian']),
+      brokerDeliveryLakeApps: new Set(['acme/todo', 'ticket0']),
     });
     expect(wfpUploaderOptionsFor(env(setting, 'acme/todo,*'))?.brokerDeliveryLakeStream).toBeUndefined();
   });

@@ -32,7 +32,7 @@ anropar. En app sätter samman publicerade moduler på samma sätt som ett progr
 bibliotek, förutom att bibliotekets invarianter upprätthålls underifrån i stället för att man
 litar på dem.
 
-Kodförrådet innehåller åtta demoappar, varav en är ett plugin till en annan (kapitel 8). Två av
+Kodförrådet innehåller fem demoappar, varav en är ett plugin till en annan (kapitel 8). Två av
 dem är referensimplementationerna. De besvarar olika frågor, och de är referenser *för att de
 används*. En demo som ingen kör ruttnar, hur komplett den än ser ut.
 
@@ -149,7 +149,7 @@ plattformsuppdrag som väntar på tömningen. Så en genomgång skickar till hö
 plats för, och håller en reserv för e-post som inte får vänta. En kö töms över flera genomgångar i
 stället för att slå i taket.
 
-Modulen är publicerad på npm och används av Handlebar. E-post är fortfarande dess enda kanal.
+Modulen är publicerad på npm. E-post är fortfarande dess enda kanal.
 [The notifications reference](/engines/notifications/) (på engelska) har anropsformen och
 förutsättningarna.
 

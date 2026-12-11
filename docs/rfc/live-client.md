@@ -601,7 +601,7 @@ scaffold and the studio's apps call a generic `/api/invoke` with strings.
   client, since those are the calls people write today. An exception is a comment with a reason.
 - **An existing app moves in four steps, each useful alone:** declare `substrat.client`; replace calls the rule
   points at; re-emit the entry, which mounts the route; change a fetch to `live(…)` one screen at a time. An app whose
-  operations declare no routes starts by declaring them; Shop, Meridian and Manyfold are there today.
+  operations declare no routes starts by declaring them; Manyfold is there today.
 
 ## 12. The alternatives
 

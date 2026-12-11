@@ -172,8 +172,8 @@ jobs:
         run: |
           node tools/ci-parallel.mjs <<'GATES'
           # The judge that skips a deploy workflow's preview when a PR changes nothing the vertical
-          # uploads (meridian-deploy.yml, substrat-deploy.yml). After the build, because one test holds
-          # its closure rule to the CLI's own built `collectSourceSnapshot` on both verticals.
+          # uploads (substrat-deploy.yml). After the build, because one test holds its closure rule to
+          # the CLI's own built `collectSourceSnapshot` on the vertical.
           pnpm test:preview-scope
           # The deploy workflows' wait for the builder a release ships (#3503): what each answer means.
           pnpm test:builder-toolchain-wait
@@ -288,8 +288,8 @@ jobs:
           # cron iterates only its own module-less host's schedules, so a CP-less vertical
           # has to bring its own timer. This loads the SAME module registrations
           # lint:permissions does — a text rule cannot see a composed engine's schedules
-          # (meridian's only schedule is engine-absence's, never named in meridian's own
-          # source) — and refuses a worker entry with no sweeper wired. Needs the build
+          # (an engine's schedule is declared on its manifest, never named in the vertical's
+          # own source) — and refuses a worker entry with no sweeper wired. Needs the build
           # above, same reason lint:permissions does.
           pnpm test:schedule-sweeper
           pnpm lint:schedule-sweeper
@@ -826,7 +826,7 @@ jobs:
           --filter "@substrat-run/cli..."
           --filter "@substrat-run/kernel..."
           --filter "@substrat-run/adapter-sqlite..."
-          --filter "@substrat-run/demo-meridian^..."
+          --filter "@substrat-run/demo-tock^..."
           --filter "@substrat-run/demo-ticket0..."
           build
       - name: test

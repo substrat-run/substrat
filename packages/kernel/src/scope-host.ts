@@ -5942,8 +5942,8 @@ export interface OperationEntitlement {
  *
  * Why the SKU is not the switch there: a composed engine's schedule runs in the engine's
  * name, but the engine is loaded into the scope by the VERTICAL that composes it, and a
- * standard install grants the vertical's keys, not the engine's (meridian composes
- * `engine-absence` by call; its `absence/expire-stale` was refused on every install).
+ * standard install grants the vertical's keys, not the engine's (a vertical composing
+ * `engine-absence` by call saw its `absence/expire-stale` refused on every install).
  * The schedule's authority is already the `system:<moduleId>` grant — seated only by
  * provisioning a scope with that module registered, holding exactly the permissions the
  * schedules declare, and pulled by the kill switch (#1666). "The grant IS the switch"

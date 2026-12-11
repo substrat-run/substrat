@@ -16,7 +16,7 @@
  *
  * So there is no entity for the kit to create out of this engine's own registry,
  * and `refEntityType` is where the harness supplies one. It names `employee` —
- * Meridian's noun, not absence's — and `createEntity` mints a bare ULID for it
+ * an HR vertical's noun, not absence's — and `createEntity` mints a bare ULID for it
  * without writing a row anywhere, because a subject ref is exactly that: an
  * opaque pointer the vertical owns. A grant resolves against the ref whether or
  * not any table on this side has heard of it, which is what makes the engine's

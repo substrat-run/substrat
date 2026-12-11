@@ -19,7 +19,7 @@
  * ## What it emits
  *
  * The shape of the scaffold template's `src/worker.ts`, which was written to fit any vertical
- * whose provision module exports the same few names, plus meridian's refusal of an unknown
+ * whose provision module exports the same few names, plus a refusal of an unknown
  * `/internal/*` verb with a 501, so a platform call never reads a 200 fallback. A vertical's own
  * HTTP routes, when it declares a `routes` module, are mounted between the door and the declared
  * operations, and the entry then exports the `Env` and `EntryRoutes` types that module is written

@@ -30,7 +30,7 @@ Vocabulary, roles, pricing, screens, workflow, the shape of the API its own scre
 app composes published modules the way an application composes libraries, except the library's
 invariants are enforced from below rather than trusted.
 
-The repo carries eight demo apps, one of them a plugin of another (chapter 8).
+The repo carries five demo apps, one of them a plugin of another (chapter 8).
 Two of them are the reference implementations. They answer different questions, and they
 are references *because they are used*. A demo nobody runs rots, however complete it looks.
 
@@ -144,7 +144,7 @@ requests waiting for the drain. So a pass sends to at most the room left, and ke
 reserve for mail that must not wait. A backlog drains across passes instead of meeting the
 cap.
 
-The module is published to npm and used by Handlebar. Email is still its only channel. The
+The module is published to npm. Email is still its only channel. The
 [notifications reference](/engines/notifications/) has the calling shape and prerequisites.
 
 ## Assistant: the conversation record and the run are separate

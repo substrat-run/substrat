@@ -180,7 +180,7 @@ function token(): string {
   return out;
 }
 
-/** `meridian-x7k…` from a vertical slug: its readable part, then the token. The address's `+tag`. */
+/** `ticket0-x7k…` from a vertical slug: its readable part, then the token. The address's `+tag`. */
 export function mintLocalPart(vertical: string): string {
   const slug =
     vertical

@@ -34,7 +34,8 @@ the customer-portal walk work — see [Composing](./composing#portal-reads).
 ::: tip There is no `workorder/create` operation — and that is the design
 The module registers no `create`. Creation is the in-scope function `createWorkOrder(ctx, …)`
 only, because **the app must price and label the order first**: it arrives from a
-felanmälan, a booking, a ticket. `demos/handlebar` reaches it through `bike-shop/create-repair`.
+felanmälan, a booking, a ticket. The `npm create substrat` template reaches it through
+`shop/create-repair`.
 
 The hole is deliberate and load-bearing — the module owns the state machine, the app
 owns vocabulary and pricing, and the module leaves a gap exactly where the app belongs.

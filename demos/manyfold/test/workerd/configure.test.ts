@@ -222,7 +222,7 @@ describe('a delivered substrat:auth switches the install to the per-install issu
   });
 
   it('pinned: an oidc choice that does not parse falls back to the binding default; one that parses but is incomplete is a 503', async () => {
-    // Not a URL: `authChoice` rejects it, so it reads as nothing delivered (same as meridian).
+    // Not a URL: `authChoice` rejects it, so it reads as nothing delivered.
     const bad = await install();
     expect((await deliver(bad, JSON.stringify({ mode: 'oidc', issuer: 'not a url', clientId: 'c' }))).status).toBe(200);
     expect(await (await get(bad, '/api/auth/login')).json()).toMatchObject({ issuer: BINDING_ISSUER });

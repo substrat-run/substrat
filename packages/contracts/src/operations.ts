@@ -270,8 +270,8 @@ type PermissionCheck<O, Entities, Engines, PermKey extends string> = {
  * `entityFrom` still ends at a type someone declared: the field names it, the
  * schema bounds it, and the kit creates one. An engine composed by a vertical
  * narrows to a noun that is in NO registry it can see — `engines/absence` checks
- * `absence:read` against `input.subject`, and the subject is Meridian's
- * `employee`, which absence cannot name and by design does not know:
+ * `absence:read` against `input.subject`, and the subject is an HR
+ * vertical's `employee`, which absence cannot name and by design does not know:
  *
  * > It knows NOTHING about who a subject is (the vertical owns the directory).
  *
@@ -3829,8 +3829,8 @@ const pagedInputFields = {
  * whether *some* `.parse` appears in a handler body, not whether it is the
  * declared schema, at the boundary, before the first read of a field. And it is
  * unfulfillable where the schema is declared inline (`input: z.object({…})`) —
- * callout, handlebar and todo declare 25 inputs with no identifier a handler
- * could name, and the reference implementation is one of them.
+ * three demos declared 25 inputs with no identifier a handler could name, and the
+ * reference implementation (todo) is one of them.
  *
  * So the host parses instead, from the same declaration that already produces
  * the manifest, the routes and the OpenAPI document. `mountOperations` already

@@ -196,7 +196,7 @@ describe('engine-invoicing', () => {
   });
 
   it('negative lines are a real mechanism: a discount keeps the total net', async () => {
-    // Not a quirk — demos/shop emits its discount exactly this way, and the
+    // Not a quirk — a storefront emits its discount exactly this way, and the
     // engine's docs describe it. Pinned so it cannot regress into a rejection.
     await h.emit(orderPlaced('ord-1', [line('kaffe', '189'), line('rabatt', '-18.9')]));
     const [u] = await list();

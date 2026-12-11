@@ -45,9 +45,8 @@ one keyed sweep while the scope's aggregate numbers survive.
 
 `absence.leave-type-configured` is `piiClass: 'none'` — policy, not people.
 
-The module never invents that id: the app passes it on every write (Meridian passes
-the employee id its whole hr.\* spine already shreds on; a route planner passes its
-resource id). Choosing an id that actually maps to the person is the app's
+The module never invents that id: the app passes it on every write (an HR app passes
+the employee id it already shreds on; a route planner passes its resource id). Choosing an id that actually maps to the person is the app's
 responsibility, stated here because nothing downstream can fix a wrong choice.
 
 ## Versioning

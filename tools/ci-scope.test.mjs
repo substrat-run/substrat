@@ -337,7 +337,7 @@ test('readersOf: kernel and adapter-sqlite source select the CLI, whose push lin
 test("readersOf: todo's model.json and PERMISSIONS.md select console-data, whose local suite reads them", () => {
   assert.deepEqual(readersOf(['demos/todo/model.json']), ['@substrat-run/console-data']);
   assert.deepEqual(readersOf(['demos/todo/PERMISSIONS.md']), ['@substrat-run/console-data']);
-  assert.deepEqual(readersOf(['demos/todo/openapi.json', 'demos/shop/model.json']), []);
+  assert.deepEqual(readersOf(['demos/todo/openapi.json', 'demos/tock/model.json']), []);
 });
 test('READS: every entry names a suite that exists, in the package it names', () => {
   // A misspelled or renamed reader is a pnpm filter that selects nothing, silently.
@@ -418,25 +418,25 @@ test('a shard builds the apps nested under the packages it tests', () => {
     { name: 'auth', dir: 'demos/auth-server' },
     { name: 'auth-app', dir: 'demos/auth-server/app' },
     { name: 'auth-server-2', dir: 'demos/auth-server-2' },
-    { name: 'shop', dir: 'demos/shop' },
-    { name: 'shop-admin', dir: 'demos/shop/admin' },
+    { name: 'todo', dir: 'demos/todo' },
+    { name: 'todo-app', dir: 'demos/todo/app' },
   ];
   assert.deepEqual(buildNames(['auth'], all), ['auth', 'auth-app']);
   assert.deepEqual(buildNames(['auth-app'], all), ['auth-app']);
-  assert.deepEqual(buildNames(['shop', 'auth-server-2'], all), ['auth-server-2', 'shop', 'shop-admin']);
+  assert.deepEqual(buildNames(['todo', 'auth-server-2'], all), ['auth-server-2', 'todo', 'todo-app']);
 });
 
 test('a CLI shard builds the demos its push suite reads and their engine dependencies', () => {
-  const demoNames = ['@substrat-run/demo-meridian', '@substrat-run/demo-ticket0'];
+  const demoNames = ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'];
   const all = [{ name: '@substrat-run/cli', dir: 'packages/cli' },
-    { name: demoNames[0], dir: 'demos/meridian' },
-    { name: demoNames[1], dir: 'demos/ticket0' }];
+    { name: demoNames[0], dir: 'demos/ticket0' },
+    { name: demoNames[1], dir: 'demos/tock' }];
   const names = buildNames(['@substrat-run/cli'], all);
   assert.deepEqual(names, ['@substrat-run/cli', ...demoNames]);
   const selected = JSON.parse(execFileSync('pnpm', ['-r', ...names.map((name) => `--filter=${name}...`), 'list', '--depth', '-1', '--json'], {
     cwd: new URL('../', import.meta.url), encoding: 'utf8',
   })).map((p) => p.name);
-  for (const engine of ['absence', 'protocol', 'metering']) {
+  for (const engine of ['metering']) {
     assert.ok(selected.includes(`@substrat-run/engine-${engine}`), `build must include engine-${engine}`);
   }
 });

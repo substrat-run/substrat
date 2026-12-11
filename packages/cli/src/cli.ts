@@ -769,7 +769,7 @@ async function cmdPush(): Promise<void> {
   if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
-  // a flag still wins. So `cd demos/meridian && substrat push` needs no --slug/--name.
+  // a flag still wins. So `cd demos/ticket0 && substrat push` needs no --slug/--name.
   // The layer rules first (#955) — before authentication and before the registry round-trip
   // that picks the next version. `push()` runs them too (the gate belongs to the push, not to
   // one command's argument handling); running them here as well is what keeps a violating

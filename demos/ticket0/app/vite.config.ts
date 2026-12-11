@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Dev ports sit in the demos' private 887x/527x block. :5275 is meridian's, :5279 and
-// :5280 are ticket0's own fake customer sites, so the app takes :5281.
+// Dev ports sit in the demos' private 887x/527x block. :5279 and :5280 are ticket0's
+// own fake customer sites, so the app takes :5281.
 const WEB_PORT = Number(process.env.WEB_PORT ?? 5281);
 const API_PORT = Number(process.env.PORT ?? 8874);
 

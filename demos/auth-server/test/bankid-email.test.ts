@@ -309,10 +309,10 @@ describe('an account with a placeholder address', () => {
     const placeholder = placeholderAccount();
     const id = await emailAccount();
     bindInApp(placeholder, 'ticket0');
-    bindInApp(id, 'meridian');
+    bindInApp(id, 'manyfold');
     const res = await prove((await emailStep()).token);
     expect(res.status).toBe(409);
-    expect(await res.text()).toMatch(/meridian, ticket0/);
+    expect(await res.text()).toMatch(/manyfold, ticket0/);
     expect(bankidOwner()).toBe(placeholder);
     expect(count('user')).toBe(2);
   });

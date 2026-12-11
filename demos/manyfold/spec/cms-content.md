@@ -46,7 +46,7 @@ along it — but the seam is not a package until B.
 
 ## 3. The seam (engine owns lifecycle; vertical owns the typed tables)
 
-The three-layer rule draws the line exactly as in Handlebar:
+The three-layer rule draws the line exactly as a vertical composing the workorder engine does:
 
 - **Engine (eventual) owns the spine and the invariant.** One `content_entry` per logical
   document: its `status`, which revision is the working draft, which is published, and the
@@ -188,7 +188,7 @@ which is exactly what builder-plane already models.
 3. **Cross-type references.** `assetRef`/entity references across types — resolved at delivery by
    join (native, fast) vs. by a second fetch. Affects whether GraphQL ever earns its place.
 4. **Multi-scope roles in the catalog.** The current [catalog](../../../apps/dashboard/src/catalog.ts)
-   hands the owner a flat per-principal grant in one scope; Manyfold wants Meridian's per-scope
+   hands the owner a flat per-principal grant in one scope; Manyfold wants per-scope
    `assignScopeRole` + invites replicated per site. Confirm that is a vertical concern, not a
    catalog change.
 

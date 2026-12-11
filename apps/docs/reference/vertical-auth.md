@@ -112,7 +112,7 @@ try {
 }
 ```
 
-`meridian`, `manyfold` and `ticket0` all mount it, and so does the `create-substrat` template —
+`manyfold` and `ticket0` both mount it, and so does the `create-substrat` template —
 through `workerDoor` rather than by calling it: the door takes the `AUTH` directory binding, reads
 the instance's configuration with `instanceAuthFor`, and mounts `/api/auth/*`, `/api/me` and
 `/api/claim-owner`. A worker that wants something other than the door's composition calls

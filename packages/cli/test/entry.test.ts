@@ -365,7 +365,7 @@ describe('substrat entry (#3525)', () => {
 
   // The real emitter over the repo's reference vertical: the CLI builds the same config the repo
   // tool does, so its --check agrees with `lint:entry` on the checked-in file.
-  it.each(['todo', 'meridian', 'ticket0'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
+  it.each(['todo', 'ticket0'])("agrees with lint:entry on demos/%s's checked-in entry", async (demo) => {
     const dir = resolve(dirname(fileURLToPath(import.meta.url)), `../../../demos/${demo}`);
     expect(await emitEntry(dir, { check: true })).toMatchObject({ code: 0, status: 'clean' });
   });

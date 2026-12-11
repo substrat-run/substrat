@@ -45,7 +45,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
 
   const EMPLOYEE = { entityType: 'employee', entityId: '01JEMPLOYEE0000000000000AA' };
   /** The identity half of the connection — what both reads take. */
-  const ref = () => ({ id: connId, tenantId: t as string, vertical: 'meridian' });
+  const ref = () => ({ id: connId, tenantId: t as string, vertical: 'ticket0' });
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-scrive-inspect-'));
@@ -82,7 +82,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
     const principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'nordljus', name: 'Nordljus' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
       key: 'hr',
@@ -95,7 +95,7 @@ describe('scrive connector — inspection (probe + activity)', () => {
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Nordljus Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },

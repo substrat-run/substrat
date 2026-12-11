@@ -96,7 +96,7 @@ lets an app gate the same behaviour on its own permission.
 whole seam.** Pricing is app vocabulary — a workshop's hourly rate, a property
 manager's ROT split, a shop's article prices — so the module sums what it is given
 (`addMoney` over `Money`, never floats — K-14) and emits the total. `getReportedLines` is
-the read the app prices *from*. Handlebar's `bike-shop/complete-repair` is the reference: read
+the read the app prices *from*. The `npm create substrat` template's `shop/complete-repair` is the reference: read
 the lines, price them in app code, pass them back, all in one transaction.
 
 The one total the lines cannot label is an **empty** completion's, and the module used to

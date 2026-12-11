@@ -9,7 +9,7 @@
  * builder's record-keeping half becoming a vertical (D-31/D-33): when builder
  * teams arrive, recording moves to per-team scopes and this fixed node retires.
  *
- * One fixed node, Meridian-DEV_NODE-style constants: a single studio scope,
+ * One fixed node, as hard-coded tenant + scope constants: a single studio scope,
  * entries attributed per project via `subject` and per turn via the dedupe key.
  * Recording is BEST-EFFORT by design — the turn's value is the commit, and a
  * metering outage must never fail the turn; a miss is logged, and the dedupe

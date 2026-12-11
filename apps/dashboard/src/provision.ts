@@ -257,7 +257,7 @@ export async function createApp(
     baseDomain?: string;
     /**
      * The team's human handle (slugified team name), suffixed into the default
-     * hostname — `callout-sesamy.global.substrat.run` — so two teams' same-named
+     * hostname — `todo-acme.global.substrat.run` — so two teams' same-named
      * apps get distinct, legible URLs instead of first-come-first-served + a ULID
      * tail. Absent (older callers, tests) falls back to the unsuffixed scheme.
      * Existing bindings are never touched: the scheme applies to NEW apps only.
@@ -357,7 +357,7 @@ export async function createApp(
       ? await provisionOnSharedPlane(input.controlPlane, input, step)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
-    // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
+    // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'todo'"),
     // not just the toast — so the failure is visible on the app's Activity panel afterward.
     const reason = e instanceof Error ? e.message : String(e);
     await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
@@ -1160,7 +1160,7 @@ export async function snapshotApp(
 
 /**
  * Bind the copy's preview hostname: the app's own label plus a `--s<tail>` tag —
- * `callout--s1a2b.global.substrat.run`. `--` is reserved by construction (slugify
+ * `todo--s1a2b.global.substrat.run`. `--` is reserved by construction (slugify
  * collapses runs), so a preview can never be mistaken for (or squat) an app's name.
  * The fork's directory row is what the router resolves, so the URL serves the COPY,
  * in the same deployment that holds its bytes; deleting/reaping the copy removes the
@@ -1413,7 +1413,7 @@ async function provisionOnSharedPlane(
   // with the same name — or a fresh attempt after one left an orphaned scope (a failed
   // provision marks the row failed but doesn't release its shared-plane scope) — from
   // colliding on "scope slug 'x' already taken". The hostname below still prefers the clean
-  // name, so the URL stays `meridian.global.substrat.run` whenever it's free.
+  // name, so the URL stays `todo.global.substrat.run` whenever it's free.
   const slug = `${nameSlug}-${scopeTail}`;
   const tenantSlug = `t-${cp.tenantId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10)}`;
 
@@ -1478,7 +1478,7 @@ async function provisionOnSharedPlane(
   });
 
   const domain = input.baseDomain ?? 'substrat.run';
-  // Tenant-suffixed by preference (`callout-sesamy`), the scope-tailed slug as the
+  // Tenant-suffixed by preference (`todo-acme`), the scope-tailed slug as the
   // collision fallback; the unsuffixed ladder only for callers with no handle.
   const labels = input.teamHandle
     ? [`${nameSlug}-${input.teamHandle}`, `${slug}-${input.teamHandle}`]
@@ -1717,7 +1717,7 @@ async function bindDefaultHostname(
 ): Promise<string | null> {
   const base = slugify(args.name);
   const tail = args.scopeId.toLowerCase().slice(-4);
-  // Tenant-suffixed by preference (`callout-sesamy`), scope tail as collision belt.
+  // Tenant-suffixed by preference (`todo-acme`), scope tail as collision belt.
   const labels = args.teamHandle
     ? [`${base}-${args.teamHandle}`, `${base}-${tail}-${args.teamHandle}`]
     : [base, `${base}-${tail}`];

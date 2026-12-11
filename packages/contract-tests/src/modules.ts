@@ -1571,7 +1571,7 @@ export const schedRequestMod: ModuleRegistration = {
 /**
  * #1654's ENGINE: a module composed by call into `composerMod`, with a SKU of its own
  * (`composed-engine`) that the suite's tenant never holds — the shape of `engine-absence`
- * inside meridian, whose install grants `meridian` and `protocol` but not `absence`.
+ * inside a vertical whose install grants its own SKU and `protocol` but not `absence`.
  *
  * - `composed-engine/sweep` is its one declared schedule, checking the permission the
  *   schedule grants. Fired through the system door, it must run without the engine's SKU.

@@ -14,7 +14,7 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, reconcileEnvironmentOwnScope, 
  * `connectionReach` decides which scope may take it; nothing else is reconciled.
  */
 describe("a named environment's scope is reconciled when its own connection is stored (#3530 step 6)", () => {
-  const SLUG = 'meridian';
+  const SLUG = 'ticket0';
   const ENV = 'sandbox';
   let dir: string;
   let host: SqliteScopeHost;
@@ -73,7 +73,7 @@ describe("a named environment's scope is reconciled when its own connection is s
     install = scopeId.parse(ulid());
     env = scopeId.parse(ulid());
     await host.admin.createTenant(actor, { id: t, slug: 'nordljus', name: 'Nordljus' });
-    await host.admin.registerVertical(actor, { slug: SLUG, name: 'Meridian', source: 'builtin' });
+    await host.admin.registerVertical(actor, { slug: SLUG, name: 'Ticket0', source: 'builtin' });
     // An install as one is provisioned today, and a named environment over a pinned preview forked from it.
     await host.provisionScope(actor, { tenantId: t, scopeId: install, vertical: SLUG });
     await host.provisionScope(actor, {

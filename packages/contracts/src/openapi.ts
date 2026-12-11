@@ -636,7 +636,7 @@ export function buildOpenApiDocument(
  * Every field `ApiOperationDoc` needs — summary, input, output — is already on
  * the operation, declared once and compile-checked there. Writing the catalog by
  * hand is the same duplication as writing the route table by hand, and drifts
- * the same way: Meridian's catalog is 226 lines and Manyfold's 184, all of it
+ * the same way: Manyfold's catalog is 184 lines, all of it
  * restating what the model says.
  *
  * **Why not Hono's OpenAPI support.** It would make the document a function of

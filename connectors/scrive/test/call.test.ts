@@ -14,7 +14,7 @@ describe('scrive over the call contract', () => {
   const dispatch = {
     role: 'dispatch',
     provider: 'scrive',
-    connection: { id: ulid(), tenantId: tenant, vertical: 'meridian', provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: SECRET },
+    connection: { id: ulid(), tenantId: tenant, vertical: 'ticket0', provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: SECRET },
     scopeId: ulid(),
     binding: null,
     event: {

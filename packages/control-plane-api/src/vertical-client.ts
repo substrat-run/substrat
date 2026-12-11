@@ -666,7 +666,7 @@ export interface ProvisionInstanceInput {
 
 export interface ConfigureInstanceInput {
   /** The scope's tenant — CP-less verticals shard identity/config storage per tenant
-   *  (e.g. Meridian's IdentityDO is addressed by tenant id), so the address rides along. */
+   *  (e.g. an IdentityDO addressed by tenant id), so the address rides along. */
   tenantId: TenantId;
   scopeId: ScopeId;
   /** Upserts, key by key — never a full replace, so partial writes compose. */
@@ -773,7 +773,7 @@ function provisionResultFrom(body: Record<string, unknown>): Record<string, stri
 
 export interface ReconcileInstanceInput {
   /** The scope's tenant — a CP-less vertical shards its identity/owner store per tenant
-   *  (Meridian's IdentityDO is addressed by tenant id), and re-sourcing the owner needs it. */
+   *  (e.g. an IdentityDO addressed by tenant id), and re-sourcing the owner needs it. */
   tenantId: TenantId;
   scopeId: ScopeId;
   /** The tenant's entitlements, gathered by the platform and re-projected on reconcile, exactly

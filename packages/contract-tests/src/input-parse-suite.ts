@@ -17,9 +17,8 @@
  * The alternative was a lint rule, and it is strictly weaker: it can ask only
  * whether *some* `.parse` appears in a handler body, never whether it is the
  * declared schema at the boundary. It also cannot be satisfied at all where the
- * schema is declared inline (`input: z.object({…})`) — callout, handlebar and
- * todo declare 25 such inputs between them, the reference implementation among
- * them. So the host parses, from the declaration that already produces the
+ * schema is declared inline (`input: z.object({…})`) — three demos, todo (the
+ * reference implementation) among them, declared 25 such inputs between them. So the host parses, from the declaration that already produces the
  * manifest, the routes and the OpenAPI document. `mountOperations` had already
  * made this argument for the page trio, in those words.
  *

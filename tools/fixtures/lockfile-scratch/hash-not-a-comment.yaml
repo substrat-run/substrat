@@ -13,7 +13,7 @@
 #                   quote tracking is unreachable code that every other fixture
 #                   passes without, and the next tidy-up deletes it with nothing
 #                   going red.
-#   demos/shop      UNQUOTED, `#` tight — a git specifier's ref, which is how
+#   demos/tock      UNQUOTED, `#` tight — a git specifier's ref, which is how
 #                   pnpm writes one. Kept by the whitespace clause with no quote
 #                   in sight, so dropping that clause loses this entry and keeps
 #                   the other two.
@@ -45,7 +45,7 @@ importers:
         specifier: 'file:../../vendor # .builder/projects/spike'
         version: 1.0.0
 
-  demos/shop:
+  demos/tock:
     dependencies:
       '@substrat-run/scratch-tock':
         specifier: git+https://github.com/example/repo.git#.builder/projects/tock

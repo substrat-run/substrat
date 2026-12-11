@@ -3,7 +3,7 @@
 //
 // The page argues one claim — Substrat builds almost any business app, and the
 // foundation arrives with it — and every section is evidence for it, in order:
-// what people built (seven demos), what arrives free (the inventory), how little
+// what people built (four demos), what arrives free (the inventory), how little
 // you write (one operation), how it is layered, the engines you may skip, and
 // only then the guarantees. The older cut led with the five things Substrat
 // fixes, which sold a patch for a gap rather than a way to build the app.
@@ -71,31 +71,15 @@ onMounted(() => {
   }
 });
 
-// The seven demo verticals, in the order they make the argument. `kernel` marks the
-// four whose CORE domain no engine matched: Manyfold, Todo and Tock compose nothing at
-// all, and Meridian composes `protocol` only for onboarding, at the edge of a domain —
-// leave, time and expenses — that is vertical code on the kernel. Four of seven, which is
-// the strongest evidence that an engine is an option rather than a tax.
+// The four demo verticals, in the order they make the argument. `kernel` marks the
+// three whose CORE domain no engine matched: Manyfold, Todo and Tock compose nothing at
+// all. Three of four, which is the strongest evidence that an engine is an option rather
+// than a tax.
 const demos = [
-  {
-    name: 'Handlebar', domain: 'bike workshop', layer: 'engine', href: '/verticals/handlebar',
-    body: 'Published modules cooperating through events with zero imports between them, the pricing moment where app logic meets a published module transition — and the second shape that forced the protocol module out of app code.',
-    uses: 'workorder · invoicing · protocol',
-  },
-  {
-    name: 'Meridian', domain: 'HR', layer: 'kernel', href: '/verticals/meridian',
-    body: 'The shape-breaker: its core domain has no published module, so leave, time and expenses are app code on the kernel alone. Multi-country scopes from one codebase.',
-    uses: 'kernel — protocol for onboarding only',
-  },
   {
     name: 'Manyfold', domain: 'headless CMS', layer: 'kernel', href: '/verticals/manyfold',
     body: 'Draft → review → publish that cannot skip, append-only revisions, freeze-on-publish with a content hash. One tenant runs many sites, each its own scope.',
     uses: 'kernel only — no published module',
-  },
-  {
-    name: 'Kallkälla', domain: 'coffee shop', layer: 'engine', href: '/verticals/shop',
-    body: 'Two audiences, one source of truth — a customer storefront and a staff back-office as separate apps over one API. Invoicing reused far outside field service.',
-    uses: 'invoicing · own commerce module',
   },
   {
     name: 'ticket0', domain: 'support desk', layer: 'engine', href: '/verticals/ticket0',
@@ -188,15 +172,15 @@ const cannots: [string, string, string][] = [
   ],
 ];
 
-// A real operation, lightly trimmed, from demos/handlebar/src/module.ts — the
-// vertical wrapping the work-order engine in its own domain rule. Kept verbatim
+// A real operation, lightly trimmed, from the `npm create substrat` template's
+// src/module.ts — the vertical wrapping the work-order engine in its own domain rule. Kept verbatim
 // on purpose: an excerpt with the messy parts cropped is not evidence.
 const sample = `// The vertical's own operation, composing the work-order engine.
 const createRepairOp = async (ctx, input) => {
   assertAllowed(await ctx.check(WO.create));
 
   const bike = ctx.sql.query(
-    'SELECT * FROM bike_shop_bikes WHERE id = ?',
+    'SELECT * FROM shop_bikes WHERE id = ?',
     [input.bikeId],
   )[0];
   if (!bike) throw substratError('not_found', \`bike not found: \${input.bikeId}\`);
@@ -241,8 +225,8 @@ const stack = [
     key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
-      ['Handlebar', 'bike workshop'], ['Meridian', 'HR'], ['Kallkälla', 'coffee shop'],
-      ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
+      ['Todo', 'shared lists'], ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
+      ['Tock', 'file loads'],
     ],
   },
   {
@@ -325,10 +309,10 @@ const bookTakeaways = [
     <!-- The evidence for the claim, first rather than last. -->
     <section class="wrap section">
       <div class="kicker kicker-vertical">What people build</div>
-      <h2>Seven demos. Seven businesses. One foundation.</h2>
+      <h2>Four demos. Four businesses. One foundation.</h2>
       <p class="muted lede-narrow">
         Chosen, not accumulated — each one proves a different way of using the
-        platform. The foundation is identical in all seven; the vocabulary, the
+        platform. The foundation is identical in all four; the vocabulary, the
         screens and the shape are not.
       </p>
       <div class="grid-4">
@@ -388,7 +372,7 @@ const bookTakeaways = [
       </p>
       <div class="split">
         <div class="codewrap">
-          <div class="codetab">demos/handlebar/src/module.ts</div>
+          <div class="codetab">create-substrat/template/src/module.ts</div>
           <pre class="code"><code>{{ sample }}</code></pre>
         </div>
         <ul class="annos">
@@ -479,8 +463,8 @@ const bookTakeaways = [
         <p class="muted lede-narrow">
           They own the invariants that are the same in every business: a state
           machine that can’t skip, an invoice immutable once exported, a booking
-          that can’t double-allocate. <strong>Four of the seven demos above need none
-          for their core domain</strong>, and three compose none at all — published modules are
+          that can’t double-allocate. <strong>Three of the four demos above compose
+          none at all</strong> — published modules are
           there when your domain matches one, not a tax when it doesn’t. And no published module talks to a sibling: with <em>N</em>
           published modules talking to the kernel there are <em>N</em> contracts to keep
           compatible; between each other there are <em>N</em>².
@@ -517,7 +501,7 @@ const bookTakeaways = [
 
     <!-- The guarantees, late, as proof rather than as the pitch. -->
     <section class="wrap section">
-      <div class="kicker">And underneath all seven</div>
+      <div class="kicker">And underneath all four</div>
       <h2>Code built on Substrat cannot:</h2>
       <p class="muted lede-narrow">
         None of this depends on the discipline of the code above it — which is the
@@ -937,7 +921,7 @@ h2 {
   background: var(--layer-vertical);
 }
 
-/* Seven demos */
+/* Four demos */
 .grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

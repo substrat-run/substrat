@@ -101,8 +101,7 @@ the app runtime has everything the pass needs.
 
 So the call site is:
 
-- **Node runtime (today).** The scrive app runs on `@hono/node-server` + SQLite (e.g.
-  `demos/meridian`). One line in its server boot: `startPlatformSweeper(host, { actor, fetch,
+- **Node runtime (today).** The scrive app runs on `@hono/node-server` + SQLite. One line in its server boot: `startPlatformSweeper(host, { actor, fetch,
   sweepers, intervalMs: 120_000 })`, and `stop()` on shutdown. `startPlatformSweeper` reschedules
   only after each pass settles, so passes never overlap.
 - **Cloudflare runtime (when an app deploys to Workers) — landed.**
@@ -119,8 +118,8 @@ So the call site is:
   `packages/adapter-cloudflare/test/platform-sweeper.test.ts`.
 
 Both call the *same* `runPlatformSweep`. The blocker to a live call site is not the driver — it is
-that no scrive app is deployed yet, and the one node app (`demos/meridian`) does not
-register the connector or create a Scrive connection, so a sweep there would find nothing to do.
+that no scrive app is deployed yet, and no app in the repo registers the connector or creates
+a Scrive connection, so a sweep there would find nothing to do.
 
 ### 3.1 The seam that keeps the scheduler generic — the injected registry
 
@@ -632,18 +631,17 @@ The platform's side is proven on a fixture app that wires none
 ships it — the platform's entry and generated sweeper in front, via
 `tools/workerd-as-uploaded.mjs` — and a provision notes the scope, a pass fires its due schedule,
 and delete forgets it. The in-repo deployed apps still wire their own until the release
-carrying #1902 is live on the control plane they push to: ticket0's and meridian's deploys push
+carrying #1902 is live on the control plane they push to: ticket0's deploy pushes
 to production, and a push that leaves the sweeper to a plane that does not yet supply one is
 refused (the handshake above). Unwiring them, and the create-substrat template, is the
-follow-up. Until then `demos/ticket0` and `demos/meridian` keep their own (#1646), and each runs
-its deployed worker in workerd (`test/workerd/sweeper.test.ts`) and holds the same five
+follow-up. Until then `demos/ticket0` keeps its own (#1646), and runs
+its deployed worker in workerd (`test/workerd/sweeper.test.ts`), holding five
 things for its own app: provision notes the scope, a real pass produces a due
 schedule's effect and leaves a not-yet-due twin alone, reconcile notes a scope provisioned
 before the sweeper, a copy restored from a scope's dump and then reached by routed traffic
-stays off the roster with its due work undone, and delete forgets the scope. meridian's also
-pins the one thing that still fails there, a published module schedule on a standard install
-(#1654). Both exist because no node-host suite reaches `src/worker.ts`, which is how both
-apps came to declare schedules that nothing ran.
+stays off the roster with its due work undone, and delete forgets the scope. It exists because
+no node-host suite reaches `src/worker.ts`, which is how apps came to declare schedules that
+nothing ran.
 
 ## 4. Design B — per-scope DO alarms (the scale target)
 

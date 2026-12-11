@@ -1837,8 +1837,8 @@ export const entityGrantShape = z.object({
   entityType: z.string().min(1),
   permissions: z.array(permissionKey),
   /**
-   * #2071: a shape a person is GIVEN on their own record when they arrive (meridian's
-   * `EMPLOYEE_SELF`, todo's owner grant), granted with `grantEntityShape`. Only these are
+   * #2071: a shape a person is GIVEN on their own record when they arrive (an HR
+   * vertical's self grant on `employee`, todo's owner grant), granted with `grantEntityShape`. Only these are
    * reconciled: a key the shape gains later reaches every holder at the next provision or
    * reconcile. A shape without it is SHARING, reached through `ctx.grant` (todo's `list`), and is
    * never reconciled. Topping it up would hand every person something was fully shared with the
@@ -1854,7 +1854,7 @@ export const entityGrantShape = z.object({
    *
    * - `'self'`: the entity id IS the principal id. Todo's `owner:<principal>`.
    * - `{ table, idColumn, principalColumn }`: the vertical's own table row for the entity names
-   *   its principal. Meridian's `hr_employees.principal_ref`.
+   *   its principal, such as an `employees` table's `principal_ref`.
    *
    * For those two, a person counts only when they also hold a row, live or tombstoned, for some
    * key of the shape on that entity: evidence they were given it. Evidence that lands while the

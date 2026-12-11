@@ -36,7 +36,7 @@ import { callbackOn, registerScrive } from './on-host.js';
  */
 describe('scrive connector — webhook ingress (capability URL → reconcile)', () => {
   const BASE = 'https://api-testbed.scrive.test';
-  const CALLBACK_BASE = 'https://meridian.example';
+  const CALLBACK_BASE = 'https://ticket0.example';
   let dir: string;
   let host: SqliteScopeHost;
   let scrive: ScriveMock;
@@ -95,7 +95,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
     const principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'nordljus', name: 'Nordljus' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
       key: 'hr',
@@ -108,7 +108,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Nordljus Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -289,7 +289,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
       const p2 = principalId.parse(ulid());
       await host2.admin.createTenant(staff2, { id: t2, slug: 'poll-only', name: 'Poll Only' });
       for (const key of ['protocol', 'hr']) await host2.admin.grantEntitlement(staff2, t2, key);
-      await host2.provisionScope(staff2, { tenantId: t2, scopeId: s2, jurisdiction: 'eu', vertical: 'meridian' });
+      await host2.provisionScope(staff2, { tenantId: t2, scopeId: s2, jurisdiction: 'eu', vertical: 'ticket0' });
       await host2.admin.activateScope(staff2, t2, s2);
       await host2.admin.defineRole(staff2, t2, {
         key: 'hr',
@@ -301,7 +301,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
       await host2.admin.createConnection(staff2, {
         id: conn2,
         tenantId: t2,
-        vertical: 'meridian',
+        vertical: 'ticket0',
         provider: 'scrive',
         label: 'Poll Only Scrive',
         secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -359,7 +359,7 @@ describe('scrive connector — webhook ingress (capability URL → reconcile)', 
   });
 
   it('the mock delivers a callback on sign — the full provider loop, offline', async () => {
-    // Rebuild the mock with delivery wired to the handler, as meridian's server
+    // Rebuild the mock with delivery wired to the handler, as a vertical's server
     // wires it to its route: sign() → provider POST → verify → reconcile. The
     // mock fires and forgets, as a provider would; the test keeps the promises
     // so it can await the deliveries it caused.

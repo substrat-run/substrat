@@ -1932,7 +1932,7 @@ export function resolveWranglerConfig(
         '    }',
         '',
         '  `entry` is the Cloudflare worker entrypoint (the sandbox-clean shape —',
-        '  demos/meridian/src/worker.generated.ts is the reference); `stores` are the DO classes',
+        '  demos/ticket0/src/worker.generated.ts is the reference); `stores` are the DO classes',
         '  it exports. A hand-authored wrangler.jsonc also works, but is not required.',
       ].join('\n'),
     );
@@ -2853,7 +2853,7 @@ export interface VerticalMeta {
  * Derive push defaults from the vertical directory's package.json (the "it's already in
  * package.json" the CLI shouldn't make you retype). An explicit `"substrat": { slug, name }`
  * block wins; otherwise the slug is the package name's last segment with a `demo-` prefix
- * stripped (`@substrat-run/demo-meridian` → `meridian`) and the name is that title-cased.
+ * stripped (`@substrat-run/demo-ticket0` → `ticket0`) and the name is that title-cased.
  * Returns empty strings when there is no package.json — the caller then requires flags.
  */
 export function readVerticalMeta(dir: string): VerticalMeta {

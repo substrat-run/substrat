@@ -793,7 +793,7 @@ const adminActionOf = (directory: Directory, id: string) =>
 const withConnectLinks = (sql: SqlStorage, w: World): void => {
   for (const id of [L.a, L.b]) {
     insertOf(sql, '_substrat_connect_links', {
-      id, tenant_id: w.t, scope_id: w.scope, vertical: 'meridian', provider: 'fortnox', status: 'outstanding', created_by: 'p-a',
+      id, tenant_id: w.t, scope_id: w.scope, vertical: 'ticket0', provider: 'fortnox', status: 'outstanding', created_by: 'p-a',
       created_at: NOW, expires_at: FAR,
     });
   }
@@ -809,7 +809,7 @@ describe('directory cut-over, connect links (K-68 step 3e)', () => {
     // A mint: written in the object first, then the directory's fallback with its completed admin row.
     const minted = entry(t, 'mintConnectLink');
     const link = await directory.insertConnectLink(
-      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'meridian', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
+      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'ticket0', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
       minted as never,
     );
     expect(link).toMatchObject({ id: L.fresh, status: 'outstanding' });
@@ -921,7 +921,7 @@ describe('directory cut-over, connect links (K-68 step 3e)', () => {
       ),
     );
     await directory.insertConnectLink(
-      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'meridian', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
+      { id: L.fresh, tenantId: t, scopeId: world.scope, vertical: 'ticket0', provider: 'fortnox', createdBy: 'p-a', subjectRef: null, returnUrl: null, createdAt: NOW, expiresAt: FAR },
       entry(t, 'mintConnectLink') as never,
     );
     expect(await directory.consumeConnectLink({ ...keyOf(world, L.a), provider: 'fortnox' }, NOW, entry(t, 'consumeConnectLink') as never)).toMatchObject({ ok: true });
@@ -950,15 +950,15 @@ const connectionRowsIn = (stub: DurableObjectStub, tenantId: string) =>
     };
   });
 const connRow = (w: World, id: string) => ({
-  id, tenantId: w.t, vertical: 'meridian', provider: 'fortnox', label: 'Fortnox', externalAccountRef: null, scopes: '[]', expiresAt: null,
+  id, tenantId: w.t, vertical: 'ticket0', provider: 'fortnox', label: 'Fortnox', externalAccountRef: null, scopes: '[]', expiresAt: null,
   createdBy: 'p-a', createdAt: NOW, keyId: 'k1', ciphertext: 'sealed-1', ownerScopeId: null,
 });
 const scopeGrant = (w: World, connectionId: string) => ({
   connectionId, tenantId: w.t, permission: 'tickets:read', scopeId: w.scope, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW,
 });
 /** The tenant's scope runs the vertical its new connection is for, so a scope grant can name it. */
-const withMeridianScope = (sql: SqlStorage, w: World): void => {
-  sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, w.scope);
+const withTicket0Scope = (sql: SqlStorage, w: World): void => {
+  sql.exec(`UPDATE scopes SET vertical = 'ticket0' WHERE scope_id = ?`, w.scope);
 };
 
 describe('directory cut-over, connections (K-68 step 3e)', () => {
@@ -998,7 +998,7 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
   });
 
   it('a verified tenant creates, keys, re-seals, uses, keeps state on and revokes its connections first in its own object, reads them there, and flipping it off returns it to the directory with no difference', async () => {
-    const { directory, world } = await verified(withMeridianScope);
+    const { directory, world } = await verified(withTicket0Scope);
     const t = world.t;
     expect((await flip(directory, t, 'on')).tables).toEqual(expect.arrayContaining(CONNECTION_TABLES));
 
@@ -1021,7 +1021,7 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     // Re-sealed, used, and its state kept: each first in the object.
     const resealed = entry(t, 'reconnect');
     await directory.updateConnectionSecret(C.fresh, 'k2', 'sealed-2', FAR, NOW, resealed as never);
-    expect(await directory.recordConnectionUse(C.fresh, 'boom', NOW)).toEqual({ tenantId: t, vertical: 'meridian', provider: 'fortnox' });
+    expect(await directory.recordConnectionUse(C.fresh, 'boom', NOW)).toEqual({ tenantId: t, vertical: 'ticket0', provider: 'fortnox' });
     await directory.putConnectorState(C.fresh, 'cursor', '"a"', NOW);
     expect(await directory.swapConnectorState(C.fresh, 'cursor', '"stale"', '"b"', NOW)).toBe(false);
     expect(await directory.swapConnectorState(C.fresh, 'cursor', '"a"', '"b"', NOW)).toBe(true);
@@ -1039,14 +1039,14 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     expect(await directory.readConnection(C.fresh)).toMatchObject({ label: 'Fortnox', status: 'error', last_error: 'boom', expires_at: FAR });
     expect((await directory.listConnections({ tenantId: t })).find((c) => c.id === C.fresh)?.label).toBe('Fortnox');
     expect((await directory.listConnections({})).find((c) => c.id === C.fresh)?.label).toBe('drift');
-    expect(await directory.readLiveConnection(t, 'meridian', 'fortnox')).toMatchObject({ id: C.fresh, label: 'Fortnox', key_id: 'k2', ciphertext: 'sealed-2' });
+    expect(await directory.readLiveConnection(t, 'ticket0', 'fortnox')).toMatchObject({ id: C.fresh, label: 'Fortnox', key_id: 'k2', ciphertext: 'sealed-2' });
     expect(await directory.readConnectionKeys(C.fresh)).toEqual([{ key_id: 'sk-1', public_key: 'pub-1', wrapped_key_id: 'w', wrapped_private: 'wp-1', retired_at: null }]);
     expect(await directory.getConnectorState(C.fresh, 'cursor')).toBe('"b"');
     expect(await directory.listConnectorState(C.fresh)).toEqual([{ key: 'cursor', value: '"b"' }, { key: 'page', value: '2' }]);
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_connections SET label = 'Fortnox' WHERE id = ?`, C.fresh));
 
     // A scope's grant: the connection judged and the record written first in the object (the eighth family).
-    expect(await directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
+    expect(await directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'ticket0' });
 
     // Revoked first in the object, its credential, state and grant records with it; the directory gets them with the fallback.
     const revokedAt = '2026-11-30T00:00:00.000Z';
@@ -1059,7 +1059,7 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
       state.storage.sql.exec(`SELECT scope_id, revoked_at FROM _substrat_connection_grants WHERE connection_id = ?`, C.fresh).toArray(),
     );
     expect(grants).toEqual([{ scope_id: world.scope, revoked_at: revokedAt }]);
-    expect(await directory.readLiveConnection(t, 'meridian', 'fortnox')).toBeUndefined();
+    expect(await directory.readLiveConnection(t, 'ticket0', 'fortnox')).toBeUndefined();
     await expect(() => directory.grantConnectionInDirectory(scopeGrant(world, C.fresh), entry(t, 'grantToConnection') as never)).rejects.toThrow(/is revoked/);
 
     const fromObject = await connectionRowsIn(tenantObject(t), t);
@@ -1134,7 +1134,7 @@ const tenantGrant = (w: World, connectionId: string, permission: string) => ({
   connectionId, tenantId: w.t, permission, scopeId: null, expiresAt: null, grantedBy: 'staff:test', grantedAt: NOW,
 });
 const grantRow = (w: World, permission: string, scopeId: string | null) => ({
-  connection_id: w.connection, tenant_id: w.t, vertical: 'meridian', permission, scope_id: scopeId, expires_at: null,
+  connection_id: w.connection, tenant_id: w.t, vertical: 'ticket0', permission, scope_id: scopeId, expires_at: null,
   granted_by: 'staff:seed', granted_at: NOW, revoked_at: null,
 });
 /**
@@ -1142,9 +1142,9 @@ const grantRow = (w: World, permission: string, scopeId: string | null) => ({
  * records come from before the flip: a tenant-wide one (its target keyed `''`) and a scope's.
  */
 const withGrants = (sql: SqlStorage, w: World): void => {
-  withMeridianScope(sql, w);
-  sql.exec(`UPDATE _substrat_connections SET vertical = 'meridian', revoked_at = NULL WHERE id = ?`, w.connection);
-  insertOf(sql, '_substrat_connections', { id: THEIRS, tenant_id: w.other, vertical: 'meridian', revoked_at: null });
+  withTicket0Scope(sql, w);
+  sql.exec(`UPDATE _substrat_connections SET vertical = 'ticket0', revoked_at = NULL WHERE id = ?`, w.connection);
+  insertOf(sql, '_substrat_connections', { id: THEIRS, tenant_id: w.other, vertical: 'ticket0', revoked_at: null });
   insertOf(sql, GRANTS, grantRow(w, 'audit:read', null));
   insertOf(sql, GRANTS, grantRow(w, 'audit:read', w.scope));
 };
@@ -1157,12 +1157,12 @@ describe('directory cut-over, connection grants (K-68 step 3e)', () => {
 
     // Tenant-wide: judged, recorded and its tuple written first in the object; the directory gets them with the admin row.
     const granted = entry(t, 'grantToConnection');
-    expect(await directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), granted as never)).toEqual({ vertical: 'meridian' });
+    expect(await directory.grantConnectionInDirectory(tenantGrant(world, world.connection, 'tickets:read'), granted as never)).toEqual({ vertical: 'ticket0' });
     // A re-grant upserts the same key, in either store.
-    expect(await directory.grantConnectionInDirectory({ ...tenantGrant(world, world.connection, 'tickets:read'), expiresAt: FAR }, entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'meridian' });
+    expect(await directory.grantConnectionInDirectory({ ...tenantGrant(world, world.connection, 'tickets:read'), expiresAt: FAR }, entry(t, 'grantToConnection') as never)).toEqual({ vertical: 'ticket0' });
     // A scope's, its scope read here and handed in.
     const scoped = entry(t, 'grantToConnection');
-    expect(await directory.grantConnectionInDirectory(scopeGrant(world, world.connection), scoped as never)).toEqual({ vertical: 'meridian' });
+    expect(await directory.grantConnectionInDirectory(scopeGrant(world, world.connection), scoped as never)).toEqual({ vertical: 'ticket0' });
     expect(await adminIds(directory, [granted.id, scoped.id])).toEqual([granted.id, scoped.id].sort());
 
     // Refused as the directory refuses, writing nothing: a scope running another vertical, another tenant's connection, an unknown scope.
@@ -1170,7 +1170,7 @@ describe('directory cut-over, connection grants (K-68 step 3e)', () => {
     // The scope's vertical is read here, from the directory's copy (the scopes are the ninth family's: planted past its trigger).
     await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'other' WHERE scope_id = ?`, world.scope));
     await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), permission: 'tickets:write' }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/runs 'other'/);
-    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, world.scope));
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'ticket0' WHERE scope_id = ?`, world.scope));
     await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, THEIRS, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/belongs to tenant/);
     await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), scopeId: ulid() }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/unknown scope/);
     expect(await grantsIn(tenantObject(t), t)).toEqual(before);
@@ -1287,7 +1287,7 @@ const scopesIn = (stub: DurableObjectStub, tenantId: string) =>
     state.storage.sql.exec(`SELECT ${SCOPE_COLUMNS} FROM scopes WHERE tenant_id = ? ORDER BY scope_id`, tenantId).toArray(),
   );
 const scopeRecord = (slug: string) => ({
-  slug, kind: 'scope', name: slug, vertical: 'meridian', storageShape: 'sqlite', jurisdiction: null,
+  slug, kind: 'scope', name: slug, vertical: 'ticket0', storageShape: 'sqlite', jurisdiction: null,
   forkedFrom: null, forkedAt: null, expiresAt: null,
 });
 const scopeRoutes = (directory: Directory) =>
@@ -1318,7 +1318,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
 
     // Its migration state, a transition judged in the object (refused as data), its deadline with its admin row, its receipt.
     await directory.setMigrationState(a, 'v0', { version: 'v1', error: 'boom' });
-    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toEqual({ ok: true, status: 'provisioning', vertical: 'meridian' });
+    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toEqual({ ok: true, status: 'provisioning', vertical: 'ticket0' });
     expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toMatchObject({ ok: false, code: 'conflict' });
     const deadline = entry(t, 'setScopeExpiry');
     expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);

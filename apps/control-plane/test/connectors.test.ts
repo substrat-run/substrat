@@ -957,7 +957,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     const ctx = {
       tenantId: T,
       scopeId: S,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       admin: {
         openConnection: async () => (connected ? { id: C } : undefined),
         getConnectorState: async (id: string, key: string) => (id === C ? state.get(key) : undefined),
@@ -975,7 +975,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
         return {
           id: C,
           tenantId: T,
-          vertical: 'meridian',
+          vertical: 'ticket0',
           provider,
           expiresAt: null,
           secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -1001,7 +1001,7 @@ describe('a Scrive dispatch, in process over the call contract (#3377)', () => {
     await w.run(requested());
     expect(w.mock.documents.size).toBe(1);
     expect(w.unsealed).toEqual(['sealed']);
-    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, tenantId: T, vertical: 'meridian', instanceId: INSTANCE });
+    expect(w.state.get(`scrive:dispatch:${INSTANCE}`)).toMatchObject({ scopeId: S, tenantId: T, vertical: 'ticket0', instanceId: INSTANCE });
     await w.run(requested());
     expect(w.mock.documents.size).toBe(1);
   });

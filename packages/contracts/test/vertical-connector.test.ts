@@ -411,7 +411,7 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
   it('targets only a reserved script name, with at least one egress host', () => {
     const target = { script: connectorScriptName('bolagsverket'), tenantId: '01HZ0000000000000000000000', hosts: ['gw.api.bolagsverket.se'] };
     expect(connectorScriptCallTarget.safeParse(target).success).toBe(true);
-    expect(connectorScriptCallTarget.safeParse({ ...target, script: 'meridian-01hz' }).success).toBe(false);
+    expect(connectorScriptCallTarget.safeParse({ ...target, script: 'ticket0-01hz' }).success).toBe(false);
     expect(connectorScriptCallTarget.safeParse({ ...target, hosts: [] }).success).toBe(false);
   });
 });

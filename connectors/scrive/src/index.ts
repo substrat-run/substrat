@@ -86,7 +86,7 @@ export {
  *
  * - **Poll, the floor:** `sweepScriveReconciliations` runs on the platform
  *   sweeper — `startPlatformSweeper` in a node deployment (its one pass,
- *   `runPlatformSweep`, driven in `demos/meridian/test/scrive-loop.test.ts`),
+ *   `runPlatformSweep`),
  *   `definePlatformSweeperDO`'s alarm on
  *   Cloudflare — and is the source of truth that survives lost callbacks.
  * - **Push, the latency layer:** `handleScriveCallback` verifies a capability
@@ -1197,7 +1197,7 @@ export interface ScriveRoutingHost {
 
 /**
  * Register the connector for ROUTING ONLY — a CP-less host that will never run the
- * handler (`demos/meridian/src/worker.ts`).
+ * handler.
  *
  * A dispatch vertical registers so its host knows which events are connector
  * deliveries: the drain then routes each one onto the platform-requests surface as a

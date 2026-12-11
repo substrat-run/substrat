@@ -72,7 +72,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     const principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
       key: 'hr',
@@ -85,7 +85,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Acme Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -153,7 +153,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     reconcileOn(host, connId, instanceId, { fetch: scrive.fetch, baseUrl: BASE });
   const sweep = () => sweepOn(host, connId, { fetch: scrive.fetch, baseUrl: BASE });
   const activity = () =>
-    activityOn(host, { id: connId, tenantId: t, vertical: 'meridian' }, { fetch: scrive.fetch, baseUrl: BASE });
+    activityOn(host, { id: connId, tenantId: t, vertical: 'ticket0' }, { fetch: scrive.fetch, baseUrl: BASE });
 
   it('voiding cancels the document at Scrive, and the sweep stops polling it', async () => {
     const { instanceId, docId } = await issue();

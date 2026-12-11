@@ -39,7 +39,7 @@ export interface ConnectionRef {
   vertical: string;
 }
 
-/** Register the connector on a host that runs it, as `demos/meridian` does. */
+/** Register the connector on a host that runs it, as a node self-host does. */
 export function registerScrive(host: ScopeHost, options: ScriveConnectorOptions & { id?: string; retry?: ConnectorOptions }): void {
   registerFirstPartyConnector(host, scriveRegistration(options));
 }

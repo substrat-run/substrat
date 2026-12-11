@@ -143,9 +143,6 @@ unverified.
 not a gap: `protocol:record-signature` is a key a *connection* holds.
 :::
 
-A worked example of steps 1 and the shape of 3:
-[Meridian's anställningsavtal](/verticals/meridian#a-document-the-anstallningsavtal).
-
 ### The shape to copy
 
 The module defines what evidence *is* and what must be true of it — the hash matches the

@@ -14,8 +14,8 @@
  * `host.registeredSchedules()` on the CONTROL PLANE'S OWN host — which registers no
  * modules ("the module-less placeholder"). A pushed, control-plane-less vertical has to
  * bring its own timer, per `docs/architecture/scheduler.md` §3.3: a `SweeperDO` singleton
- * whose roster the platform fills via `/internal/provision` → `noteScope`. ticket0 and
- * meridian shipped `manifest.schedules` with no such wiring, and nothing ever raised an
+ * whose roster the platform fills via `/internal/provision` → `noteScope`. Deployed
+ * verticals shipped `manifest.schedules` with no such wiring, and nothing ever raised an
  * error, because nothing ever tried — an "unfalsifiable zero" (#461) the same way an
  * unmounted `invocationLog()` is (`tools/invocation-log.mjs`): no scenario suite drives
  * the deployed worker entry, so only a source check can catch the gap before a hosted
@@ -25,11 +25,11 @@
  *
  * A vertical's OWN manifest is not the whole story: an engine composed into it can
  * declare schedules of its own, and the vertical's source never mentions them by name.
- * `demos/meridian` is the worked example — `grep schedules demos/meridian/src` finds
- * nothing, because the one schedule meridian ships (`absence/expire-stale`) is declared
- * on `engines/absence/src/index.ts`'s manifest and reaches meridian only by being in its
- * `MODULES` array (`src/provision.ts`). A text rule that reads only the vertical's own
- * files would call meridian clean. So this loads the SAME `MODULES` the running host
+ * A vertical that composes `engines/absence` is the worked example: `grep schedules` over
+ * its own `src` finds nothing, because the engine's one schedule (`absence/expire-stale`)
+ * is declared on `engines/absence/src/index.ts`'s manifest and reaches the vertical only
+ * by being in its `MODULES` array. A text rule that reads only the vertical's own files
+ * would call it clean. So this loads the SAME `MODULES` the running host
  * registers — the way `tools/permission-diff.mts` already does for the permission
  * checkpoint — and walks every module's `manifest.schedules`, composed or not.
  *
@@ -67,8 +67,7 @@
  *      `tools/invocation-log.mjs`'s import of boundary-lint: run `pnpm build` first.
  *   2. The vertical's DEPLOY CONFIG binds a Durable Object class under one of those
  *      exported names — read from whichever vocabulary the vertical uses: a committed
- *      `wrangler.jsonc`'s `durable_objects.bindings[].class_name` (meridian, manyfold,
- *      auth-server), or `package.json`'s `substrat.runtimeNeeds.stores[].class` (ticket0,
+ *      `wrangler.jsonc`'s `durable_objects.bindings[].class_name` (auth-server), or `package.json`'s `substrat.runtimeNeeds.stores[].class` (ticket0,
  *      the template) — `substrat push` derives the deploy config from the latter, so
  *      there is no wrangler.jsonc to read for a `runtimeNeeds` vertical at all. An export
  *      with no binding in EITHER vocabulary compiles, deploys even, and never fires: the

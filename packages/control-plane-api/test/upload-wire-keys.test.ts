@@ -49,8 +49,8 @@ describe('wireKeysRolloutOf: the rollout setting’s one reading', () => {
   });
 
   it.each([
-    ['a second vertical', 'canary:todo,meridian', /one app/],
-    ['two separated by a space', 'canary:todo meridian', /one app/],
+    ['a second vertical', 'canary:todo,ticket0', /one app/],
+    ['two separated by a space', 'canary:todo ticket0', /one app/],
     ['no vertical', 'canary:', /registry slug/],
     ['a name the registry never gives', 'canary:Todo', /registry slug/],
     ['an unknown word', 'on', /`off`, `canary:<vertical>` or `fleet`/],

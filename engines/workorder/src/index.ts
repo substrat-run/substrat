@@ -4,8 +4,8 @@
  * The in-scope functions are the surface: `createWorkOrder`, `assignWorkOrder`,
  * `startWorkOrder`, `reportTime`, `reportMaterial`, `completeWorkOrder`,
  * `closeWorkOrder`, `getReportedLines`, `listOrders`. A vertical imports those into
- * its OWN operations and runs them inside its own transaction — Handlebar's
- * `bike-shop/close-repair` is a permission check and one call.
+ * its OWN operations and runs them inside its own transaction — the scaffold template's
+ * `shop/close-repair` is a permission check and one call.
  *
  * So the registered operations below are thin by design: each is
  * `assertAllowed(await ctx.check(PERM.…))` plus the matching export, and it is the

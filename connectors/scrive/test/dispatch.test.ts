@@ -109,7 +109,7 @@ describe('scrive connector — outbound dispatch', () => {
       tenantId: t,
       scopeId: s,
       jurisdiction: 'eu',
-      vertical: 'meridian',
+      vertical: 'ticket0',
     });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
@@ -134,7 +134,7 @@ describe('scrive connector — outbound dispatch', () => {
     // attachment read has nowhere to read from, and the vertical nowhere to upload.
     await host.provisionBlobStore(staff, {
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       binding: 'ATTACHMENTS',
     });
 
@@ -142,7 +142,7 @@ describe('scrive connector — outbound dispatch', () => {
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Nordljus Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -454,7 +454,7 @@ describe('scrive connector — outbound dispatch', () => {
       });
       const created: unknown[] = [];
       const ctx = {
-        connection: { id: 'conn-1', provider: 'scrive', tenantId: 't', vertical: 'meridian', externalAccountRef: null, expiresAt: null },
+        connection: { id: 'conn-1', provider: 'scrive', tenantId: 't', vertical: 'ticket0', externalAccountRef: null, expiresAt: null },
         secret: {},
         scopeId: 's',
         unseal: async () => JSON.stringify({ email: 'anstalld@example.se' }),
@@ -977,7 +977,7 @@ describe('scrive connector — outbound dispatch', () => {
       instanceId: inst.id,
       scopeId: s,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       contentHash: 'ef'.repeat(32),
       parties: [],
       dispatchedAt: '2026-01-01T00:00:00.000Z',
@@ -1019,7 +1019,7 @@ describe('scrive connector — outbound dispatch', () => {
     await host.admin.createConnection(staff, {
       id: connectionId.parse(ulid()),
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'assently',
       label: 'Assently',
       secret: { token: 'x' },

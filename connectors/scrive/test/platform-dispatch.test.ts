@@ -86,7 +86,7 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     const principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'nordljus', name: 'Nordljus' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'ticket0' });
     await host.admin.activateScope(staff, t, s);
     await host.admin.defineRole(staff, t, {
       key: 'hr',
@@ -98,7 +98,7 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     await host.admin.createConnection(staff, {
       id: connId,
       tenantId: t,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       provider: 'scrive',
       label: 'Nordljus Scrive (testbed)',
       secret: { clientId: 'ci', clientSecret: 'cs', tokenId: 'ti', tokenSecret: 'ts' },
@@ -182,7 +182,7 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     expect(state).toBeDefined();
     expect(state!.tenantId).toBe(t);
     expect(state!.scopeId).toBe(s);
-    expect(state!.vertical).toBe('meridian');
+    expect(state!.vertical).toBe('ticket0');
     expect(state!.webhookToken).toMatch(/^[0-9a-f]{64}$/);
     expect(state!.parties.map((p) => p.requestId)).toEqual(sent.requests.map((r) => r.id));
   });
@@ -203,7 +203,7 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     const platform = devConnectorPlatform({
       host,
       actor: staff,
-      vertical: 'meridian',
+      vertical: 'ticket0',
       declarations: [],
       outbound: [],
       call: async () => Promise.reject(new Error('no connector of the app is called')),

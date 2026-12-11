@@ -7,7 +7,7 @@
  * invoking, and what the operation answered through `externalJson` (or `externalResult`, where
  * an object is needed) on the way out. A transport added later takes the same calls;
  * `wire.test.ts` enumerates the ones that exist. All are exported, so a vertical that mounts its
- * own generic route (meridian's `/api/invoke`, shop's page projection) goes through the same door.
+ * own generic route (an `/api/invoke`, a page projection) goes through the same door.
  *
  * What they guard is `Page.rowCursors`: each row's own cursor, which `pageVisible` asks a read for
  * so that it can stop partway through a page. It is an internal channel, and these are the only

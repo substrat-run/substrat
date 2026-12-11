@@ -5,7 +5,7 @@ describe('VERTICAL_STORE_CALL_PERSON (K-67)', () => {
   it.each([
     ['unset', undefined, { state: 'none' }],
     ['blank', '  ', { state: 'none' }],
-    ['exact app IDs', 'acme/todo, meridian', { state: 'selected', apps: new Set(['acme/todo', 'meridian']) }],
+    ['exact app IDs', 'acme/todo, ticket0', { state: 'selected', apps: new Set(['acme/todo', 'ticket0']) }],
   ])('%s', (_name, setting, expected) => {
     expect(storeCallPersonApps(setting)).toEqual(expected);
   });

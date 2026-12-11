@@ -612,7 +612,7 @@ const envKey = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'env keys are UPPER_SNAKE_C
 const provisionAppInput = z.object({
   /** The scope id the app will run under (minted by the caller). */
   appScopeId: z.string().min(1),
-  /** Which vertical this app runs — 'meridian', 'callout', … (catalog slug). */
+  /** Which vertical this app runs — 'todo', 'ticket0', … (catalog slug). */
   verticalSlug,
   name: z.string().min(1),
   /** The vertical's `kind: 'model'` env keys, remembered for the app's later writes (#1054). */

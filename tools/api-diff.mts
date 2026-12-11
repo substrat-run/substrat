@@ -10,7 +10,7 @@
  * PR diff.
  *
  * A vertical opts in by having `src/api.ts` export `API_DOCUMENT` (see
- * demos/meridian/src/api.ts — the reference). Opt-in, unlike the permission
+ * demos/manyfold/src/api.ts — a reference). Opt-in, unlike the permission
  * tool's every-vertical sweep, because the fleet adopts incrementally
  * (api-surface.md §3); a vertical without a catalog simply is not documented
  * yet. The catalog/registration parity check lives in each api.ts itself and
@@ -62,7 +62,7 @@ if (rootArg !== undefined) {
     cannot(
       `${rootArg} has no src/api.ts.\n` +
         `  Remedy: export the buildOpenApiDocument(...) result as API_DOCUMENT from\n` +
-        `  src/api.ts — see demos/meridian/src/api.ts. (A vertical that has not opted\n` +
+        `  src/api.ts — see demos/manyfold/src/api.ts. (A vertical that has not opted\n` +
         `  into the API catalog should not be asked for this check at all.)`,
     );
   }
@@ -88,7 +88,7 @@ if (rootArg !== undefined) {
   if (verticals.length === 0) {
     cannot(
       `no vertical has a src/api.ts under demos/ or apps/.\n` +
-        `  At least one (demos/meridian) is expected to export an operation catalog —\n` +
+        `  At least one (demos/manyfold) is expected to export an operation catalog —\n` +
         `  a checkpoint that checks nothing must never print a green light.`,
     );
   }
@@ -104,7 +104,7 @@ for (const { rel, dir } of verticals) {
     cannot(
       `${rel}/src/api.ts exports no API_DOCUMENT (or not an OpenAPI 3.1 document).\n` +
         `  Remedy: export the buildOpenApiDocument(...) result as API_DOCUMENT —\n` +
-        `  see demos/meridian/src/api.ts.`,
+        `  see demos/manyfold/src/api.ts.`,
     );
   }
   const paths = doc['paths'] as Record<string, unknown> | undefined;

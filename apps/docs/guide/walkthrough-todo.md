@@ -135,8 +135,8 @@ published module argument, and that is a fact about the app rather than an omiss
 an invariant beyond "you cannot touch a list nobody shared with you", and that one is the
 platform's own. So this page shows the model → code pipeline and not published module composition,
 which is a large part of what a real app does. For that, read
-[Handlebar](/verticals/handlebar) — a repair that composes the [workorder](/engines/workorder/)
-and [protocol](/engines/protocol/) published modules inside its own transaction.
+[ticket0](/verticals/ticket0) — a support desk that composes the [metering](/engines/metering/)
+published module inside its own operations.
 
 **What it does show.** Here is the smallest app anyone could write, and it is already
 multi-tenant, permission-checked on every operation, and audited on every change — and none
