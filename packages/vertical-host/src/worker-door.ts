@@ -677,7 +677,8 @@ export interface WorkerDoor<E extends object> {
   /**
    * Call another app of the tenant AS the signed-in person (#3161): a peer call carrying a
    * delegated token for `vertical`, obtained at the issuer from the session's kept refresh token
-   * (`refreshTokens`). `scope` asks for fewer of the target's keys than were granted. 401 for
+   * (`refreshTokens`). `scope` asks for fewer of the target's keys than were granted. `scopeId` names
+   * the scope of the target the call means (D-96, `PeerInvokeOptions.scopeId`). 401 for
    * nobody, or a session that keeps no refresh token (sign in again); 403 when the issuer or the
    * target refuses; 503 when the issuer cannot be reached.
    */
@@ -686,7 +687,7 @@ export interface WorkerDoor<E extends object> {
     vertical: string,
     operation: string,
     input?: unknown,
-    options?: { scope?: readonly string[]; idempotencyKey?: string },
+    options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
   ): Promise<O>;
   /**
    * The signed-in caller bound in this scope, or null for nobody (#3524): who `scope(c)` acts as,
@@ -773,11 +774,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * changes only when the app's sign-in is reconfigured. A failure is not kept, and throws.
    */
   const clientIds = new Map<string, { clientId: string | null; until: number }>();
-  const peerClientIdOf = async (tenantId: TenantId, vertical: string): Promise<string | null> => {
-    const key = `${tenantId}/${vertical}`;
+  const peerClientIdOf = async (tenantId: TenantId, vertical: string, scopeId?: ScopeId): Promise<string | null> => {
+    // By scope when one is named (D-96): two scopes of one app may sign people in at two clients.
+    const named = scopeId === undefined ? undefined : { scopeId };
+    const key = `${tenantId}/${vertical}/${scopeId ?? ''}`;
     const held = clientIds.get(key);
     if (held && held.until > Date.now()) return held.clientId;
-    const { clientId } = peerClientAnswer.parse(await peerClient(vertical).invoke(PEER_CLIENT_OPERATION));
+    const { clientId } = peerClientAnswer.parse(await peerClient(vertical).invoke(PEER_CLIENT_OPERATION, undefined, named));
     if (clientIds.size >= 1_000) clientIds.clear();
     clientIds.set(key, { clientId, until: Date.now() + PEER_CLIENT_TTL_MS });
     return clientId;
@@ -1428,7 +1431,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       vertical: string,
       operation: string,
       input?: unknown,
-      options?: { scope?: readonly string[]; idempotencyKey?: string },
+      options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
     ): Promise<O> {
       if (!deps.refreshTokens) throw new Error('workerDoor: peerAs needs `refreshTokens: true`, or no session keeps what it needs');
       const { node, subject, principal, instance } = await callerOf(c.env, c.req.raw);
@@ -1436,7 +1439,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (!subject.sid) throw substratError('unauthenticated', 'sign in again to act at another app');
       const own = clientOf(instance);
       if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
-      const audience = await peerClientIdOf(node.tenantId, vertical);
+      const audience = await peerClientIdOf(node.tenantId, vertical, options?.scopeId);
       if (audience === null) throw substratError('forbidden', `'${vertical}' takes no calls for a person`);
       let token: string;
       try {
@@ -1450,6 +1453,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       }
       return peerClient(vertical).invoke<O>(operation, input, {
         onBehalf: { token },
+        ...(options?.scopeId === undefined ? {} : { scopeId: options.scopeId }),
         ...(options?.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       });
     },

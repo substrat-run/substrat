@@ -233,8 +233,10 @@ record its refusal is about. Read through `HostAdmin.listRefusals`. See
   the app; a history entry and a denial carry the same stamp.
 
 A stored event also carries `entitySeq` (K-75): its place in its entity's own stream, the count of
-every event about that entity so far. A consumer that is sent all of them reads a jump as a missed
-event. It is absent on an event written before the field existed.
+every event about that entity so far. An `exportedEvent`, what another app receives, carries it as
+`sequence.number`, with `sequence.previous`: the number of the last event before it that app was due
+([keeping a copy](/concepts/cross-vertical#keeping-a-copy-of-an-entity)). Both are absent on an event
+written before the count existed.
 
 The schema enforces the crypto-shredding invariant: a PII-classed event without a
 `subjectId` fails validation. See [Events & audit](/concepts/events).
@@ -366,7 +368,9 @@ offers: {
 `appContractsOf` then takes the app's entities as its third argument, and refuses an offer whose
 copies could go wrong: a list that hands out no stream position or cannot be called without input, an
 event about another entity, an entity that can be archived or trashed, and a field the entity
-declares `erasable` or `outsideText`. `emitModel` refuses one whose events the app does not export. An
+declares `erasable` or `outsideText`. `emitModel` refuses one whose events the app does not export, and
+`moduleManifest` one whose events are not keyed on the entity (`delivery: { key: 'entity' }` through
+`deliveryDeclaredBy`; `offersDeclaredBy` lists them as the offer's `copied`). An
 entity that can merge names `merged`, the event on the one that goes, and `absorbed`, the one on the
 one that stays.
 

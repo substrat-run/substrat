@@ -1,5 +1,55 @@
 # @substrat-run/control-plane-api
 
+## 0.261.0
+
+### Minor Changes
+
+- 59da625: A schedule with a fixed cadence can run from its scope's own alarm instead of the scope sweeper's pass. Off by default.
+- 75c84cd: D-84 as D-94 amends it: a peer binding made for a contract may name a child scope of the target app, while the child's parent is a live install, and a peer call then reaches that child. A call by name and a binding made for no contract never do. `contractBindingPlan` offers a child scope as a host to a plugin alone, and archiving a parent is refused while an install is bound to one of its children. A plugin that takes its people from an app is refused a child scope of that app as its host, since the app answers for its people in its home scope only. The dashboard's install form offers the home scope alone, so adding a child scope changes no install.
+- 38662bd: A promote that changes the database of a private app copies every install before the new code is served, and is refused with nothing changed when a copy fails. `substrat promote … --without-copy` (`acknowledge.withoutCopy`) releases it without one, and is recorded. The copy is a backup the platform deletes after 30 days; `promoteVersion` takes `judgeOnly` (K-79).
+- b2e6275: `devConnectorPlatform` takes `platform`: a local run connects, binds, sweeps and dispatches the platform's own connectors (Planima, WooCommerce, Scrive) through the control plane's drivers, answered by a mock or a recording and never by the provider.
+- 22a9c68: A contract may offer an entity other apps keep copies of: the list a copy starts from and the events that carry it on. An install whose use does not say that it handles a merge and an erasure is refused (K-75).
+- b2e6275: A named environment holds a scrubbed recording of a connector's calls, one per provider (D-93): `substrat environment connector-recording <name> <provider> <file>`, `HostAdmin.setEnvironmentConnectorRecording`, `PUT`/`DELETE /verticals/:slug/environments/:name/connector-recordings/:provider`. Production holds none. What answers from one is a separate choice.
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- bd96d2b: A script moves to `signed-only` on its own counts: one app's refusals or faults hold that app, not the fleet. The counts are read by the hour, so a day or a week is exact, and the version must have run for the whole window, which no schedule of the app may be slower than.
+- 91068a5: A queued call to another app reports back: when it ends, the platform writes `peer-call.done` or `peer-call.refused` into the scope that asked, so a consumer can act on it without polling (D-90).
+- 7176ba5: The platform's own workers can call each other over a binding that names the caller, with no shared credential. `SocialRelayOptions` takes a `door`, and `platformSecret` is optional.
+- 29a4cf1: The dashboard shows an installed plugin under the app it is bound to, in the app list and on both apps' pages. The control plane answers a tenant's plugins with their hosts (`GET /tenants/:tenantId/plugin-hosts`).
+- 47e9645: An install that no version ask reaches (no receipt yet, or one that left something open) can be reconciled from its tenant's alarm instead of the scheduled pass. Off by default.
+- 95b850d: D-94: an app built for one scope (`builtForScope`) binds to that scope only. `contractBindingPlan` takes the app's `builtForScope` as a required third argument and refuses another host with `built_for_another_scope`, and every peer-binding write refuses to make, move or clear such an app's binding to any other scope.
+- 2eedf53: D-94: reaping a scope deletes the studio workspace kept for the people its app let build there: the source and its repositories, the sandboxes and the chats. It is the last step before the directory ends the scope, after the scope can no longer be restored. While a turn or a build runs in the workspace, or the studio cannot be reached, the reap is refused before it backs up or wipes anything. A scope nobody was ever let in to build for has no workspace, and is reaped without asking the studio. A reap asked again with a backup after an earlier try was cut short still takes no second one, and its refusal now names the backup the earlier try stored. The dashboard's Delete and Retire then finish with that backup instead of failing.
+- bd96d2b: The wire-key walk and readiness report cover live scripts only, and now include named environments and earlier majors.
+
+### Patch Changes
+
+- 1bf98cb: Every signed call the control plane makes to a deployment names the tenant and scope it is for, so each one that changes state can be verified on its signature alone.
+- 139c10c: A platform call waits up to five seconds for a scope's replay store instead of one, so a scope busy with its own work no longer fails the call.
+- 7b4f0dc: The copy taken before a promote that changes the database refuses an empty backup again with its 409.
+- dedb9ef: Storing a connection of its own on a named environment now reaches the environment's scope. An app that keeps an owner record has none for an environment, so the delivery was refused and the scope kept sealing to production's key. An install without an owner record is refused as before. Update the app's packages and push the environment again to receive it.
+- d34a5e0: A row that does not fit a column of the lake's stream stays in the outbox and is counted, and the rows around it ship. The stream dropped it without an error, and it was then marked as shipped. A lake sink may answer `refused`: the rows it left out of the batch.
+- a595ebf: The texts about a team with no card say that running apps serve up to the limit, and that paused apps resume within about five minutes of a card being added.
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/control-plane-client@0.18.0
+
 ## 0.260.0
 
 ### Minor Changes

@@ -658,6 +658,7 @@ import {
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
@@ -1046,6 +1047,8 @@ import {
   type ServingPointer,
   CrossVerticalRegistry,
   exportReadPlan,
+  EXPORT_PREVIOUS_SQL,
+  exportDue,
   exportReadQuery,
   planExportBatch,
   withheldNote,
@@ -3087,6 +3090,8 @@ export class SqliteScopeHost implements ScopeHost {
           const db = node.scopeId ? this.scopesById.get(node.scopeId)?.db : undefined;
           return db ? boundOfferedKeys(switchSqlOf(db), this.offerDeclarations(), caller) : new Set<string>();
         },
+        // D-96 (#3436): a person question holds the keys of the person contract this code offers.
+        () => this.offerDeclarations().get(PERSON_CONTRACT_OFFER)?.permissions ?? new Set<string>(),
       );
       this.admin = this.buildAdmin();
       this.owner = owner;
@@ -6401,6 +6406,8 @@ export class SqliteScopeHost implements ScopeHost {
     const q = exportReadQuery(plan.types, input.after, input.limit);
     const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
     const hops = db.prepare(EXPORT_HOPS_SQL);
+    const previous = db.prepare(EXPORT_PREVIOUS_SQL);
+    const due = exportDue(this.crossVertical.exports(), input);
     const batch = planExportBatch({
       rows,
       wanted: plan.wanted,
@@ -6408,6 +6415,10 @@ export class SqliteScopeHost implements ScopeHost {
       limit: input.limit,
       hopsBefore: (row) =>
         row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
+      previousDue:
+        due === null
+          ? null
+          : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
     });
     return { ...batch, unexported: plan.unexported, paused: null };
   }

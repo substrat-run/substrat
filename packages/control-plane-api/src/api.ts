@@ -571,7 +571,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -14121,6 +14121,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
     // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
     // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // And only where the envelope alone can prove every call (`wireSignedOnlyHolds`: the stream marker
+    // and the scope's nonce store): in `dual` the entry hands a call it could not prove all the way (a
+    // call with no store to spend its nonce in, a streamed upload it cannot bind) on as it came, with
+    // the shared value, and the vertical's own check then refuses it against a value of its own.
     // New values every serving upload: the script takes them before its record names their digests,
     // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
     // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
@@ -14128,7 +14132,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
       if (withdraw.refused) {
         recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });
-      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null) {
+      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null && wireSignedOnlyHolds(wire.record).length === 0) {
         bundle = { ...bundle, ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } };
       }
     }
@@ -14137,6 +14141,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (wire.record.envelope === null || wire.record.withheld !== null) {
         const why = wire.record.envelope === null ? `its entry would verify nothing (${wire.record.entrySkipped})` : `it would be given no key lists (${wire.record.withheld})`;
         throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${why}; nothing was uploaded`);
+      }
+      // The same rule the withdrawal keeps: a call the envelope cannot prove all the way would reach
+      // the vertical's own check with the shared value, and be refused.
+      const unprovable = wireSignedOnlyHolds(wire.record);
+      if (unprovable.length > 0) {
+        throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${unprovable.join('; ')}; nothing was uploaded`);
       }
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };

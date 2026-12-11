@@ -193,7 +193,7 @@ describe('an entity other apps keep copies of (K-75)', () => {
     expect(account.events.changed?.map((e) => e.type)).toEqual(['crm.moved', 'crm.renamed']);
     expect(fits(use())).toEqual([]);
     // Another app's copy starts from the list, so the binding admits that call with the list's key.
-    expect(offersDeclaredBy(ops, offer())).toEqual({ offers: [{ contract: name, operations: ['crm/list'], permissions: ['account:read'] }] });
+    expect(offersDeclaredBy(ops, offer())).toEqual({ offers: [{ contract: name, operations: ['crm/list'], permissions: ['account:read'], copied: ['crm.created', 'crm.deleted', 'crm.moved', 'crm.renamed'] }] });
     expect(() => emitModel({}, { exports: exported.slice(1), appContracts: offer() })).toThrow(/whose events crm.created this app does not export/);
   });
 

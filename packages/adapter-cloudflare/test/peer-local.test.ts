@@ -15,7 +15,7 @@ import {
   tenantId,
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod } from '@substrat-run/contract-tests';
+import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod, testOperations } from '@substrat-run/contract-tests';
 import { switchCarryFor } from '@substrat-run/control-plane-api';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -57,6 +57,14 @@ describe('the peer door on a CP-less deployment (#1706)', () => {
       roles: [{ key: 'office-admin', permissions: [READ, WRITE], source: 'vertical' }],
       ownerRoleKey: 'office-admin',
     });
+  });
+
+  it('says which of its operations are queries, and nothing about one no module binds (D-90)', () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE });
+    const answer = async () => ({});
+    const operations = testOperations({ 'asked/search': answer, 'asked/change': answer }, { queries: ['asked/search'] });
+    host.registerModule({ manifest: { ...scheduleMod.manifest, schedules: [] }, ...operations });
+    expect(['asked/search', 'asked/change', 'asked/none'].map((o) => host.servesQuery(o))).toEqual([true, false, undefined]);
   });
 
   it('provisioning seats the declared peers’ keys in the projection unit', async () => {

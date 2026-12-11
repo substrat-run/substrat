@@ -115,15 +115,19 @@ export interface DirectoryObjectBookmarks {
   current: string | null;
 }
 
+/** The storage's bookmark now, or null on a host without point-in-time recovery. */
+export const currentBookmark = async (storage: DurableObjectStorage): Promise<string | null> => {
+  const pitr = pitrOf(storage);
+  return typeof pitr.getCurrentBookmark === 'function' ? pitr.getCurrentBookmark() : null;
+};
+
 export async function listDirectoryObjectBookmarks(storage: DurableObjectStorage): Promise<DirectoryObjectBookmarks> {
   const sql = storage.sql;
   const recorded = tableExists(sql, BOOKMARKS)
     ? (sql.exec(`SELECT bookmark, taken_at, reason FROM ${BOOKMARKS} ORDER BY taken_at DESC`).toArray() as { bookmark: string; taken_at: string; reason: string }[])
         .map((r) => ({ bookmark: r.bookmark, takenAt: r.taken_at, reason: r.reason }))
     : [];
-  const pitr = pitrOf(storage);
-  const current = typeof pitr.getCurrentBookmark === 'function' ? await pitr.getCurrentBookmark() : null;
-  return { recorded, current };
+  return { recorded, current: await currentBookmark(storage) };
 }
 
 /** A rewind's target: a bookmark, or (forced only) a time. */

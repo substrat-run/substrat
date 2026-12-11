@@ -287,3 +287,7 @@ _No lifecycle is declared: nothing here moves through stages._
   and loses both when it is unbound. This names no plugin. The `notes` peer stays, for
   `todo/vouch-access`, which the contract does not include, and for installs with no contract binding.
   New "Offered to bound installs" section in `PERMISSIONS.md`; no key or role changed.
+- 2026-12-11: Todo offers a contract of its own, `@todo/lists@1`, served by `todo/vouch-access`: whether a
+  person may see a list or an item. With the person contract, a bound install of a plugin now reaches
+  everything the `notes` peer entry gives. A bound install that uses it holds `people:vouch` there, as the
+  peer does. The entry stays until every install of Notes is bound. No key or role added.

@@ -772,6 +772,8 @@ export type {
 export {
   FINDINGS_DDL,
   FINDING_RETENTION_DAYS,
+  assertFindingPage,
+  assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
   findingOfSweepRun,
@@ -973,6 +975,7 @@ export type {
   RelayRequest,
   RelayResume,
   RelayRouter,
+  RelaySubscription,
   ResumeResult,
   ResumeTarget,
   WaitRecord,
@@ -1175,6 +1178,7 @@ export {
   applyContractBindings,
   boundMarker,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   collectOffers,
   collectPeers,
   contractBindingTargetsIn,
@@ -1251,7 +1255,7 @@ export {
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
 export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
@@ -1750,6 +1754,7 @@ export {
   forgetScopeStorage,
   listScopeAttachmentStorageRows,
   retireScopeStorage,
+  storageRetentionHorizon,
   listScopeStorageAttemptRows,
   listScopeStorageRows,
   listScopeStoreStorageRows,
@@ -1796,6 +1801,8 @@ export {
   pruneCostDayRows,
   readCostDirectory,
   recordCostDayRows,
+  attributeScopeObjectCost,
+  recordScopeObjectIdRow,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   sumCostDayRows,
@@ -1885,6 +1892,7 @@ export type {
 export {
   VERTICAL_EVENTS_DDL,
   EXPORT_HOPS_SQL,
+  EXPORT_PREVIOUS_SQL,
   emptyImportResult,
   IMPORT_CURSORS_SQL,
   IMPORT_CURSOR_OF_SQL,
@@ -1897,6 +1905,7 @@ export {
   importCursorSourceOf,
   exportedSinceQuery,
   exportReadQuery,
+  exportDue,
   exportReadPlan,
   planExportBatch,
   withheldNote,

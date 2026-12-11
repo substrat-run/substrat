@@ -26,6 +26,8 @@ import {
   tenantId,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
   REQUEST_ID_HEADER,
   SCOPE_GATE_REASONS,
   substratError,
@@ -156,6 +158,48 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
     const off = sent('signed-off', ENV);
     expect((await off.res).status).toBe(200);
     expect(calls.at(-1)?.[6]).toBeUndefined();
+  });
+
+  describe('a synchronous call the router holds to queries (D-90)', () => {
+    const held = { ...platform, [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY };
+    // What a host that knows its declarations answers; the shared fake above is one that cannot say.
+    const declared = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(declared, {
+      platformSecret: (env) => env.PLATFORM_SECRET,
+      hostFor: () =>
+        ({ ...host, servesQuery: (op: string) => ({ 'peer/list': true, 'peer/note': false })[op] }) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'admin',
+    });
+    const post = (body: unknown, headers: Record<string, string>) =>
+      declared.request(
+        '/internal/vertical-invoke',
+        { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) },
+        ENV,
+      );
+
+    it('refuses an operation that is no query before anything runs, naming both remedies', async () => {
+      const before = calls.length;
+      const res = await post(note('held'), held);
+      expect(res.status).toBe(403);
+      const { code, detail } = (await res.json()) as { code: string; detail: string };
+      expect(code).toBe('forbidden');
+      expect(detail).toContain("'peer/note' is not declared a query");
+      expect(detail).toContain('ctx.requestPlatform');
+      expect(calls.length).toBe(before);
+    });
+
+    it('answers a query, and an operation nothing here binds is the scope’s to refuse', async () => {
+      expect((await post({ ...note('x'), operation: 'peer/list', input: undefined }, held)).status).toBe(200);
+      const before = calls.length;
+      expect((await post({ ...note('x'), operation: 'peer/nothing' }, held)).status).toBeGreaterThanOrEqual(400);
+      expect(calls.length).toBe(before + 1);
+    });
+
+    it('without the mark the same write runs, and so does one on a host that cannot say', async () => {
+      expect((await post(note('unheld'), platform)).status).toBe(200);
+      expect((await invoke(note('old-host'), held)).status).toBe(200);
+    });
   });
 
   it('a bearer beside the secret changes nothing: the call still acts as the peer, never as the token’s user', async () => {

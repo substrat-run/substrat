@@ -44,6 +44,7 @@ import {
   LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
   parsePlatformBaseDomains,
+  platformHostnameDomain,
   personaIssuerUrl,
   platformActorId,
   tenantId,
@@ -2053,6 +2054,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * to `txt` for the two-record flow that can validate before the CNAME resolves.
    */
   CF_SAAS_SSL_METHOD?: string;
+  /**
+   * The domain platform hostnames are minted under, when it is not the first of
+   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   */
+  PLATFORM_HOSTNAME_DOMAIN?: string;
   PLATFORM_BASE_DOMAINS?: string;
   /**
    * Cloudflare Email Service `send_email` binding + sender address (#303). The control
@@ -5670,7 +5676,7 @@ export function environmentPeerCallsFor(
 ): { kind: (kind: string) => boolean; place: NonNullable<Parameters<typeof peerInvokeHandler>[0]['placeEnvironmentCall']> } | undefined {
   const calls = env.PEER_CALLS;
   if (env.ENVIRONMENT_QUEUED_PEER_CALLS !== 'on' || !calls) return undefined;
-  return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request) };
+  return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request, { queued: true }) };
 }
 
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {
@@ -5749,7 +5755,7 @@ async function drainOneScope(
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
-    hostnameDomain: platformBaseDomains(env)[0],
+    hostnameDomain: platformHostnameDomain(env),
     recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
@@ -5986,6 +5992,8 @@ interface DirectorySplitDirectory {
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
   directoryObjectBookmarks(target: string): Promise<unknown>;
   rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
+  directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
+  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -7833,6 +7841,34 @@ export default {
       console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
       if ('refused' in result) return refuse('conflict', result.refused);
       return c.json(result);
+    });
+
+    // D-78: the second recovery tool, for what a rewind cannot reach: one tenant's exports in the account,
+    // and loading one into the tenant's directory object, fresh, under a new epoch. Staff only, audited
+    // first. Without `force`, only into an object that holds nothing; never for a tenant cut over, and
+    // never the registry's, whose recovery is the rewind above.
+    app.get('/api/directory-split/objects/:object/exports', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const result = await directorySplit(c.env).directoryObjectExports(c.req.param('object'));
+      return 'refused' in result ? refuse('conflict', result.refused) : c.json(result);
+    });
+    app.post('/api/directory-split/objects/:object/restore', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const field = (key: string): unknown => (typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined);
+      const key = field('key');
+      const force = field('force');
+      if (typeof key !== 'string' || (force !== undefined && typeof force !== 'boolean')) {
+        return refuse('validation_failed', 'the body is {"key": one of the tenant\'s exports}, with an optional "force": boolean');
+      }
+      const target = c.req.param('object');
+      const result = await directorySplit(c.env).restoreDirectoryObject(target, { key, ...(typeof force === 'boolean' ? { force } : {}) }, actor);
+      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo }) }));
+      return 'refused' in result ? refuse('conflict', result.refused) : c.json(result);
     });
 
     // #3464: before `BOX_CANARY` is set, what each seeding mode would do with this deployment's key on

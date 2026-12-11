@@ -341,6 +341,7 @@
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
+		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
 		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
 		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
@@ -479,6 +480,9 @@
 			// TEST talks to Scrive's testbed — stated, not defaulted, for the reason above.
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
+				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
+				// absent in prod, which mints under the first base domain.
+				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",
@@ -630,6 +634,7 @@
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
+				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },
 				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" },
 				{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard-test", "entrypoint": "BillingNotices" }

@@ -13,6 +13,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { z } from 'zod';
+import { vouchAnswer } from '../spec/model.js';
 
 /** Where Todo vouched for: a list, or an item (whose list it answers). */
 export type VouchAt = { listId: string } | { itemId: string };
@@ -27,8 +28,6 @@ export interface ItemNoteRoutes {
   /** Ask Todo whether `principal` may see the list or item: the peer call to `todo/vouch-access`. */
   vouch(principal: string, at: VouchAt): Promise<unknown>;
 }
-
-const vouchAnswer = z.object({ visible: z.boolean(), listId: z.string().nullable() });
 
 /** How many pages of item notes one read walks before it says it stopped: 20 × 100 notes. */
 const ITEM_NOTE_PAGES = 20;

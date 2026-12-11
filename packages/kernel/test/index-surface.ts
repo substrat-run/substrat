@@ -198,6 +198,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
   'EXPORT_HOPS_SQL',
+  'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
@@ -326,6 +327,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4183: the drain's pending read in bounded pages, one reader both adapters run.
   'PENDING_PAGE_BYTES',
   'PENDING_PAGE_ROWS',
+  // D-96 (#3436): the offer a question about a person is held to, when an app serving a call asks its caller.
+  'PERSON_CONTRACT_OFFER',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
   'PIPELINES_MAX_REQUEST_BYTES',
   'PLATFORM_REQUEST_COLUMNS',
@@ -538,6 +541,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertDelegatedRead',
   'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertFindingPage',
+  'assertFindingRuleExpiry',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -585,6 +590,7 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentTextJob',
   'attachmentTextRecheckJob',
   'attributeCostDay',
+  'attributeScopeObjectCost',
   'attributedView',
   'auditWarningOf',
   'auditedCapabilityRevoke',
@@ -844,6 +850,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportBreakRefusal',
   'exportBreaksOf',
   // K-74 (#3469): a broker relays an event only through the producer's own export read.
+  'exportDue',
   'exportOneVia',
   'exportReadPlan',
   'exportReadQuery',
@@ -1270,6 +1277,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
   'recordRequestDayRows',
+  'recordScopeObjectIdRow',
   'recordScopeObjectRow',
   'recordScopeStorageRows',
   'recordStaleScopeRows',
@@ -1367,6 +1375,7 @@ export const INDEX_VALUE_EXPORTS = [
   'resolveByteRange',
   'resolveCapabilitySession',
   'resolveDownloadLink',
+  'resolveNamedPeerScopeFrom',
   'resolvePeerInstanceFrom',
   'resolveRetryPolicy',
   'resolveScopeRecord',
@@ -1495,6 +1504,7 @@ export const INDEX_VALUE_EXPORTS = [
   'startJobRun',
   'startPlatformSweeper',
   'statefulTablesOf',
+  'storageRetentionHorizon',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',
