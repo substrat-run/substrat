@@ -9,7 +9,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
 import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
