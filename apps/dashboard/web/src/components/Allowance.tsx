@@ -58,7 +58,7 @@ export function Allowance({ teamId }: { teamId: string }) {
       {ceiling?.heldUntil && (
         <div role="alert" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-danger-fg)' }}>
           <strong>Your apps are paused.</strong> This month reached the {usd(ceiling.ceilingUsd)} limit for teams with no card
-          on file. Add a card to resume serving now, or they resume on {dateName(ceiling.heldUntil)}.
+          on file. Add a card and they resume within about five minutes, or they resume on {dateName(ceiling.heldUntil)}.
         </div>
       )}
       {nearCeiling && (

@@ -209,7 +209,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
   or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
   problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
-  card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
+  card in Billing. Apps already running keep serving, up to the serving ceiling. `GET /tenants/:tenantId/billing/change-standing`
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
   turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
   its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change

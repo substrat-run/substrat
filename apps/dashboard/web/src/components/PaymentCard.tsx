@@ -70,7 +70,7 @@ export function PaymentCard({ teamId }: { teamId: string }) {
           <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             {shown.hasCard
               ? 'Changes past the free allowance are not paused. Stripe keeps the card; nothing is charged yet.'
-              : 'Past the free allowance, changes to this team are paused until a card is added. Running apps keep serving.'}
+              : 'Past the free allowance, changes to this team are paused until a card is added. Running apps keep serving up to the limit for teams with no card.'}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
