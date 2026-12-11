@@ -144,7 +144,7 @@ export function ScopeActionDialog({ asked, onClose, ...at }: ScopeActionContext 
               {one ? 'It stops' : 'They stop'} answering at once and {one ? 'leaves' : 'leave'} the list of active scopes. <strong>Nothing is erased
               yet:</strong> {one ? 'it' : 'each one'} can be restored, data and addresses included, for as long as its line below says.
             </p>
-            {retention?.archivedScopeDays && (
+            {going.some((s) => restorableUntil(s, retention).kind === 'until') && (
               <p style={text}>After that the platform erases {one ? 'it' : 'them'} without taking a backup. Back up first if the data matters.</p>
             )}
           </>

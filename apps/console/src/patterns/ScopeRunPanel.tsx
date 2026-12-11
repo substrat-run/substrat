@@ -30,6 +30,8 @@ export function ScopeRunPanel({ runs, tenants }: { runs: ScopeRuns; tenants: Map
   }, [running]);
   if (!run) return null;
 
+  // In the order they run, and once it has ended what failed comes first: a long list must not bury it.
+  const listed = running ? run.items : [...run.items].sort((a, b) => Number(b.state === 'failed') - Number(a.state === 'failed'));
   const count = (state: RunState) => run.items.filter((i) => i.state === state).length;
   const ended = run.items.length - count('waiting') - count('running');
   const tally = [
@@ -83,7 +85,7 @@ export function ScopeRunPanel({ runs, tenants }: { runs: ScopeRuns; tenants: Map
               ? 'Nothing is tried again by itself. The failed ones are unchanged unless their line says otherwise.'
               : 'Finished.'}
         </div>
-        <ol style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: '42vh', overflowY: 'auto' }}>{run.items.map(row)}</ol>
+        <ol style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: '42vh', overflowY: 'auto' }}>{listed.map(row)}</ol>
       </Card>
     </section>
   );
