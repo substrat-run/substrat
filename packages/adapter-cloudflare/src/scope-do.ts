@@ -545,6 +545,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  survivingChanges,
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
@@ -598,6 +599,7 @@ import {
   delegationCeilingOf,
   delegationStampOf,
   outsideCeiling,
+  assertDelegatedRead,
   parseScopeDelegation,
   type ScopeDelegation,
   statefulTablesOf,
@@ -2198,17 +2200,26 @@ function scopeClass(
     private readonly sql: SqlStorage;
     private continuationOrder = 0;
     /** DO storage KV is private to the adapter; neither module SQL nor dumps can read it. */
-    private continuationStore(writable: boolean): ContinuationStore {
+    private continuationStore(writable: boolean, tally?: ProcessAnswerTally): ContinuationStore {
       const positionKey = (id: string, expiresAt: number) =>
         `continuation:position:${String(expiresAt).padStart(13, '0')}:${id}`;
+      // The object's KV shares the connection module SQL writes on, so its rows are in the same count.
+      // They are the walk's own place, not a change the operation made (`survivingChanges`).
+      const own = async <T>(write: () => Promise<T>): Promise<T> => {
+        if (!tally) return write();
+        const before = totalChanges(doSpineSql(this.sql));
+        const done = await write();
+        tally.discarded = (tally.discarded ?? 0) + totalChanges(doSpineSql(this.sql)) - before;
+        return done;
+      };
       return {
         keys: async () => (await this.ctx.storage.get<ContinuationKeys>('continuation:keys')) ?? null,
-        setKeys: async (keys) => { await this.ctx.storage.put('continuation:keys', keys); },
+        setKeys: (keys) => own(() => this.ctx.storage.put('continuation:keys', keys)),
         position: async (id, expiresAt) => {
-          if (writable) await this.pruneContinuationPositions();
+          if (writable) await own(() => this.pruneContinuationPositions());
           return (await this.ctx.storage.get<ContinuationPosition>(positionKey(id, expiresAt))) ?? null;
         },
-        setPosition: async (id, position) => {
+        setPosition: (id, position) => own(async () => {
           // Several budget stops can land in one millisecond. Keep insertion
           // order explicit so the cap always evicts the first locator minted.
           this.continuationOrder = Math.max(Date.now() * 1_000, this.continuationOrder + 1);
@@ -2216,7 +2227,7 @@ function scopeClass(
             ...position, order: this.continuationOrder,
           });
           await this.pruneContinuationPositions();
-        },
+        }),
       };
     }
     private async pruneContinuationPositions(): Promise<void> {
@@ -4261,6 +4272,31 @@ function scopeClass(
       );
     }
 
+    /**
+     * A delegated call that may only read (`ScopeDelegation.readOnly`, D-96). A method of its own for
+     * `invokeApprovedProcess`'s reason: an object running older code drops the hold without a word and
+     * commits the write, so it has to refuse before it runs anything.
+     */
+    async invokeReadOnly(
+      operation: string,
+      input: unknown,
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      delegation: ScopeDelegation & { readOnly: true },
+      requiredEntitlement?: string,
+      invokeOptions?: InvokeOptions,
+      verifiedEmail?: string | null,
+      /** #2029: the instance the peer door's gate read, for a person acting through another app. */
+      doorInstance?: string,
+    ) {
+      if (delegation?.readOnly !== true) throw substratError('forbidden', 'a read-only invoke requires a read-only delegation');
+      return this.invoke(
+        operation, input, principal, tenantId, scopeId, undefined, requiredEntitlement, undefined, true,
+        invokeOptions, undefined, undefined, undefined, doorInstance, verifiedEmail, delegation,
+      );
+    }
+
     async invoke(
       operation: string,
       input: unknown,
@@ -4799,6 +4835,8 @@ function scopeClass(
             // #3540: a run of a due-by-event schedule's operation clears its date first, in this
             // transaction — the pure adapter's, through the same kernel function.
             if (this.dueSchedules.has(operation)) consumeScheduleDue(doSpineSql(this.sql), operation);
+            // D-96: a call for a person that may only read is held to the rows it changed.
+            const unchanged = delegated?.readOnly ? survivingChanges(doSpineSql(this.sql), answers) : undefined;
             await this.runGuards(operation, ctx, parsed);
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
@@ -4809,6 +4847,7 @@ function scopeClass(
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(doSpineSql(this.sql), answers) - unchanged);
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
             }
@@ -13359,7 +13398,7 @@ function scopeClass(
             { tenantId, scopeId, principal: person },
           ),
         pageContinuation: (list, query) => visibleContinuation(
-          this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy()),
+          this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy(), answers),
           { scopeId, principal: `${subject.kind}:${subject.id}`, operation: operation ?? 'kernel', list, query },
           Date.now,
           () => ctxRef.log.info('legacy filtered-list cursor accepted', { list }),

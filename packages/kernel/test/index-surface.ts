@@ -535,6 +535,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  'assertDelegatedRead',
   'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertIdempotencyKey',
@@ -1512,6 +1513,7 @@ export const INDEX_VALUE_EXPORTS = [
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
+  'survivingChanges',
   'sweepOrphanAttachments',
   'sweepRunsIntentHasKind',
   'switchActionOf',

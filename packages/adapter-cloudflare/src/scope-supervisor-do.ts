@@ -317,7 +317,7 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3, invokeReadOnly: 3 };
 
 /**
  * The tenant the platform's own call in flight names, for a directory read made before the tenant is

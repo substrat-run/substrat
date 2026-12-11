@@ -391,6 +391,7 @@ import {
   runPurgePass,
   withheldKeysFor,
   capCoverage,
+  assertDelegatedRead,
   delegationCeilingOf,
   delegationStampOf,
   outsideCeiling,
@@ -1079,6 +1080,7 @@ import {
   refuseHeldEntity,
   watchHeldTarget,
   type ProcessAnswerTally,
+  survivingChanges,
   totalChanges,
   type ProcessPass,
   type ProcessPassHooks,
@@ -8152,6 +8154,7 @@ export class SqliteScopeHost implements ScopeHost {
           : authority.kind === 'vertical-peer'
             ? 'vertical'
             : authority.kind,
+      ...(delegation?.readOnly ? { readOnly: true as const } : {}),
       // #3360: a person's stub only. An impersonation session and a purge stub are other doors.
       ...(authority.kind === 'principal' && sessionId === undefined && !purge
         ? {
@@ -8470,6 +8473,8 @@ export class SqliteScopeHost implements ScopeHost {
             // transaction, and the handler writes the next one for what it leaves. A throw rolls the
             // clearing back with the rest, so the date it was due by is still there for the next try.
             if (this.dueSchedules.has(operation)) consumeScheduleDue(spineSql(rt.db), operation);
+            // D-96: a call for a person that may only read is held to the rows it changed.
+            const unchanged = delegation?.readOnly ? survivingChanges(spineSql(rt.db), answers) : undefined;
             // Manifest guards (K-17): pre-conditions, inside the operation's own
             // transaction, before the handler. A throw here blocks the operation
             // and rolls back exactly like a handler throw — fail closed.
@@ -8486,6 +8491,7 @@ export class SqliteScopeHost implements ScopeHost {
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(spineSql(rt.db), answers) - unchanged);
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
             // tenant status, a reclassification) do not take the scope's actor — so a hold could

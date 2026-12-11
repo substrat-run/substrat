@@ -1473,7 +1473,7 @@ const lifecycleBody = z.object({
  * nothing else. The body names no principal, session or capability, and one that tries is
  * refused. The only way a peer call runs as a person is `onBehalf` (#3161): a delegated token
  * the caller obtained at the issuer, which THIS app verifies itself (`delegatedPeer`) — its
- * audience must be this app and its actor the app this one takes its people from. Nothing in the
+ * audience must be this app and its actor an app this one takes such calls from. Nothing in the
  * body is believed for identity; a token that does not verify runs nothing.
  */
 const verticalInvokeBody = z
@@ -1735,9 +1735,10 @@ export interface PlatformSurfaceDeps<Env> {
   peerClient?: (env: Env, node: { tenantId: TenantId; scopeId: ScopeId }) => Promise<PeerClientAnswer>;
   /**
    * Who a peer call carrying `onBehalf` is made for (#3161): the token verified by this app, and
-   * the person it names admitted as their own sign-in would be. `workerDoor`'s `platform`
-   * supplies it when the worker names `people`. Omit ⇒ every such call is refused (403): this
-   * app takes no calls for a person. The caller is the platform's, never the body's.
+   * the person it names admitted as their own sign-in would be, or found bound here by an app that
+   * owns its people (D-96). `workerDoor`'s `platform` supplies it when the worker names `people` or
+   * `delegations`. Omit ⇒ every such call is refused (403): this app takes no calls for a person.
+   * The caller is the platform's, never the body's.
    */
   delegatedPeer?: (
     env: Env,
@@ -1757,10 +1758,13 @@ export interface PlatformSurfaceDeps<Env> {
 /**
  * `PlatformSurfaceDeps.delegatedPeer`'s answer: the person, the keys the token delegates (a
  * ceiling over what they hold, never a grant), and the app acting for them — or why not.
+ * `readOnly` holds the call to reads (D-96). `not-delegated`: no delegation of an app that owns its
+ * people names the caller on the `peer` channel. `caller-conflict`: the platform cannot tell which
+ * instance of the caller to ask for its client.
  */
 export type DelegatedPeerAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
-  | { admitted: false; reason: DelegatedRefusal };
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true }
+  | { admitted: false; reason: DelegatedRefusal | 'not-delegated' | 'caller-conflict' };
 
 /** What a refused call for a person is told, whatever the reason: the reason is the operator's. */
 const ON_BEHALF_REFUSED = 'this call for a person was refused';
@@ -3261,8 +3265,17 @@ export function mountPlatformSurface<Env extends object>(
         // `via`: the calling vertical must also pass this scope's peer admission (declared in
         // `peers`, switched on), so the operator's peer switch stops calls made for people too.
         const stub = await host.getScope(admitted.principal, body.tenantId, body.scopeId, {
-          delegation: { actor: admitted.actor, scope: admitted.scope, via: body.caller },
+          delegation: {
+            actor: admitted.actor,
+            scope: admitted.scope,
+            via: body.caller,
+            ...(admitted.readOnly ? { readOnly: true as const } : {}),
+          },
         });
+        // A host older than the field would run the call with no such hold (D-96).
+        if (admitted.readOnly && stub.readOnly !== true) {
+          throw substratError('unavailable', 'this deployment cannot hold a call for a person to reads (D-96) — redeploy it');
+        }
         principalKind = stub.subjectKind ?? principalKind;
         result = await stub.invoke(body.operation, externalInput(body.input), options);
       }

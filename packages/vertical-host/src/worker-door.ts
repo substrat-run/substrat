@@ -74,6 +74,10 @@
  * master may also CALL it as the signed-in person: the dependent verifies the delegated token
  * the call carries (`platform.delegatedPeer`), and the call runs as the person, capped to the
  * token's scope. The master's half is `refreshTokens` and `peerAs`.
+ *
+ * The same call goes the other way (D-96). An app that owns its people takes one when it names
+ * `delegations`: from an app one of them names on the `peer` channel, for a person it already knows
+ * by its own directory, and read-only, since the door is not told whether one owner runs both apps.
  */
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -257,6 +261,16 @@ export interface WorkerDoorDeps<E extends object> {
    * `invites` or `join`: a dependent owns no people.
    */
   people?: DoorPeople;
+  /**
+   * Take calls another app of the tenant makes for a person, in an app that owns its people (D-96):
+   * this vertical's declared `delegations`, as {@link DoorPeople.delegations} takes a dependent's.
+   * The caller is an app one of them names on the `peer` channel, which the modules' `peers` admit
+   * and `substrat.calls` names (its client id is asked of it). The person is who this app's own
+   * directory says the login is: a login bound to nobody here is refused, never let in, and claims
+   * no seat. The call reads within the declared keys and never writes, since the door is not told
+   * whether one owner runs both apps. Omit it and every such call is refused. Not with `people`.
+   */
+  delegations?: DoorPeople['delegations'];
   /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so `peerAs`
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
@@ -715,6 +729,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.people && deps.signUp) {
     throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it opens no `signUp`');
   }
+  if (deps.people && deps.delegations) {
+    throw new Error("workerDoor: an app that takes its people from another app (`people`) declares the master's delegations there, so it names no `delegations` of its own");
+  }
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
   }
@@ -1064,6 +1081,27 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
 
   /**
+   * The clients a delegated token from `vertical` may name as its actor: its own, asked of it. A
+   * failure is the operator's line and fails closed: `conflict` when the platform cannot pick which
+   * instance to ask, `unavailable` for anything else.
+   */
+  const actorsOf = async (
+    node: DoorNode,
+    vertical: string,
+    host: string,
+    named: Record<string, string>,
+  ): Promise<{ actors: string[] } | { refused: 'conflict' | 'unavailable' }> => {
+    try {
+      const clientId = await peerClientIdOf(node.tenantId, vertical);
+      return { actors: clientId === null ? [] : [clientId] };
+    } catch (err) {
+      const code = errorCodeOf(err);
+      console.error(JSON.stringify({ host, ...node, ...named, code: code ?? (err instanceof Error ? err.name : typeof err) }));
+      return { refused: code === 'conflict' ? 'conflict' : 'unavailable' };
+    }
+  };
+
+  /**
    * A peer call made for a person (#3161): admitted only from the master, with a token the
    * issuer minted for THIS app on the `peer` channel whose actor is the master's own client.
    * That client id is asked of the master itself, and only for a call the master made: a call
@@ -1080,21 +1118,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (callerVertical === master.master && ceiling === null) return { admitted: false, reason: 'token-refused' };
       let actors: string[] = [];
       if (callerVertical === master.master) {
-        try {
-          const clientId = await peerClientIdOf(node.tenantId, master.master);
-          if (clientId !== null) actors = [clientId];
-        } catch (err) {
-          console.error(
-            JSON.stringify({
-              host: 'door-master-client-unavailable',
-              ...node,
-              master: master.master,
-              code: errorCodeOf(err) ?? (err instanceof Error ? err.name : typeof err),
-            }),
-          );
-          // A conflict is the platform unable to pick the master's instance (#3436), not an outage.
-          return { admitted: false, reason: errorCodeOf(err) === 'conflict' ? 'master-conflict' : 'unavailable' };
-        }
+        const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master });
+        // A conflict is the platform unable to pick the master's instance (#3436), not an outage.
+        if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'master-conflict' : 'unavailable' };
+        actors = asked.actors;
       }
       const instance = await wiring(env, node, { actors, channels: ['peer'] });
       const provider = providerOf(instance);
@@ -1105,6 +1132,34 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       });
       // Admitted only from the master, whose entry was found above.
       return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+    };
+
+  /**
+   * A peer call made for a person of an app that owns its people (D-96): admitted from an app its
+   * `delegations` name, with a token the issuer minted for THIS app whose actor is that app's own
+   * client, for a login this directory already binds. The read of the binding claims no seat, and
+   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations} says.
+   */
+  const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
+    async (env, node, caller, token) => {
+      // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
+      const actor = delegations.find((d) => samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
+      const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
+      if (actor === undefined || ceiling === null) return { admitted: false, reason: 'not-delegated' };
+      const asked = await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor });
+      if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
+      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
+      const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
+      if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
+      const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
+      if (principal === null) return { admitted: false, reason: 'unknown' };
+      return {
+        admitted: true,
+        principal: principalId.parse(principal),
+        scope: subject.delegation.scope.filter((k) => ceiling.has(k)),
+        actor: subject.delegation.actor,
+        readOnly: true,
+      };
     };
 
   /**
@@ -1441,7 +1496,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.world ? { seedWorld: seedWorld(deps.world) } : {}),
       ...(deps.members ? { members: membersHook({ roles: deps.members.roles, directory: deps.directory }) as MembersHook<E> } : {}),
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
-      ...(people ? { delegatedPeer: delegatedPeer(people) } : {}),
+      ...(people
+        ? { delegatedPeer: delegatedPeer(people) }
+        : deps.delegations
+          ? { delegatedPeer: delegatedToOwner(deps.delegations) }
+          : {}),
       // K-67: the logins a person signs in with here, which an erasure turns into their store actors.
       loginsOf: (env: E, node: DoorNode, principal: PrincipalId, limit: number) =>
         deps.directory(env, node).loginsOf(node.scopeId, principal, limit),

@@ -219,6 +219,24 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/export rolesFromMaster/);
   });
 
+  // D-96: an app that owns its people takes a call made for one of them from an app it delegates to.
+  it.each<[string, string[], string[], RegExp | true | undefined]>([
+    ['on the peer channel, in substrat.calls', ['peer'], ['notes'], true],
+    ['on the mcp channel only', ['mcp'], ['notes'], undefined],
+    ['on the peer channel, not in substrat.calls', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
+  ])('a delegation %s (D-96)', async (_label, channels, calls, expected) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.calls = calls;
+    write(root, 'package.json', JSON.stringify(pkg));
+    const at = join(root, 'src/provision.ts');
+    const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], channels });
+    write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { delegations: [${delegation}] };\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    if (expected instanceof RegExp) return void (await expect(emitEntry(root)).rejects.toThrow(expected));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).delegations).toBe(expected);
+  });
+
   it("passes a master's refreshTokens to the emitter", async () => {
     declarePeople((s) => {
       delete s.people;

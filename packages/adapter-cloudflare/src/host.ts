@@ -1926,6 +1926,19 @@ interface ScopeStubRpc {
     requiredEntitlement?: string,
     options?: InvokeOptions,
   ): ReturnType<ScopeStubRpc['invoke']>;
+  /** D-96: a call held to reads uses an RPC unavailable on scope objects that cannot hold it. */
+  invokeReadOnly(
+    operation: string,
+    input: unknown,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    delegation: ScopeDelegation & { readOnly: true },
+    requiredEntitlement?: string,
+    options?: InvokeOptions,
+    verifiedEmail?: string | null,
+    doorInstance?: string,
+  ): ReturnType<ScopeStubRpc['invoke']>;
   invoke(
     operation: string,
     input: unknown,
@@ -8970,6 +8983,7 @@ export class CloudflareScopeHost implements ScopeHost {
                 : verticalCaller !== undefined
                   ? 'vertical'
                   : undefined,
+      ...(delegation?.readOnly ? { readOnly: true as const } : {}),
       // #3360: a person's stub only. An impersonation session is another door.
       ...(principal !== undefined && sessionId === undefined
         ? {
@@ -9062,6 +9076,13 @@ export class CloudflareScopeHost implements ScopeHost {
             return stub.invokeApprovedProcess(
               operation, input, asPrincipalId, tenantId, scopeId,
               { ...processPass, approval: processPass.approval }, requiredKey, carried,
+            );
+          }
+          if (delegation?.readOnly) {
+            // D-96: nor the hold. An older object would commit the write and acknowledge the ceiling.
+            return stub.invokeReadOnly(
+              operation, input, asPrincipalId, tenantId, scopeId,
+              { ...delegation, readOnly: true }, requiredKey, carried, verifiedEmail, systemDoorInstance,
             );
           }
           return stub.invoke(
