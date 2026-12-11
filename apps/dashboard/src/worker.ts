@@ -6096,13 +6096,15 @@ async function deploymentFailuresIn(ctx: TeamContext, slug: string) {
  * fails and the panel hides instead.
  */
 async function deploymentReleasesIn(ctx: TeamContext, slug: string) {
+  const { c, node } = ctx;
   const cp = teamPlane(ctx);
   const deployment = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   const [prodHistory, scopes, failures, metrics] = await Promise.all([
     cp.channelHistory(slug, 'prod'),
     cp.listScopes(slug),
     cp.listOpsFailures({ vertical: slug, limit: 400 }),
-    cp.observabilityMetrics(24, slug).catch(() => null),
+    // An open page asks twice a minute (#4454): traffic is at most a minute old, the rest is as it is now.
+    telemetry(c, node.tenantId, 'metrics', { hours: 24, vertical: slug }, () => cp.observabilityMetrics(24, slug)).catch(() => null),
   ]);
   return deriveReleases({ deployment, prodHistory, scopes, failures, metrics });
 }
@@ -6118,11 +6120,12 @@ async function deploymentReleasesIn(ctx: TeamContext, slug: string) {
 async function deploymentTrafficIn(ctx: TeamContext, slug: string, hours = 24) {
   // The window is also the marker grid, so it is a whole number of hours (1–72): the route's
   // input says so, and a value outside it is a 400 rather than a clamp.
+  const { c, node } = ctx;
   const cp = teamPlane(ctx);
   const deployment = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   const [prodHistory, buckets] = await Promise.all([
     cp.channelHistory(slug, 'prod'),
-    cp.observabilityMetricsSeries(hours, slug).catch(() => null),
+    telemetry(c, node.tenantId, 'deployment-traffic', { hours, vertical: slug }, () => cp.observabilityMetricsSeries(hours, slug)).catch(() => null),
   ]);
   // The markers need the ledger's version rows (push + go-live instants), not its
   // health joins — so the adoption/failure reads are skipped deliberately here.

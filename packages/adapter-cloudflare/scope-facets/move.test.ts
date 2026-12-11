@@ -362,6 +362,79 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await eventually(() => expect(onFacet).toEqual([1012]));
   });
 
+  it('asks the record once per moved scope, never beside a call to an unmoved one, and is right after a rollback', async () => {
+    const { t, s } = await existingScope();
+    /** A namespace that records each method called on its objects. */
+    const counted = (ns: DurableObjectNamespace, calls: string[]) =>
+      ({
+        idFromName: (name: string) => ns.idFromName(name),
+        get: (id: DurableObjectId) =>
+          new Proxy(ns.get(id) as unknown as Record<string, (...a: unknown[]) => unknown>, {
+            get: (stub, method) => (...args: unknown[]) => {
+              calls.push(method === 'serveCall' ? `serve:${String(args[0])}` : String(method));
+              return stub[method as string]!(...args);
+            },
+          }),
+      }) as unknown as DurableObjectNamespace;
+    const atObject: string[] = [];
+    const atSupervisor: string[] = [];
+    const caller = hostOver(counted(e.OBJECT_SCOPE, atObject), counted(e.SCOPE, atSupervisor));
+    const oneClass: string[] = [];
+    const plain = hostOver(counted(e.OBJECT_SCOPE, oneClass));
+
+    // Unmoved: exactly the requests an app that runs one class makes.
+    expect(await count(plain, t, s)).toBe(2);
+    expect(await count(caller, t, s)).toBe(2);
+    expect(atObject).toEqual(oneClass.map((m) => `serve:${m}`));
+    expect(atSupervisor).toEqual([]);
+
+    // Moved: the old object answers one call that the scope moved, and is then left alone.
+    await routed.moveScopeIntoFacetLocal(s);
+    atObject.length = 0;
+    expect(await count(caller, t, s)).toBe(2);
+    expect(atObject).toHaveLength(1);
+    await invoke(caller, t, s, 'facets/touch', { noteId: 'in-the-facet' });
+    expect(atObject).toHaveLength(1);
+
+    // Rolled back by another caller: what this one remembers is wrong, and its next call still reads the rows.
+    await routed.rollbackScopeFromFacetLocal(s);
+    atSupervisor.length = 0;
+    expect(await count(caller, t, s)).toBe(3);
+    expect(atSupervisor).toHaveLength(1);
+    await invoke(caller, t, s, 'facets/touch', { noteId: 'back-in-the-object' });
+    expect(await count(routed, t, s)).toBe(4);
+    expect(atSupervisor).toHaveLength(1);
+  });
+
+  it('a caller that remembers the facet writes where the scope is served while a later move has loaded the facet', async () => {
+    const { t, s } = await existingScope();
+    const remembering = hostOver(e.OBJECT_SCOPE, e.SCOPE);
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await count(remembering, t, s)).toBe(2);
+    await routed.rollbackScopeFromFacetLocal(s);
+
+    // A second move, stopped between its load (which drops the facet's tombstone) and its seal.
+    const claim = await objectStub(s).claimScopeTransition(ulid(), 'supervised');
+    if ('refused' in claim) throw new Error(claim.refused);
+    const to = side(e.SCOPE, s);
+    const loaded: FacetMoveSide = {
+      ...bound(to),
+      commitStagedDumpChecked: async (...args) => {
+        const out = await to.commitStagedDumpChecked(...args);
+        await invoke(remembering, t, s, 'facets/touch', { noteId: 'between-load-and-seal' });
+        throw new Error(`stopped after the load (refused: ${String(out.refused)})`);
+      },
+    };
+    await expect(
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: loaded, toClass: 'supervised', fence: claim.fence }),
+    ).rejects.toThrow('stopped after the load (refused: false)');
+
+    // The write is the serving object's, and the abandoned copy never saw it.
+    expect(await count(objectOnly, t, s)).toBe(3);
+    expect(await count(facetOnly, t, s)).toBe(2);
+    expect(await count(remembering, t, s)).toBe(3);
+  });
+
   it('moves the route only past a sealed source, and back only onto rows', async () => {
     const { t, s } = await existingScope();
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ refused: 'not-sealed' });

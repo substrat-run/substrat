@@ -352,8 +352,8 @@ derivation from operations; context assembly (§7); and the handoff.
    mechanism; it looks like a natural first non-trivial driver.
 3. **Cloudflare's `AIChatAgent` in the vertical's worker.** Rejected in §3.1.
 
-**P0 ran both** ([spikes/assistant-thread/FINDINGS.md](../../spikes/assistant-thread/FINDINGS.md),
-local workerd, a scripted model). What it showed:
+**P0 ran both** (the `assistant-thread` spike, on
+local workerd with a scripted model; its code and findings are in the history at commit `f9a9ef5b74`). What it showed:
 
 - **The placement is not the load-bearing choice.** A record with a single-writer lease and
   fencing, plus a loop that decides its next step from the record, made both placements pass
@@ -1223,9 +1223,9 @@ is the real critical path.
 
 | Phase | Work | Exit |
 |---|---|---|
-| P0 | **Done locally** (`spikes/assistant-thread`): the loop, stream and resume on both placements, with a scripted model on local workerd | Q2 answered for correctness |
+| P0 | **Done locally** (the `assistant-thread` spike, at commit `f9a9ef5b74`): the loop, stream and resume on both placements, with a scripted model on local workerd | Q2 answered for correctness |
 | Prerequisites | **Before P1:** the model-provider and residency position (Q13). **Before P2's gated write:** the actor stamp (§6.0 (b)), the host-side ceiling and `act` on the chain (§6.0 (a), #1824 part 2), and approvals on a user-presence route bound as §6.0 point 3 says. **Before any hosted streaming for a vertical:** #1073's relay. **Only if the offered list is filtered:** a `ScopeStub` read of a principal's keys (§6.0 (c)) | Each lands as its own change, with its own decision record where it needs one |
-| P1 | **Dashboard, read-only.** `contracts` event schema; `engine-assistant`; the thread object in the dashboard worker, pinned to one team; the loop with a fake model first, then a real model through the platform's model host with a per-user budget; read tools that call the routes' guarded functions, never the bare helpers (§12.1), with the actor on the dashboard's request record; `AssistantModel` and a first `<sub-assistant>` inside the dashboard web app; provenance. A preview deploy for **P0b**: the 30 s cap, eviction, first-token time, the real append, idle cost | ⌘K Ask answers "why is this failing" with provenance, behind a flag; the §10 acceptance run passes; the P0b numbers are written into the spike's findings |
+| P1 | **Dashboard, read-only.** `contracts` event schema; `engine-assistant`; the thread object in the dashboard worker, pinned to one team; the loop with a fake model first, then a real model through the platform's model host with a per-user budget; read tools that call the routes' guarded functions, never the bare helpers (§12.1), with the actor on the dashboard's request record; `AssistantModel` and a first `<sub-assistant>` inside the dashboard web app; provenance. A preview deploy for **P0b**: the 30 s cap, eviction, first-token time, the real append, idle cost | ⌘K Ask answers "why is this failing" with provenance, behind a flag; the §10 acceptance run passes; the P0b numbers are written into this RFC beside P0's |
 | P2 | **`demos/todo`.** `assistant.expose` and `mountAssistant` for declared operations; the generated tool manifest with `--check`; the assistant-reach section of `PERMISSIONS.md`; `assistantScenario()` with a fake model; the first evals; a gated write with an approval bound as §6.0 point 3 says, once the §6.0 prerequisites have landed (until then P2 ships reads only) | A scripted conversation passes in the demo's suite, including permission, ceiling, approval-binding, revocation and injection cases, and history shows the actor |
 | Pv (after P2, beside P3) | **Voice onto `demos/todo`.** The voice connector (Q20), the per-conversation token and its header (§19.2), the custom LLM endpoint on the host loop with no vendor-side tools (§19.3), the heard marker (§19.5), approvals on screen (Q18). Measured deployed: first token at our endpoint and end of speech to first audio | A spoken turn reads and, after an on-screen approval, writes in the demo; a turn without a valid token is refused; an interrupted answer is recorded as heard up to where it stopped; the latency numbers are written into §19.4 beside the spike's |
 | P3 | Training-plan app (first consumer outside this repo; the first release cycle). Memory, opt-in, with the view-and-delete UI | Acceptance run passes; erasure removes memory and derived summaries |

@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
+  CADENCE_DUE_BY_ALARM,
   ExecutorDrainReport,
   JobDriveReport,
   JobRun,
@@ -272,6 +273,9 @@ export interface ScopeSweeperDo {
  *   such schedule, job runs need `runJobs` on the pass.
  *   After that the pass is the net: it re-arms each scope's alarm and still runs cadence schedules
  *   and executor retries, so `intervalMs` remains their latency.
+ * - With `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+ *   from the alarm too, its cadence after its last run, once a pass has reached the scope. Executor
+ *   retries stay the pass's.
  */
 export function defineScopeSweeperDO<Env>(
   config: ScopeSweeperDoConfig<Env>,
@@ -350,6 +354,7 @@ export function defineScopeSweeperDO<Env>(
       }
       return runScopeDueWork(config.host(this.env), t, s, schedules, {
         versionId: config.versionId?.(this.env) ?? null,
+        cadence: cadenceDueByAlarm(this.env),
         kickPlatformDrain: () => this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {})),
       });
     }
@@ -485,6 +490,8 @@ export function defineScopeSweeperDO<Env>(
                 // #3540: and `runScopeDue`, so a `due: 'event'` schedule that has run under that form
                 // is left to the scope's alarm too, which this pass only arms.
                 alarmRunsDue: true,
+                // K-69: and its ordinary schedules, where the deployment puts those on the alarm.
+                ...(cadenceDueByAlarm(this.env) ? { alarmRunsCadence: true as const } : {}),
               });
               if (r.fired > 0 || r.failed > 0) touched = true;
               report.schedules.fired += r.fired;
@@ -573,6 +580,12 @@ export function defineScopeSweeperDO<Env>(
   };
 }
 
+/** The kernel's `CADENCE_DUE_BY_ALARM`, written out: this module ships with every vertical and imports no runtime code from it. */
+const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
+/** K-69 (#3540): whether the deployment runs ordinary schedules from each scope's own alarm. */
+const cadenceDueByAlarm = (env: unknown): boolean =>
+  (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
+
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
@@ -596,7 +609,8 @@ export async function runScopeDueWork(
   t: TenantId,
   s: ScopeId,
   schedules: boolean,
-  options: { versionId: string | null; kickPlatformDrain: () => void },
+  /** `cadence`: the deployment puts ordinary schedules on the alarm as well (`CADENCE_DUE_BINDING`). */
+  options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
   const answer = { ran: 0, failed: 0, skipped: 0 };
@@ -605,11 +619,12 @@ export async function runScopeDueWork(
   let needsPlatformDrain = false;
   const passAt = new Date().toISOString();
   const passRuns: SweepRunsPayload['entries'] = [];
-  const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && x.due === 'event');
+  const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && (options.cadence === true || x.due === 'event'));
   for (const reg of host.registeredSchedules().filter((r) => r.schedules.some(alarmed))) {
     try {
       const r = await host.runDueSchedules(reg.moduleId, t, s, {
         ...(schedules ? { dueAlarm: true as const } : { purgeAlarm: true as const }),
+        ...(schedules && options.cadence ? { alarmRunsCadence: true as const } : {}),
         earlierPurgeRequests: purgeRequests,
       });
       answer.ran += r.fired;

@@ -93,6 +93,7 @@ import {
   errorCodeOf,
   type ErrorCode,
 } from '@substrat-run/contracts';
+import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import {
@@ -140,6 +141,7 @@ import {
   parseDirectoryLakeCapture,
   type DirectoryLakeDataset,
   type DirectoryLakeSweepReport,
+  CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
   PROCESS_RESUME_ON,
@@ -155,6 +157,7 @@ import {
   defineKickCoalescerDO,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
+  reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
   scopeCopyOwnerTenants,
   scopeCopyProbeOf,
@@ -329,6 +332,8 @@ import {
   reconcileWakeOnlyOf,
   reconcileWarmupEnabled,
   reconcileWarmupPlan,
+  runOwnedReconcile,
+  RECONCILE_ALARM_ACTOR,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
@@ -492,6 +497,7 @@ import {
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   GAUGE_HANDOFF_FRESH_MS,
+  RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   BROKER_INTENT_RETURNS_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
@@ -722,12 +728,18 @@ export async function scopeWokeAtFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>, t: T
 /**
  * K-69 (rfc/tenant-scale.md §7.5): one object per vertical, where a promote's warm-up steps from its
  * alarm (`reconcile-warmup.ts`). A woken install is one kick of its own drain object: the drain's pull
- * runs the migration pass, which writes the reconcile ask the same drain then settles.
+ * runs the migration pass, which writes the reconcile ask the same drain then settles. Under
+ * `RECONCILE_OWNER` the wake also leaves a check on the tenant's alarm, which reconciles an install whose
+ * kick was lost or whose package never asks.
  */
 export const ReconcileWarmupDO = defineReconcileWarmupDO<Env>({
   plan: (env, vertical) => reconcileWarmupPlan(hostFor(env).admin, SWEEP_ACTOR, vertical),
   wake: async (env, target) => {
     const kicked = await kickPlatformDrain(env, target);
+    if (tenantOwnsDueWork(env, 'reconcile')) {
+      await ensureTenantDueWork(env, target.tenantId, [{ kind: 'reconcile', unit: target.scopeId, dueAt: Date.now() + RECONCILE_WARMUP_CHECK_MS, fresh: true }])
+        .catch((err: unknown) => console.error('reconcile warm-up: no check was left on the tenant alarm', { ...target, err }));
+    }
     return kicked === 'lost' || kicked === 'unwired' ? 'lost' : 'woken';
   },
 });
@@ -1623,6 +1635,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
   REAP_OWNER?: string;
   /**
+   * K-69 (rfc/tenant-scale.md §7.5): 'tenant' runs the provision reconciles no scope asks for from the
+   * tenant's alarm: an install with no receipt, one whose receipt left something open, and one the
+   * warm-up woke that did not ask. The directory write that leaves an install so makes it due, and the
+   * batched phase hands its window over instead of reconciling it, which brings the installs behind
+   * from before the switch. Unset, the batched phase reconciles them, as before; unsetting it is the
+   * restore (a row still held is dropped unrun, and the next pass takes the install back).
+   */
+  RECONCILE_OWNER?: string;
+  /**
    * K-69 (#3540): 'tenant' runs every tenant's copy cleanup from its tenant's alarm, and the pass
    * only hands it over (`checkTenantCopyAlarms`) instead of sweeping the ledger itself.
    */
@@ -1976,6 +1997,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PROCESS_RESUME?: string;
   /**
+   * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
+   * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
+   * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
+   * next upload or serve, and unset again, the pass takes them back at the next one.
+   */
+  VERTICAL_CADENCE_DUE?: string;
+  /**
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
@@ -2068,6 +2096,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Both, plus PLATFORM_SECRET, or an Auth Server install is never registered there.
    */
   SOCIAL_RELAY?: Fetcher;
+  /**
+   * K-58 step 7: the relay's `PlatformCalls` entrypoint, the door its `/internal/*` is called through
+   * with no credential. Unbound, or bound to a relay deployed before it, the calls go as they did.
+   */
+  SOCIAL_RELAY_CALLS?: Fetcher & { ready(): Promise<true> };
   SOCIAL_RELAY_ORIGIN?: string;
   /**
    * The router's `ConnectorCalls` entrypoint (vertical-connectors.md §6.3): how a vertical-defined
@@ -2145,9 +2178,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   WIRE_ENVELOPE_MIN?: string;
   /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
-   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, a week
-   * of clean cutover counts) and an upload only after an applied walk gave it, each to a script whose
-   * bundle can serve it. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
+   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, counts
+   * that can be judged) and an upload only after an applied walk gave it, each to a script whose bundle
+   * can serve it and whose own cutover counts are clean. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
    * and reads as `dual`. Setting it back to `dual` and walking is the revert.
    */
   WIRE_DOWN_CHANNEL?: string;
@@ -2251,6 +2284,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
     // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
     purgeDue: PURGE_DUE_BY_EVENT,
+    // K-69: the schedules with a fixed cadence beside them, off unless set; no wrangler config sets it.
+    ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // Process v1: off unless set; no wrangler config sets it.
@@ -3574,11 +3609,16 @@ function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
 /** How this control plane reaches the social relay (#1544), or undefined when it is not wired. */
 function socialRelayFor(env: Env): SocialRelayOptions | undefined {
   const binding = env.SOCIAL_RELAY;
-  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !env.PLATFORM_SECRET) return undefined;
+  const calls = env.SOCIAL_RELAY_CALLS;
+  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !(calls || env.PLATFORM_SECRET)) return undefined;
   return {
     origin: env.SOCIAL_RELAY_ORIGIN,
     fetch: (input, init) => binding.fetch(input, init),
-    platformSecret: env.PLATFORM_SECRET,
+    // Asked, not tried: a registration is answered its secret once, so a write is never sent twice.
+    ...(calls
+      ? { door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null) }
+      : {}),
+    ...(env.PLATFORM_SECRET ? { platformSecret: env.PLATFORM_SECRET } : {}),
   };
 }
 
@@ -4158,6 +4198,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
 }
@@ -4247,6 +4288,26 @@ async function handOverHostnames(
   const failures = await handOverTenantDueWork(env, kind, byTenant, (tenant, err) =>
     console.error('hostname alarm check failed', { tenantId: tenant, kind, err }));
   if (failures) throw new Error(`could not arm hostname alarms for ${failures} tenants`);
+}
+
+/**
+ * K-69 (`RECONCILE_OWNER`): the installs the batched phase selects, made due now on their tenants' alarms.
+ * Answers how many installs were not handed over, their tenant's object being out of reach.
+ */
+async function handOverReconciles(env: Env, installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<number> {
+  const dueAt = Date.now();
+  const byTenant = new Map<string, TenantDueItem[]>();
+  for (const install of installs) {
+    const items = byTenant.get(install.tenantId) ?? [];
+    items.push({ kind: 'reconcile', unit: install.scopeId, dueAt });
+    byTenant.set(install.tenantId, items);
+  }
+  let refused = 0;
+  await handOverTenantDueWork(env, 'reconcile', byTenant, (tenant, err) => {
+    refused += byTenant.get(tenant)?.length ?? 0;
+    console.error('reconcile alarm check failed', { tenantId: tenant, err });
+  });
+  return refused;
 }
 
 async function ensureTenantDueWork(env: Env, tenant: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck> {
@@ -4556,6 +4617,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // the deployment that serves it now; the directory's back-off says when the next is.
       const next = await host.retryLifecycle(SWEEP_ACTOR, t, scopeId.parse(row.unit));
       return next === null ? 'done' : { at: next };
+    }
+    if (row.kind === 'reconcile') {
+      return runOwnedReconcile({
+        admin,
+        actor: RECONCILE_ALARM_ACTOR,
+        reconcile: (tenantOf, scope, target) => reconcileOneScope(env, tenantOf, scope, target),
+      }, t, scopeId.parse(row.unit));
     }
     if (row.kind === 'gauge') {
       // One scope's storage reading, handed over by the pass right after its drain woke the scope.
@@ -5198,6 +5266,18 @@ export class ScopePrompts extends WorkerEntrypoint<Env> {
       },
       request,
     );
+  }
+}
+
+/**
+ * K-58 step 7: the router's door for its drain kick. The binding is the proof of who calls, so no
+ * credential travels, and the ask is the route's own (`/internal/drain-scope`), the two fields only the
+ * router sends included. No script can be given it: an upload binds only what the uploader names.
+ */
+export class RouterKicks extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    if (request.method !== 'POST' || new URL(request.url).pathname !== SCOPE_PROMPT_PATH) return refuse('not_found', 'this door answers a drain ask and nothing else');
+    return drainScopeAnswer(this.env, await request.json().catch(() => ({})));
   }
 }
 
@@ -6182,6 +6262,10 @@ export default {
         provisionReconcileBatch: parseReconcileBatch(env.PROVISION_RECONCILE_BATCH),
         // #3540 — one app left to its installs' own asks, when the setting names one.
         provisionReconcileWakeOnly: reconcileWakeOnlyOf(env.PROVISION_RECONCILE_WAKE_ONLY, reconcileOnWakeEnabled(env.PROVISION_RECONCILE_ON_WAKE)),
+        // K-69: the installs the phase selects, made due on their tenants' alarms instead.
+        ...(tenantOwnsDueWork(env, 'reconcile')
+          ? { provisionReconcileOwner: { handOver: (installs) => handOverReconciles(env, installs) } }
+          : {}),
         // K-24 §4.4 — ship the staff access log to Tier 2, then prune what was shipped.
         // Rides the DIRECTORY backup bucket rather than a binding of its own: this is the
         // platform's own record (no tenant owns it), the `access-log/` prefix cannot collide
