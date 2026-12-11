@@ -163,13 +163,15 @@ describe('the install preflight (#3611)', () => {
     const pv = await served('label', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve } } } } });
     const shelf = await install(installer, 'shelf', v);
     const label = await install(installer, 'label', pv);
-    const bind = (body: Record<string, unknown> = {}) =>
-      app.request(`/tenants/${installer}/scopes/${label}/contract-bindings`, {
+    const bind = (body: Record<string, unknown> = {}, scope: ScopeId = label) =>
+      app.request(`/tenants/${installer}/scopes/${scope}/contract-bindings`, {
         method: 'POST',
         headers: { ...asInstaller, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
 
+    // An install that uses nothing binds nothing: what the install's step meets for most apps.
+    expect(await (await bind({}, shelf)).json()).toEqual({ outcome: 'no-uses', bindings: [] });
     const bound = await bind();
     expect(bound.status, await bound.clone().text()).toBe(200);
     expect(await bound.json()).toMatchObject({
@@ -244,6 +246,95 @@ describe('the install preflight (#3611)', () => {
     expect(await (await bind()).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: shelf, written: { app: 'shelf' } }] });
     expect(await row()).toMatchObject({ targetScopeId: shelf, invalidated: false });
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
+  });
+
+  it('binds the second of two installs of an offering app under the name the calling app declares, and calls reach it', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    // The workspace's own app is registered `<tenantSlug>/<slug>`; the app using it calls and is peopled by the bare name.
+    const v = await served('installer/rack', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'rack/resolve', ...resolve } } } } } });
+    const cv = await served('reader', '1.0.0', { calls: ['rack'], people: { master: 'rack' }, model: { entities: {}, uses: { [person]: { operations: { resolve } } } } });
+    const [first, second] = [await install(installer, 'installer/rack', v), await install(installer, 'installer/rack', v)];
+    const reader = await install(installer, 'reader', cv);
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/tenants/${installer}/scopes/${reader}/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const bind = (to: ScopeId) => send('contract-bindings', 'POST', { uses: { [person]: to } });
+    const rows = async () => (await host.admin.peerBindings(staff, installer, reader)).map((b) => [b.vertical, b.targetScopeId]);
+    const called = async () => {
+      const r = await host.admin.resolvePeerInstance(installer, reader, 'rack');
+      return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+    };
+
+    expect((await bind(second)).status).toBe(200);
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+
+    // Every other reader finds that row by the registered name: the held check, the people step and the retire guard.
+    expect((await bind(first)).status).toBe(409);
+    expect(await (await send('people-master', 'POST', {})).json()).toMatchObject({ outcome: 'kept', targetScopeId: second });
+    const archive = (s: ScopeId) => app.request(`/tenants/${installer}/scopes/${s}/archive`, { method: 'POST', headers: asStaff });
+    expect([(await archive(second)).status, (await archive(first)).status]).toEqual([409, 200]);
+
+    // A row already held under the registered name is renamed, not kept beside a second one.
+    await host.admin.setPeerBinding(staff, installer, reader, 'installer/rack', second);
+    expect((await bind(second)).status).toBe(200);
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+
+    // The panel writes by the same rule, and clears the one row under either name, as a removal of the host does.
+    await host.admin.unarchiveScope(staff, installer, first);
+    expect(await (await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first })).json()).toMatchObject({ changed: true, previous: second });
+    expect([await rows(), await called()]).toEqual([[['rack', first]], first]);
+    expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: null })).status).toBe(200);
+    expect(await rows()).toEqual([]);
+
+    // The people step writes by it too.
+    expect(await (await send('people-master', 'POST', { targetScopeId: second })).json()).toMatchObject({ outcome: 'bound', master: 'rack' });
+    expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
+  });
+
+  it("a pick under one app's name leaves the row of another app with the same bare name alone", async () => {
+    const [listed, own] = [await served('tray', '1.0.0', { calls: [] }), await served('installer/tray', '1.0.0', { calls: [] })];
+    const x = await install(installer, 'tray', listed);
+    const [y, y2] = [await install(installer, 'installer/tray', own), await install(installer, 'installer/tray', own)];
+    const caller = async (slug: string, calls: string[]) => {
+      const id = await install(installer, slug, await served(slug, '1.0.0', { calls }));
+      await host.admin.setPeerBinding(staff, installer, id, 'tray', x);
+      await host.admin.setPeerBinding(staff, installer, id, 'installer/tray', y);
+      return id;
+    };
+    const pick = async (from: ScopeId, vertical: string, targetScopeId: ScopeId) => {
+      const res = await app.request(`/tenants/${installer}/scopes/${from}/peer-bindings`, {
+        method: 'PUT', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify({ vertical, targetScopeId }),
+      });
+      expect(res.status).toBe(200);
+      return Object.fromEntries((await host.admin.peerBindings(staff, installer, from)).map((b) => [b.vertical, b.targetScopeId]));
+    };
+
+    expect(await pick(await caller('picker', ['tray']), 'installer/tray', y2)).toEqual({ tray: x, 'installer/tray': y2 });
+    // Picked under the bare name itself, that name is what the person decides, also where the caller calls both.
+    expect(await pick(await caller('picker-of-both', ['tray', 'installer/tray']), 'tray', y2)).toEqual({ tray: y2 });
+  });
+
+  it('a name another live app is registered as stays that app, bound or not, unless a person picks by it', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const x = await install(installer, 'shed', await served('shed', '1.0.0', { calls: [] }));
+    const y = await install(installer, 'installer/shed', await served('installer/shed', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shed/resolve', ...resolve } } } } } }));
+    const cv = await served('shed-user', '1.0.0', { calls: ['shed'], model: { entities: {}, uses: { [person]: { operations: { resolve } } } } });
+    const ask = async (from: ScopeId, path: string, method: string, body: unknown) => {
+      const res = await app.request(`/tenants/${installer}/scopes/${from}/${path}`, { method, headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect(res.status).toBe(200);
+      const called = await host.admin.resolvePeerInstance(installer, from, 'shed');
+      return [(await host.admin.peerBindings(staff, installer, from)).map((b) => [b.vertical, b.targetScopeId]), called.outcome === 'resolved' ? called.instance.scopeId : called.outcome];
+    };
+    const [picked, bound] = [await install(installer, 'shed-user', cv), await install(installer, 'shed-user', cv)];
+    const own = [[['installer/shed', y]], x];
+    expect(await ask(picked, 'peer-bindings', 'PUT', { vertical: 'installer/shed', targetScopeId: y })).toEqual(own);
+    expect(await ask(bound, 'contract-bindings', 'POST', { uses: { [person]: y } })).toEqual(own);
+    // Picked by the bare name, that name is the person's, and the contract binding after it leaves it so.
+    expect(await ask(picked, 'peer-bindings', 'PUT', { vertical: 'shed', targetScopeId: y })).toEqual([[['shed', y]], y]);
+    expect(await ask(picked, 'contract-bindings', 'POST', { uses: { [person]: y } })).toEqual([[['shed', y]], y]);
   });
 
   it('says a version pushed before `calls` declared nothing, and names nothing for an app that names none', async () => {

@@ -1,6 +1,6 @@
 import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
-import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict } from './scope-do.js';
+import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -352,6 +352,7 @@ import {
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  studioBuilderAdmission,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -401,6 +402,11 @@ import {
   putAttachmentBytes,
   refuseEntitlement,
   requiredEntitlementFor,
+  assertReadsTogether,
+  READ_TOGETHER_LIMITS,
+  type ReadTogetherOptions,
+  type TogetherAnswer,
+  type TogetherRead,
   type OperationEntitlement,
   foldMeterReading,
   parseValidationRecords,
@@ -895,9 +901,9 @@ export interface ControlPlaneStub {
     limit?: number;
   }): Promise<LifecycleTargetRow[]>;
   /** #1713: what a scope's deployment acknowledged holding; K-69 (#3540): and which deployment that was. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded?: boolean, deployment?: string | null): Promise<void>;
+  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded?: boolean, deployment?: string | null, tenantId?: string): Promise<void>;
   /** #2016: note the heal's tenant-record asks, success or failure, so the walk rotates. */
-  recordTenantAsks(scopeIds: string[], at: string): Promise<void>;
+  recordTenantAsks(scopeIds: string[], at: string, tenantOf?: Readonly<Record<string, string>>): Promise<void>;
   /** #3119: count a failed delivery; `news` says whether it earns an ops-failure row. */
   recordLifecycleFailure(
     scopeId: string,
@@ -905,6 +911,7 @@ export interface ControlPlaneStub {
     deployment: string,
     error: string,
     at: string,
+    tenantId?: string,
   ): Promise<{ failures: number; news: boolean; retryAt: string }>;
   /** #1713: raise the directory's epoch to at least this; answers the epoch now. */
   raiseLifecycleEpoch(atLeast: number): Promise<number>;
@@ -1150,7 +1157,7 @@ export interface ControlPlaneStub {
   /** #1706: "vertical Y in tenant T", by the kernel's one rule — see `HostAdmin.resolveVerticalInstance`. */
   resolveVerticalInstance(tenantId: string, vertical: string): Promise<VerticalResolution>;
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): Promise<unknown>;
-  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ target_scope_id: string; invalidated: number } | undefined>;
+  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number } | undefined>;
   peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number }[]>;
   setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null): Promise<
     { ok: true; changed: boolean; previous: string | null } |
@@ -1526,6 +1533,7 @@ export interface ControlPlaneStub {
     id: string,
     error: string | null,
     at: string,
+    tenantId?: string,
   ): Promise<{ tenantId: string; vertical: string; provider: string } | null | void>;
   putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): Promise<void>;
   getConnectorState(id: string, key: string, tenantId?: string): Promise<string | undefined>;
@@ -1575,7 +1583,7 @@ export interface ControlPlaneStub {
   // the admin log and for the same reason — it is a platform record about a
   // tenant, not tenant data, and a scope DO must not be able to mint one.
   writeImpersonation(values: (string | null)[], audit?: AdminEntry): Promise<void>;
-  readImpersonation(id: string): Promise<ImpersonationRow | undefined>;
+  readImpersonation(id: string, tenantId?: string): Promise<ImpersonationRow | undefined>;
   endImpersonation(id: string, endedAt: string, audit?: AdminEntry): Promise<void>;
   listImpersonations(filter: unknown, now: string): Promise<ImpersonationRow[]>;
   recordAccess(entry: {
@@ -1614,11 +1622,13 @@ export interface ControlPlaneStub {
   readSubjectKey(
     scopeId: string,
     subjectId: string,
+    tenantId?: string,
   ): Promise<{ keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined>;
   /** #3464: several subjects' rows at once; a subject with no row is absent. */
   readSubjectKeys(
     scopeId: string,
     subjectIds: readonly string[],
+    tenantId?: string,
   ): Promise<{ subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[]>;
   /** Tombstoned subjects, in subject-id order. `cursor` is the last id already returned. */
   listShreddedSubjects(
@@ -1752,6 +1762,19 @@ interface ScopeStubRpc {
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** #2993 part 3: the scope's type, `home` on a class with none declared. */
   scopeTypeHere(): Promise<string>;
+  /** Many declared reads over one moment, as one person (`read-together.ts`). An error is an answer, as data. */
+  readTogether(
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    reads: TogetherRead[],
+    entitlements: Record<string, string>,
+    options: ReadTogetherOptions | undefined,
+    impersonation: ImpersonationSession | undefined,
+    verifiedEmail: string | null,
+    delegation: ScopeDelegation | undefined,
+    doorInstance: string | undefined,
+  ): Promise<{ answers: TogetherAnswerWire[] } | { failure: WireFailure } | SystemDoorMoved>;
   /** Process v0: why a process run's next step may not run, or null (`processStepRefusal`, in the DO's queue). */
   processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /** Process v1: whether this scope runs under the resume switch (`SUBSTRAT_PROCESS_RESUME`), as it reads it. */
@@ -4277,12 +4300,14 @@ export class CloudflareScopeHost implements ScopeHost {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
+                { tenantId },
               );
               return res;
             } catch (err) {
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { error: err }),
+                { tenantId },
               );
               throw err;
             }
@@ -7775,7 +7800,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<ImpersonationSession> {
-    const row = await this.cp.readImpersonation(String(session));
+    const row = await this.cp.readImpersonation(String(session), tenantId);
     if (!row) throw new ImpersonationRefused(`unknown impersonation session: ${session}`);
     const record = mapImpersonationRow(row);
     assertSessionUsable(record, new Date().toISOString() as Instant, { tenantId, scopeId });
@@ -8765,6 +8790,30 @@ export class CloudflareScopeHost implements ScopeHost {
     return report;
   }
 
+  /**
+   * What an operation the tenant holds no SKU for is refused with. Required AND held (#691) — a second
+   * CP read, but only on the denial path. The held keys go to the server-side line; the caller reads
+   * the operation and the key (#3105).
+   */
+  private async entitlementRefusal(
+    operation: string,
+    requiredKey: string,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    requestId: string | undefined,
+  ): Promise<Error> {
+    const now = new Date().toISOString();
+    const all = await this.cp.listEntitlements(tenantId).catch(() => []);
+    return refuseEntitlement({
+      operation,
+      requiredKey,
+      held: all.map((r) => ({ key: r.entitlement_key, expired: r.expires_at !== null && r.expires_at <= now })),
+      tenantId,
+      scopeId,
+      requestId,
+    });
+  }
+
   /** The stub body, shared by the principal, connection, system and impersonation doors. */
   private buildStub(
     tenantId: TenantId,
@@ -8853,6 +8902,47 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      ...(principal !== undefined && processPass === undefined
+        ? {
+            readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
+              // The same two entitlement gates `invoke` has: this one against the directory, and the
+              // scope's own against what was projected to it.
+              assertReadsTogether(reads, { ...READ_TOGETHER_LIMITS, ...readOptions?.limits });
+              const entitlements: Record<string, string> = {};
+              const refused = new Map<string, unknown>();
+              for (const operation of new Set(reads.map((r) => r.operation))) {
+                const requiredKey = requiredEntitlementFor(operation, operationEntitlement.get(operation), undefined);
+                if (!requiredKey) continue;
+                entitlements[operation] = requiredKey;
+                if (await cp.tenantHoldsEntitlement(tenantId, requiredKey)) continue;
+                refused.set(operation, await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, readOptions?.invocationId));
+              }
+              const session = sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
+              const traceId = callTraceIdOf(readOptions?.traceId);
+              const admitted = reads.filter((r) => !refused.has(r.operation));
+              const send = (instance?: string) =>
+                stub.readTogether(
+                  principal, tenantId, scopeId, admitted, entitlements,
+                  traceId === null ? readOptions : { ...readOptions, traceId },
+                  session, verifiedEmail, delegation, instance,
+                );
+              const sent = door
+                ? await door.through(async (instance) => {
+                    const reply = await send(instance);
+                    return 'systemDoorMoved' in reply ? SYSTEM_DOOR_MOVED : reply;
+                  })
+                : await send();
+              if ('failure' in sent) throw fromWireFailure(sent.failure);
+              if (!('answers' in sent)) throw substratError('unavailable', 'the scope restarted during the read; ask again');
+              const byId = new Map(sent.answers.map((a) => [a.id, a]));
+              return reads.map((r): TogetherAnswer => {
+                const answer = byId.get(r.id);
+                if (!answer) return { id: r.id, error: refused.get(r.operation) };
+                return 'failure' in answer ? { id: r.id, error: fromWireFailure(answer.failure) } : answer;
+              });
+            },
+          }
+        : {}),
       invoke: async <O, I>(
         operation: string,
         input?: I,
@@ -8878,23 +8968,7 @@ export class CloudflareScopeHost implements ScopeHost {
           systemModuleId,
         );
         if (requiredKey && !(await cp.tenantHoldsEntitlement(tenantId, requiredKey))) {
-          // Required AND held (#691) — a second CP read, but only on the denial path. The held
-          // keys go to the server-side line; the caller reads the operation and the key (#3105).
-          const now = new Date().toISOString();
-          const all = await cp.listEntitlements(tenantId).catch(() => []);
-          return Promise.reject(
-            refuseEntitlement({
-              operation,
-              requiredKey,
-              held: all.map((r) => ({
-                key: r.entitlement_key,
-                expired: r.expires_at !== null && r.expires_at <= now,
-              })),
-              tenantId,
-              scopeId,
-              requestId: invokeOptions?.invocationId,
-            }),
-          );
+          throw await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, invokeOptions?.invocationId);
         }
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
         const session =
@@ -10444,7 +10518,7 @@ export class CloudflareScopeHost implements ScopeHost {
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const row = await this.cp.peerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical));
         await this.recordAccess(actor, 'peerBinding', { tenantId, scopeId: callerScopeId }, { vertical }, row ? 1 : 0);
-        return row ? peerBindingSchema.parse({ tenantId, callerScopeId, vertical, targetScopeId: row.target_scope_id, invalidated: row.invalidated === 1 }) : undefined;
+        return row ? peerBindingSchema.parse({ tenantId, callerScopeId, vertical: row.vertical ?? vertical, targetScopeId: row.target_scope_id, invalidated: row.invalidated === 1 }) : undefined;
       },
       peerBindings: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId) => {
         const rows = await this.cp.peerBindings(tenantId, callerScopeId);
@@ -11218,6 +11292,19 @@ export class CloudflareScopeHost implements ScopeHost {
           null,
           { vertical: verticalSlug, versionId, digest },
         ));
+      },
+      admitStudioBuilder: async (actor, input) => {
+        const admission = studioBuilderAdmission.parse(input);
+        if (!(await this.cp.getScopeRecord(admission.tenantId, admission.scopeId))) {
+          throw substratError('not_found', `unknown scope ${admission.scopeId} in tenant ${admission.tenantId}`);
+        }
+        await this.recordAdmin(
+          actor,
+          'admitStudioBuilder',
+          { tenantId: admission.tenantId, scopeId: admission.scopeId, vertical: admission.vertical },
+          null,
+          { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
+        );
       },
       recordWireAuth: async (actor, input) => {
         const row = deploymentWireAuth.parse(input);
@@ -12858,11 +12945,12 @@ export class CloudflareScopeHost implements ScopeHost {
         };
       },
 
-      recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
+      recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant) => {
         const row = await this.cp.recordConnectionUse(
           id,
           outcome.ok ? null : outcome.error,
           new Date().toISOString(),
+          of?.tenantId,
         );
         // #1691: the line is settled — now the data point, off the identity the DO read
         // from the row (never the caller's input), fire-and-forget.
@@ -13613,7 +13701,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // the drift neither delivers nor hands over (an acknowledged hold) is handed over for its ask.
     const askOwner = new Set<string>();
     // K-69 (#3540): deliveries that landed without the tenant's record, each now an ask the owner repeats.
-    const askedNow: string[] = [];
+    const askedNow: { tenantId: TenantId; scopeId: ScopeId }[] = [];
     try {
       targets = await this.cp.lifecycleTargets(filter);
       if (filter.drift) {
@@ -13626,7 +13714,13 @@ export class CloudflareScopeHost implements ScopeHost {
         // Noted before asking (or handing the ask over), so an ask that fails (or a deployment that
         // never answers, or a handoff that is lost) rotates behind the scopes not asked yet, and the
         // next pass reaches them.
-        if (unrecorded.length > 0) await this.cp.recordTenantAsks(unrecorded.map((u) => u.scope_id), new Date().toISOString());
+        if (unrecorded.length > 0) {
+          await this.cp.recordTenantAsks(
+            unrecorded.map((u) => u.scope_id),
+            new Date().toISOString(),
+            Object.fromEntries(unrecorded.map((u) => [u.scope_id, u.tenant_id])),
+          );
+        }
         const seen = new Set(targets.map((t) => t.scope_id));
         for (const u of unrecorded) {
           if (owner) {
@@ -13746,7 +13840,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (foreign) {
           await this.cp.raiseLifecycleEpoch(held!.epoch + 1);
-          const [again] = await this.cp.lifecycleTargets({ scopeId });
+          const [again] = await this.cp.lifecycleTargets({ tenantId, scopeId });
           const next = again ? this.lifecycleOfTarget(again) : null;
           if (again && next) {
             t = again;
@@ -13762,12 +13856,13 @@ export class CloudflareScopeHost implements ScopeHost {
           new Date().toISOString(),
           answer.tenantRecorded === true,
           t.deployment,
+          tenantId,
         );
         report.delivered += 1;
         // K-69 (#3540), #2016: an answer without the tenant's record is the event that makes the next
         // ask due on the owner, a re-look on. The owner's own run answers when its next ask is instead.
         if (owner && answer.tenantRecorded !== true) {
-          askedNow.push(scopeId);
+          askedNow.push({ tenantId, scopeId });
           handOver.push({ tenantId, scopeId, dueAt: Date.now() + LIFECYCLE_TENANT_ASK_RELOOK_MS });
         }
       } catch (err) {
@@ -13776,7 +13871,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // #3119: a repeat of the last failure is counted, not filed. If the count cannot be kept,
         // the row is filed: a missed failure is worse than a repeated one.
         const counted = await this.cp
-          .recordLifecycleFailure(scopeId, lifecycleReceipt(lifecycle), t.deployment, text, new Date().toISOString())
+          .recordLifecycleFailure(scopeId, lifecycleReceipt(lifecycle), t.deployment, text, new Date().toISOString(), tenantId)
           .catch((e: unknown) => {
             console.error('substrat: could not count a lifecycle delivery failure (#3119)', e);
             return null;
@@ -13808,7 +13903,11 @@ export class CloudflareScopeHost implements ScopeHost {
     if (askedNow.length > 0) {
       // Noted as asked, as the sweep notes its own, so its rotation does not hand the ask over again within a re-look.
       await this.cp
-        .recordTenantAsks(askedNow, new Date().toISOString())
+        .recordTenantAsks(
+          askedNow.map((a) => a.scopeId),
+          new Date().toISOString(),
+          Object.fromEntries(askedNow.map((a) => [a.scopeId, a.tenantId])),
+        )
         .catch((err: unknown) => console.error('substrat: could not note tenant-record asks (#2016)', err));
     }
     if (owner && handOver.length > 0) {
@@ -13864,7 +13963,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const [owed] = await this.cp.lifecycleTargets({ tenantId, scopeId });
     if (!owed || !owedToOwner(owed)) return null;
     // #2016: noted before asking, as the sweep notes its own, so the sweep's rotation leaves it to this owner.
-    if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString());
+    if (owedTenantAsk(owed)) await this.cp.recordTenantAsks([scopeId], new Date().toISOString(), { [scopeId]: tenantId });
     const report = await this.deliverLifecycles(actor, { tenantId, scopeId, retry: true });
     if (report.failed === 0) {
       if (report.delivered === 0) return null;
@@ -13932,10 +14031,10 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private subjectKeysFor(tenantId: TenantId, scopeId: ScopeId): SubjectKeys {
     return createSubjectKeys(this.secretBox, {
-      read: (subjectId) => this.cp.readSubjectKey(scopeId, subjectId),
+      read: (subjectId) => this.cp.readSubjectKey(scopeId, subjectId, tenantId),
       // One directory call per sealed batch rather than one per subject (#3464).
       readMany: async (subjectIds) =>
-        new Map((await this.cp.readSubjectKeys(scopeId, subjectIds)).map(({ subjectId, ...row }) => [subjectId, row])),
+        new Map((await this.cp.readSubjectKeys(scopeId, subjectIds, tenantId)).map(({ subjectId, ...row }) => [subjectId, row])),
       insert: (subjectId, row) =>
         this.cp.insertSubjectKey({ scopeId, subjectId, tenantId, ...row }),
       tombstone: (subjectId, at) =>
