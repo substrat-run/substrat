@@ -435,6 +435,7 @@ import {
   SCOPE_TRANSITION_KEY,
   SCOPE_TRANSITION_LEASE_MS,
   type ScopeTransitionClaim,
+  type ServedCall,
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
@@ -5142,8 +5143,10 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, ifServing = false): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
+      // A caller that remembered this facet as the scope's (`servingScopeStub`), after a rollback sealed it.
+      if (ifServing && this.sealedByMoveTo('object')) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -12165,8 +12168,25 @@ function scopeClass(
       this.assertObjectForm('scopeClassHere');
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class === 'supervised') return 'supervised';
+      return this.sealedByMoveTo('supervised') ? 'supervised' : 'object';
+    }
+
+    /** Whether this store is the tombstone a move to the other class left. */
+    private sealedByMoveTo(to: ScopeClass): boolean {
       const away = this.metaValue(CARRIED_AWAY_KEY);
-      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget(to);
+    }
+
+    /**
+     * One call, run only if this object serves the scope (`servingScopeStub`): the record is read and
+     * the method run in one request, so a scope the object form serves costs what it costs an app that
+     * runs no other class. Listed RPC methods only.
+     */
+    async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+      this.assertObjectForm('serveCall');
+      if (!SCOPE_RPC.has(method) || method === 'serveCall') throw new Error(`scope: no method '${String(method)}' to serve`);
+      if ((await this.scopeClassHere()) === 'supervised') return { moved: true };
+      return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
     }
 
     /**

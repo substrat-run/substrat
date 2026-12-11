@@ -85,6 +85,7 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReply,
 } from './scope-facets.js';
+import type { ServedCall } from './scope-facet-move.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
@@ -384,7 +385,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
-  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
+  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, ifServing?: boolean): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
   fetch(request: Request): Promise<Response>;
 }
@@ -973,6 +974,20 @@ export function defineScopeSupervisorDO(
 
     /** One call into the facet, under the pre-arm. */
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
+      return (await this.#forward(method, args, false)).value;
+    }
+
+    /**
+     * One call, run only while this scope is served here (`servingScopeStub`): a facet a rollback
+     * sealed answers that the scope moved, and nothing ran.
+     */
+    async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+      if (!scopeOwn.has(method) || method === 'serveCall') throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
+      const answer = await this.#forward(method, args, true);
+      return answer.moved ? { moved: true } : { served: answer.value };
+    }
+
+    async #forward(method: string, args: unknown[], ifServing: boolean): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
@@ -981,7 +996,7 @@ export function defineScopeSupervisorDO(
       let admitted: { readonly digest: string; readonly expiresAt: number } | undefined;
       if (method === 'invoke') {
         const checked = await this.#signedPeer(args);
-        if ('refused' in checked) return checked.refused;
+        if ('refused' in checked) return { value: checked.refused };
         args = checked.args;
         admitted = checked.admitted;
       }
@@ -990,11 +1005,11 @@ export function defineScopeSupervisorDO(
       try {
         await this.#preArm();
         const platform = this.#platformCall(callTenantOf(method, args));
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform));
+        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, ifServing));
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();
-        return reply.value;
+        return reply;
       } finally {
         this.#inflight -= 1;
         try {

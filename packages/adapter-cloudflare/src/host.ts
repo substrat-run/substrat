@@ -3337,8 +3337,8 @@ export interface CloudflareScopeHostOptions {
   /**
    * Track B (`scope-facet-move.ts`): the scope supervisor, exported under a class name of its own
    * beside the object form `scope` names, in an app that runs both. Given, every call to a scope
-   * reads the per-scope record of its class in the object form's object first and goes where it
-   * says, and the host can move a scope into a facet and back. Absent (the default, and every
+   * goes where the per-scope record of its class says (`servingScopeStub`), and the host can move a
+   * scope into a facet and back. Absent (the default, and every
    * deployment today), every call goes to `scope`, as before.
    */
   supervisedScope?: DurableObjectNamespace;
