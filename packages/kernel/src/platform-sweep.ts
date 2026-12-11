@@ -78,7 +78,7 @@ import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
-import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
+import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -2164,6 +2164,7 @@ async function runPlatformSweepPass(
       (s) => isPrimaryScope(s) && !failedThisPass.has(s.id),
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
+    const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
@@ -2171,8 +2172,8 @@ async function runPlatformSweepPass(
       // The one rule (`provisionReconcileTarget`), shared with the on-wake reconcile (K-69) and
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
-      // not reported for the version it runs is behind too.
-      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null);
+      // not reported for the version it runs is behind too, as is one whose contract bindings moved.
+      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null, contractsTo && (contractsTo.get(s.id) ?? []));
       if (!due) continue;
       // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
       // version, is the wake's: counted here, never reconciled here.

@@ -3253,6 +3253,9 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(boundShapesColumn('v2', [])).toBe('{"version":"v2","types":[]}');
     expect(boundShapesColumn(null, ['contact'])).toBeNull();
     expect(boundShapesColumn('v2', undefined)).toBeNull();
+    // App contracts step 5b: the delivered bindings ride the same value, and none is nothing.
+    expect(boundShapesColumn('v2', [], [])).toBe('{"version":"v2","types":[]}');
+    expect(boundShapesOfColumn(boundShapesColumn('v2', [], ['notes S a']))).toEqual({ versionId: 'v2', types: [], contracts: ['notes S a'] });
     expect(boundShapesOfColumn(boundShapesColumn('v2', ['contact']))).toEqual({ versionId: 'v2', types: ['contact'] });
     for (const bad of [null, undefined, '', 'not json', '{"types":[]}', '{"version":"v2","types":[7]}']) expect(boundShapesOfColumn(bad)).toBeNull();
   });

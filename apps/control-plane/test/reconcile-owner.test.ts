@@ -124,6 +124,25 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     }, { RECONCILE_OWNER: undefined });
   });
 
+  it('makes the install a contract binding points at due when the binding is made, moved or cleared, and when its caller is retired', async () => {
+    const [caller, first, second] = [await install(), await install(), await install()];
+    const contracts = JSON.stringify(['owed.orders']);
+    await inDirectory(async (plane, due) => {
+      const armedBy = async (write: () => unknown): Promise<string[]> => {
+        due.length = 0;
+        expect(await write()).toMatchObject({ ok: true });
+        return due.filter((item) => item.kind === 'reconcile').map((item) => item.unit).sort();
+      };
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, first))).toEqual([]);
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, first, contracts))).toEqual([first]);
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, first, contracts))).toEqual([]);
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, second))).toEqual([first, second].sort());
+      expect(await armedBy(() => plane.archiveScopeFamilyOrRefusal(t, caller, ['active'], 'archiveScope'))).toEqual([second]);
+      expect(await armedBy(() => plane.transitionScopeOrRefusal(t, caller, ['archived'], 'active', 'unarchiveScope'))).toEqual([caller, second].sort());
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, null))).toEqual([second]);
+    });
+  });
+
   it('reconciles the install when the alarm fires, writes the receipt as itself, and then wakes nothing', async () => {
     const s = await install();
     const app = deployment();

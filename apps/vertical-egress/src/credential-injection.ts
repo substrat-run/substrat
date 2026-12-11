@@ -44,14 +44,17 @@ export interface InjectionCaller {
   scope?: string;
   /** The connection a connection-level connector call is made for; read only when no scope is named. */
   connection?: string;
+  /** The typed credential a trial is made with, sealed by the control plane; read only when neither is named. */
+  candidate?: string;
 }
 
-/** The caller the resolver is asked with: the dispatch's scope, else the one connection it was made for. */
+/** The caller the resolver is asked with: the dispatch's scope, else the one connection or typed credential it was made for. */
 function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
   if (!caller?.slug || !caller.tenant) return null;
   const app = { vertical: caller.slug, tenantId: caller.tenant };
   if (caller.scope) return { ...app, scopeId: caller.scope };
-  return caller.connection ? { ...app, connectionId: caller.connection } : null;
+  if (caller.connection) return { ...app, connectionId: caller.connection };
+  return caller.candidate ? { ...app, candidate: caller.candidate } : null;
 }
 
 /** The reference header's raw value when injection is on and the request carries one; otherwise `null`. */
