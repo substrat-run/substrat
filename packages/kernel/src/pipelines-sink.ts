@@ -55,9 +55,18 @@ function tooLarge(event: DrainedEvent, bytes: number): Error {
 }
 
 /**
+ * The stream's text columns. Typed, because a value of another type is not refused: `send`
+ * resolves, Pipelines leaves the row out of the table, and the drain then stamps an event as
+ * shipped that the lake never received.
+ */
+type TextColumn =
+  | 'id' | 'type' | 'tenant_id' | 'scope_id' | 'actor' | 'entity_type' | 'entity_id' | 'pii_class'
+  | 'subject_id' | 'operation' | 'version' | 'caused_by' | 'invocation_id';
+
+/**
  * One drained event as the stream's declared schema wants it.
  *
- * Three shape changes, each forced by the schema rather than chosen:
+ * Four shape changes, each forced by the schema rather than chosen:
  *
  * - **`entity` flattens** to `entity_type` / `entity_id`. The envelope holds one ref; the
  *   outbox has always held two columns, and the generated schema follows the outbox.
@@ -68,8 +77,11 @@ function tooLarge(event: DrainedEvent, bytes: number): Error {
  * - **`undefined` becomes `null`.** The envelope spells "absent" by omission for the
  *   optional fields; the stream's columns are nullable and JSON drops an undefined value
  *   entirely. Omitting a declared column and stating it is null are different rows.
+ * - **An `actor` that is not a principal becomes JSON text.** The column is text and holds a
+ *   principal's bare id; a system, connector, capability or vertical actor is an object. The
+ *   lake's readers decode both (`lake-gateway.ts`).
  */
-function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
+function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> & Record<TextColumn, string | null> {
   return {
     id: e.id,
     type: e.type,
@@ -77,7 +89,7 @@ function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
     occurred_at: Date.parse(e.occurredAt),
     tenant_id: e.tenantId,
     scope_id: e.scopeId,
-    actor: e.actor,
+    actor: typeof e.actor === 'string' ? e.actor : JSON.stringify(e.actor),
     entity_type: e.entity.entityType,
     entity_id: e.entity.entityId,
     pii_class: e.piiClass,
