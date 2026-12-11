@@ -4,6 +4,7 @@ import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { introspectTable, REDACTED, type SqlExec } from '../src/introspect.js';
 import { grantFor } from '../src/delegations.js';
+import { isPausedClient } from '../src/managed-clients.js';
 
 /**
  * Booting the current issuer on a database an older one wrote.
@@ -515,6 +516,24 @@ describe('upgrading a store whose delegation grants predate channels (#3161)', (
     expect(upgradeLegacySchema(exec).added).toEqual(['delegation_grant.channels']);
     for (const stmt of SCHEMA_STATEMENTS) store.exec(stmt);
     expect(grantFor(exec, 'host', 'actor')).toEqual({ permissions: ['t.read'], channels: ['mcp'] });
+    // Idempotent: the next boot finds the column and adds nothing.
+    expect(upgradeLegacySchema(exec).added).toEqual([]);
+  });
+});
+
+describe('upgrading a store whose managed clients predate the pause (D-94)', () => {
+  it('adds the column, and the client already there is not paused', () => {
+    const store = new Database(':memory:');
+    // `managed_client` exactly as #3202 created it, with one client registered then.
+    store.exec(`CREATE TABLE managed_client (
+      app_scope_id TEXT PRIMARY KEY NOT NULL, app_tenant_id TEXT NOT NULL, client_id TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL DEFAULT 0)`);
+    store.prepare("INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id) VALUES ('app', 'tenant', 'c1')").run();
+    const exec = sqlExecOf(store);
+
+    expect(upgradeLegacySchema(exec).added).toEqual(['managed_client.paused_disabled_before']);
+    for (const stmt of SCHEMA_STATEMENTS) store.exec(stmt);
+    expect(isPausedClient(exec, 'c1')).toBe(false);
     // Idempotent: the next boot finds the column and adds nothing.
     expect(upgradeLegacySchema(exec).added).toEqual([]);
   });

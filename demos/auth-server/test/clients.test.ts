@@ -331,7 +331,7 @@ describe('what the dashboard does to a client', () => {
   it('does not turn on one the platform turned off with its archived app, and still edits the rest of it (D-94)', async () => {
     const admin = await signInAs(ADMIN);
     const client = await register('Archived', admin);
-    db.prepare('INSERT INTO paused_client (client_id, disabled_before) VALUES (?, 0)').run(client.client_id);
+    db.prepare("INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id, paused_disabled_before) VALUES ('app-scope', 'app-tenant', ?, 0)").run(client.client_id);
     const patch = (body: object) => adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify(body) });
 
     const refused = await patch({ disabled: false });

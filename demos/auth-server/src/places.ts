@@ -207,7 +207,7 @@ export function placesOf(sql: SqlExec, sub: string): Place[] {
       `SELECT a.tenant_id AS tenantId, a.app_scope_id AS scopeId, a.hostname AS hostname, a.name AS name
          FROM place_member m JOIN place_app a ON a.app_scope_id = m.app_scope_id
         WHERE m.sub = ?
-          AND NOT EXISTS (SELECT 1 FROM paused_client p WHERE p.client_id = a.client_id)
+          AND NOT EXISTS (SELECT 1 FROM managed_client p WHERE p.client_id = a.client_id AND p.paused_disabled_before IS NOT NULL)
         ORDER BY a.name, a.app_scope_id`,
       sub,
     )

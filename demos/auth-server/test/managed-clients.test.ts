@@ -288,7 +288,7 @@ describe('a client paused while its app is archived (D-94)', () => {
     expect(() => pause(true, BETA)).toThrow(PreviewClientRefusal);
     pause(true);
     remove();
-    expect(db.prepare('SELECT * FROM paused_client').all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM managed_client').all()).toEqual([]);
   });
 });
 
