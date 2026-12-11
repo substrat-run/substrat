@@ -191,7 +191,7 @@ transaction, its write would have gone with the first call's rollback.
 That gives K-64's "nothing crosses a Durable Object's boundary inside a transaction" a measured
 reason beyond the argument it makes. **Each read inside the transaction adds its full answer time
 to every call queued behind it.** For a production sense of scale, the
-[store-facets spike](../store-facets/FINDINGS.md) measured a warm call to a graph store object on a
+store-facets spike ([D-70](../../docs/decisions/D-070-a-store-driver-s-code-runs-in-its-own-loaded-isolate-outside-the-verifier-with-no-network.md), "Measured") measured a warm call to a graph store object on a
 real namespace at 3–8 ms, and a cold start at 2.1–3.1 s. A cold store therefore holds the scope
 for seconds, and so does a read of a whole revision while it transfers. The host path holds the
 scope for the `attempt` and the `record` only.
