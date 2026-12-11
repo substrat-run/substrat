@@ -632,6 +632,8 @@ export const INDEX_VALUE_EXPORTS = [
   'cadenceDueAt',
   'cadenceSlackMs',
   'callReservedStoreOperation',
+  // D-96 (#3436): the roles a person holds for one call another app made for them (both adapters).
+  'callRolesOf',
   'callScopeStore',
   // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
   'callTraceIdOf',
@@ -1594,6 +1596,7 @@ export const INDEX_VALUE_EXPORTS = [
   'webCryptoSecretBox',
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
+  'withCallRoles',
   'withRecorded',
   'withTransitions',
   'withheldKeysFor',

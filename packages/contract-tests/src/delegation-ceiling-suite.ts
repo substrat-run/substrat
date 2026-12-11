@@ -246,6 +246,28 @@ export function delegationCeilingContractSuite(
         expect(await (await through(`ceiling-tenant/${CEILING_PEER}`, 'ceiling-tenant')).invoke('ceiling/a')).toEqual({ ok: true });
       });
 
+      it('roles carried with the call hold for it alone, under the ceiling, and are seated nowhere (D-96)', async () => {
+        // Bob holds nothing here: what he may do comes with each call, from the app that made it.
+        const bob = principalId.parse(ulid());
+        const carrying = (roles: string[]) =>
+          host.getScope(bob, t, p, { delegation: { actor: ACTOR, scope: [CEILING_A], via: via(), roles } });
+        const stub = await carrying([CEILING_ROLE]);
+        expect(await stub.invoke('ceiling/a')).toEqual({ ok: true });
+        expect(await codeOf(stub.invoke('ceiling/b'))).toBe('permission_denied');
+        // Nothing stayed: a call carrying none, and his own, hold nothing; nor does a role this tenant never defined.
+        for (const next of [await carrying([]), await host.getScope(bob, t, p), await carrying(['ceiling-undefined'])]) {
+          expect(await codeOf(next.invoke('ceiling/a'))).toBe('permission_denied');
+        }
+      });
+
+      it('a key held only through carried roles mints no capability, which would outlive the call (D-96)', async () => {
+        const bob = principalId.parse(ulid());
+        const stub = await host.getScope(bob, t, p, { delegation: { actor: ACTOR, scope: [CEILING_A], via: via(), roles: [CEILING_ROLE] } });
+        expect(await codeOf(stub.invoke('ceiling/mint'))).toBe('permission_denied');
+        // The twin: Alice holds A standing, so the same call mints.
+        expect(await (await through()).invoke('ceiling/mint')).toEqual({ ok: true });
+      });
+
       it('a vertical this one does not declare as a peer is refused', async () => {
         expect(await codeOf((await through('ceiling-stranger')).invoke('ceiling/a'))).toBe('forbidden');
       });
