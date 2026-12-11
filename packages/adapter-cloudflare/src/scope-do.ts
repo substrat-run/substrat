@@ -766,8 +766,8 @@ export interface ScopeDoEnv {
    * alarm runs them for this scope alone, through the vertical's own host once a pass has left them to
    * it, or by asking this deployment's scope sweeper (`SWEEPER`) to; the sweeper's pass then runs
    * none, and only re-arms the alarm, which makes it the safety net. Unset (the default), or with no
-   * `SWEEPER` bound, the pass runs them on their cadence, as before. The uploader binds it from the
-   * control plane's `VERTICAL_PURGE_DUE` (`PURGE_DUE_BINDING`).
+   * `SWEEPER` bound, the pass runs them on their cadence, as before. The hosted control plane's
+   * uploader binds it on every script it uploads or serves (`PURGE_DUE_BINDING`).
    */
   SUBSTRAT_PURGE_DUE?: string;
   /**

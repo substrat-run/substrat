@@ -34,9 +34,11 @@ import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error
  * pass before then defers it without trying, which counts no attempt. Within one pass, a
  * sender that answered `429` is not tried again: the rest of its mail defers to the next pass.
  *
- * **At least once.** A send the provider accepted whose settle is then lost is sent again on
- * the next pass. Mail has no idempotency key a provider honours across all of them, so this is
- * the honest guarantee; the alternative — settle before sending — loses mail instead.
+ * **At least once.** Two drains can hold the same pending row, so the control plane runs this handler
+ * under a claim (`oncePerIntent`), which also remembers a send whose settle was lost. What is left is a
+ * drain that dies between the provider's answer and that note: the next one sends again. Mail has no
+ * idempotency key a provider honours, so this is the honest guarantee; the alternative — settle before
+ * sending — loses mail instead.
  */
 
 /** Attempts before a send that keeps failing transiently dead-letters. Well under the drain's ceiling. */

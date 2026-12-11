@@ -1,5 +1,36 @@
 # @substrat-run/builder
 
+## 0.16.33
+
+### Patch Changes
+
+- 5921c8e: The builder no longer reads `SOURCE_HELD_FILES`: it has been on in both environments past its soak, so the held-files index is always listed where the deploy wrote one.
+- Updated dependencies [6bc5f69]
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [84d0fe2]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [6c06d47]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [b9b452c]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+- Updated dependencies [1e7d581]
+- Updated dependencies [f64d399]
+  - @substrat-run/control-plane-api@0.258.0
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/cli@0.87.1
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.33
+  - @substrat-run/model-providers@0.6.37
+  - @substrat-run/builder-generator@0.12.69
+
 ## 0.16.32
 
 ### Patch Changes
