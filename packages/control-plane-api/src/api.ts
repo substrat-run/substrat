@@ -2031,6 +2031,19 @@ const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: t
 /** #3613: what a staff admission may carry: the install review it was made on. */
 const admitVersionBody = z.object({ review: admissionReview.optional() }).strict();
 
+/**
+ * The spine tables whose rows say a scope holds state: adapter-cloudflare's `HOLDS_DATA_TABLES`, the
+ * set a scope object judges itself by. Any other spine row can be in a store that merely woke.
+ */
+const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', '_substrat_tuples', '_substrat_outbox', '_substrat_schedule_state']);
+
+/** Whether any row in these dumped tables says the scope they are of holds state, its modules' own included. */
+const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
+  tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
+
+/** A reap's backup that holds none of the scope's data (`backupScope`). */
+class EmptyScopeBackup extends ControlPlaneError {}
+
 const reapScopeBody = z
   .object({
     backup: z.boolean().optional(),
@@ -10014,11 +10027,59 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     startedAt: new Date(job.spec.startedAt).toISOString(),
   });
 
-  /** A backup taken whole in this request, as a reap needs it: past the store budget it refuses (409). */
+  /**
+   * The copy a reap wipes on: a backup taken whole in this request (past the store budget it refuses,
+   * 409) that holds what the reap destroys. Both refusals are the last thing between a scope and an
+   * unrecoverable wipe, so neither stores a backup, and `backup: false` is the way past each.
+   *
+   * - A **kept copy** in another script (#1722) holds writes the scope's own store never took. The
+   *   reap wipes every script the copy ledger names, and the backup reads only the one the scope
+   *   routes to.
+   * - An **empty copy** of a scope that ran a version: the store the scope routes to is one it was
+   *   moved to without its rows. A scope that never had a version has nothing to lose, and reaps.
+   *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
+   *   records the copy that holds the data.
+   */
   const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
-    const taken = await takeBackup(c, tenantId, scope, undefined);
-    if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-    return taken.backup;
+    const route = await routeOf(c, scope);
+    // By script: one script can carry several ledger entries, and it holds one copy.
+    const kept = new Set(
+      (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
+        .filter((copy) => copy.state === 'kept' && copy.scriptRef !== route)
+        .map((copy) => copy.scriptRef),
+    );
+    if (kept.size > 0) {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scope.id} has ${kept.size === 1 ? '1 kept copy in another script' : `${kept.size} kept copies in other scripts`} ` +
+          `(${[...kept].join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
+          `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
+      );
+    }
+    try {
+      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null });
+      if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
+      return taken.backup;
+    } catch (e) {
+      const earlier = e instanceof EmptyScopeBackup ? await backupSinceArchive(tenantId, scope) : null;
+      if (earlier) return earlier;
+      throw e;
+    }
+  };
+
+  /** The newest backup taken since `scope` was archived, if it holds the scope's data. */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope): Promise<ScopeBackup | null> => {
+    const store = options.scopeBackups;
+    const since = scope.archivedAt;
+    if (!store || !since) return null;
+    const key = { tenantId, scopeId: scope.id };
+    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+    const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
+    if (!newest || !held) return null;
+    for (let at = 0; at < held.entries; at++) {
+      if (holdsScopeData((await held.entry(at)).tables)) return newest;
+    }
+    return null;
   };
 
   /**
@@ -10031,6 +10092,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     tenantId: TenantId,
     scope: Scope,
     jobs: StoreMoveJobs | undefined,
+    /** Refuse (409) a copy that holds nothing, with nothing kept: what a reap asks (`backupScope`). */
+    opts: { refuseEmpty?: boolean } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -10072,6 +10135,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // stores are read later still, up to the job's limit.
     let stores: MovedStore[] = [];
     try {
+      if (opts.refuseEmpty && !backup.holdsData()) {
+        throw new EmptyScopeBackup(
+          409,
+          `the backup of scope ${scope.id} holds none of the app's data: the store it was read from has no migration, grant, event ` +
+            `or row, so the app's data may be in the script of an earlier version. It was NOT reaped. ` +
+            `Reap this scope with backup=false to accept an unrecoverable wipe`,
+        );
+      }
       if (reach) {
         const what = `scope ${scope.id}'s stores`;
         const ends = backupEnds(reach.caller, reach.place, writer);
@@ -10122,11 +10193,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    let last = { stageId: '', entries: 0, tables: new Set<string>() };
-    const took = (stageId: string, seq: number, tables: readonly { name: string }[]) => {
-      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set() };
+    let last = { stageId: '', entries: 0, tables: new Set<string>(), holdsData: false };
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[] }[]) => {
+      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set(), holdsData: false };
       last.entries = Math.max(last.entries, seq + 1);
       for (const t of tables) last.tables.add(t.name);
+      last.holdsData ||= holdsScopeData(tables);
     };
     return {
       dest: {
@@ -10144,6 +10216,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       },
       commit: (storeEntries: readonly ScopeBackupStoreEntries[]) =>
         writer.commit({ stageId: last.stageId, entries: last.entries, tables: last.tables.size, storeEntries }),
+      /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
+      holdsData: () => last.holdsData,
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),

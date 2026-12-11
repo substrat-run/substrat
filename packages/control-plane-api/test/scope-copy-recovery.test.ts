@@ -8,10 +8,12 @@ import {
   webCryptoSecretBox, type CopyRestoreFence, type LoadMarker,
 } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { fakeBucket } from './fake-r2-bucket.js';
 import { heldVersion } from './held-manifest.js';
 import {
   ControlPlaneError,
   createControlPlaneApi,
+  createR2BackupStore,
   settleExpiredScopeScriptCopies,
   retryScopeScriptCopies,
   sweepScopeScriptCopies,
@@ -47,6 +49,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   const noDeleteVerb = new Set<string>();
   /** Scripts built before the fenced wipe (#1722): their wipe answers `'unfenced'`. */
   const unfenced = new Set<string>();
+  /** What a script's store answers once its scope is deleted; nothing where it is not named. */
+  const wipedAs = new Map<string, ScopeDumpTable[]>();
   const scripts = new Map<string, Map<string, Store>>();
   const redacted: string[] = [];
   const storesOf = (ref: string) => {
@@ -100,7 +104,9 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       },
       deleteScope: async (input: { scopeId: string }) => {
         if (noDeleteVerb.has(ref)) throw new ControlPlaneError(501, `${ref} does not implement POST /internal/delete-scope`);
-        storesOf(ref).delete(input.scopeId);
+        const left = wipedAs.get(ref);
+        if (left) storesOf(ref).set(input.scopeId, { tables: left, loadStamp: null, revision: null });
+        else storesOf(ref).delete(input.scopeId);
       },
       redactSubject: async (sid: string) => {
         redacted.push(`${ref} ${sid}`);
@@ -781,5 +787,99 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     } finally {
       noDeleteVerb.delete(SERVING);
     }
+  });
+
+  // A backup reads the one script the scope routes to, and a reap wipes every script the ledger
+  // names. So a reap that asks for a backup refuses where that copy would not hold what it wipes.
+  describe('a reap with a backup wipes only what the backup holds', () => {
+    /** The spine a store makes when it merely wakes: no module table, and no row that says it holds state. */
+    const shell = (): ScopeDumpTable[] => [
+      { name: '_substrat_meta', ddl: 'CREATE TABLE _substrat_meta(key TEXT, value TEXT)', columns: ['key', 'value'], rows: [['owned', '1']] },
+      { name: '_substrat_migrations', ddl: 'CREATE TABLE _substrat_migrations(module_id TEXT)', columns: ['module_id'], rows: [] },
+      { name: '_substrat_outbox', ddl: 'CREATE TABLE _substrat_outbox(id TEXT)', columns: ['id'], rows: [] },
+    ];
+    const reapScope = (sid: ScopeId, backup: boolean) =>
+      backed().request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers: asStaff, body: JSON.stringify({ backup }) });
+    const backupsOf = async (sid: ScopeId) =>
+      (await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { headers: asStaff })).json();
+    const statusOf = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))!.status;
+    const bucket = fakeBucket().bucket;
+    const backed = () => createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVertical: async () => deployment(SERVING),
+      resolveVerticalVersion: async (_s: string, versionId: string) => deployment(refOf.get(versionId)!),
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      scopeBackups: createR2BackupStore(bucket),
+    });
+
+    it('refuses an empty copy of an app that ran a version, keeps no backup of it, and backup=false is the way past', async () => {
+      const sid = await install();
+      const ref = refOf.get(versions.v1)!;
+      await host.admin.archiveScope(staff, t, sid);
+      storesOf(ref).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+
+      const refused = await reapScope(sid, true);
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/holds none of the app's data.*NOT reaped.*backup=false/);
+      expect(await backupsOf(sid)).toEqual([]);
+      expect(storesOf(ref).has(sid)).toBe(true);
+      expect(await statusOf(sid)).toBe('archived');
+
+      expect((await reapScope(sid, false)).status).toBe(200);
+      expect(await statusOf(sid)).toBe('reaped');
+    });
+
+    it('a retry of a reap that wiped and then failed goes on, and names the backup that holds the data', async () => {
+      const sid = await install();
+      const ref = refOf.get(versions.v1)!;
+      await host.admin.archiveScope(staff, t, sid);
+      // As a hosted store answers once it is wiped and its object started again: an empty spine.
+      wipedAs.set(ref, shell());
+      const status = vi.spyOn(host.admin, 'reapScope').mockRejectedValueOnce(new Error('the directory did not answer'));
+      try {
+        expect((await reapScope(sid, true)).status).toBe(500);
+        expect(storeOf(ref, sid).tables).toEqual(shell());
+        const [taken] = (await backupsOf(sid)) as Array<{ capturedAt: string }>;
+
+        const retried = await reapScope(sid, true);
+        expect(retried.status, await retried.clone().text()).toBe(200);
+        expect(await retried.json()).toMatchObject({ status: 'reaped', backup: { capturedAt: taken!.capturedAt } });
+        expect(await backupsOf(sid)).toHaveLength(1);
+      } finally {
+        status.mockRestore();
+        wipedAs.delete(ref);
+      }
+    });
+
+    it('reaps an app that never had a version, whose copy is empty because there was nothing', async () => {
+      const { sid } = await unrouted({ archived: true });
+      storesOf(SERVING).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+      expect((await reapScope(sid, true)).status).toBe(200);
+      expect(await statusOf(sid)).toBe('reaped');
+    });
+
+    it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {
+      await servingOnce();
+      const sid = await install();
+      const from = refOf.get(versions.v1)!;
+      expect((await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })).status).toBe(200);
+      storesOf(from).set(sid, { ...storeOf(from, sid), tables: notes('kept', 'late write'), revision: '2' });
+      await sweepScopeScriptCopies(cleanup());
+      expect((await ledgerByRef(sid))[from]).toBe('kept');
+      await host.admin.archiveScope(staff, t, sid);
+
+      const refused = await reapScope(sid, true);
+      expect(refused.status).toBe(409);
+      const { error } = (await refused.json()) as { error: string };
+      expect(error).toContain(`has 1 kept copy in another script (${from})`);
+      expect(error).toContain('backup=false');
+      expect(await backupsOf(sid)).toEqual([]);
+      expect(storeOf(from, sid).tables).toEqual(notes('kept', 'late write'));
+      expect(await statusOf(sid)).toBe('archived');
+
+      expect((await reapScope(sid, false)).status).toBe(200);
+      expect(storesOf(from).has(sid)).toBe(false);
+    });
   });
 });
