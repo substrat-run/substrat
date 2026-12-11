@@ -13,6 +13,8 @@ export interface DevOptions {
   tenant?: string;
   /** `--connectors`: a local connector run's network — the provider, the provider recorded, or the recording (#3379). */
   connectors?: DevConnectorMode;
+  /** `--any-outbound`: leave the app's own `fetch` unheld in this run (D-93 Q1). A connector's stays held. */
+  anyOutbound?: boolean;
 }
 
 /** The relay `dev-models.ts` starts, as far as `dev` needs it. */
@@ -38,24 +40,26 @@ async function devModelRelay(project: string, env: NodeJS.ProcessEnv, options: D
 }
 
 /**
- * The declared outbound hosts a local connector run is held to (#3379), loaded on demand for the
- * reason model access is: a missing or broken piece of the CLI must not stop the dev script.
+ * The declared outbound hosts a local connector run (#3379) and the app's own `fetch` (D-93) are held
+ * to, loaded on demand for the reason model access is: a missing or broken piece of the CLI must not
+ * stop the dev script.
  */
-async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv, connectors: DevConnectorMode | undefined): Promise<void> {
+async function devOutboundEnv(project: string, env: NodeJS.ProcessEnv, options: DevOptions): Promise<void> {
   const log = (line: string) => process.stderr.write(`${line}\n`);
   try {
-    const { applyDevOutbound } = await import('./dev-outbound.js');
-    applyDevOutbound(project, env, log, connectors);
+    const { applyDevEgress, applyDevOutbound } = await import('./dev-outbound.js');
+    applyDevOutbound(project, env, log, options.connectors);
+    applyDevEgress(project, env, options.anyOutbound === true);
   } catch (error) {
-    log(`warning: declared outbound hosts unavailable, a local connector call is refused every host: ${String(error)}`);
+    log(`warning: declared outbound hosts unavailable, a local connector call is refused every host and the app's own calls are not held: ${String(error)}`);
   }
 }
 
 export async function dev(options: DevOptions = {}): Promise<number> {
   const project = resolve(options.dir ?? '.');
   const env = { ...process.env };
-  // What a vertical's local connector calls are held to, as the egress worker holds hosted ones.
-  await devOutboundEnv(project, env, options.connectors);
+  // What the app's outbound calls are held to, as the egress worker holds hosted ones.
+  await devOutboundEnv(project, env, options);
   const relay = await devModelRelay(project, env, options);
   if (relay) {
     env.CLOUDFLARE_AI_BASE_URL = relay.baseUrl;

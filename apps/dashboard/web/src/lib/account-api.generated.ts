@@ -19,6 +19,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A read that is named and not made: which one, with what input. `reads` builds them and
+ * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.
+ */
+export interface ReadOf<T> {
+  readonly operation: string;
+  /** The method of this client that makes the same read by itself. */
+  readonly method: string;
+  readonly input?: Record<string, unknown>;
+  /** Answers a page of rows, and can be asked for more of them. */
+  readonly paged?: true;
+  /** Always made by its own method, because the answer carries headers this client has to see. */
+  readonly alone?: true;
+  /** Only a type: what the read answers. Never set. */
+  readonly answers?: T;
+}
+
 export interface ClientOptions {
   /** Prefixed to every declared path. Matches `mountOperations`' own default. */
   baseUrl?: string;
@@ -123,7 +140,34 @@ export interface DashboardAccountClient {
    * `POST /teams/switch` — `dashboard/switch-team`
    */
   switchTeam(input: { teamId: string }): Promise<{ teamId: string }>;
+
+  /**
+   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
+   * reads the answer; an app calls `live` instead of this.
+   */
+  askReads(body: unknown): Promise<Response>;
 }
+
+/** What a read answers: the rows of a page, and anything else as its method answers it. */
+type AnswerOf<M extends keyof DashboardAccountClient> = DashboardAccountClient[M] extends (...args: never[]) => Promise<infer A>
+  ? A extends { entries: infer Rows; next: string | null } ? Rows : A
+  : never;
+
+const read = <M extends keyof DashboardAccountClient>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>
+  (...[input]: DashboardAccountClient[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>
+    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });
+
+/** Every read, named with its input for `live`. Making one sends nothing. */
+export const reads = {
+  /** Who is signed in: their teams and the current one, or that they have none yet */
+  me: read("dashboard/me", "me"),
+  /** The team and invited address behind an invite link, for the accept screen and the login prefill */
+  previewTeamInvite: read("dashboard/preview-team-invite", "previewTeamInvite"),
+  /** This deployment’s published verticals, the same for every caller */
+  publicCatalog: read("dashboard/public-catalog", "publicCatalog"),
+  /** The support desk to embed and a signed claim of who is asking, or `desk: null` when there is none */
+  supportIdentity: read("dashboard/support-identity", "supportIdentity"),
+};
 
 /**
  * The plumbing below is deliberately untyped against the interface above, and cast
@@ -205,5 +249,6 @@ export function createClient(options: ClientOptions = {}): DashboardAccountClien
       send("/support/identity", "GET", undefined, undefined),
     switchTeam: (input: Args) =>
       send("/teams/switch", "POST", input, undefined),
+    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
   } as unknown as DashboardAccountClient;
 }

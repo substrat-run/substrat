@@ -20,7 +20,7 @@ import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 const shared = vi.hoisted(() => ({ host: null as unknown }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},
@@ -161,17 +161,33 @@ describe("the install form's choice of master (K-63)", () => {
     expect(await choices('unknown-app')).toEqual({ master: null, candidates: [] });
   });
 
-  it('refuses, before anything is made, an install whose contract uses the binding would refuse (app-contracts §6)', async () => {
+  it('offers the contract choice the install owes, and refuses, before anything is made, an install the binding would refuse (app-contracts §6)', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
     await served('shelf', { model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
     await served('label', { model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
     const installLabel = (body: Record<string, unknown> = {}) => post('apps', { verticalSlug: 'label', name: 'Label', ...body });
 
-    // No install of the team offers what the plugin uses.
+    const contractChoices = async () => {
+      const res = await app.request(
+        `/api/teams/${tenant}/install/contracts?verticalSlug=label`,
+        { headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}` } },
+        env,
+        { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { plugin: boolean; hosts: Array<{ scopeId: string; name: string }>; uses: unknown[]; refusal: string | null };
+    };
+
+    // No install of the team offers what the plugin uses: the form says so, and the install is refused.
+    expect(await contractChoices()).toMatchObject({ plugin: true, hosts: [], refusal: expect.stringContaining('no active install') });
     expect(await installLabel()).toEqual([409, expect.stringContaining('contract_not_offered')]);
-    // Two could host it: the person chooses, never the platform.
-    const [a] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    // Two could host it: the form offers both by name, and the person chooses, never the platform.
+    const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    const offered = await contractChoices();
+    expect(offered).toMatchObject({ plugin: true, uses: [], refusal: null });
+    expect(offered.hosts.map((h) => h.scopeId).sort()).toEqual([a, b].sort());
+    expect(offered.hosts.every((h) => h.name.startsWith('shelf '))).toBe(true);
     expect(await installLabel()).toEqual([409, expect.stringContaining('choice_required')]);
     expect(await installLabel({ contracts: { uses: { [person]: a } } })).toEqual([409, expect.stringContaining('choice_invalid')]);
     // Nothing was made: the team holds no install of the plugin.
@@ -218,5 +234,31 @@ describe("the install form's choice of master (K-63)", () => {
     scopesUnreadable = true;
     expect((await post('apps', { verticalSlug: 'stamp', name: 'Stamp', peopleMaster: b }))[0]).toBe(201);
     expect((await made('stamp'))?.rows).toEqual([['shelf', b]]);
+  });
+
+  // Over the 1 s node budget for the reason above: three retries, each through the route.
+  it('retries a failed install with the same two choices, and refuses one that owes a choice while the failed app is still there (#4392)', { timeout: 15_000 }, async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    await served('shelf', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'shelf/resolve', input: shape, output: shape } } } } } });
+    await served('label', { calls: ['shelf'], people: { master: 'shelf' }, model: { entities: {}, plugin: true, uses: { [person]: { operations: { resolve: { input: shape, output: shape } } } } } });
+    const [a, b] = [await install(tenant, 'shelf'), await install(tenant, 'shelf')];
+    const dash = await host.getScope(owner, tenant, dashScope);
+    const failed = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: failed, verticalSlug: 'label', name: 'Label' });
+    await dash.invoke('dashboard/mark-app-failed', { appScopeId: failed, reason: 'boom' });
+    const apps = async () => (await walkAll(dash, 'dashboard/list-apps', {})) as { app_scope_id: string; status: string }[];
+
+    expect(await post(`apps/${failed}/retry`, {})).toEqual([409, expect.stringContaining('choice_required')]);
+    expect(await post(`apps/${failed}/retry`, { peopleMaster: b, contracts: { host: a } })).toEqual([409, expect.stringContaining('people_elsewhere')]);
+    expect(await apps()).toMatchObject([{ app_scope_id: failed, status: 'failed' }]);
+
+    const [status, body] = await post(`apps/${failed}/retry`, { contracts: { host: b } });
+    expect([status, JSON.parse(body)]).toMatchObject([201, { status: 'active' }]);
+    const fresh = scopeId.parse((JSON.parse(body) as { app_scope_id: string }).app_scope_id);
+    expect(fresh).not.toBe(failed);
+    expect((await host.admin.peerBindings(staff, tenant, fresh)).map((r) => [r.vertical, r.targetScopeId])).toEqual([['shelf', b]]);
+    const steps = (await walkAll(dash, 'dashboard/install-steps', { appScopeId: fresh })) as { step: string; status: string }[];
+    expect(steps.filter((x) => x.step === 'people' || x.step === 'contracts').map((x) => x.status)).toEqual(['done', 'done']);
   });
 });
