@@ -349,6 +349,9 @@ an environment's scope is handed its own account's key by a reconcile of that sc
 plane's `ENVIRONMENT_OWN_CONNECTION_RECONCILE` on, that reconcile runs as soon as the account is stored,
 through the app's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
 while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
+An environment's script holds no owner record, because nothing installed the app there. So both
+reconciles name the scope as an environment's, and its deployment seats it ownerless with its own
+sealing keys where an install without a record is refused; no owner is made up or copied.
 The tenant's connections and an install's are never reconciled by it. With it off, the default, the
 reconcile is `substrat scope provision`. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the

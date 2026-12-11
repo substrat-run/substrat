@@ -813,6 +813,13 @@ export interface ReconcileInstanceInput {
    * built before the field ignores it and refuses too.
    */
   ownerless?: 'seat';
+  /**
+   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
+   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
+   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
+   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   */
+  environment?: true;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
   tenantHeld?: ModuleId[];
   /** #2029: the recorded-off peers, and those held only by a tenant grant — as at provision. */
@@ -882,6 +889,11 @@ export interface ReconciledInstance {
    * answer that does not parse: both read as unknown (`reconcileOutcomeOf`).
    */
   boundShapeTypes?: string[];
+  /**
+   * D-83: with `environment` and an ownerless seat, how many of `connectionKeys` the scope now holds.
+   * Absent from a full reconcile, which projects them, and from a deployment that predates the field.
+   */
+  sealingKeys?: number;
   /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
    *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
   contractBindings?: { bound: number; unbound: number };

@@ -2341,6 +2341,8 @@ interface ScopeStubRpc {
     switchOff?: RecordedOffCarry & { scopeId: string; at: string },
     /** #3721: refreshed in the same unit, only where the scope already enforces entitlements. */
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
+    /** D-83: a named environment's sealing keys, replaced in the same unit. */
+    connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
   /** App contracts step 5b: the scope's bound markers converged on the directory's contract
    *  bindings to it, and each bound contract's offered keys seated, in one unit. */
@@ -15672,6 +15674,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * fan-out is off. A scope still trusting upstream is left as it is, so enforcement is never
    * switched on here.
    *
+   * D-83: and a named environment's sealing keys, when the caller hands them over. The environment's
+   * script holds no owner record, so this is the only reconcile its scope gets, and a connection of its
+   * own is worth nothing to a scope that cannot seal to it. Full replace, as a full reconcile does.
+   *
    * Only a scope that serves `tenantId` is seated (K-3): this never provisions a scope, and never
    * writes into another tenant's. Like a full reconcile, it records the platform's tenant on a scope
    * that holds no receipt yet (`seatsTenant`, #2035), so a push converges an ownerless vertical's
@@ -15697,10 +15703,14 @@ export class CloudflareScopeHost implements ScopeHost {
      *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
+    /** D-83: a named environment's own sealing keys. Absent ⇒ untouched. */
+    connectionKeys?: ProjectedConnectionKey[];
   }): Promise<{
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: SkippedConnectionGrant[];
     contractBindings?: ContractBindingsApplied;
+    /** D-83: how many of `connectionKeys` the scope now holds. Absent when none were handed over. */
+    sealingKeys?: number;
   }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -15718,6 +15728,12 @@ export class CloudflareScopeHost implements ScopeHost {
         quota: e.quota,
         plan: e.plan,
       })),
+      input.connectionKeys?.map((k) => ({
+        connection_id: k.connectionId,
+        provider: k.provider,
+        key_id: k.keyId,
+        public_key: k.publicKey,
+      })),
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -15729,6 +15745,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(carry ? { switchedOff } : {}),
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
       ...(contractBindings ? { contractBindings } : {}),
+      ...(input.connectionKeys ? { sealingKeys: input.connectionKeys.length } : {}),
     };
   }
 
