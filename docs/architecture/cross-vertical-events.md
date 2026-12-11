@@ -65,9 +65,9 @@ The **consumer keeps a watermark** per producer (`_substrat_import_cursors`), in
 Each pass of the platform sweep:
 
 1. asks the consumer scope for its declared imports and its watermark (`HostAdmin.importState`);
-2. resolves the producer. That is the tenant's one primary instance of the named app, and
-   the consumer must be its own app's one primary instance. Forks and previews are never
-   either end, and two installs are refused rather than guessed between;
+2. resolves the producer. That is the named app's home scope in the tenant (K-64: its earliest
+   live install), and the consumer must be its own app's home scope. Forks, previews and later
+   installs are never either end, and while a home scope is not active its edge waits;
 3. reads the producer's outbox after the watermark **in the producer's scope, by the producer's
    code** (`HostAdmin.readExportedEvents`): `exports ∩ wants`, gated by the receiver's key;
 4. hands the batch to the consumer (`ScopeHost.deliverToPeer`), which journals each event and

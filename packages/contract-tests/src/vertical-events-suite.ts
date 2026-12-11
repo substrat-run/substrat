@@ -504,8 +504,7 @@ export function verticalEventsContractSuite(
     const board = async (t: TenantId, s: ScopeId): Promise<BoardView> =>
       (await (await fx.consumer.getScope(reader, t, s)).invoke('board/read', undefined)) as BoardView;
 
-    /** `homeScopeEnds`: the K-64 setting (#3625), off unless a case turns it on. */
-    const sweep = async (opts: { homeScopeEnds?: boolean } = {}): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
+    const sweep = async (): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
       const runs: SweepRunInput[] = [];
       const report = await runPlatformSweep(fx.consumer, {
         actor: staff,
@@ -518,7 +517,7 @@ export function verticalEventsContractSuite(
         reconcileMigrations: false,
         runSchedules: false,
         recordSweepRun: (e) => runs.push(e),
-        crossVertical: { reach, ...opts },
+        crossVertical: { reach },
       });
       return { report, runs };
     };
@@ -1151,23 +1150,15 @@ export function verticalEventsContractSuite(
       await expect(lever(t, c, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL } });
     });
 
-    it('the lever moves no edge with two installs at either end, the home scope included: the sweep runs none (#3625)', async () => {
-      // A peer call reaches the home scope among several installs; an edge does not, and the lever
-      // reads the sweep's rule, so a move is never recorded on an edge no pass runs.
+    it('among several installs the lever moves the edge between the home scopes, and no second install (K-64, #3625)', async () => {
       const t = await newTenant();
+      const homeCrm = await install(t, CRM_VERTICAL);
       await install(t, CRM_VERTICAL);
-      await install(t, CRM_VERTICAL);
-      const c = await install(t, BOARD_VERTICAL);
-      expect(String(await refusal(lever(t, c, skip('now'))))).toMatch(/more than one primary instance of/);
-      expect((await fx.consumer.admin.importState(staff, t, c)).cursors).toEqual([]);
-
-      const u = await newTenant();
-      await install(u, CRM_VERTICAL);
-      const consumers = [await install(u, BOARD_VERTICAL), await install(u, BOARD_VERTICAL)];
-      for (const cu of consumers) {
-        expect(String(await refusal(lever(u, cu, skip('now'))))).toMatch(/not its tenant's one primary instance/);
-        expect((await fx.consumer.admin.importState(staff, u, cu)).cursors).toEqual([]);
-      }
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const second = await install(t, BOARD_VERTICAL);
+      expect(String(await refusal(lever(t, second, skip('now'))))).toMatch(/not its tenant's home scope of/);
+      expect((await fx.consumer.admin.importState(staff, t, second)).cursors).toEqual([]);
+      await expect(lever(t, homeBoard, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL, scopeId: homeCrm } });
     });
 
     it('a replay without its acknowledgement never reaches the store', async () => {
@@ -1291,11 +1282,11 @@ export function verticalEventsContractSuite(
 
     // -- edge health (#1705 PR 3) --------------------------------------------------------------
 
-    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}, opts: { homeScopeEnds?: boolean } = {}) =>
+    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}) =>
       crossVerticalHealth(fx.consumer, {
         actor: staff,
         tenantId: t,
-        crossVertical: { reach: { ...reach, ...override }, ...opts },
+        crossVertical: { reach: { ...reach, ...override } },
         ...(fx.door ? { door: fx.door } : {}),
       });
     const healthOf = async (t: TenantId, c: ScopeId, override: Partial<CrossVerticalReach> = {}) =>
@@ -1904,7 +1895,7 @@ export function verticalEventsContractSuite(
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([one, two]);
     });
 
-    it('a fork is neither read nor fed, and two primary installs are refused rather than guessed between', async () => {
+    it('a fork is neither read nor fed, and a second install takes nothing from the home scope', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);
       const c = await install(t, BOARD_VERTICAL);
@@ -1916,18 +1907,15 @@ export function verticalEventsContractSuite(
       expect(into(first.report, c)).toMatchObject({ state: 'delivered', producer: { scopeId: p } });
       expect((await board(t, c)).associations.map((r) => r.name)).toEqual(['Before the fork']);
 
-      // A SECOND primary crm install: which one is "the" CRM is now a choice nobody made.
+      // A second crm install changes no end: the first stays the home scope (K-64).
       await install(t, CRM_VERTICAL);
       await create(t, p, 'After the second install');
       const { report } = await sweep();
-      expect(into(report, c)).toMatchObject({
-        state: 'unresolved',
-        reason: expect.stringContaining(`more than one primary instance of '${CRM_VERTICAL}'`),
-      });
-      expect((await board(t, c)).associations).toHaveLength(1);
+      expect(into(report, c)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: p } });
+      expect((await board(t, c)).associations).toHaveLength(2);
     });
 
-    it("with homeScopeEnds, an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
+    it("an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
       const t = await newTenant();
       // The earliest live install of each app is its home scope.
       const homeCrm = await install(t, CRM_VERTICAL);
@@ -1937,7 +1925,7 @@ export function verticalEventsContractSuite(
       await create(t, homeCrm, 'From the home crm');
       await create(t, secondCrm, 'From the second crm');
 
-      const { report } = await sweep({ homeScopeEnds: true });
+      const { report } = await sweep();
       expect(into(report, homeBoard)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: homeCrm } });
       expect((await board(t, homeBoard)).associations.map((r) => r.name)).toEqual(['From the home crm']);
       // The second install is no end: the producer's grant names the app, whose home scope takes its events.
@@ -1948,7 +1936,7 @@ export function verticalEventsContractSuite(
     it.each([
       ['producer', CRM_VERTICAL],
       ['consumer', BOARD_VERTICAL],
-    ])('with homeScopeEnds, a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
+    ])('a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
       const t = await newTenant();
       const home = await install(t, app);
       const later = [await install(t, app), await install(t, app)];
@@ -1958,9 +1946,9 @@ export function verticalEventsContractSuite(
       await hostFor(app).admin.suspendScope(staff, t, home);
 
       // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
-      const waits = { state: 'unresolved', reason: expect.stringContaining(`more than one primary instance of '${app}'`) };
-      const { report } = await sweep({ homeScopeEnds: true });
-      const seen = await health(t, {}, { homeScopeEnds: true });
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`'${app}' has no active home scope`) };
+      const { report } = await sweep();
+      const seen = await health(t);
       for (const b of boards) {
         expect(into(report, b)).toMatchObject(waits);
         expect(seen.edges.find((e) => e.consumer.scopeId === b)).toMatchObject(waits);

@@ -2921,7 +2921,8 @@ describe('runCrossVerticalFrom (#1705 PR 2)', () => {
   it('runs only the named producer\'s edges, reading only its tenant', async () => {
     const { host, reach, listed, reads } = setup(all);
     const out = await runCrossVerticalFrom(host, { actor: ACTOR, crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
-    expect(listed).toEqual([{ status: 'active', tenantId: T }]);
+    // Every live status: a suspended home scope keeps its role, so the pass has to see it (K-64).
+    expect(listed).toEqual([{ status: ['provisioning', 'active', 'suspended', 'archiving'], tenantId: T }]);
     // Asked for consumers of acme/crm, and read crm, never acme/other.
     expect(reads).toEqual(['candidates:acme/crm', `read:${crm.id}`]);
     expect(out.crossVertical.edges).toEqual([
