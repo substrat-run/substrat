@@ -176,6 +176,21 @@ export function entityVersionContractSuite(
       expect(await versionOf(id)).toBe(before);
     });
 
+    it('numbers each entity\'s events from one, with no hole, through an erasure (K-75)', async () => {
+      const id = `e-${ulid()}`;
+      const other = `e-${ulid()}`;
+      const subject = dataSubjectId.parse(ulid());
+      await emitAbout(id, subject);
+      await emitAbout(other);
+      await emitAbout(id, subject);
+      await host.admin.shredSubject(staff, t1, s1, subject);
+      await emitAbout(id);
+      const seqs = async (entityId: string) =>
+        (await host.admin.entityHistory(staff, t1, s1, { entityType: 'test-thing', entityId })).entries.map((e) => e.entitySeq);
+      // The number is on the envelope, so the two erased events keep theirs.
+      expect([await seqs(id), await seqs(other)]).toEqual([[1, 2, 3], [1]]);
+    });
+
     it('does NOT move for a mutation that emits nothing', async () => {
       const id = `e-${ulid()}`;
       await emitAbout(id);

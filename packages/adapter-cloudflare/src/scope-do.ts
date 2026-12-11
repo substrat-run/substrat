@@ -306,6 +306,8 @@ import {
   assertIfMatch,
   type InvokeOptions,
   OUTBOX_ENTITY_INDEX,
+  ENTITY_SEQ_SQL,
+  entitySeqParams,
   SCHEDULE_STATE_DDL,
   SCHEDULE_STATE_REBUILD,
   scheduleStateHasKind,
@@ -1097,6 +1099,10 @@ const KERNEL_DDL = `
     -- and into the lake past Workers Logs' retention. NULL = the call carried no trace, or
     -- the row predates the column.
     trace_id TEXT,
+    -- K-75: the event's place in its entity's own stream, the count of the entity's events up to and
+    -- including this one (kernel entity-seq.ts). NULL = the row predates the column; an entity with
+    -- such rows is numbered from past them.
+    entity_seq INTEGER,
     drained_at TEXT
   );
   -- #1232: the freshness evaluator's read - MAX(occurred_at) per type, every pass,
@@ -11086,6 +11092,9 @@ function scopeClass(
         // §11: the trace column on a DO created before it. Nullable, and the null is honestly
         // "none was carried" for every legacy row: a past call's trace cannot be recovered.
         'ALTER TABLE _substrat_outbox ADD COLUMN trace_id TEXT',
+        // K-75: the sequence column on a DO created before it. Nullable and not filled in: an entity's
+        // numbering starts at its next event, past the rows it has.
+        'ALTER TABLE _substrat_outbox ADD COLUMN entity_seq INTEGER',
         // #1525: the invocation a fired schedule ran in, on a scope DO created before
         // the column. Nullable, and the null is honestly "no call was carried" for
         // every legacy row — a past run's id cannot be recovered afterwards, exactly
@@ -13049,8 +13058,8 @@ function scopeClass(
           `INSERT INTO _substrat_outbox
              (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
               entity_type, entity_id, pii_class, subject_id, authorization,
-              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, payload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              impersonation, delegation, operation, version, caused_by, invocation_id, trace_id, entity_seq, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${ENTITY_SEQ_SQL}, ?)`,
           full.id,
           full.type,
           full.schemaVersion,
@@ -13078,6 +13087,8 @@ function scopeClass(
           this.invocationId,
           // §11: the call's trace, a fact about the call like the invocation above.
           this.traceId,
+          // K-75: the event's place in its entity's own stream.
+          ...entitySeqParams(full.entity),
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       };
