@@ -1181,13 +1181,13 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'GET', path: '/metered-usage' },
   },
   'dashboard/read-platform-usage': {
-    summary: "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet",
+    summary: "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
     input: z.object({ days: z.number().int().min(1).max(92).optional() }),
     output: platformUsageOut,
     http: { method: 'GET', path: '/platform-usage' },
   },
   'dashboard/read-billing-allowance': {
-    summary: "This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet",
+    summary: "This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
     input: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }),
     output: billingAllowanceOut,
     http: { method: 'GET', path: '/billing/allowance' },

@@ -429,12 +429,12 @@ it('reads the allowance again once the UTC month has turned, on a page left open
   }
 });
 
-it('says how far over the free allowance a team is, and that nothing is charged yet', async () => {
+it('says how far over the free allowance a team is, and when usage over it is charged', async () => {
   readAllowance.mockResolvedValue(allowanceReading({ usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: false }));
   await render();
   const section = container.querySelector('[aria-label="Free allowance"]');
   expect(section?.textContent).toContain('Over the free allowance');
-  expect(section?.textContent).toContain('$2.30 over the free allowance. Nothing is charged yet.');
+  expect(section?.textContent).toContain('$2.30 over the free allowance. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged.');
   expect(section?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
 });
 
