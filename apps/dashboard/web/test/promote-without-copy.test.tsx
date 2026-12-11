@@ -1,0 +1,39 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PromoteDialog } from '../src/components/PromoteDialog';
+import { button, check, disabled } from './wa';
+
+let container: HTMLDivElement, root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+it('a release whose safety copy failed says why, and goes on only with its own box ticked (K-79)', async () => {
+  const onAnswer = vi.fn();
+  const summary = 'nothing was changed: the safety copy of install s1 could not be taken (reference r1)';
+  await act(async () =>
+    root.render(
+      <PromoteDialog
+        slug="acme/helpdesk"
+        servingLabel="0.2.0"
+        incomingLabel="0.3.0"
+        checkpoint={{ permission: null, migration: null, copyFailed: { summary }, acknowledged: { migrationChange: true } }}
+        onAnswer={onAnswer}
+      />,
+    ),
+  );
+  expect(document.body.textContent).toContain(summary);
+  expect(disabled(button('Promote')!)).toBe(true);
+  await act(async () => check(document.querySelector('wa-checkbox')!, true));
+  expect(disabled(button('Promote')!)).toBe(false);
+  await act(async () => button('Promote')!.click());
+  expect(onAnswer).toHaveBeenCalledWith({ withoutCopy: true });
+});
