@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
-import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_DEPLOYMENTS, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
+import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
+import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
+import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
 import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
@@ -223,8 +225,6 @@ export function App() {
   const [membersLoadingMore, setMembersLoadingMore] = useState(false);
   const [catalogReq, setCatalogReq] = useState<RequestState<CatalogEntry[]>>(requestLoading);
   const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
-  const [deploymentsReq, setDeploymentsReq] = useState<RequestState<Deployment[]>>(requestLoading);
-  const deployments = useMemo(() => valueOr(deploymentsReq, NO_DEPLOYMENTS), [deploymentsReq]);
   const [promoting, setPromoting] = useState(false);
   const [route, setRoute] = useState<Route>(parsePath);
   const [dark, setDark] = useState(() => {
@@ -302,6 +302,10 @@ export function App() {
   // own URL, so a second tab on another team cannot decide which team this tab lists,
   // installs into or deletes from.
   const currentTeamId = me && !needsOnboarding(me) ? me.currentTeamId : null;
+  // The team's own apps. `goLive` runs before `me` is set, so there is a team to ask from here on.
+  const deploymentsLive = useLive(currentTeamId ? reads.listDeployments() : undefined);
+  const deploymentsReq = useMemo<RequestState<Deployment[]>>(() => requestOf(deploymentsLive), [deploymentsLive]);
+  const deployments = useMemo(() => valueOr(deploymentsReq, NO_DEPLOYMENTS), [deploymentsReq]);
   const teamClient = useCallback(() => {
     if (!currentTeamId) throw new Error('no current team');
     return teamApi(currentTeamId);
@@ -383,11 +387,6 @@ export function App() {
     [currentTeamId],
   );
 
-  const reloadDeployments = useCallback(async () => {
-    if (DEV_MOCK || !currentTeamId) return;
-    setDeploymentsReq(requestOk(await teamApi(currentTeamId).listDeployments()));
-  }, [currentTeamId]);
-
   // Git-import state is fetched lazily by the Create-App view (it hits GitHub), so it
   // isn't loaded on every dashboard open. Mock-aware so the dev preview renders it.
   const loadGitRepos = useCallback(
@@ -405,13 +404,14 @@ export function App() {
         setMe({ needsOnboarding: true, email: MOCK_ME.email, name: MOCK_ME.name });
         return;
       }
-      setMe(MOCK_ME);
       // `?loading=1` pins every list in flight, so each view's skeleton is previewable.
-      if (new URLSearchParams(window.location.search).get('loading') === '1') return;
+      const pinned = new URLSearchParams(window.location.search).get('loading') === '1';
+      goLive(pinned ? { listDeployments: () => new Promise(() => {}) } : mockTeam);
+      setMe(MOCK_ME);
+      if (pinned) return;
       setApps(MOCK_APPS);
       setMembersReq(requestOk(MOCK_MEMBERS));
       setCatalogReq(requestOk(MOCK_CATALOG));
-      setDeploymentsReq(requestOk(MOCK_DEPLOYMENTS));
       return;
     }
     let live = true;
@@ -486,10 +486,11 @@ export function App() {
           if (!live) return;
         }
       }
+      if (m && !needsOnboarding(m)) goLive(teamApi(m.currentTeamId));
       setMe(m);
       // A teamless login (onboarding) has nothing to load yet — skip the fetches.
       if (m && !needsOnboarding(m)) {
-        // Four independent reads, each settling its own list (#3244): one slow read no
+        // Three independent reads beside the live one, each settling its own list (#3244): one slow read no
         // longer holds the others, and a failed one is that list's error, not its empty page.
         const team = teamApi(m.currentTeamId);
         const isLive = () => live;
@@ -508,7 +509,6 @@ export function App() {
         );
         void settleInto(setMembersReq, readMembers(team, setMembersCursor), isLive);
         void settleInto(setCatalogReq, team.listCatalog(), isLive);
-        void settleInto(setDeploymentsReq, team.listDeployments(), isLive);
         return;
       }
       setAppsLoading(false);
@@ -719,13 +719,7 @@ export function App() {
       setPromoting(true);
       try {
         if (DEV_MOCK) {
-          setDeploymentsReq(mapOk((ds) =>
-            ds.map((d) =>
-              d.slug !== slug
-                ? d
-                : { ...d, channels: [...d.channels.filter((c) => c.channel !== channel), { channel, versionId }] },
-            ),
-          ));
+          await act(async () => mockPromote(slug, versionId, channel));
         } else {
           // The §4 checkpoint (#1677): read what the promotion changes BEFORE promoting, put
           // it in a dialog, and send only the acknowledgements the person gave, one per kind.
@@ -742,7 +736,7 @@ export function App() {
               return r;
             },
             promote: async (acknowledge) => {
-              await teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) });
+              await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -760,8 +754,8 @@ export function App() {
             setToast({ status: 'danger', title: 'Promotion cancelled', detail: 'The changes were not acknowledged, so nothing was promoted.' });
             return;
           }
-          await reloadDeployments();
         }
+        await answered(reads.listDeployments());
         setToast({ status: 'success', title: `Promoted to ${channel}`, detail: `${slug} now serves ${channel} from this version.` });
       } catch (e) {
         setToast({ status: 'danger', title: 'Promotion failed', detail: e instanceof Error ? e.message : String(e) });
@@ -769,7 +763,7 @@ export function App() {
         setPromoting(false);
       }
     },
-    [promoting, reloadDeployments, deployments, teamClient],
+    [promoting, deployments, teamClient],
   );
 
   // Remove a pushed vertical (versions + channels included). The registry refuses while
@@ -787,11 +781,11 @@ export function App() {
       setPromoting(true);
       try {
         if (DEV_MOCK) {
-          setDeploymentsReq(mapOk((ds) => ds.filter((d) => d.slug !== slug)));
+          await act(async () => mockRemove(slug));
         } else {
-          await teamClient().deleteDeployment({ slug });
-          await reloadDeployments();
+          await act(() => teamClient().deleteDeployment({ slug }));
         }
+        await answered(reads.listDeployments());
         setToast({ status: 'success', title: 'App removed', detail: `${slug} was removed from the registry.` });
       } catch (e) {
         // The registry's one 409 on this route is "still backs N scope(s)" — a count with
@@ -810,7 +804,7 @@ export function App() {
         setPromoting(false);
       }
     },
-    [promoting, reloadDeployments, teamClient],
+    [promoting, teamClient],
   );
 
   // Switch team → the server records it as the last team used, and the tab navigates onto
@@ -885,8 +879,8 @@ export function App() {
   // along so a freshly pushed vertical version shows up too.
   const refreshAll = useCallback(async () => {
     if (DEV_MOCK || !currentTeamId) return;
-    await Promise.all([reloadApps(), reloadMembers(), reloadDeployments(), settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true)]);
-  }, [reloadApps, reloadMembers, reloadDeployments, currentTeamId]);
+    await Promise.all([reloadApps(), reloadMembers(), settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true)]);
+  }, [reloadApps, reloadMembers, currentTeamId]);
   useAutoRefresh(refreshAll, { enabled: !DEV_MOCK && me != null && !needsOnboarding(me) && !inviteBlock });
 
   const membersMoreRef = useRef(false);
@@ -1005,11 +999,6 @@ export function App() {
     if (!currentTeamId) return;
     setCatalogReq(requestLoading());
     void settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true);
-  }, [currentTeamId]);
-  const retryDeployments = useCallback(() => {
-    if (!currentTeamId) return;
-    setDeploymentsReq(requestLoading());
-    void settleInto(setDeploymentsReq, teamApi(currentTeamId).listDeployments(), () => true);
   }, [currentTeamId]);
   // The apps list as a request, for the views that take one. It stays the array + flag
   // App.tsx has always walked (paged, polled), with its first-read error beside it.
@@ -1230,7 +1219,7 @@ export function App() {
         deploymentsReq.state === 'loading' ? (
           <VerticalDetailSkeleton />
         ) : deploymentsReq.state === 'error' ? (
-          <RequestError what="this team's own apps" error={deploymentsReq.error} onRetry={retryDeployments} style={{ margin: 24 }} />
+          <RequestError what="this team's own apps" error={deploymentsReq.error} onRetry={refreshLive} style={{ margin: 24 }} />
         ) : (
           <NotFound label="That app could not be found." onBack={() => go('/apps')} />
         )
@@ -1251,7 +1240,7 @@ export function App() {
             loadingMore={appsLoadingMore}
             onLoadMore={() => void loadMoreApps()}
             verticals={deploymentsReq}
-            onRetryVerticals={retryDeployments}
+            onRetryVerticals={refreshLive}
             onOpenVertical={(slug) => go(`/verticals/${encodeURIComponent(slug)}`)}
             fromCode={<AddFromCode teamId={me.currentTeamId} loadGitRepos={loadGitRepos} />}
           />

@@ -703,6 +703,7 @@ import {
   type ScopeDelegation,
   purgeReportOf,
   purgeStillDue,
+  cadenceSlackMs,
   assertBoundOperations,
   registerTrashTargets,
   assertModuleDeclared,
@@ -3337,8 +3338,8 @@ export interface CloudflareScopeHostOptions {
   /**
    * Track B (`scope-facet-move.ts`): the scope supervisor, exported under a class name of its own
    * beside the object form `scope` names, in an app that runs both. Given, every call to a scope
-   * reads the per-scope record of its class in the object form's object first and goes where it
-   * says, and the host can move a scope into a facet and back. Absent (the default, and every
+   * goes where the per-scope record of its class says (`servingScopeStub`), and the host can move a
+   * scope into a facet and back. Absent (the default, and every
    * deployment today), every call goes to `scope`, as before.
    */
   supervisedScope?: DurableObjectNamespace;
@@ -8718,18 +8719,23 @@ export class CloudflareScopeHost implements ScopeHost {
       // #3540: a `due: 'event'` schedule is the scope's to place — its alarm runs it once it has run
       // under that form — wherever the caller can take that alarm's call; its cadence decides otherwise.
       const byEvent = !schedule.purge && schedule.due === 'event';
-      if (tick?.dueAlarm && !schedule.purge && !byEvent) continue;
+      // K-69: an ordinary schedule is the scope's to place too, where the deployment says so.
+      const asked = byEvent || (!schedule.purge && tick?.alarmRunsCadence === true);
+      if (tick?.dueAlarm && !schedule.purge && !asked) continue;
       let byDate: number | undefined;
       let last: string | null;
-      if (byEvent && (tick?.dueAlarm || tick?.alarmRunsDue)) {
+      let slack = 0;
+      if (asked && (tick?.dueAlarm || tick?.alarmRunsDue)) {
         const gate = await stub.dueScheduleGate(schedule.operation, tenantId, scopeId, tick.dueAlarm ? 'alarm' : 'deferrable');
-        if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
+        // By its cadence, the last run below says whether it is due: the alarm also wakes for other work.
+        if (gate.byCadence) slack = cadenceSlackMs(schedule.cadence.everyMinutes);
+        else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
           report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
           continue;
         }
-        if (tick.dueAlarm) byDate = gate.dueAt!;
+        if (tick.dueAlarm && !gate.byCadence) byDate = gate.dueAt!;
         last = gate.lastRunAt;
       } else {
         last = await stub.scheduleLastRun(schedule.operation);
@@ -8737,7 +8743,7 @@ export class CloudflareScopeHost implements ScopeHost {
       const lastRun = last ? Date.parse(last) : null;
       const dueAt = byDate ?? (lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000);
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
-      if (now < dueAt && !(alarm && schedule.purge)) {
+      if (now < dueAt - slack && !(alarm && schedule.purge)) {
         report.skipped += 1;
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
         continue;
@@ -8829,7 +8835,7 @@ export class CloudflareScopeHost implements ScopeHost {
         outcome: status,
         ...failure,
         dueAt: byDate === undefined && lastRun === null ? null : new Date(dueAt).toISOString(),
-        latenessMs: byDate === undefined && lastRun === null ? null : now - dueAt,
+        latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
         ...(emitted ? { emitted } : {}),
       });
       report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });

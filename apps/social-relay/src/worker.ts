@@ -9,13 +9,30 @@
  * Local run: `wrangler dev` — with no upstream credentials set, every provider surface
  * answers 404, which is the honest answer for a relay that holds no client.
  */
-import { createApp, MTLS_DEADLINE_MS, MTLS_MAX_RESPONSE_BYTES } from './routes.js';
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { createApp, MTLS_DEADLINE_MS, MTLS_MAX_RESPONSE_BYTES, PLATFORM_DOOR, type Env } from './routes.js';
 import { RelayDO } from './relay-do.js';
 import { mtlsClient } from './mtls-client.js';
 import { openSocket, tlsEngine } from './mtls-socket.js';
 
 export { RelayDO };
-export default createApp({
+const app = createApp({
   mtls: mtlsClient({ openSocket, tls: tlsEngine, deadlineMs: MTLS_DEADLINE_MS, maxResponseBytes: MTLS_MAX_RESPONSE_BYTES }),
 });
+export default app;
+
+/**
+ * The control plane's door to `/internal/*` (K-58 step 7): a service binding to this entrypoint is the
+ * proof of who calls, so no credential travels. Nothing public reaches a named entrypoint.
+ */
+export class PlatformCalls extends WorkerEntrypoint<Env> {
+  /** Asked before a call that writes, so a caller deployed first finds out without sending one. */
+  ready(): true {
+    return true;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    return app.fetch(request, { ...this.env, [PLATFORM_DOOR]: true }, this.ctx);
+  }
+}
 export type { Env } from './routes.js';
