@@ -359,9 +359,12 @@ Three decisions worth not re-litigating:
   one in two ways. A store the scope was moved to without its rows is empty: no migration,
   grant, event, schedule or module row. And a *kept* copy in another script (#1722) holds
   writes the routed store never took, while the reap wipes every script the copy ledger names;
-  the refusal says how many there are. `backup: false` is the way past both. A scope that never
-  had a version has nothing to lose, so its empty copy reaps. A retry of a reap that wiped and then
-  failed finds an empty store too: it goes on, and names the backup the first try took. Not caught: a store that was
+  the refusal says how many there are. Each store named is asked whether it still holds its
+  kept copy, so resolving one lifts the refusal, and a store that cannot answer refuses.
+  `backup: false` is the way past both. A scope that never had a version has nothing to lose,
+  so its empty copy reaps. A retry of a reap that wiped and then failed finds an empty store
+  too: it goes on, and names the backup the first try took. Not caught: an `eligible` copy the
+  sweep has not judged yet and a `retained` one, which a reap also wipes; and a store that was
   provisioned and never got the old rows, which has its migrations and so looks like any unused
   app. The retention sweep takes no backup, so neither check is in its way.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it

@@ -43,7 +43,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
   type Store = { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null };
   type Hook = (ref: string, sid: string) => Promise<void>;
-  const hooks: { restore?: Hook; marker?: Hook; read?: Hook; slugResolved?: Hook } = {};
+  const hooks: { restore?: Hook; marker?: Hook; read?: Hook; kept?: Hook; slugResolved?: Hook } = {};
   let failRestoreInto: string | null = null;
   /** Scripts built before `/internal/delete-scope`: their delete answers 501. */
   const noDeleteVerb = new Set<string>();
@@ -51,6 +51,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   const unfenced = new Set<string>();
   /** What a script's store answers once its scope is deleted; nothing where it is not named. */
   const wipedAs = new Map<string, ScopeDumpTable[]>();
+  /** The copies a refused wipe kept, as the store's own marker says it: `<script> <scope>`. */
+  const keptIn = new Set<string>();
   const scripts = new Map<string, Map<string, Store>>();
   const redacted: string[] = [];
   const storesOf = (ref: string) => {
@@ -83,11 +85,14 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         storesOf(ref).set(sid, { tables, loadStamp: opts?.loadStamp ?? ulid(), revision: null });
         return { tables: tables.length };
       },
-      wipeCarriedCopy: async (input: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null; carriedTo: string; at: string }) => {
+      wipeCarriedCopy: async (input: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null; protectIfChanged?: boolean; carriedTo: string; at: string }) => {
         if (unfenced.has(ref)) return 'unfenced';
         const now = storeOf(ref, input.scopeId);
         if (now.loadStamp !== input.expectLoadStamp ||
-            (input.expectRevision !== undefined && now.revision !== input.expectRevision)) return { wiped: false };
+            (input.expectRevision !== undefined && now.revision !== input.expectRevision)) {
+          if (input.protectIfChanged) keptIn.add(`${ref} ${input.scopeId}`);
+          return { wiped: false };
+        }
         storesOf(ref).set(input.scopeId, { tables: carriedAwayDump({ to: input.carriedTo, at: input.at }), loadStamp: ulid(), revision: null });
         return { wiped: true };
       },
@@ -96,7 +101,15 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         const meta = storeOf(ref, sid).tables.find((tb) => tb.name === '_substrat_meta');
         return { table: '_substrat_meta', columns: meta?.columns ?? ['key', 'value'], rows: meta?.rows ?? [] };
       },
-      keptCopy: async () => null,
+      keptCopy: async (sid: string) => {
+        await hooks.kept?.(ref, sid);
+        return keptIn.has(`${ref} ${sid}`) ? { carriedTo: 'elsewhere', keptAt: '2026-10-03T00:00:00.000Z', revision: storeOf(ref, sid).revision } : null;
+      },
+      discardKeptCopy: async (input: { scopeId: string; carriedTo: string; at: string }) => {
+        keptIn.delete(`${ref} ${input.scopeId}`);
+        storesOf(ref).set(input.scopeId, { tables: carriedAwayDump({ to: input.carriedTo, at: input.at }), loadStamp: ulid(), revision: null });
+        return { discarded: true };
+      },
       // A fork inside one script: the vertical copies the store under the new id.
       snapshotScope: async (input: { sourceScopeId: string; newScopeId: string }) => {
         storesOf(ref).set(input.newScopeId, { ...storeOf(ref, input.sourceScopeId), loadStamp: ulid() });
@@ -212,6 +225,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     delete hooks.restore;
     delete hooks.marker;
     delete hooks.read;
+    delete hooks.kept;
     delete hooks.slugResolved;
   });
 
@@ -859,7 +873,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await statusOf(sid)).toBe('reaped');
     });
 
-    it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {
+    /** An archived app that left v1's script, whose store there took a write since and is kept. */
+    const keptElsewhere = async () => {
       await servingOnce();
       const sid = await install();
       const from = refOf.get(versions.v1)!;
@@ -868,6 +883,29 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       await sweepScopeScriptCopies(cleanup());
       expect((await ledgerByRef(sid))[from]).toBe('kept');
       await host.admin.archiveScope(staff, t, sid);
+      return { sid, from };
+    };
+
+    it('resolving the kept copy lifts the refusal, though the ledger still says kept; a store that cannot answer refuses', async () => {
+      const { sid, from } = await keptElsewhere();
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
+      });
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect((await ledgerByRef(sid))[from]).toBe('kept');
+
+      hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
+      expect((await reapScope(sid, true)).status).toBe(503);
+      expect(await statusOf(sid)).toBe('archived');
+      delete hooks.kept;
+
+      const reaped = await reapScope(sid, true);
+      expect(reaped.status, await reaped.clone().text()).toBe(200);
+      expect(await backupsOf(sid)).toHaveLength(1);
+    });
+
+    it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {
+      const { sid, from } = await keptElsewhere();
 
       const refused = await reapScope(sid, true);
       expect(refused.status).toBe(409);

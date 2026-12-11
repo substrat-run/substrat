@@ -10034,7 +10034,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *
    * - A **kept copy** in another script (#1722) holds writes the scope's own store never took. The
    *   reap wipes every script the copy ledger names, and the backup reads only the one the scope
-   *   routes to.
+   *   routes to. The ledger names the candidates and each one's store answers: resolving a copy
+   *   clears the store's marker and leaves the ledger's row. A store that cannot answer refuses.
    * - An **empty copy** of a scope that ran a version: the store the scope routes to is one it was
    *   moved to without its rows. A scope that never had a version has nothing to lose, and reaps.
    *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
@@ -10043,16 +10044,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
     const route = await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
-    const kept = new Set(
+    const candidates = new Set(
       (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
         .filter((copy) => copy.state === 'kept' && copy.scriptRef !== route)
         .map((copy) => copy.scriptRef),
     );
-    if (kept.size > 0) {
+    const kept: string[] = [];
+    for (const script of candidates) {
+      if (await (await keptHolder(script)).keptCopy(scope.id)) kept.push(script);
+    }
+    if (kept.length > 0) {
       throw new ControlPlaneError(
         409,
-        `scope ${scope.id} has ${kept.size === 1 ? '1 kept copy in another script' : `${kept.size} kept copies in other scripts`} ` +
-          `(${[...kept].join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
+        `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
+          `(${kept.join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
       );
     }
