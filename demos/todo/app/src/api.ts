@@ -18,6 +18,8 @@
 import { createClient, type Paged } from './api.generated.js';
 
 export { ApiError, reads } from './api.generated.js';
+// What a page calls beside them, so that it imports from this one file.
+export { act, useLive } from '@substrat-run/app-client/react';
 export type { Invite, Item, List, Owner, Paged, Share, TodoClient } from './api.generated.js';
 
 /**
