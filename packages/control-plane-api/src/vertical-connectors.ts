@@ -85,13 +85,6 @@ export interface VerticalConnectorDeps {
   }): Promise<{ declaration: VerticalConnectorDeclaration; target: VerticalConnectorTarget } | { refused: string }>;
   call(target: VerticalConnectorTarget, request: ConnectorCallRequest): Promise<{ status: number; body: unknown }>;
   now(): string;
-  /**
-   * #3376: sweep a connection whose serving version declares `sweepsConnection` in ONE call
-   * (`sweep-connection`), and land what it answers in each bound scope. Set only where each
-   * connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`); unset, every binding
-   * is its own `sweep` call, as before.
-   */
-  connectionSweep?: boolean;
   /** How long a call made under a scope's state lease may run, from the lease's taking (its `until`, less the lease's length), before its answer is dropped. Defaults to {@link LEASE_CALL_MS}. */
   leaseCallMs?: number;
   /**
@@ -491,8 +484,9 @@ function openedOnce(deps: VerticalConnectorDeps, connection: Connection): () => 
 }
 
 /**
- * The poll floor for one vertical-defined connection: one call per bound scope, to that scope's own
- * deployment, carrying that scope's state (§6.1). Built per connection, since the pass hands a
+ * The poll floor for one vertical-defined connection: one call for all its bindings where its serving
+ * version declares `sweepsConnection` (#3376, {@link sweepWholeConnection}), else one call per bound
+ * scope, to that scope's own deployment, carrying that scope's state (§6.1). Built per connection, since the pass hands a
  * sweeper only an id. Answers `{ found, failed, landed }`, which the pass reads
  * (`connectorSweepAnswerOf`).
  */
@@ -508,10 +502,8 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
     // connection's pass, not each of its bindings.
     const open = await openFor(deps, connection);
     const opened = async () => open;
-    if (deps.connectionSweep) {
-      const whole = await sweepWholeConnection(deps, connection, open, rows);
-      if (whole) return whole;
-    }
+    const whole = await sweepWholeConnection(deps, connection, open, rows);
+    if (whole) return whole;
     for (const row of rows) {
       const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
       const swept = await sweepBinding(deps, connection, opened, scopeId, row.value);
@@ -534,7 +526,8 @@ const CONNECTION_LEASE = '-';
  * however many scopes the connection is bound to, and land the answer in each bound scope.
  *
  * - The call goes where a connection-level call goes (the vertical's serving version), and only when
- *   that version declares `sweepsConnection`; `null` otherwise, and the caller sweeps per binding.
+ *   that version declares `sweepsConnection`; `null` otherwise (and for a connection a named
+ *   environment owns, or one with too many bindings for a call), and the caller sweeps per binding.
  * - Each binding is judged as a per-binding sweep judges it, against its own scope's running version
  *   (a preview, a fork, a version without the connector: failed; a connector that sweeps nothing
  *   there: left out), and only the ones that pass are carried.
@@ -551,7 +544,9 @@ async function sweepWholeConnection(
   open: ConnectorCallConnection,
   rows: readonly { key: string; value: unknown }[],
 ): Promise<{ found: number; failed: { scopeId: string; error: string }[]; landed: number } | null> {
-  if (rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
+  // A named environment's own connection serves that one scope, whose running version is not the serving
+  // one: its credential goes to the scope's own deployment, by the per-binding call (#3530 step 6).
+  if (connection.ownerScopeId !== null || rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
   if ('refused' in level || level.declaration.sweepsConnection !== true) return null;
 

@@ -178,8 +178,6 @@ describe('vertical-defined connectors — the platform side', () => {
   });
 
   describe('a whole connection in one call (#3376)', () => {
-    const whole = (): VerticalConnectorDeps => ({ ...deps(), connectionSweep: true });
-
     it('reads the provider once for every bound scope, lands each answer in its own scope, and moves only a landed scope\'s cursor', async () => {
       declaration = declare({ sweepsConnection: true });
       await bind(a);
@@ -199,7 +197,7 @@ describe('vertical-defined connectors — the platform side', () => {
           uses: [{ ok: true, status: 200 }],
         });
 
-      const result = await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH });
+      const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
       expect(calls).toHaveLength(1);
       expect(calls[0]!.target.scopeId).toBeNull();
@@ -213,29 +211,35 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(await host.admin.getConnectorState(row.id, 'vc:sweep:-')).toBeNull(); // given back
     });
 
-    it.each([
-      ['the switch is off', false, true],
-      ['the serving version does not sweep whole connections', true, false],
-    ])('sweeps per binding as before when %s', async (_, on, declared) => {
-      declaration = declare(declared ? { sweepsConnection: true } : {});
+    it('sweeps per binding when the serving version does not sweep whole connections', async () => {
       await bind(a);
       await bind(b);
       answer = async () => ok({ result: { landed: 1, more: false } });
-      const d = on ? whole() : deps();
-      expect(await verticalConnectorSweeper(d, row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
       expect(calls.map((c) => c.request.role)).toEqual(['sweep', 'sweep']);
+    });
+
+    it("sweeps a connection a scope owns through that scope's own deployment, never the serving version", async () => {
+      declaration = declare({ sweepsConnection: true });
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(staff, { id, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Box', scopes: [], secret: { token: 'own' }, ownerScopeId: b });
+      const own = (await host.admin.listConnections(staff, { tenantId: t })).find((c) => c.id === id)!;
+      await host.admin.putConnectorState(id, verticalConnectorBindingKey(b), { scopeId: b, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+      answer = async () => ok({ result: { landed: 1, more: false } });
+      expect(await verticalConnectorSweeper(deps(), own)(host, id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 1 });
+      expect(calls).toMatchObject([{ request: { role: 'sweep', connection: { secret: { token: 'own' } } }, target: { scopeId: b } }]);
     });
 
     it('stands back while another sweep holds the connection, and lands nothing for a scope the call did not carry', async () => {
       declaration = declare({ sweepsConnection: true });
       await bind(a);
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', { holder: 'other', until: new Date(Date.parse(NOW) + 60_000).toISOString() });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
       expect(calls).toEqual([]);
 
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', null);
       answer = async () => ok({ result: { scopes: [{ scopeId: b, land: [{ n: 9 }], state: [{ key: 'cursor', value: 'x' }] }], more: false } });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({
         found: 1,
         failed: [{ scopeId: b, error: expect.stringMatching(/did not carry/) }],
         landed: 0,

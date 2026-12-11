@@ -5671,12 +5671,11 @@ function connectorSweepOptionsFor(
     // reference, and the text is staff's ledger row under it (`recordFailure` below).
     sweepers: connectorSweepersFor(env),
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
-    // calling into its vertical: one call per bound scope, to that scope's own deployment. #3376:
-    // with each connection swept from its own alarm, a connector that sweeps whole connections is
-    // called once for all of them instead, and the platform lands its answer in each scope.
+    // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
+    // connector that declares it, one for the whole connection, landed here in each scope (#3376).
     sweeperFor: (c) =>
       isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper({ ...verticalConnectorDepsFor(env, host, SWEEP_ACTOR), connectionSweep: ownsConnectionSweep(owner, c.id) }, c)
+        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
         : undefined,
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
