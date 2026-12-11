@@ -5,26 +5,38 @@
  * A person asks for it with the control plane's `WIRE_DOWN_CHANNEL` setting, and a person's fleet walk
  * makes it: a pass gives `signed-only` only when the gate holds as the pass begins, and records what it
  * gave in its `walkWireAuth` row. An upload follows the newest applied pass, so an upload never gives
- * `signed-only` before a walk admitted it, and needs no read of the counts. The gate:
+ * `signed-only` before a walk admitted it, and needs no read of the counts.
+ *
+ * The flip is judged twice. First the environment, once, until a walk admits it:
  *
  * - the setting asks for `signed-only` (unset, empty or `dual` asks for nothing; anything else is
  *   refused, and reads as `dual`);
  * - the control plane's own wire settings are usable, its rollout is `fleet`, and each issuer's list
  *   holds a standby key beside the key in use (RFC §6);
- * - the cutover criterion (§8): over the last week, at least one signed call accepted, and no legacy
- *   acceptance, no `dual-mismatch`, no `fault` and no refusal, read on `reason` whatever the outcome,
- *   outside the noise of clients that send nothing (no envelope, and no legacy credential). Counts that
- *   are estimated, cut short or unread hold the flip. Judged only until a walk admitted it: after that,
- *   a refusal is the page §8 describes, and reverting is the setting set back to `dual`, a person's act,
- *   never this code's.
+ * - the counts can be used (read, whole and not estimated), and show at least one signed call accepted.
  *
- * Each script is then judged on its own bundle (`wireSignedOnlyHolds`): a script that cannot serve
- * `signed-only` is given `dual`, and named. A walk with the setting back at `dual` gives every script
- * `dual` again, and an upload gives `dual` at once.
+ * Then each script not yet `signed-only`, in every pass, and never again once it is:
+ *
+ * - its own bundle can serve it (`wireSignedOnlyHolds`);
+ * - the window says something about it (`wireScriptWindowHolds`): its version has run for all of it, and no
+ *   schedule of its is slower;
+ * - the cutover criterion (§8) over its own lines (`wireScriptCutoverHolds`): in the window, no legacy
+ *   acceptance, no `dual-mismatch`, no `fault` and no refusal, read on `reason` whatever the outcome,
+ *   outside the noise of clients that send nothing (no envelope, and no legacy credential). A script
+ *   with no line has nothing against it.
+ *
+ * A script held is given `dual`, and named. So one app's faults hold that app, not the fleet, and a later
+ * pass takes the rest one by one. The lines are matched on the script and the version it runs: a version
+ * id belongs to one environment, so the other environment's lines, in the same log store, are never
+ * counted against it, and a script pushed again starts from no lines.
+ *
+ * Once a script is `signed-only`, a refusal is the page §8 describes, and reverting is the setting set
+ * back to `dual`, a person's act, never this code's: a walk then gives every script `dual` again, and an
+ * upload gives `dual` at once.
  *
  * Every sentence here is fixed, naming at most a setting or a count; never a key, a key id or a tenant.
  */
-import { OBSERVABILITY_RETENTION_DAYS, z, type AdminLogEntry, type PlatformActorId } from '@substrat-run/contracts';
+import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type AdminLogEntry, type PlatformActorId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
@@ -68,8 +80,11 @@ export function wireCutoverWindowText(hours: number = WIRE_CUTOVER_WINDOW_HOURS_
   return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
 }
 
-/** One group of `wire` lines in the window: how many carried this outcome, reason, fault and legacy credential. */
+/** One group of `wire` lines in the window: how many one script's version wrote with this outcome, reason and legacy credential. */
 export interface WireCountRow {
+  /** The script that wrote them, and the version it ran. */
+  readonly deploymentRef: string | null;
+  readonly versionId: string | null;
   readonly outcome: string | null;
   readonly reason: string | null;
   /**
@@ -145,21 +160,39 @@ export const WIRE_DOWN_CHANNEL_HOLDS = {
   notAdmitted: 'no applied fleet walk has given signed-only yet: the flip is a walk a person runs',
 } as const;
 
-/** What in the counts holds the flip; empty when the cutover criterion holds. `hours` names the window they were read over. */
-export function wireCutoverHolds(counts: WireCounts | { readonly unread: string }, hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX): string[] {
-  const H = WIRE_DOWN_CHANNEL_HOLDS;
-  const count = (n: number, what: string) => `${n} ${what} in the last ${wireCutoverWindowText(hours)}`;
+/** Why the counts judge nothing: they were not read, are estimated, or are not all there. Empty when they can be used. */
+export function wireCountsUnusable(counts: WireCounts | { readonly unread: string }): string[] {
   if ('unread' in counts) return [counts.unread];
-  const held: string[] = [];
-  if (counts.sampled) held.push(H.sampled);
-  if (!counts.complete) held.push(H.incomplete);
-  const t = wireCutoverTally(counts.rows);
+  return [...(counts.sampled ? [WIRE_DOWN_CHANNEL_HOLDS.sampled] : []), ...(counts.complete ? [] : [WIRE_DOWN_CHANNEL_HOLDS.incomplete])];
+}
+
+/** What in the counts holds the whole flip: counts that judge nothing, or no signed traffic at all. What a script's own lines say holds that script alone. */
+export function wireCutoverHolds(counts: WireCounts | { readonly unread: string }): string[] {
+  const held = wireCountsUnusable(counts);
+  if ('rows' in counts && wireCutoverTally(counts.rows).signedAccepted === 0) held.push(WIRE_DOWN_CHANNEL_HOLDS.noSigned);
+  return held;
+}
+
+/**
+ * The cutover criterion (RFC §8) over one script's own lines: what holds it at `dual`. Empty when it
+ * holds, a script that wrote no line included. Counts that judge nothing hold it. `versionId` is the
+ * version the script runs; a script with none named is judged on every version's lines under its name.
+ * `hours` names the window the counts were read over.
+ */
+export function wireScriptCutoverHolds(
+  counts: WireCounts | { readonly unread: string },
+  script: { readonly deploymentRef: string; readonly versionId: string | null },
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
+): string[] {
+  const held = wireCountsUnusable(counts);
+  if (held.length > 0 || 'unread' in counts) return held;
+  const count = (n: number, what: string) => `${n} ${what} in the last ${wireCutoverWindowText(hours)}`;
+  const t = wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === script.deploymentRef && (script.versionId === null || r.versionId === script.versionId)));
   if (t.legacyAccepted > 0) held.push(count(t.legacyAccepted, 'legacy acceptances'));
   if (t.dualMismatch > 0) held.push(count(t.dualMismatch, 'dual-mismatches'));
   if (t.fault > 0) held.push(count(t.fault, 'faults'));
   if (t.refused > 0) held.push(count(t.refused, 'refused envelopes outside client noise'));
   if (t.unknown > 0) held.push(count(t.unknown, 'lines of an outcome this control plane does not know'));
-  if (t.signedAccepted === 0) held.push(H.noSigned);
   return held;
 }
 
@@ -177,22 +210,91 @@ export function wireUnreadReason(base: string, error: unknown): string {
   return refused ? `${base}: the log store refused the query (HTTP ${refused[1]})` : base;
 }
 
-/** The counts over the `hours` ending at `now`, or why they could not be read. Never throws. */
+/** The log store estimates a long window's counts and answers a short one's exactly, so the window is read in hours and added up. */
+const WIRE_COUNT_SLICE_MS = 3_600_000;
+/** An hour it still estimates, or cuts short, is read in halves down to this. */
+const WIRE_COUNT_SLICE_FLOOR_MS = 450_000;
+/** How many slices are read at once. */
+const WIRE_COUNT_READS = 6;
+
+/** The counts over the `hours` ending at `now`, hour by hour, or why they could not be read. Never throws. */
 export async function readWireCounts(
   reader: WireCountsReader | undefined,
   now: Date,
   hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
 ): Promise<WireCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
-  const until = now.toISOString();
-  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
+  const until = now.getTime();
+  const since = until - hours * 3_600_000;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const read: WireCounts[] = [];
+  const slice = async (from: number, to: number): Promise<void> => {
+    const counts = await reader({ since: at(from), until: at(to) });
+    if ((counts.sampled || !counts.complete) && to - from > WIRE_COUNT_SLICE_FLOOR_MS) {
+      const middle = from + Math.floor((to - from) / 2);
+      await slice(from, middle);
+      await slice(middle, to);
+    } else {
+      read.push(counts);
+    }
+  };
+  let next = since;
+  const worker = async () => {
+    while (next < until) {
+      const from = next;
+      next = Math.min(from + WIRE_COUNT_SLICE_MS, until);
+      await slice(from, next);
+    }
+  };
   try {
-    return await reader({ since, until });
+    await Promise.all(Array.from({ length: WIRE_COUNT_READS }, worker));
   } catch (error) {
+    next = until; // the other workers stop at their next slice
     // The log store's own text is not echoed: it is not ours to vouch for.
     return { unread: wireUnreadReason(WIRE_DOWN_CHANNEL_HOLDS.unread, error) };
   }
+  return { since: at(since), until: at(until), rows: read.flatMap((c) => c.rows), sampled: read.some((c) => c.sampled), complete: read.every((c) => c.complete) };
 }
+
+/** Why the window says too little about one script: fixed sentences. */
+export const WIRE_SCRIPT_WINDOW_HOLDS = {
+  noVersion: 'the version it runs is not known, so how long it has run is not either',
+  young: 'the version it runs has run for less than the window the counts cover',
+  schedule: 'a schedule of its runs less often than the window the counts cover, so the window may hold no run of it',
+} as const;
+
+/**
+ * What the window itself holds against one script (K-58 as amended): its version has to have run for all
+ * of it, and it has to be as long as the app's slowest schedule, up to the longest window. Without these
+ * a script pushed an hour ago, or a weekly job that has not run, would pass on counts that say nothing.
+ */
+export async function wireScriptWindowHolds(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  script: { readonly vertical: string; readonly versionId: string | null; readonly kind: 'serving' | 'version' },
+  now: Date,
+  hours: number,
+): Promise<string[]> {
+  const H = WIRE_SCRIPT_WINDOW_HOLDS;
+  const { vertical, versionId } = script;
+  if (versionId === null) return [H.noVersion];
+  const [promotes, version, manifest] = await Promise.all([
+    script.kind === 'serving' ? admin.listChannelHistory(actor, vertical, 'prod', { limit: WIRE_PROMOTES_READ }) : [],
+    admin.getVersion(actor, versionId, vertical),
+    admin.versionManifest(actor, vertical, versionId),
+  ]);
+  // Newest first: when it last went live. An earlier major's or an environment's has no promote here, and is as old as its push.
+  const since = promotes.find((p) => p.versionId === versionId)?.at ?? version?.createdAt;
+  if (!since) return [H.noVersion];
+  const slowest = Math.max(0, ...(manifest ? (storedDeployManifest.parse(JSON.parse(manifest)).schedules ?? []).map((s) => s.cadence.everyMinutes / 60) : []));
+  return [
+    ...(now.getTime() - Date.parse(since) < hours * 3_600_000 ? [H.young] : []),
+    ...(Math.min(slowest, WIRE_CUTOVER_WINDOW_HOURS_MAX) > hours ? [H.schedule] : []),
+  ];
+}
+
+/** How many promotes back the running version is looked for. */
+const WIRE_PROMOTES_READ = 20;
 
 /** How many walk rows are read for the newest applied pass. */
 export const WIRE_DOWN_CHANNEL_ROWS = 50;
@@ -236,21 +338,17 @@ async function listedKidCounts(settings: WireUploadSettings | undefined): Promis
 }
 
 /**
- * The flip's verdict for one upload, one walk pass or one report page. Reads nothing while the setting
- * does not ask for `signed-only`. Otherwise it reads the walk's newest rows; and, when `judgeCounts` is
- * set and no walk has admitted the flip, the counts. An upload does not judge them: it follows a walk.
+ * The environment's half of the flip, for one upload, one walk pass or one report page. Reads nothing
+ * while the setting does not ask for `signed-only`. Otherwise it reads the walk's newest rows and, while
+ * no walk has admitted the flip, judges the counts it was given. An upload gives none: it follows a walk.
  */
-export async function wireDownChannelFor(
-  deps: {
-    readonly admin: HostAdmin;
-    readonly actor: PlatformActorId;
-    readonly settings: WireUploadSettings | undefined;
-    /** Where the counts come from: a reader, or counts the caller already read (`readWireCounts`). */
-    readonly counts?: WireCountsReader | WireCounts | { readonly unread: string };
-    readonly now?: () => Date;
-  },
-  options: { readonly judgeCounts: boolean },
-): Promise<WireDownChannelReading> {
+export async function wireDownChannelFor(deps: {
+  readonly admin: HostAdmin;
+  readonly actor: PlatformActorId;
+  readonly settings: WireUploadSettings | undefined;
+  /** The counts the caller read (`readWireCounts`); absent, the verdict is only whether a walk admitted the flip. */
+  readonly counts?: WireCounts | { readonly unread: string };
+}): Promise<WireDownChannelReading> {
   const H = WIRE_DOWN_CHANNEL_HOLDS;
   const asked = wireDownChannelOf(deps.settings?.downChannel);
   if (typeof asked !== 'string') return { asked: 'refused', admitted: false, verdict: { give: 'dual', held: [asked.refused] } };
@@ -277,11 +375,10 @@ export async function wireDownChannelFor(
   // holds a flip not yet admitted, and never takes back one a walk already gave.
   if (cutover.refused && !admitted) held.push(cutover.refused);
   let counts: WireDownChannelReading['counts'];
-  if (options.judgeCounts) {
-    const read =
-      deps.counts !== undefined && typeof deps.counts !== 'function' ? deps.counts : await readWireCounts(deps.counts, (deps.now ?? (() => new Date()))(), cutover.hours);
+  if (deps.counts) {
+    const read = deps.counts;
     counts = 'unread' in read ? read : { since: read.since, until: read.until, tally: wireCutoverTally(read.rows), sampled: read.sampled, complete: read.complete };
-    if (!admitted) held.push(...wireCutoverHolds(read, cutover.hours));
+    if (!admitted) held.push(...wireCutoverHolds(read));
   } else if (!admitted) {
     held.push(H.notAdmitted);
   }
