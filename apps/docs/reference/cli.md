@@ -584,9 +584,15 @@ under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its scre
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
 it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
 part. The call is refused unless your `substrat.calls` names the target (with the words a push
-would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration
-and switch decide what runs, as on the platform. A target you do not serve answers as an app not
-installed in the tenant.
+would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
+the contracts it offers and its switch decide what runs, as on the platform. A target you do not
+serve answers as an app not installed in the tenant.
+
+**Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
+it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that
+offers everything it uses. Hosted, a person makes that choice when installing. Here the first app
+served that fits is taken, and a line in the output says so when there was more than one, or why a
+contract is bound to nothing. Restart `serve` after you emit a new `model.json`.
 
 What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends

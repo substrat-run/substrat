@@ -26,11 +26,9 @@
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
  */
 import {
-  contractEventFits,
-  contractOperationFits,
+  contractUseMisfits,
   type ContractMisfit,
   type EmittedAppContracts,
-  type EmittedContractMembers,
   type EmittedContractOffer,
   type PeerBinding,
   type PlatformActorId,
@@ -79,35 +77,8 @@ export interface ContractBindingPlan {
   readonly refusals: readonly ContractBindingRefusal[];
 }
 
-/**
- * Where `offer` does not fit `use`, member by member: a member the use names and the offer lacks,
- * then each misfit of the shapes, with the member's name in front of its path.
- */
-export function useMisfits(use: EmittedContractMembers, offer: EmittedContractOffer): ContractMisfit[] {
-  const out: ContractMisfit[] = [];
-  const under = (member: string, misfits: readonly ContractMisfit[]) =>
-    misfits.map((m) => ({ path: `${member}.${m.path}`, reason: m.reason }));
-  for (const [member, shape] of Object.entries(use.operations ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
-    const offered = offer.operations?.[member];
-    if (!offered) out.push({ path: member, reason: `the offer serves no operation '${member}'` });
-    else out.push(...under(member, judged(() => contractOperationFits(shape, offered))));
-  }
-  for (const [member, shape] of Object.entries(use.events ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
-    const offered = offer.events?.[member];
-    if (!offered) out.push({ path: member, reason: `the offer emits no event '${member}'` });
-    else out.push(...under(member, judged(() => contractEventFits(shape, offered))));
-  }
-  return out;
-}
-
-/** A schema outside the subset is a misfit, not a crash: a push refuses one, so only an old row has it. */
-function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
-  try {
-    return compare();
-  } catch (e) {
-    return [{ path: '', reason: e instanceof Error ? e.message : String(e) }];
-  }
-}
+/** Where an offer does not fit a use: contracts' one judgement, which `substrat serve` binds by too. */
+export const useMisfits = contractUseMisfits;
 
 /** The plan for an install of an app declaring `declared`, among the tenant's live `installs`. */
 export function contractBindingPlan(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
