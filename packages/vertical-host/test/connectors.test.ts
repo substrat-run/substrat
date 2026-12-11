@@ -350,6 +350,23 @@ describe('injectedConnector (Track D, #3476)', () => {
     }
   });
 
+  it('with injectsCandidate, hands the trial of a typed credential its open fields alone, whatever the call carried', async () => {
+    const seen: Record<string, string>[] = [];
+    const fieldsOf = [{ key: 'region', label: 'Region' }, ...injectedFields];
+    const c = injectedConnector({
+      label: 'docbox',
+      description: 'A document box.',
+      fields: fieldsOf,
+      injectsConnectionCalls: true,
+      injectsCandidate: true,
+      probeCandidate: async (typed) => (seen.push({ ...typed }), PROBED),
+      probe: async () => PROBED,
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ injectsConnectionCalls: true, injectsCandidate: true });
+    expect(await harness(c).run({ role: 'probe-candidate', provider: P, secret: { region: 'eu', password: 'p', stray: 'x' } })).toMatchObject({ ok: true });
+    expect(seen).toEqual([{ region: 'eu' }]);
+  });
+
   it('refuses to declare a secret field that is not injected', () => {
     const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
     expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);

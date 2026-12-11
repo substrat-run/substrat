@@ -4,6 +4,7 @@ import {
   connectionProbe,
   connectorBindResult,
   callConnectionFor,
+  candidateFieldsFor,
   connectorCallConnection,
   connectorCallResponse,
   CONNECTOR_CALL_STATE_MAX_BYTES,
@@ -63,6 +64,8 @@ export interface VerticalConnectorTarget {
   tenantId: string;
   scopeId: string | null;
   hosts: string[];
+  /** A typed credential's trial alone: that credential, sealed (`connectorCallTarget.candidate`). */
+  candidate?: string;
 }
 
 export interface VerticalConnectorDeps {
@@ -102,6 +105,13 @@ export interface VerticalConnectorDeps {
    * `VERTICAL_CONNECTOR_FAILURE_FACTS`, which no environment sets yet.
    */
   failureFacts?: boolean;
+  /**
+   * #3476: seal a typed credential for the one call that tries it (`sealCredentialCandidate`), for a
+   * connector that declares `injectsCandidate` and so is not handed it. Absent where this control plane
+   * resolves no injected credential: such a trial then says so and calls nothing, so the tenant's
+   * credential is never blamed for the platform's missing half.
+   */
+  sealCandidate?(candidate: { tenantId: TenantId; vertical: string; provider: string; secret: Record<string, string> }): Promise<string>;
 }
 
 /** The directory and registry reads {@link resolveVerticalConnectorTarget} decides from. */
@@ -826,9 +836,20 @@ export function verticalConnectorInspector(
     probeCandidate: async (secret) => {
       const resolved = await deps.resolve({ tenantId: context.tenantId, vertical: context.vertical, scopeId: null, provider });
       if ('refused' in resolved) return probeFailure(resolved.refused);
+      let target = resolved.target;
+      if (resolved.declaration.injectsCandidate) {
+        if (!deps.sealCandidate) {
+          return probeFailure(`${provider} is tried without handing the credential to the app, which this environment cannot do yet; the credential was not checked`);
+        }
+        try {
+          target = { ...target, candidate: await deps.sealCandidate({ tenantId: context.tenantId, vertical: context.vertical, provider, secret }) };
+        } catch (e) {
+          return probeFailure(`the probe could not run: ${message(e)}`);
+        }
+      }
       let answer: { status: number; body: unknown };
       try {
-        answer = await deps.call(resolved.target, { role: 'probe-candidate', provider, secret });
+        answer = await deps.call(target, { role: 'probe-candidate', provider, secret: candidateFieldsFor(resolved.declaration, secret) });
       } catch (e) {
         return probeFailure(`the call into the app's connector did not complete: ${message(e)}`);
       }
